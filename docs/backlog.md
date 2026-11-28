@@ -367,13 +367,20 @@ push each verified slice to `main` before proceeding to the next slice.
    after `connect` completes awaits. Since then each step of `exchange` labels
    its error ("connecting", "reading the greeting", "sending the request",
    "reading the reply"; `a_failed_probe_names_the_step_it_failed_at`), so the
-   next recurrence says on which side and when the pipe closed. **[Deferred —
-   question for the owner; see the index at the top]** Not fixed: the cause is
-   unknown until it recurs, and it has not reproduced locally — on 2026-10-20
-   the test passed 15 of 15 runs alone and 36 of 36 under load (nine rounds of
-   four concurrent copies, each beside a full `hrdr-tools` lib run), Windows,
-   pinned ConPTY host. CI's Windows runner is the only place it has failed.
-   **Question:** meanwhile, retry
+   next recurrence says on which side and when the pipe closed. It recurred
+   (`1a04916b`, run 46171284564, Windows leak-guard job, 2026-11-29, 215 ms,
+   `peer open: true, stopped by: None, last dropped: None`) at **"sending the
+   request"**: connecting, reading the greeting and the descriptor match all
+   succeeded, and the request write got 232. So the peer's server wrote its
+   greeting and then closed its end before reading the request, through no path
+   that records an error. The next step is reading the serve side between the
+   greeting write and the request read for a path that drops the connection
+   silently. **[Deferred — question for the owner; see the index at the top]**
+   Not fixed: the cause is still unknown, and it has not reproduced locally — on
+   2026-10-20 the test passed 15 of 15 runs alone and 36 of 36 under load (nine
+   rounds of four concurrent copies, each beside a full `hrdr-tools` lib run),
+   Windows, pinned ConPTY host. CI's Windows runner is the only place it has
+   failed. **Question:** meanwhile, retry
    `a_live_tui_messages_a_peer_and_is_woken_by_its_reply` once on CI? The
    build-and-smoke job runs it under `cargo test`, which has no retry, so that
    means moving the `tui_pty` suite to nextest there (whose passing retries are
