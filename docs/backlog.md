@@ -375,12 +375,20 @@ push each verified slice to `main` before proceeding to the next slice.
    greeting and then closed its end before reading the request, through no path
    that records an error. The next step is reading the serve side between the
    greeting write and the request read for a path that drops the connection
-   silently. **[Deferred — question for the owner; see the index at the top]**
-   Not fixed: the cause is still unknown, and it has not reproduced locally — on
-   2026-10-20 the test passed 15 of 15 runs alone and 36 of 36 under load (nine
-   rounds of four concurrent copies, each beside a full `hrdr-tools` lib run),
-   Windows, pinned ConPTY host. CI's Windows runner is the only place it has
-   failed. **Question:** meanwhile, retry
+   silently. The next run (`c86517d5`, run 46174870964, Windows build + smoke,
+   2026-11-29) failed the other cross-process test,
+   `two_live_tuis_message_each_other`, differently: `message_session` answered
+   `accepted`, but the receiver never made its wake request within `EXIT` (its
+   screen shows only the boot banner; the "needs an API key" line on it is the
+   harness unsetting `HRDR_API_KEY`, normal for every run). Delivery reached the
+   receiver, so this one is the wake path, not the probe exchange — the backlog
+   already notes the TUI's arrival wake is guarded only by an in-process test.
+   Both runs passed on rerun. **[Deferred — question for the owner; see the
+   index at the top]** Not fixed: the cause is still unknown, and it has not
+   reproduced locally — on 2026-10-20 the test passed 15 of 15 runs alone and 36
+   of 36 under load (nine rounds of four concurrent copies, each beside a full
+   `hrdr-tools` lib run), Windows, pinned ConPTY host. CI's Windows runner is
+   the only place it has failed. **Question:** meanwhile, retry
    `a_live_tui_messages_a_peer_and_is_woken_by_its_reply` once on CI? The
    build-and-smoke job runs it under `cargo test`, which has no retry, so that
    means moving the `tui_pty` suite to nextest there (whose passing retries are
