@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 const GIT: &str = "git";
 const GH: &str = "gh";
 const REQUIRED_JOBS: &[&str] = &[
+    "select jobs",
     "rustfmt",
     "clippy ubuntu-latest",
     "clippy macos-latest",
@@ -30,6 +31,7 @@ const REQUIRED_JOBS: &[&str] = &[
     "Build x86_64-pc-windows-msvc",
     "Build aarch64-apple-darwin",
     "Build x86_64-apple-darwin",
+    "CI result",
 ];
 const ALLOWED_SKIPS: &[&str] = &[
     "Publish GitHub Release",

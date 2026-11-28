@@ -24,25 +24,54 @@ Conventions:
 
 ---
 
-## Scope PR CI runs to the jobs a change needs (asked by the owner, 2026-11-28)
+## Publishing secrets are still org-wide (owner, 2026-11-28)
 
-A pull request runs every CI job, whatever files it touches. Run only the jobs
-whose inputs changed, judged from the PR's changed files. Not started.
+The owner asked that CI's secrets be usable only by protected builds. Done on
+2026-11-28: rulesets keep `main` from force-pushes and deletion, keep `v*` tags
+from being moved or deleted by anyone, and let only repository admins create
+them; the `release` environment admits `v*` tags only, with admin bypass off,
+and every publish job in `ci.yml` runs in it. **Not done, because it needs the
+secret values, which GitHub never returns:** `AUR_SSH_KEY`, `BREW_SSH_KEY`,
+`CARGO_REGISTRY_TOKEN` and `SCOOP_SSH_KEY` are **organization** secrets with
+visibility `all`, so every job on any ref of any kryptic-sh repository can still
+read them. To finish for hrdr: set each as a `release` environment secret
+(`gh secret set NAME --env release --repo kryptic-sh/hrdr`) — an environment
+secret overrides the org secret of the same name, so the publish jobs use it at
+once — then switch each org secret's visibility from `all` to `selected`,
+listing every repository that uses it except hrdr. The same secrets serve buffr,
+gpur, hjkl, infr, krypt, tmxr and wayr (by code search, 2026-11-28), which still
+expose them the same way — each needs the same environment, rulesets and
+workflow change. Not verified by a push: the rulesets were read back from the
+API, not exercised, since a probe that wrongly succeeded would rewind `main` or
+move a release tag.
 
-- **What exists:** pull requests run `ci.yml` in full; no workflow filters by
-  path.
-- **How, without a new dependency:** a first job lists the PR's changed files
-  against its base (`git diff --name-only`) and maps them to the jobs that need
-  them, and the other jobs read its outputs in their `if:`. Changes to
-  `.github/`, the lockfile or the toolchain pin select everything; in a Cargo
-  workspace a changed crate selects its reverse dependencies too. A path-filter
-  action such as `dorny/paths-filter` would be a new dependency, which is the
-  owner's call.
-- **Keep:** pushes to the default branch, tags and scheduled runs still run
-  everything. A skipped job says why in the run summary rather than passing
-  silently, and since a job skipped by `if:` reports as skipped, required checks
-  and any release job's `needs` must tolerate it; one summary job to require is
-  the usual answer.
+Exposure while the secrets are org-wide (read 2026-11-28): a fork's pull request
+gets no secrets, so the path is anything that runs a workflow inside a
+kryptic-sh repository — an account or token with write access (the org has one
+member, default repository permission `read`; hrdr's only collaborator is the
+owner), a `pull_request_target` workflow in any of the repositories (hrdr has
+none; the others were not audited), or a repository created later, which
+visibility `all` includes. Separately, the publish jobs run code from moving
+references beside a credential. `publish-crates` runs
+`actions-rust-lang/setup-rust-toolchain@v1` in the job whose next step gets
+`CARGO_REGISTRY_TOKEN` (an action can leave behind a `cargo` that captures it);
+`publish-github-release` runs `actions/download-artifact@v4` and
+`softprops/action-gh-release@v3` with a `contents: write` token; `aur-bin` runs
+in `archlinux:latest` and installs with `pacman -Sy` before the step that writes
+`AUR_SSH_KEY`; `alpine` runs in `alpine:latest`, installs with `apk add` and
+uses `softprops/action-gh-release` with `contents: write`. `brew-tap` and
+`scoop-bucket` run only `actions/checkout`. Pinning the actions by commit SHA,
+as `setup-zig` and `upload-artifact` already are, and the container images by
+digest would stop a re-pointed tag reaching them. Not done: out of this change's
+scope.
+
+## `update-check`'s job list is not tied to `ci.yml`
+
+`REQUIRED_JOBS` exists twice (`apps/hrdr/src/update_check.rs` and the e2e
+fixture in `apps/hrdr/tests/common/update.rs`), and nothing compares either with
+the job names `ci.yml` produces, so renaming or adding a job breaks self-update
+with every test green. A test that expands `ci.yml`'s job names (matrix
+included) and compares would close it.
 
 ## Questions for the owner — index, 2026-10-15
 
@@ -50,22 +79,6 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
-- **A manual CI run publishes from any branch.** `publish-github-release` in
-  `.github/workflows/ci.yml` runs on every `workflow_dispatch`, whatever the
-  ref, and `publish-crates`, `aur-bin`, `brew-tap`, `scoop-bucket` and `alpine`
-  all follow it — so dispatching on a branch creates a GitHub release named
-  after the branch, publishes the workspace's `Cargo.toml` version to crates.io
-  if it is not there yet, and pushes packaging with the branch name as the
-  version. Options: (a) gate publishing on
-  `startsWith(github.ref, 'refs/tags/v')` for both events, which keeps
-  re-running a release by dispatching on its tag, and then also spell `/` as `-`
-  in the archive names (`TAG=${GITHUB_REF_NAME//\//-}` in the bash steps,
-  `-replace '/', '-'` in the pwsh one — both checked locally 2026-10-16) so a
-  branch dispatch builds cleanly; (b) leave it, if dispatching on a branch to
-  publish is intended. Found 2026-10-16 while fixing the naming; the naming fix
-  was held back, because the failing `Package` step is today the only thing that
-  stops a `wip/…` dispatch from publishing. _Session coordination, queue
-  item 9._
 - **A failed OAuth token save goes unnoticed**, and the uncalled public
   `valid_access_token`. Pick how a refresh whose rotated token could not be
   saved is surfaced (a status line through the frontend, a returned warning, or
@@ -539,20 +552,15 @@ push each verified slice to `main` before proceeding to the next slice.
    classic console window (the pty tests run under ConPTY only). CI's Windows
    jobs pin Microsoft's ConPTY host (`scripts/pin-conpty.ps1`), so crossterm's
    Windows reader — still used under the inbox `conhost.exe` — no longer has pty
-   coverage there. The release `Package` steps name archives after the ref, so a
-   `workflow_dispatch` run on a branch whose name holds `/` fails them
-   (`hrdr-wip/…tar.gz`: no such directory); main and tags are unaffected. That
-   failure is currently what stops such a run from publishing — see "A manual CI
-   run publishes from any branch" under the owner questions; do not fix the
-   naming alone. `wip/windows-paste-vt-input`, the merged work, was deleted
+   coverage there. `wip/windows-paste-vt-input`, the merged work, was deleted
    2026-10-16. Two branches remain on origin, neither merged:
    `wip/windows-paste-transport` (the original probes, also local) and
    `wip/windows-paste-transport-rebased` (the same probe commit rebased — its
    tip is not in `main`, despite having been called merged here). Both only on
    the owner's word. **[Deferred — question for the owner; see the index at the
-   top]** **Questions:** the publishing gate (see the index); may the two
-   `wip/windows-paste-transport*` branches be deleted; and the hand check in
-   Windows Terminal and a classic console needs your machine's terminals.
+   top]** **Questions:** may the two `wip/windows-paste-transport*` branches be
+   deleted; and the hand check in Windows Terminal and a classic console needs
+   your machine's terminals.
 10. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
     **[Deferred — question for the owner; see the index at the top]** Deferred
     until the earlier queued work is finished. Compare hrdr's
@@ -751,7 +759,9 @@ but archives restored from GitHub Actions cache are extracted and executed
 without re-verification. The current workflow limits that residual risk to a
 public repository on GitHub-hosted runners with a literal Zig version and pins
 the action to its audited commit. Revisit this dependency when `mlugg/setup-zig`
-ships a Node.js 24 release or the replacement verifies cache hits.
+ships a Node.js 24 release or the replacement verifies cache hits. Checked
+2026-11-28: `mlugg/setup-zig`'s newest release, v2.2.1, still runs on `node20`,
+and v2.2.2 is still `step-security`'s newest.
 
 ## Frame cost measured 2026-08-13 — one fix shipped, one declined
 

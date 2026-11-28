@@ -18,6 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   backing off, instead of leaving the session unlisted until its id changed; the
   failure is announced once. `Messaging::refresh` now takes the session id too
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **`hrdr update-check` expects CI's two new jobs.** CI now runs a `select jobs`
+  job, which picks the jobs a pull request's changed files need, and a
+  `CI result` job that gives the run's verdict, and both must succeed for a
+  commit to be eligible. An hrdr built before this change rejects any job it
+  does not know, so it reports every later commit as ineligible: update past it
+  once by hand (`cargo install --path apps/hrdr`) (`apps/hrdr`).
 
 ### Fixed
 

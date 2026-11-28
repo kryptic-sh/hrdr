@@ -23,8 +23,57 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  # A pull request runs only the job groups its changed files need
+  # (scripts/ci-changes.sh decides); every other event runs everything. A job
+  # this skips reports as skipped, so `ci-result` is the one check that says
+  # whether a run passed.
+  changes:
+    name: select jobs
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.select.outputs.rust }}
+      deps: ${{ steps.select.outputs.deps }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: select
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # A pull request checks out its merge commit, whose first parent
+            # is the base branch: the diff is exactly what the merge brings in.
+            # --no-renames lists a moved file's old path too, so moving one
+            # out of a crate still selects that crate's jobs.
+            git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+            bash scripts/ci-changes.sh < "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/selected"
+          else
+            : > "$RUNNER_TEMP/changed"
+            printf 'rust=true\ndeps=true\n' > "$RUNNER_TEMP/selected"
+          fi
+          cat "$RUNNER_TEMP/selected" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Job groups for this $GITHUB_EVENT_NAME run"
+            echo
+            echo '- `rust` (rustfmt, clippy, machete, test, leak-guard, smoke):' \
+              "$(sed -n 's/^rust=//p' "$RUNNER_TEMP/selected")"
+            echo '- `deps` (cargo-deny, cargo-audit):' \
+              "$(sed -n 's/^deps=//p' "$RUNNER_TEMP/selected")"
+            if [ -s "$RUNNER_TEMP/changed" ]; then
+              echo
+              echo 'Selected from these changed files:'
+              echo
+              sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/changed"
+            elif [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+              echo
+              echo 'Not a pull request, so every group runs.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
   fmt:
     name: rustfmt
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -38,6 +87,8 @@ jobs:
 
   clippy:
     name: clippy ${{ matrix.os }}
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -58,6 +109,8 @@ jobs:
 
   machete:
     name: cargo-machete (unused deps)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -68,6 +121,8 @@ jobs:
 
   deny:
     name: cargo-deny
+    needs: [changes]
+    if: needs.changes.outputs.deps == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -78,6 +133,8 @@ jobs:
 
   audit:
     name: cargo-audit
+    needs: [changes]
+    if: needs.changes.outputs.deps == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -92,6 +149,8 @@ jobs:
 
   test:
     name: test ${{ matrix.os }}
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -126,6 +185,8 @@ jobs:
   # Gated on HRDR_LEAK_GUARD so a plain `cargo test` never invokes itself.
   leak-guard:
     name: no test writes real user state ${{ matrix.os }}
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -154,6 +215,8 @@ jobs:
 
   smoke:
     name: build + smoke ${{ matrix.os }}
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -332,7 +395,8 @@ jobs:
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          TAG=${GITHUB_REF_NAME}
+          # A branch named `wip/x` would put a `/` in the archive name.
+          TAG=${GITHUB_REF_NAME//\//-}
           ARCHIVE="hrdr-${TAG}-${{ matrix.target }}.tar.gz"
           mkdir -p dist
           cp target/${{ matrix.target }}/release/hrdr dist/
@@ -347,7 +411,8 @@ jobs:
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          # A branch named `wip/x` would put a `/` in the archive name.
+          $tag = $env:GITHUB_REF_NAME -replace '/', '-'
           $archive = "hrdr-$tag-${{ matrix.target }}.zip"
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/${{ matrix.target }}/release/hrdr.exe dist/
@@ -405,9 +470,12 @@ jobs:
   publish-github-release:
     name: Publish GitHub Release
     needs: [build, fmt, clippy, deny, audit, machete, leak-guard, smoke, test]
-    if: >-
-      github.event_name == 'workflow_dispatch' || (github.event_name == 'push'
-      && startsWith(github.ref, 'refs/tags/v'))
+    # Only a release tag publishes, pushed or dispatched; a dispatch on a
+    # branch builds its archives and stops. The `release` environment admits
+    # `v*` tags only, and holds the publishing secrets, so this `if:` is not
+    # the only thing standing between a branch and a release.
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -420,13 +488,15 @@ jobs:
       - name: Generate completions + man page
         run: |
           # Archive entries are prefixed ./ (tar -C dist .)
-          tar -xzf dist/hrdr-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz ./hrdr
+          # The same spelling the build job gave the archives.
+          TAG=${GITHUB_REF_NAME//\//-}
+          tar -xzf dist/hrdr-${TAG}-x86_64-unknown-linux-gnu.tar.gz ./hrdr
           mkdir -p pkgext/completions
           for shell in bash zsh fish powershell elvish nushell; do
             ./hrdr --completions "$shell" > "pkgext/completions/hrdr.$shell"
           done
           ./hrdr --man > pkgext/hrdr.1
-          tar -C pkgext -czf dist/hrdr-${GITHUB_REF_NAME}-completions-man.tar.gz .
+          tar -C pkgext -czf dist/hrdr-${TAG}-completions-man.tar.gz .
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
@@ -439,6 +509,7 @@ jobs:
   publish-crates:
     name: Publish to crates.io
     needs: [publish-github-release]
+    environment: release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -533,6 +604,7 @@ jobs:
   aur-bin:
     name: Publish AUR (hrdr-bin)
     needs: [publish-github-release]
+    environment: release
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -592,6 +664,7 @@ jobs:
   brew-tap:
     name: Publish Homebrew formula
     needs: [publish-github-release]
+    environment: release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -643,6 +716,7 @@ jobs:
   scoop-bucket:
     name: Publish Scoop manifest
     needs: [publish-github-release]
+    environment: release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -692,6 +766,7 @@ jobs:
   alpine:
     name: Publish Alpine .apk
     needs: [publish-github-release]
+    environment: release
     runs-on: ubuntu-latest
     container: alpine:latest
     permissions:
@@ -770,3 +845,23 @@ jobs:
             exit 1
           fi
           echo "✅ All release checks and publish jobs completed successfully"
+
+  # The one check that says whether a run's verification passed. A job the
+  # `changes` selector left out reports as skipped, which is not a failure,
+  # so a run passes when every check below succeeded or was skipped by design,
+  # and the selector itself succeeded (a selector failure skips everything).
+  ci-result:
+    name: CI result
+    needs: [changes, fmt, clippy, machete, deny, audit, test, leak-guard, smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if ! echo "$NEEDS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' >/dev/null; then
+            echo "❌ A required check failed or was cancelled"
+            exit 1
+          fi
+          echo "✅ Every selected check passed"

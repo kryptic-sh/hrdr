@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use super::{Chat, stop_chunk, tool_args_chunk, tool_calls_stop_chunk, tool_start_chunk};
 
 pub const REQUIRED_JOBS: &[&str] = &[
+    "select jobs",
     "rustfmt",
     "clippy ubuntu-latest",
     "clippy macos-latest",
@@ -33,6 +34,7 @@ pub const REQUIRED_JOBS: &[&str] = &[
     "Build x86_64-pc-windows-msvc",
     "Build aarch64-apple-darwin",
     "Build x86_64-apple-darwin",
+    "CI result",
 ];
 
 /// What `gh` answers for the admitted commit: the run list, then that run's
