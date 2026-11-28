@@ -829,18 +829,19 @@ review time.** Each item carries its own tag below.
    (`AgentRegistry::start_turn`), so `record` cannot give ownership to
    `from_event`; a borrowed-`Record` variant is a larger refactor for one small
    clone per chunk]** Per chunk: `Accumulator::push` clones the delta
-   (`hrdr-llm/src/types.rs:820`), the reasoning path clones
-   (`turn_loop.rs:223`), `record` clones the whole event into the log
-   (`registry.rs:427`), `Record::from_event` clones every string field again
-   (`transcript_log.rs:111-143`), and the pane drain clones once more
-   (`registry.rs:103`). Fix: `Record::from_event` takes the event by value (the
-   `on_event` closure in `AgentRegistry::start_turn` owns it and drops it
-   immediately), moving the strings — cuts ~2 allocations per token.
+   (`hrdr-llm/src/types.rs`), the reasoning path clones (`turn_loop.rs`'s
+   `drain_stream`), `record` clones the whole event into the log
+   (`AgentRegistry::record` in `registry.rs`), `Record::from_event` clones every
+   string field again (`transcript_log.rs`), and the pane drain clones once more
+   (`Events::since` in `registry.rs`). Fix: `Record::from_event` takes the event
+   by value (the `on_event` closure in `AgentRegistry::start_turn` owns it and
+   drops it immediately), moving the strings — cuts ~2 allocations per token.
 3. **No-usage fallback re-estimates the whole history every round.** **[dropped
    — risk > value: a running token counter must track ~11 message-mutation sites
-   including in-place edits (`turn_loop.rs:408`, `compaction.rs:531`); a missed
-   one silently corrupts the budget cap for a ~µs-per-round win]**
-   `Agent::account_usage` (`budget.rs`): when the endpoint reports no usage,
+   including in-place edits (`turn_loop.rs`'s `ensure_assistant_has_content`,
+   `compaction.rs`'s `elide_tool_results`); a missed one silently corrupts the
+   budget cap for a ~µs-per-round win]** `Agent::account_usage` (`budget.rs`):
+   when the endpoint reports no usage,
    `estimate_tokens_in_messages(&self.messages)` is O(N) per round. Fix: keep a
    running prompt-token estimate, add only messages appended since the last
    call. Same as the archived review's #5, still open.
@@ -870,17 +871,18 @@ its cited lines, behavior-preserving only, ranked by confidence.
 9. **Low: unused re-export `apply_cache_breakpoints`.** **[Deferred — question
    for the owner; see the index at the top]** **[needs direction — removing a
    `pub use` from a published crate is an external-API decision]**
-   `hrdr-llm/src/lib.rs:38` re-exports it; the only production caller uses
-   `crate::types:: apply_cache_breakpoints` (`client.rs:1068`) and no workspace
-   crate imports the re-export. Action: drop it — but hrdr-llm is a published
-   crate, so removing a `pub use` is a public-API break for external consumers;
-   safe only if nothing outside the repo pins it (pre-1.0 → minor bump if so).
+   `hrdr-llm/src/lib.rs`'s `pub use types::{…}` re-exports it; the only
+   production caller uses `crate::types:: apply_cache_breakpoints`
+   (`Client::body_json` in `client.rs`) and no workspace crate imports the
+   re-export. Action: drop it — but hrdr-llm is a published crate, so removing a
+   `pub use` is a public-API break for external consumers; safe only if nothing
+   outside the repo pins it (pre-1.0 → minor bump if so).
 
 **Dropped as not-tidy:** `agent_dirs`/`command_dirs` and
 `read_dir_profiles`/`discover_commands` shape differences (change for different
-reasons); the `sandbox.rs:545` home_dir copy (wrong dependency direction); the
-`split_whitespace().join(" ")` idiom; `sandbox.rs:1255`'s `#[allow(dead_code)]`
-is a Windows-only backend in real use.
+reasons); the `sandbox.rs` `home_dir` copy (wrong dependency direction); the
+`split_whitespace().join(" ")` idiom; `sandbox.rs` `low_integrity_args`'s
+`#[allow(dead_code)]` is a Windows-only backend in real use.
 
 ## Deferred 2026-08-10 — strict YAML memory frontmatter
 
@@ -929,10 +931,10 @@ compaction/resume. Not worth it unless the no-usage case (self-hosted servers)
 is common.
 
 **Recorded items confirmed still present (not re-recorded):** the per-frame
-full-transcript layout walk (`ui.rs:2664` `transcript_chunks` + `:912-918`
-`cum` + `:974-1006` hit map — O(entries) per frame, cached bodies make per-entry
-work cheap) and the per-frame cache/save pipeline (autosave turn-end, off-thread
-behind a coalescer).
+full-transcript layout walk (`ui.rs` `transcript_chunks` + `draw_chunks`'s `cum`
+running total and tool hit map — O(entries) per frame, cached bodies make
+per-entry work cheap) and the per-frame cache/save pipeline (autosave turn-end,
+off-thread behind a coalescer).
 
 **Settled since (2026-10-15):** the per-frame transcript walk was measured — 329
 µs for an unchanged frame at 4800 entries, recorded under
@@ -1128,13 +1130,17 @@ live here:
 
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
-- **Line-number citations left in the dated review sections, found 2026-10-30.**
-  The 2026-08-28, 2026-08-30 and 2026-09-04 reviews (and a 2026-08-06 cleared
-  note) still cite `file.rs:NNN` ranges — e.g. `media.rs`, `gate.rs`,
-  `turn_loop.rs`, `pane.rs`, `registry.rs` — against the convention above;
-  `grep -nE '\.rs:[0-9]' docs/backlog.md` lists them. Each needs re-checking
-  against the current tree before it is rewritten as a symbol name, so it is a
-  sweep, not a find-and-replace. No decision needed.
+- **Three claims that look stale, found by the 2026-11-29 citation sweep and not
+  yet re-verified.** (1) Performance review second pass 2026-08-04, item 2,
+  counts "3-4 heap allocations per streamed token", but `drain_stream` now calls
+  `Accumulator::absorb` and moves the reasoning and text strings into the
+  events, so the reasoning-path and delta clones look gone; the
+  `AgentRegistry::record`, `Record::from_event` and `Events::since` clones
+  remain. (2) Item 3 lists `compaction.rs`'s `elide_tool_results` as an in-place
+  edit, but it edits a clone (`let mut m = m.clone()`). (3) Tidy review
+  2026-08-04 cites `low_integrity_args`'s `#[allow(dead_code)]`; the code has
+  `#[cfg_attr(not(windows), allow(dead_code))]`. Read each at its symbol and
+  correct or delete the entry.
 
 ## Deferred 2026-08-05
 
@@ -2446,8 +2452,8 @@ re-derives them.
   swap-TOCTOU guards; main.rs (trust gate runs before `Agent::new`, jail forces
   `read_only` — the second flag is what makes the jail hold).
 - **Correctness 2026-08-06 (hrdr-agent + hrdr-llm).** the budget-reset loop
-  (`turn_loop.rs:538-550` — `while step < max_steps` guards, so
-  `max_steps - step` cannot underflow; the steer-reset round-counting matches
+  (`turn_loop.rs`'s `Agent::run` round loop — `while step < max_steps` guards,
+  so `max_steps - step` cannot underflow; the steer-reset round-counting matches
   the in-tree test); `drain_steering`'s `bool` (the no-hook/recall delivery path
   cannot return `Err`); compaction `context_after` (computed after
   `self.messages` is replaced, over the same `[system, summary, tail]` +
@@ -2645,11 +2651,11 @@ the helper doesn't support); `PlainEngine::paste` override (deliberately more
 efficient than the default); `ProcessGroup`/`GroupKill` two-wrapper design;
 `mcp::parse_sse_for_id` with its explained `#[allow]`.
 
-**Dropped by the 2026-08-05 tidy pass:** the `sandbox.rs:545` `home_dir` copy
-(wrong dependency direction — already recorded), the `now_ms` one-line
-delegations in `oauth`/`chatgpt_models`/`login` (residual of the already-fixed
-item 1), the `ui.rs` picker-renderer shape (each differs in fields/dimensions;
-extraction speculative).
+**Dropped by the 2026-08-05 tidy pass:** the `sandbox.rs` `home_dir` copy (wrong
+dependency direction — already recorded), the `now_ms` one-line delegations in
+`oauth`/`chatgpt_models`/`login` (residual of the already-fixed item 1), the
+`ui.rs` picker-renderer shape (each differs in fields/dimensions; extraction
+speculative).
 
 Seams already done right, worth copying rather than reinventing: `Shell`
 (`tools/shell.rs`), `EditorEngine` (`hrdr-editor`, trait + impls with zero
@@ -3688,19 +3694,19 @@ at its cited lines by the sweep lead. **Status: findings 1, 3 and 4 shipped
 revisit remains — see the note after the coverage section.**
 
 **Deliberate tradeoff, not changed (revisit):** attachment base64 is re-encoded
-every round (`hrdr-llm/src/media.rs:788-790`, `STANDARD.encode(&self.bytes)` per
-attachment per request build). The doc comment at `:639-642` records the choice
-— caching the encoding keeps a second resident copy (4/3 the bytes). The
-`00989fd` digest memo set a precedent (hash once at construction), but that
-string is fixed-size while base64 scales with the payload, so the memory
-tradeoff is different. Worth a deliberate re-decision with a real image/PDF
-session benchmark; the cheaper middle ground is to serialize requests by
-borrowing the cached encoding rather than building a `serde_json::Value` tree
-per round (the already-tracked "request serialization per round" gap).
-**[Deferred — question for the owner; see the index at the top]** **Question:**
-keep re-encoding, cache the encoding (a second resident copy at 4/3 the bytes),
-or take the borrow-on-serialize middle ground? Any of them wants a real
-image/PDF session benchmark first.
+every round (`hrdr-llm/src/media.rs` `Attachment::base64`,
+`STANDARD.encode(&self.bytes)` per attachment per request build). The doc
+comment on `Attachment` records the choice — caching the encoding keeps a second
+resident copy (4/3 the bytes). The `00989fd` digest memo set a precedent (hash
+once at construction), but that string is fixed-size while base64 scales with
+the payload, so the memory tradeoff is different. Worth a deliberate re-decision
+with a real image/PDF session benchmark; the cheaper middle ground is to
+serialize requests by borrowing the cached encoding rather than building a
+`serde_json::Value` tree per round (the already-tracked "request serialization
+per round" gap). **[Deferred — question for the owner; see the index at the
+top]** **Question:** keep re-encoding, cache the encoding (a second resident
+copy at 4/3 the bytes), or take the borrow-on-serialize middle ground? Any of
+them wants a real image/PDF session benchmark first.
 
 **Coverage:** traced end-to-end — hrdr-tui `ui.rs` (transcript_chunks/flush/
 cache, status bar, selectors), `app.rs` on_key, `completion.rs`, `selector.rs`;
@@ -4017,10 +4023,10 @@ remained open at that review and was fixed 2026-09-09. Rest cleared.**
 - **Accumulator usage merge.** `max` + don't-clobber-Some preserves Anthropic's
   two-phase usage; `cache_creation_input_tokens` survives `message_delta`
   (tested both orders).
-- **`system_cache_split`.** Both consumers (`mark_system_cache` in
-  `types.rs:499`, `split_system_for_cache` in `anthropic.rs:430`) guard
-  `is_char_boundary` and fall back to the single-block shape; the offset is a
-  byte sum of sections (`prefix_len_before`, `prompt.rs:331`), safe to compute.
+- **`system_cache_split`.** Both consumers (`mark_system_cache` in `types.rs`,
+  `split_system_for_cache` in `anthropic.rs`) guard `is_char_boundary` and fall
+  back to the single-block shape; the offset is a byte sum of sections
+  (`prefix_len_before` in `prompt.rs`), safe to compute.
 - **cron vs `/clear` and resume.** `/clear` never wipes `ctx.crons` (only the
   TUI's todo list is cleared in `clear_all`), so there is no id-reuse-with-a-
   still-armed-scheduler collision and no silently-unarmed recreate; schedulers
@@ -4034,8 +4040,9 @@ remained open at that review and was fixed 2026-09-09. Rest cleared.**
   can always address a fresh watch; poller self-terminates on cancel/absence;
   `finish` never clears `cancelled`, so a cancelled-then-finished watch cannot
   deliver.
-- **`expect("array")` in the models tool** (`hrdr-agent/src/lib.rs:392,402,417`)
-  is structurally safe — `value` is built with `"warnings": <vec>`.
+- **`expect("array")` in the models tool** (`ModelsTool::execute` in
+  `hrdr-agent/src/lib.rs`) is structurally safe — `value` is built with
+  `"warnings": <vec>`.
 - **`read_line_capped`** indexing safe (`take >= 1` whenever the buffer is
   non-empty); shell overflow spool seeding + per-line append consistent
   (regression test present); display re-trim to the real budget present.
@@ -4109,17 +4116,18 @@ code changed by the audit itself.
   the unreachable-schedule refusal happens at create time. The one recorded
   mistiming (a late fire after a clock jump) has no security content.
 - **`cron`/`goal` in jail.** `JAIL_TOOLS` is the fixed 5-tool set
-  (`lib.rs:1712`) — read/grep/find/ls/tree — so neither tool reaches a jailed
-  agent.
+  (`hrdr-tools/src/lib.rs`) — read/grep/find/ls/tree — so neither tool reaches a
+  jailed agent.
 - **`x-opencode-session` / OpenCode gateway.** The id is CSPRNG-minted
-  (`new_prompt_cache_key`, `lib.rs:837-848`, 16 random bytes); the header is
-  host-gated (`is_opencode`, exact host or `.opencode.ai` suffix,
-  `client.rs:657-660`), never duplicates an operator-set header
-  (`client.rs:1239-1244`), rides `auth()` on every request including the
-  `/models` GETs, and is re-asserted/re-minted on the paths the review traced.
-  The 08-30 cross-host redirect fix (`Policy::none`, `client.rs:803` and `:955`,
-  and the same client object is what both native backends send on) is present,
-  so the new header — and the old `x-api-key`/Bearer — cannot ride a redirect.
+  (`new_prompt_cache_key` in `hrdr-agent/src/lib.rs`, 16 random bytes); the
+  header is host-gated (`is_opencode` in `client.rs`, exact host or
+  `.opencode.ai` suffix), never duplicates an operator-set header (the
+  `extra_headers_contains` check in `Client::auth`), rides `auth()` on every
+  request including the `/models` GETs, and is re-asserted/re-minted on the
+  paths the review traced. The 08-30 cross-host redirect fix (`Policy::none`, in
+  `client.rs`'s `Client::try_new` and `Client::set_timeout`, and the same client
+  object is what both native backends send on) is present, so the new header —
+  and the old `x-api-key`/Bearer — cannot ride a redirect.
 - **SSE drain extraction.** Caps and overflow semantics preserved (32 MiB
   line/event, overflow → error never a truncated event, char-boundary-safe
   cuts), `[DONE]` handled before `finish()`, `finish()` re-checks overflow;
@@ -4194,26 +4202,26 @@ closed 2026-09-04.)
 **Re-confirmed open from 2026-08-30:**
 
 - **08-30 #5, by decision** **[Deferred — question for the owner; see the index
-  at the top]** — `gate_rank` (gate.rs:75-83) vs `kind_rank`
-  (verification.rs:346-354): identical Format…Test mapping, still deliberately
-  held apart by the comment at gate.rs:70-73 ("three different questions that
-  only look alike"). Re-confirmed open; merged only if the duplication is wanted
-  on principle.
+  at the top]** — `gate_rank` (gate.rs) vs `kind_rank` (verification.rs):
+  identical Format…Test mapping, still deliberately held apart by `gate_rank`'s
+  doc comment ("three different questions that only look alike"). Re-confirmed
+  open; merged only if the duplication is wanted on principle.
 
-**Dropped (not proposed):** merging `render_goals` (goal.rs:139-153) with
-`render_todos` (todo.rs:253-274) — same `#N mark content` row shape but
-different item types, status sets, marks and an evidence echo; a mark-closure
-helper for two callers is over-abstraction, and the goal.rs doc explicitly keeps
-the renderer its own. The per-backend SSE event loops (client.rs:1536-1611,
-anthropic.rs:672-692, codex.rs:317-330) share a skeleton but diverge per dialect
-(`[DONE]`/mid-stream error objects are OpenAI-only; `map_event` shapes differ);
-the drain is already the shared `sse::next_sse_events`. `BackgroundTask`
-construction (watch.rs:199, cron.rs:440) differs in every field; a 10-arg
-factory is not a win. The todo/goal turn-end nudge blocks (turn_loop.rs:668-708
-vs 710-740) are documented sister backstops with divergent messages and the todo
-watch. The session-id threading that mirrors `prompt_cache_key`
-(agent_impl.rs:427-428, 698-699, 987-989, 1049-1054) is explicitly documented
-parallel state — same class as 08-30 #5; left alone.
+**Dropped (not proposed):** merging `render_goals` (goal.rs) with `render_todos`
+(todo.rs) — same `#N mark content` row shape but different item types, status
+sets, marks and an evidence echo; a mark-closure helper for two callers is
+over-abstraction, and the goal.rs doc explicitly keeps the renderer its own. The
+per-backend SSE event loops (the `chat_stream` loops in client.rs, anthropic.rs
+and codex.rs) share a skeleton but diverge per dialect (`[DONE]`/mid-stream
+error objects are OpenAI-only; `map_event` shapes differ); the drain is already
+the shared `sse::next_sse_events`. `BackgroundTask` construction
+(`WatchTool::execute` in watch.rs, `deliver` in cron.rs) differs in every field;
+a 10-arg factory is not a win. The todo/goal turn-end nudge blocks (in
+turn_loop.rs's `Agent::run`, the ones rendering `render_unfinished_todos` vs
+`render_pending_goals`) are documented sister backstops with divergent messages
+and the todo watch. The session-id threading that mirrors `prompt_cache_key`
+(agent_impl.rs: `Agent::new_inner`, `clear`, `set_session_id`, `adopt_resolved`)
+is explicitly documented parallel state — same class as 08-30 #5; left alone.
 
 **Coverage:** hrdr-tools goal.rs, cron.rs, todo.rs, gate.rs, verification.rs,
 lib.rs (`tool_args`, `collapse_whitespace`, `next_id` area), sandbox.rs
@@ -4260,22 +4268,23 @@ Ranked by impact, biggest first:
 
 - SSE-drain refactor is cost-parity with the old loops: per-chunk `drain()`
   Vec + per-event JSON parse are the wire itself; `trim()` and `from_utf8_lossy`
-  borrow on valid UTF-8. Verified all three loops (`client.rs:1533-1615`,
-  `anthropic.rs:669-694`, `codex.rs:314-332`).
+  borrow on valid UTF-8. Verified all three loops (the `chat_stream` loops in
+  `client.rs`, `anthropic.rs` and `codex.rs`).
 - **The 08-30 "not settled" event-retention question resolves as bounded.**
-  `PaneSet::sync` (`pane.rs:313-423`) drains AND compacts every live agent's
-  event deque per tick (`events_since` → replay → `compact`,
-  `registry.rs:730-749`), and a finished, delivered, unpinned sub-agent's pane +
-  deque are reaped by `prune` (`registry.rs:899-901`) — a pane nobody renders
-  does not retain deltas. Per-tick sync cost is O(agents + events-since-tick).
+  `PaneSet::sync` (`hrdr-agent/src/pane.rs`) drains AND compacts every live
+  agent's event deque per tick (`AgentRegistry::events_since` → replay →
+  `AgentRegistry::compact`, in `registry.rs`), and a finished, delivered,
+  unpinned sub-agent's pane + deque are reaped by `AgentRegistry::prune`
+  (`registry.rs`) — a pane nobody renders does not retain deltas. Per-tick sync
+  cost is O(agents + events-since-tick).
 - cron scheduler: one long-sleeping tokio task per cron, wait computed once per
   fire; per-fire work is two small `crons.iter().find` scans + one
   `background_tasks` push. `arm_crons` on resume is O(crons), once. Scheduler
   never holds a lock across `sleep`/`await`.
 - goal tool, paste cap (`take(MAX_PASTE_CHARS)` once per paste, 256 KiB bound,
-  `app.rs:35,1767-1770`), `x-opencode-session` (one header String per request),
-  gate/sandbox/whitespace dedup (sub-millisecond, per-invocation-size inputs):
-  all bounded, per-invocation only.
+  `MAX_PASTE_CHARS` and `App::on_paste` in `app.rs`), `x-opencode-session` (one
+  header String per request), gate/sandbox/whitespace dedup (sub-millisecond,
+  per-invocation-size inputs): all bounded, per-invocation only.
 
 **Coverage:** read in full this pass — cron.rs (scheduler + `next_fire` +
 deliver), goal.rs, sse.rs + all three backend stream loops, types.rs
