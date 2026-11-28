@@ -144,13 +144,12 @@ only the list. Delete a line when its question is answered.
   follow-ups_); handle-relative no-follow opens (_Consistency / robustness_); a
   profile with no search tool (_Known behaviour to revisit_); an image dimension
   check, and a real-time lock-staleness test (_Deferred 2026-08-11 — media_);
-  the hrdr clipboard worker, text-over-PNG, and an hjkl release carrying the
-  clipboard fixes (_Windows support review_); `compaction_tail_start` and the
-  trailing backslash (_Correctness review 2026-08-14_); `verify` dry run and
-  resumed `read_only` (_Security audit 2026-08-30_); the cron late fire
-  (_Correctness review 2026-09-04_); the unix completion-identity red/green
-  (_Windows support review_); per-surface shell choice (queue item 6) and
-  broadening the self-update handoff (queue item 8).
+  the hrdr clipboard worker and text-over-PNG (_Windows support review_);
+  `compaction_tail_start` and the trailing backslash (_Correctness review
+  2026-08-14_); `verify` dry run and resumed `read_only` (_Security audit
+  2026-08-30_); the cron late fire (_Correctness review 2026-09-04_); the unix
+  completion-identity red/green (_Windows support review_); per-surface shell
+  choice (queue item 6) and broadening the self-update handoff (queue item 8).
 - **Added 2026-10-20, second pass — each tagged where it lives:** an endpoint
   override for testing the OAuth exchanges (_Session coordination →
   "Config-mutation path tests"_); measuring a head-only summarization request,
@@ -198,10 +197,11 @@ Fixed 2026-10-18 (`vim_editor`, pinned by `vim_tests::keys_drive_the_vim_fsm`).
 The hjkl engine itself is capable — `dw`, counts, `ciw`/`ci"`, `.`, undo/redo,
 visual delete, named registers, `/` search, macros, marks and `R` all worked in
 the probe; `:` is a no-op by design (ex commands are the host's). What remains
-is how hrdr hosts it. Every `hjkl-*` crate resolves to 0.43.0, the newest on
-crates.io (adopted 2026-10-20; its `hjkl-vim` API breaks touched nothing hrdr
-uses — the workspace built and passed unchanged). Evidence is marked: **[ran]**
-observed, **[read]** from the code, **[inferred]** not confirmed.
+is how hrdr hosts it. Every `hjkl-*` crate resolves to 0.43.0 (adopted
+2026-10-20; its `hjkl-vim` API breaks touched nothing hrdr uses — the workspace
+built and passed unchanged); crates.io has had newer releases since (0.46.0 for
+`hjkl-clipboard`, checked 2026-11-29), not yet taken. Evidence is marked:
+**[ran]** observed, **[read]** from the code, **[inferred]** not confirmed.
 
 1. **Vim e2e coverage.** [ran] `app::e2e::ctrl_d_scrolls_and_never_quits` never
    feeds a key to the engine — which is how the crash went unnoticed. The
@@ -824,24 +824,23 @@ from the run was dropped (item 4).
 round journal; items 2-4 dropped — not fixable as proposed, or disproved at
 review time.** Each item carries its own tag below.
 
-2. **~3-4 heap allocations per streamed token.** **[dropped — infeasible: the
-   event must survive to the frontend's `on_event`
-   (`AgentRegistry::start_turn`), so `record` cannot give ownership to
-   `from_event`; a borrowed-`Record` variant is a larger refactor for one small
-   clone per chunk]** Per chunk: `Accumulator::push` clones the delta
-   (`hrdr-llm/src/types.rs`), the reasoning path clones (`turn_loop.rs`'s
-   `drain_stream`), `record` clones the whole event into the log
-   (`AgentRegistry::record` in `registry.rs`), `Record::from_event` clones every
-   string field again (`transcript_log.rs`), and the pane drain clones once more
-   (`Events::since` in `registry.rs`). Fix: `Record::from_event` takes the event
-   by value (the `on_event` closure in `AgentRegistry::start_turn` owns it and
-   drops it immediately), moving the strings — cuts ~2 allocations per token.
+2. **Heap allocations per streamed token.** **[dropped — infeasible: the event
+   must survive to the frontend's `on_event` (`AgentRegistry::start_turn`), so
+   `record` cannot give ownership to `from_event`; a borrowed-`Record` variant
+   is a larger refactor for one small clone per chunk]** The stream side no
+   longer copies: `drain_stream` (`turn_loop.rs`) calls `Accumulator::absorb`
+   and moves the reasoning and text deltas into the events. What remains per
+   chunk: `record` clones the event into the log (`AgentRegistry::record` in
+   `registry.rs`), `Record::from_event` clones every string field again
+   (`transcript_log.rs`), and the pane drain clones once more (`Events::since`
+   in `registry.rs`). Fix: `Record::from_event` takes the event by value (the
+   `on_event` closure in `AgentRegistry::start_turn` owns it and drops it
+   immediately), moving the strings.
 3. **No-usage fallback re-estimates the whole history every round.** **[dropped
    — risk > value: a running token counter must track ~11 message-mutation sites
-   including in-place edits (`turn_loop.rs`'s `ensure_assistant_has_content`,
-   `compaction.rs`'s `elide_tool_results`); a missed one silently corrupts the
-   budget cap for a ~µs-per-round win]** `Agent::account_usage` (`budget.rs`):
-   when the endpoint reports no usage,
+   including in-place edits (`turn_loop.rs`'s `ensure_assistant_has_content`); a
+   missed one silently corrupts the budget cap for a ~µs-per-round win]**
+   `Agent::account_usage` (`budget.rs`): when the endpoint reports no usage,
    `estimate_tokens_in_messages(&self.messages)` is O(N) per round. Fix: keep a
    running prompt-token estimate, add only messages appended since the last
    call. Same as the archived review's #5, still open.
@@ -882,7 +881,8 @@ its cited lines, behavior-preserving only, ranked by confidence.
 `read_dir_profiles`/`discover_commands` shape differences (change for different
 reasons); the `sandbox.rs` `home_dir` copy (wrong dependency direction); the
 `split_whitespace().join(" ")` idiom; `sandbox.rs` `low_integrity_args`'s
-`#[allow(dead_code)]` is a Windows-only backend in real use.
+`#[cfg_attr(not(windows), allow(dead_code))]` is a Windows-only backend in real
+use.
 
 ## Deferred 2026-08-10 — strict YAML memory frontmatter
 
@@ -1130,17 +1130,18 @@ live here:
 
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
-- **Three claims that look stale, found by the 2026-11-29 citation sweep and not
-  yet re-verified.** (1) Performance review second pass 2026-08-04, item 2,
-  counts "3-4 heap allocations per streamed token", but `drain_stream` now calls
-  `Accumulator::absorb` and moves the reasoning and text strings into the
-  events, so the reasoning-path and delta clones look gone; the
-  `AgentRegistry::record`, `Record::from_event` and `Events::since` clones
-  remain. (2) Item 3 lists `compaction.rs`'s `elide_tool_results` as an in-place
-  edit, but it edits a clone (`let mut m = m.clone()`). (3) Tidy review
-  2026-08-04 cites `low_integrity_args`'s `#[allow(dead_code)]`; the code has
-  `#[cfg_attr(not(windows), allow(dead_code))]`. Read each at its symbol and
-  correct or delete the entry.
+
+- **Leftovers of removed tools, found by the 2026-11-29 backlog audit, all
+  confirmed in the tree.** `GrepTool::description` still tells the model it
+  searches "via ripgrep, grep, or a built-in walker", and comments in
+  `GrepTool::execute` and on `grep_builtin` still describe the removed ripgrep
+  and POSIX backends — only the built-in walker exists since `605ce63a`. The doc
+  comment on `git_metadata_roots` (and two nearby comments in `sandbox.rs`) say
+  a write sub-agent works in a linked worktree; sub-agent worktrees were
+  removed. `hrdr-tools` still re-exports `parse_workspace_edit` and
+  `parse_locations`, which nothing outside `lsp.rs`'s tests calls, left from the
+  removed rename and LSP-navigation tools — dropping them is a public-API break
+  of a published crate. Separately, `hjkl-*` 0.46 is out (the tree is on 0.43).
 
 ## Deferred 2026-08-05
 
@@ -1520,10 +1521,10 @@ comparison.
 | ------------------------------------ | ---------- | ----------------- | ---------- | --- | ----------------------- |
 | Per-model prompt/behaviour variation | ✅ catalog | ✅ substring list | ✅ 9 files | ✗   | **✗** (verified: none)  |
 | Runtime-composed tool descriptions   | ✅         | ✅                | ✅         | ✅  | **✗** (`&'static str`)  |
-| Shell commands parsed, not regexed   | ✅         | —                 | ✅         | ✗   | **✗** (15 regexes)      |
+| Shell commands parsed, not regexed   | ✅         | —                 | ✅         | ✗   | **✗** (regexes)         |
 | Ask-the-user affordance              | ✅         | ✅                | ✅         | ✗   | **✗** (verified absent) |
 | Repeated-call / loop detection       | —          | —                 | ✅         | ✗   | ✅ shipped 2026-07-27   |
-| Deferred tool loading                | ✅         | ✅                | —          | ✗   | **✗** (~31 defs sent)   |
+| Deferred tool loading                | ✅         | ✅                | —          | ✗   | **✗** (every def sent)  |
 | Model-invocable skills               | ✅         | ✅                | ✅         | ✅  | ✅ shipped 2026-07-27   |
 
 Rows 1 and 2 are three- and four-of-four against us — the ones where being the
@@ -1534,15 +1535,16 @@ outlier is most likely to be a mistake rather than a stance.
   Opencode: tree-sitter (bash + PowerShell) walking command nodes, deriving
   out-of-project path arguments and an **arity-truncated** "always" prefix
   (`permission/arity.ts`) so `git checkout main -b foo` generalises to
-  `git checkout *`. hrdr matches 15 hand-written regexes against the raw command
-  line, with the cost admitted in-tree (_"the regex crate has no lookaround —
-  `--force` must not also match `--force-with-lease`"_, plus `[^&|;]*` on every
-  rule to avoid crossing a separator: a hand-rolled tokeniser spelled in regex).
-  _Cost:_ a week. _Counter-argument that keeps this off the top of the list:_
-  hrdr's guardrails are deliberately a **small deny list on an autonomous
-  agent**, not an approval system — a parse buys precision, not a new
-  capability. **Worth it only if hrdr adopts a path-scoped restriction** (`.git`
-  protection's shell half, or out-of-project asks).
+  `git checkout *`. hrdr matches hand-written regexes (`default_guardrails`)
+  against the raw command line, with the cost admitted in-tree (_"the regex
+  crate has no lookaround — `--force` must not also match
+  `--force-with-lease`"_, plus `[^&|;]*` on every rule to avoid crossing a
+  separator: a hand-rolled tokeniser spelled in regex). _Cost:_ a week.
+  _Counter-argument that keeps this off the top of the list:_ hrdr's guardrails
+  are deliberately a **small deny list on an autonomous agent**, not an approval
+  system — a parse buys precision, not a new capability. **Worth it only if hrdr
+  adopts a path-scoped restriction** (`.git` protection's shell half, or
+  out-of-project asks).
 - **Runtime-composed tool descriptions.** Verified: `Tool::description()`
   returns `&'static str`. Three live consequences: `task`'s description cannot
   list the actually-configured models; the guardrail-message duplication (below)
@@ -1574,9 +1576,9 @@ outlier is most likely to be a mistake rather than a stance.
   `tool_search`/`tool_describe`/`tool_call` bridges, **core tools never
   deferred** (_"Always-load means always-load. No exceptions."_), and the gate
   is a **no-op unless deferrable tools would exceed ~10% of the context
-  window**. Both exempt core tools. hrdr sends every def every request (~31 for
-  a fully-featured main agent: 17 from `ToolRegistry::with_defaults`, the rest
-  from `Agent::new`). _Decisive caveat:_ that is ~4-6k tokens, usually cached.
+  window**. Both exempt core tools. hrdr sends every def every request (for a
+  fully-featured main agent: `ToolRegistry::with_defaults` plus what
+  `Agent::new` adds). _Decisive caveat:_ that is ~4-6k tokens, usually cached.
   **Do it if MCP tool counts get large, not now.**
 - **Ask-the-user affordance.** Verified absent (`grep -rn "AskUser|ask_user"` →
   0). Three of four peers have one; hrdr's autonomy posture (headless runs,
@@ -1599,10 +1601,10 @@ outlier is most likely to be a mistake rather than a stance.
   `prepareEditArguments` re-parses `edits` when it arrives as a JSON string,
   commented _"Some models (Opus 4.6, GLM-5.1) send edits as a JSON string
   instead of an array"_. hrdr's tolerance is `serde(alias)` on **path fields
-  only** (`read.rs`, `edit.rs`, `fileops.rs`); the payload fields that cost most
-  when they fail — `old_string`/`new_string`/`content`/`pattern` — have none.
-  The JSON-string case pi repairs is now handled for hrdr's one array argument
-  that a string cannot also mean: `todo`'s `todos` (2026-10-15). `task`'s
+  only** (`read.rs`, `edit.rs`); the payload fields that cost most when they
+  fail — `old_string`/`new_string`/`content`/`pattern` — have none. The
+  JSON-string case pi repairs is now handled for hrdr's one array argument that
+  a string cannot also mean: `todo`'s `todos` (2026-10-15). `task`'s
   `attachments` is left refusing a string with the exact form to send, since a
   bare string there could just as well be one path.
 - **Expose session/model metadata to shell commands.** Verified:
@@ -1701,9 +1703,10 @@ directory's files may then do:
   **Question:** narrow it to the session scratch dir (compilers and tools that
   write `TMPDIR` would then fail under the sandbox unless pointed there), or
   keep the whole temp dir writable?
-- **`shell` runs unconfined where no OS backend exists** — Windows always, Linux
-  without Landlock. The file tools stay guarded and `NO_OS_SANDBOX_NOTICE`
-  fires, so it is admitted rather than silent.
+- **`shell` runs unconfined where no OS backend exists** — Windows in `write`
+  mode (the Low-integrity backend confines `read` mode only), Linux without
+  Landlock. The file tools stay guarded and `NO_OS_SANDBOX_NOTICE` fires, so it
+  is admitted rather than silent.
 
 - **One permission evaluator instead of four unrelated mechanisms.** Opencode
   has a single primitive — an ordered `{permission, pattern, action}` list
@@ -1929,12 +1932,12 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
   nuanced than the terse guardrail message, so it is written, not derived. What
   shipped 2026-07-27 (`37edba4`) is the drift check —
   `every_guardrail_is_explained_in_the_prompt` pairs each rule with the token(s)
-  the rendered write+shell prompt must contain, positionally, so a 16th
-  guardrail fails the test until whoever added it writes the guidance too (or
-  records that the rule needs none). Two notes from building it: the guidance is
-  spread across `base.md` (pipe-to-shell) and `shell.md` (interactive git), not
-  only `write.md`; and the two pipe rules share one identical message string, so
-  the table is keyed positionally rather than by message. Eliminating the
+  the rendered write+shell prompt must contain, positionally, so a new guardrail
+  fails the test until whoever added it writes the guidance too (or records that
+  the rule needs none). Two notes from building it: the guidance is spread
+  across `base.md` (pipe-to-shell) and `shell.md` (interactive git), not only
+  `write.md`; and the two pipe rules share one identical message string, so the
+  table is keyed positionally rather than by message. Eliminating the
   duplication itself still wants runtime-composed descriptions.
 - **hrdr sets no Windows ACL on any file it writes.** **[Deferred — question for
   the owner; see the index at the top]** The residual of the Windows-drift audit
@@ -2230,7 +2233,7 @@ Not bugs; things whose surprise is worth having written down.
   so a retried reply replaces it?
 - **Building a sandbox policy touches the parent repo's `.git`.**
   `git_metadata_roots` `create_dir_all`s `refs/heads/hrdr` and
-  `logs/refs/heads/hrdr` so they exist to be canonicalized and bind-mounted — so
+  `logs/refs/heads/hrdr` so they exist to be canonicalized and granted — so
   `Agent::new` with a linked-worktree cwd creates those two dirs in the
   **parent** `.git` at construction time. Harmless (git ignores empty ref dirs),
   but constructing an agent is not read-only with respect to the repo.
@@ -2584,19 +2587,15 @@ with the reason, don't re-file the finding.
   `RouteTestHost`. The trait is the shared mechanism; the test hosts share some
   trivial no-op bodies, but the login host carries login-specific state. A
   shared test base would remove a few no-ops for very little gain.
-- **Secret-file write/edit guards are tailored, not shared.** `write.rs`,
-  `edit.rs` and `fileops.rs` each `bail!` with their own message ("refusing to
-  write…", "refusing to edit…", "copying it would place its contents…"). The
-  structure repeats; the wording is deliberately specific and meaningful to the
-  model. The read side (`guard_secret_read`) is already shared.
+- **Secret-file write/edit guards are tailored, not shared.** `write.rs` and
+  `edit.rs` each `bail!` with their own message ("refusing to write…", "refusing
+  to edit…"). The structure repeats; the wording is deliberately specific and
+  meaningful to the model. The read side (`guard_secret_read`) is already
+  shared.
 - **`tree.rs` and `replace.rs` build their own walkers.** Genuinely different
   configuration — variable `max_depth` and no ignore toggles in `tree.rs`;
   `hidden(false)` with no `.gitignore` handling in `replace.rs` — so they stayed
   out of the shared `ignore_walker` that `find` and `grep` use.
-- **The three grep backends keep separate bodies.** Divergent flag sets
-  (ripgrep's `--hidden`/`--glob`, POSIX grep's documented `--exclude-dir` trap,
-  the built-in `ignore::Walk`). `GrepBackend` already dispatches by exhaustive
-  match; shared methods would wrap nothing.
 - **Two "is this the ChatGPT/Codex endpoint" checks, on purpose.**
   `hrdr_llm::detect_backend` uses a permissive host+substring test to pick a
   wire protocol (a mirror or gateway still needs the Responses-API body shape);
@@ -2604,9 +2603,9 @@ with the reason, don't re-file the finding.
   OAuth credential injection. Unifying them would weaken a security boundary
   documented at its call site.
 - **`AgentEvent` is matched in two places** — `transcript.rs`'s shared
-  `apply_event` fold and `subagent_transcript.rs`'s `Record` projection — but
-  they build different artifacts (live TUI transcript vs serializable record).
-  Not a fork.
+  `apply_event` fold and `transcript_log.rs`'s `Record::from_event` projection —
+  but they build different artifacts (live TUI transcript vs serializable
+  record). Not a fork.
 - **`lsp.rs` and `mcp/client.rs` spawn without `proc::spawn_group`.** They hold
   `Option<ProcessGroup>` in long-lived fields, rely on the guard's `Drop` with
   documented field ordering, and never kill explicitly — the `GroupKill` handle
@@ -2627,10 +2626,6 @@ with the reason, don't re-file the finding.
   worth stealing if hrdr ever ships anything scheduled is the _posture_ — cron
   runs get `skip_memory=True` unconditionally because _"cron system prompts
   would corrupt user representations"_, and approvals fail **closed** there.
-- **Auto-downloading `rg`/`fd`.** See the grep-backend item above: rejected on
-  distribution grounds (single static binary) and because the degradation ladder
-  is a feature on locked-down machines — **not** because auto-download is
-  inherently unacceptable (hermes does it with SHA-256 + cosign).
 - **Code mode / V8 tool execution.** Codex ships it and makes it mandatory on
   its newest models (`gpt-5.6-{sol,terra,luna}` declare
   `"tool_mode": "code_mode_only"`, hiding every nested tool behind `exec` in a
@@ -2659,8 +2654,8 @@ speculative).
 
 Seams already done right, worth copying rather than reinventing: `Shell`
 (`tools/shell.rs`), `EditorEngine` (`hrdr-editor`, trait + impls with zero
-call-site branching), `Transport` (`mcp/types.rs`), `GrepBackend`, `ModelRef`,
-`ChatErrorKind`, `proc::ProcessGroup`.
+call-site branching), `Transport` (`mcp/types.rs`), `ModelRef`, `ChatErrorKind`,
+`proc::ProcessGroup`.
 
 ---
 
@@ -2706,9 +2701,6 @@ away. Not work; guardrails on work.
   Hermes detects staleness and its own docstring says _"Does not block — the
   write still proceeds"_; pi's `write` overwrites unconditionally. A lead over
   two peers independently — do not soften it into a warning.
-- **Semantic `rename`.** No LSP at all in codex or hermes; opencode's `lsp` tool
-  is experimental and has **no rename op**. The single capability no other
-  harness in this comparison has.
 - **Guardrails with no off switch.** hermes has `HERMES_YOLO_MODE`, a default
   `"smart"` mode where an auxiliary LLM auto-approves, and a headless path that
   auto-approves **without running the scanners** (plus a CVE for a contextvar
@@ -2734,9 +2726,11 @@ away. Not work; guardrails on work.
   returns `lsp.diagnostics_note` with the success message — the model learns it
   broke the build in the same tool result. Opencode does the same on mutation
   (parity on the mechanism that matters); codex and hermes have no LSP.
-- **Bounded output everywhere, not just for the shell.** 11 file/search tools
-  plus `git`, all through `truncate_saved`. Codex truncates only shell output,
-  so `cat` of a 5 MB file costs a round trip to discover.
+- **Bounded output everywhere, not just for the shell.** Every file and search
+  tool caps its result off `ToolContext::max_output` (`read` by its read budget,
+  `find`/`ls`/`tree` by `truncate`, `grep` and `shell` by `truncate_saved`,
+  which spills the rest to a file). Codex truncates only shell output, so `cat`
+  of a 5 MB file costs a round trip to discover.
 - **What every peer got wrong and hrdr should not copy:** dead prompt files that
   look live (codex 5-of-6, opencode 1-of-9 plus two more); read-before-write
   that warns instead of blocking (hermes, pi); sub-agent self-reports treated as
@@ -2834,44 +2828,38 @@ items — they are rules.
     I/O in-process; confining it breaks the app.
   - _Never silently pretend to sandbox._ Any path that runs a command with less
     confinement than the mode asks for must set its notice first (each notice at
-    most once per process). `read` degrading to write-confinement under Landlock
-    is decided and allowed — being quiet about it is not.
+    most once per agent, through `SandboxNotices`). `read` degrading to
+    write-confinement under Landlock is decided and allowed — being quiet about
+    it is not.
   - _The writable set is all of it:_ cwd + `env::temp_dir()` + session scratch +
     tool-output + the four linked-worktree git metadata roots (worktree gitdir,
     `objects`, `refs/heads/hrdr`, `logs/refs/heads/hrdr`) + configured extras.
     Drop temp and compilers die; drop scratch/tool-output and overflow spill
-    breaks; drop the git roots and every write sub-agent's commit fails.
+    breaks; drop the git roots and a commit from a linked worktree fails.
     Equally: never widen to the whole parent `.git` — that re-opens the escape
     the sandbox exists to close.
-  - _bwrap argv order is semantics_ (later mounts shadow earlier ones):
-    `--ro-bind / /` before the rw `--bind`s; `--tmpfs /tmp` before the
-    cwd/scratch/tool-output binds (the scratch dir lives under `/tmp`); and
-    `/bin`, `/sbin`, `/lib`, `/lib64` emitted as `--symlink <read_link(p)> <p>`
-    on usr-merged distros, never `--ro-bind` and never a guessed
-    `usr/<basename>`.
   - _`ToolContext::new` stays unconfined._ Only `Agent::new` installs a real
     policy; hundreds of tool tests build a bare context against tempdirs.
   - _Guard model-supplied paths only._ Memory storage, overflow-spill writes and
     hook/LSP/MCP subprocesses are app infrastructure and bypass
-    `resolve_read`/`resolve_write` by design. The one deliberate widening is
-    `rename`, which also guards the server-returned workspace-edit targets — the
-    guard's contract is _where writes land_, not _who typed the path_.
+    `resolve_read`/`resolve_write` by design. The guard's contract is _where
+    writes land_, not _who typed the path_.
   - _`SECTION_SANDBOX` stays after `SECTION_ENVIRONMENT`_ (its roots name the
-    per-agent worktree, so it belongs in the volatile tail), and the
-    prompt-cache split anchor stays `SECTION_ENVIRONMENT`.
-  - _Broad reads in `write` mode and full env passthrough in bwrap_ (no
-    `--clearenv`) are decided v1 tradeoffs, not oversights. Narrowing either is
-    follow-up work, not a bug fix.
+    per-agent cwd, so it belongs in the volatile tail), and the prompt-cache
+    split anchor stays `SECTION_ENVIRONMENT`.
+  - _Broad reads in `write` mode and full env passthrough to the confined shell_
+    are decided v1 tradeoffs, not oversights. Narrowing either is follow-up
+    work, not a bug fix.
 - **A command the model can load is still the user's procedure**
   (`hrdr-agent/src/commands.rs`, `prompt::commands_section`).
   - _The listing is a menu, never the content._ Name + one-line description
     only; bodies come from the `command` tool when one applies. Under the byte
     budget descriptions are dropped tail-first and **names always survive** — a
     name the model cannot see is a command it can never load.
-  - _No source paths in the listing._ They name the per-agent worktree, so they
-    would differ between sibling sub-agents and push per-agent bytes into the
-    shared cache prefix. The tool's own result names the source, where it costs
-    nothing shared.
+  - _No source paths in the listing._ They name the per-agent cwd, so they would
+    differ between sibling sub-agents and push per-agent bytes into the shared
+    cache prefix. The tool's own result names the source, where it costs nothing
+    shared.
   - _A command body is instruction, and it is project-authored._ It reaches the
     model as tool output — which the base prompt otherwise calls data, never a
     command — so the result frames it explicitly as the user's/project's
@@ -2901,12 +2889,13 @@ items — they are rules.
   - _`mode` enum_ — **read-only** views of one dataset (`models`:
     current/providers/models).
   - _Separate prefix-family tools_ — verbs with distinct schemas or distinct
-    read-only gating (`task_*`: spawn takes description/prompt/model, diff takes
-    commit, cleanup takes force). One mega-schema would leave most fields
-    meaningless per action — that is the real hallucination trap.
+    read-only gating (`task` takes description/prompt/model, `task_steer` an id
+    and a prompt, `task_cancel` only an id). One mega-schema would leave most
+    fields meaningless per action — that is the real hallucination trap.
   - _CLI args-array passthrough_ — reserved for wrapping an **existing,
-    well-known** CLI behind an allowlist (`git`). Never the shape for a bespoke
-    tool. A model that wants raw CLI already has `shell`.
+    well-known** CLI behind an allowlist (the removed `git` tool was the one
+    case). Never the shape for a bespoke tool. A model that wants raw CLI
+    already has `shell`.
   - _Time is seconds, always_ — `timeout_secs`, `interval_secs`; never `_ms` in
     a model-facing schema (`shell.timeout_ms` renamed 2026-07-27, old name
     poisoned). Removed or renamed params must be **poisoned** with an
@@ -3226,22 +3215,6 @@ and **not** fixed.
   adding `dirs` is already a dependency decision that would surface it.
   **[Deferred — question for the owner; see the index at the top]**
   **Question:** accept, or add the `disallowed-methods` entry now as a tripwire?
-- **Windows test runs with a failure leaked their temp dirs — fixed
-  2026-10-15.** libtest ends a binary with a failed test through
-  `std::process::exit`, which on Windows is `ExitProcess`: no `atexit` handler
-  runs, and `dtor` registers through `atexit` there, so `remove_sandbox` and
-  `drop_deferred_temp_dirs` were skipped and every failing run left its sandbox
-  root plus each `defer_tempdir` dir behind (measured: a passing `hrdr-tui` lib
-  run left 0, the same run with one forced failure left 62). That is what the
-  earlier "17 `.tmp` dirs, in a run where a test failed" sightings were. Each
-  sandbox root now holds an exclusively locked `.alive` file for its process's
-  life, and every test binary's ctor removes roots whose lock it can take
-  (`sweep_abandoned_sandboxes`; roots without the file go after an hour);
-  deferred dirs are created inside the root (`hrdr_test_support::tempdir`).
-  Verified on Windows: the failing run now leaves only its root, which the next
-  run removes. The `.tmp*` dirs leaked into the system temp dir before the fix —
-  17,297 on the owner's machine, all `tempfile`-shaped and none touched in the
-  last hour — were deleted on the owner's word 2026-10-16.
 - **`hjkl-clipboard` Windows backend — reviewed 2026-10-18 (0.42.2).** Read in
   full, plus one live read-only probe (another process holding the clipboard
   open); no write was run, since it would wipe the owner's clipboard. Sound:
@@ -3256,15 +3229,15 @@ and **not** fixed.
   `EmptyClipboard`, 2026-10-18). Each was shown red by reverting it; the ignored
   real-clipboard round trip was not run (it would replace the owner's
   clipboard). **hrdr has only the first:** it is on hjkl 0.43.0 (which carries
-  `b2e2e257`), and `99b0d328` is unreleased. **[Deferred — question for the
-  owner; see the index at the top]** **Question:** cut an hjkl release (a
-  publish to crates.io) carrying `99b0d328` and move hrdr to it, or wait for
-  hjkl's own next release? Left upstream, by decision or nature: `set_text`
-  stops at an interior NUL (`CF_UNICODETEXT` is NUL-terminated, so the format
-  cannot carry one); line endings are not converted (hjkl's own backlog holds
-  that decision; hrdr strips `\r` in `clipboard_text`); `get_png`/`get_bytes`
-  copy the whole `GlobalSize` block, whose slack past the written bytes the PNG
-  and CF_HTML parsers ignore; 16-bit and palette DIBs are still refused.
+  `b2e2e257`). `99b0d328` has shipped since — the `v0.44.0` tag and every later
+  one contain it, and crates.io's newest `hjkl-clipboard` is 0.46.0 (both
+  checked 2026-11-29) — so taking it is the next `hjkl-*` upgrade, not a release
+  to cut. Left upstream, by decision or nature: `set_text` stops at an interior
+  NUL (`CF_UNICODETEXT` is NUL-terminated, so the format cannot carry one); line
+  endings are not converted (hjkl's own backlog holds that decision; hrdr strips
+  `\r` in `clipboard_text`); `get_png`/`get_bytes` copy the whole `GlobalSize`
+  block, whose slack past the written bytes the PNG and CF_HTML parsers ignore;
+  16-bit and palette DIBs are still refused.
 
   Open, **in hrdr** [read] **[Deferred — question for the owner; see the index
   at the top]** every clipboard call is a synchronous OS call on the UI thread —
@@ -3845,9 +3818,7 @@ behavior-changing proposed.
    through `common::drain_pty`. Declined: merging
    `chrome_line`/`chrome_fragment` (`apps/hrdr/src/main.rs`) — they differ in
    shape (styled head plus unstyled tail plus newline, versus a streamed
-   fragment that flushes), so one function would need a flag per caller; and
-   deleting `run_hrdr_inner` (`tests/headless.rs`) — a one-line forwarder whose
-   removal only makes two callers spell out `None`.
+   fragment that flushes), so one function would need a flag per caller.
 3. **Flagged, decision left to owner** **[Deferred — question for the owner; see
    the index at the top]** (re-confirmed under Tidy review 2026-09-04) —
    `gate_rank` (`gate.rs`) vs `kind_rank` (`verification.rs`) are the identical
@@ -3997,8 +3968,8 @@ highest-density areas (stream loops, session serialization, tool batch
 execution, background task lifecycle, shell/watch delivery).
 
 **Original finding: 1 new (Low, race) — fixed and closed 2026-09-04 (see
-CHANGELOG `## [Unreleased]`). A re-confirmed `task_cancel` publication item
-remained open at that review and was fixed 2026-09-09. Rest cleared.**
+CHANGELOG `## [0.15.3]`). A re-confirmed `task_cancel` publication item remained
+open at that review and was fixed 2026-09-09. Rest cleared.**
 
 **Cleared (suspected, traced, safe):**
 
@@ -4097,9 +4068,9 @@ paste cap, the gate/sandbox/whitespace dedup — plus the standing high-risk pat
 (shell/sandbox/lsp/mcp, credential handling, session deserialization). Every
 candidate was re-traced at its cited lines against the current code. **Status: 2
 new findings, both fixed and closed 2026-09-04 (stream-error truncation and the
-`get_json` probe cap — see CHANGELOG `## [Unreleased]`); the `cron cancel` race
-from the 09-04 review was fixed and closed the same day; the rest cleared.** No
-code changed by the audit itself.
+`get_json` probe cap — see CHANGELOG `## [0.15.3]`); the `cron cancel` race from
+the 09-04 review was fixed and closed the same day; the rest cleared.** No code
+changed by the audit itself.
 
 **Cleared (suspected, traced, safe — do not re-investigate):**
 
@@ -4170,14 +4141,14 @@ never compiled or run on this Linux host. GAP: those areas ride prior-sweep
 verification; new findings there remain possible.
 
 **Summary:** 2 low, 0 medium/high/critical, all fixed and closed 2026-09-04
-(stream-error truncation, `get_json` probe cap — see CHANGELOG
-`## [Unreleased]`), plus the `cron cancel` race recorded by the 09-04 review,
-also fixed and closed the same day. The re-confirmed `task_cancel` publication
-item remained open at this audit and was fixed 2026-09-09. Overall risk
-unchanged and low — the surfaces that would carry a real bug
-(redirect/auth-header leak, terminal injection, sandbox escape, SSRF, secret
-exfiltration, session-file traversal) were re-verified as guarded, and the new
-cron/goal/session-id machinery is sound.
+(stream-error truncation, `get_json` probe cap — see CHANGELOG `## [0.15.3]`),
+plus the `cron cancel` race recorded by the 09-04 review, also fixed and closed
+the same day. The re-confirmed `task_cancel` publication item remained open at
+this audit and was fixed 2026-09-09. Overall risk unchanged and low — the
+surfaces that would carry a real bug (redirect/auth-header leak, terminal
+injection, sandbox escape, SSRF, secret exfiltration, session-file traversal)
+were re-verified as guarded, and the new cron/goal/session-id machinery is
+sound.
 
 ## Tidy review 2026-09-04
 
@@ -4185,19 +4156,18 @@ cron/goal/session-id machinery is sound.
 2026-08-30 report's items re-checked in the current code first; its shipped
 items verified gone (SSE drain single `sse::next_sse_events`; whitespace dedup
 single `collapse_whitespace`; `Gate::matched` → `is_whole`; `join_paths` one
-generic; cwd view-tail shared; `chrome_line`/`chrome_fragment` and
-`run_hrdr_inner` no longer in the tree; `tui_pty` `Session::spawn` now calls
-`common::drain_pty`). New-code focus was what landed since: the goal/cron tools,
-the agent split (events.rs/agent_impl.rs/mock_server.rs), the SSE-drain
-refactor, the gate/sandbox/whitespace dedup, the TUI paste cap, and the 09-04
-OpenCode session-id fix. clippy
-`--workspace --all-targets --all-features -D warnings` is clean, so
-compiler-visible dead code is none; findings are duplication/indirection only.
-**Three new items; of the 08-30 items re-confirmed below, only the one held by
-stated decision remains** (the `tool_lines` preview duplication was routed
-through `preview_head`/`preview_tail` 2026-10-15). (All three new items — the
-double paste warning, the goal args wrapper, and the shared id mint — fixed and
-closed 2026-09-04.)
+generic; cwd view-tail shared; `run_hrdr_inner` no longer in the tree; `tui_pty`
+`Session::spawn` now calls `common::drain_pty`). New-code focus was what landed
+since: the goal/cron tools, the agent split
+(events.rs/agent_impl.rs/mock_server.rs), the SSE-drain refactor, the
+gate/sandbox/whitespace dedup, the TUI paste cap, and the 09-04 OpenCode
+session-id fix. clippy `--workspace --all-targets --all-features -D warnings` is
+clean, so compiler-visible dead code is none; findings are
+duplication/indirection only. **Three new items; of the 08-30 items re-confirmed
+below, only the one held by stated decision remains** (the `tool_lines` preview
+duplication was routed through `preview_head`/`preview_tail` 2026-10-15). (All
+three new items — the double paste warning, the goal args wrapper, and the
+shared id mint — fixed and closed 2026-09-04.)
 
 **Re-confirmed open from 2026-08-30:**
 
