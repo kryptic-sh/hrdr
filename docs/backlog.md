@@ -53,6 +53,8 @@ only the list. Delete a line when its question is answered.
   for an outside user of `hrdr-agent`, like `apply_cache_breakpoints`. _Test
   coverage → "Config-mutation path tests" paragraph, Session coordination
   section._
+- **Replace chrono with jiff?** Needs the owner's final decision and discussion.
+  _Needs a decision 2026-11-28 — replacing chrono._
 - **CRLF through `replace` and `write`** — preserve a file's dominant line
   ending or write what was given. _Windows support review 2026-09-15._
 - **`cwd_slug` hash and migration.** _Windows support review 2026-09-15._
@@ -939,6 +941,28 @@ untrusted YAML. A pure-Rust parser such as `noyalib` or `serde-saphyr` would
 remove the C-transpiled `unsafe` code, but it is a new dependency. Any swap must
 keep `gate.rs`'s recursion and byte caps, and the strict-frontmatter behaviour
 described above. Until there is a decision, the ignore stays.
+
+## Needs a decision 2026-11-28 — replacing chrono
+
+- **Replace chrono with jiff.** (2026-11-28.) **Needs the owner's final decision
+  and discussion; nothing is changed until then.** RUSTSEC-2026-0543
+  (2026-09-14) marks every chrono version unmaintained, with no patched release.
+  Its maintainer soft-deprecated chrono and chrono-tz in chronotope/chrono#1768
+  and recommends jiff (1.0 since; the advisory waited for it); the advisory also
+  lists `time`. kryptic-sh/lyr is moving to jiff on the owner's call
+  (2026-11-28); kryptic-sh/infr dropped chrono for the C library's `strftime`
+  instead, since it used one function. Here chrono is a workspace dependency
+  (`clock`) of hrdr-agent, hrdr-app, hrdr-tools and hrdr-tui, used mostly as
+  `chrono::Local::now()` for the date in the system prompt, file name stamps and
+  message timestamps (`USER_TIMESTAMP_FMT`, parsed back with
+  `DateTime::parse_from_str` in hrdr-agent), plus the cron tool's schedule
+  (`tools/cron.rs`, which resolves local times with
+  `with_ymd_and_hms(..).earliest()`). jiff has the same pieces:
+  `jiff::ZonedDateTime::now()`, `strftime`/`strptime`, and DST-aware
+  `TimeZone::to_ambiguous_zoned_datetime(..).earlier()` for the cron case. Check
+  that every format string's `%` specifiers mean the same in jiff (jiff has no
+  `%+` or `%v`, and `%f` and `%Z` differ), and that timestamps already written
+  to sessions still parse.
 
 ## Compaction rewrite
 
