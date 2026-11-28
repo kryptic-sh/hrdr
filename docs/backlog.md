@@ -29,7 +29,8 @@ Conventions:
 A pull request runs every CI job, whatever files it touches. Run only the jobs
 whose inputs changed, judged from the PR's changed files. Not started.
 
-- **What exists:** pull requests run `ci.yml` in full; no workflow filters by path.
+- **What exists:** pull requests run `ci.yml` in full; no workflow filters by
+  path.
 - **How, without a new dependency:** a first job lists the PR's changed files
   against its base (`git diff --name-only`) and maps them to the jobs that need
   them, and the other jobs read its outputs in their `if:`. Changes to
@@ -944,6 +945,19 @@ On 2026-10-14 `cargo update` took every compatible release and
 `cargo tree --target all`, so they are lockfile entries held by upstream pins
 with nothing to do here.
 
+## `rustix` 1.1.5 is held back (RUSTSEC-2026-0486), 2026-11-29
+
+An "unsound" advisory: rustix's xattr functions mark unwritten bytes as
+initialized when given a zero-length buffer; patched in 1.1.6. It is
+informational, so `cargo-audit` only warns and `cargo-deny` passes. Not taken
+yet because `cargo update -p rustix --precise 1.1.6` also moved 13 dependency
+edges from `windows-sys` 0.61.2 to the older 0.60.2 and 0.52.0 already in the
+lockfile (references to 0.61.2 went from 22 to 9). Why is not known: 1.1.5 and
+1.1.6 declare the same `windows-sys` requirement, `>=0.52, <0.62`, yet unlocking
+rustix let Cargo re-resolve the crates sharing that range onto the older copies,
+reproducibly from a clean HEAD lockfile. Take it in the next dependency update,
+checking that `windows-sys` edges stay on 0.61.2.
+
 ## Needs a decision 2026-10-14 — replacing `serde_yaml_ng`
 
 **[Deferred — every item in this section is a question for the owner; see the
@@ -981,7 +995,9 @@ described above. Until there is a decision, the ignore stays.
   `TimeZone::to_ambiguous_zoned_datetime(..).earlier()` for the cron case. Check
   that every format string's `%` specifiers mean the same in jiff (jiff has no
   `%+` or `%v`, and `%f` and `%Z` differ), and that timestamps already written
-  to sessions still parse.
+  to sessions still parse. Until then `deny.toml` ignores RUSTSEC-2026-0543 with
+  a reason (2026-11-28), as it does `unsafe-libyaml`'s; drop the ignore with
+  chrono.
 
 ## Compaction rewrite
 

@@ -112,7 +112,7 @@ jobs:
       - name: Pin the ConPTY host
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: ./scripts/pin-conpty.ps1 -Destination target/debug/deps
+        run: ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace', '--all-features', '--locked'
       - run:
           cargo nextest run --workspace --all-features --locked --no-fail-fast
       - run: cargo test --workspace --doc --all-features --locked
@@ -145,7 +145,7 @@ jobs:
       - name: Pin the ConPTY host
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: ./scripts/pin-conpty.ps1 -Destination target/debug/deps
+        run: ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace', '--all-features', '--locked'
       - run:
           cargo test --locked -p hrdr-test-support --test leak_guard --
           --nocapture
@@ -173,7 +173,9 @@ jobs:
       - name: Pin the ConPTY host
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: ./scripts/pin-conpty.ps1 -Destination target/release/deps
+        run: |
+          ./scripts/pin-conpty.ps1 -CargoTestArgs '--locked', '--release', '-p', 'hrdr', '--test', 'tui_pty'
+          ./scripts/pin-conpty.ps1 -CargoTestArgs '--locked', '--release', '-p', 'hrdr', '--features', 'test-support', '--test', 'windows_update_e2e'
       - run: cargo build --locked -p hrdr
       - run: cargo run --locked -p hrdr -- --version
       - run: cargo run --locked -p hrdr -- --help

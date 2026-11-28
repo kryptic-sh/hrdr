@@ -13,6 +13,9 @@ ignore = [
   # Also "unmaintained", not a vulnerability: serde_yaml_ng's newest release
   # still depends on it. Replacing the YAML crate is tracked in the backlog.
   { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml unmaintained; transitive via serde_yaml_ng" },
+  # "Unmaintained" with no patched release: every chrono version is covered.
+  # Replacing chrono (with jiff) awaits the owner's decision in the backlog.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; replacement awaits a decision" },
 ]
 
 [licenses]
