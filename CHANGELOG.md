@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **git works from a linked worktree as it does from a plain checkout.** In
+  `write` mode the sandbox granted a linked worktree only the `hrdr/…` branch
+  refs the removed sub-agent worktrees used, so on Linux and macOS a commit from
+  the shell on any other branch failed at the ref update, and tagging, stashing
+  and fetching failed too. It now grants the parent repository's whole git
+  directory — refs, objects, config and hooks — as a plain checkout already has;
+  the parent's working tree stays read-only to the shell, though git there now
+  runs whatever hooks and config the agent wrote, as in a plain checkout. It
+  also no longer creates `refs/heads/hrdr` in that repository.
+
 - **A new session can be messaged before its first message.** A session
   registered for session messaging only once its first message minted its id, so
   an hrdr nobody had typed into yet was invisible to every other session. It now

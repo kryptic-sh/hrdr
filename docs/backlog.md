@@ -1157,20 +1157,6 @@ live here:
   a public-API break of a published crate, so it waits for a minor bump.
   Separately, `hjkl-*` 0.46 is out (the tree is on 0.43).
 
-- **`git_metadata_roots` grants only the `hrdr/` branch namespace — needs a
-  decision (2026-11-29).** It existed for the removed sub-agent worktrees, which
-  committed to `hrdr/…` branches. A user who opens hrdr in their own linked
-  worktree on any other branch cannot commit from the confined shell (Linux with
-  Landlock, and macOS; Windows does not confine `write`-mode shells): the ref
-  update needs `refs/heads/<branch>` in the parent repo, which is not granted.
-  It also creates `refs/heads/hrdr` and `logs/refs/heads/hrdr` in the parent
-  repo whenever a `write` policy is built inside any linked worktree. Options:
-  grant the checked-out branch's ref (read from `<gitdir>/HEAD`), or drop the
-  `hrdr/` special case. Read from the code, not reproduced. Separately,
-  `hrdr_inside_a_linked_worktree_still_commits` cannot fail on what its name
-  says: it runs git through an unconfined `std::process::Command` and only calls
-  `check_write` on a file inside the worktree.
-
 ## Deferred 2026-08-05
 
 - **Todo panel cut off 1 row at the bottom when following — probed on the resume
@@ -2274,17 +2260,11 @@ Not bugs; things whose surprise is worth having written down.
   — question for the owner; see the index at the top]** A judgment call, not
   your word. **Question:** keep the labelled partial, or add the discard event
   so a retried reply replaces it?
-- **Building a sandbox policy touches the parent repo's `.git`.**
-  `git_metadata_roots` `create_dir_all`s `refs/heads/hrdr` and
-  `logs/refs/heads/hrdr` so they exist to be canonicalized and granted — so
-  `Agent::new` with a linked-worktree cwd creates those two dirs in the
-  **parent** `.git` at construction time. Harmless (git ignores empty ref dirs),
-  but constructing an agent is not read-only with respect to the repo.
-- **A commit from a linked worktree can print a `packed-refs.lock` EROFS line.**
-  Ref maintenance triggered by a commit inside a confined worktree may fail to
-  create `<parent>/.git/packed-refs.lock` while the commit itself lands and
-  exits 0. Observed during bring-up, asserted by no test — treat it as possible,
-  not guaranteed, and **do not widen the roots to silence it**.
+- **A cwd below a linked worktree's root gets no git roots.**
+  `git_metadata_roots` needs `<cwd>/.git`, and `enclosing_git_dir` deliberately
+  returns `None` when it reaches a `.git` file, so hrdr started in a
+  subdirectory of a linked worktree cannot commit from the confined shell.
+  Predates the 2026-11-29 grant change; found by its review, not reproduced.
 - **Input-path unification UX.** Since "every user message is a queued `Steer`",
   a submitted message renders when its `Steered` event is pumped (a beat after
   submit) rather than synchronously, matching sub-agent behaviour. Intended and
@@ -2875,12 +2855,13 @@ items — they are rules.
     write-confinement under Landlock is decided and allowed — being quiet about
     it is not.
   - _The writable set is all of it:_ cwd + `env::temp_dir()` + session scratch +
-    tool-output + the four linked-worktree git metadata roots (worktree gitdir,
-    `objects`, `refs/heads/hrdr`, `logs/refs/heads/hrdr`) + configured extras.
-    Drop temp and compilers die; drop scratch/tool-output and overflow spill
-    breaks; drop the git roots and a commit from a linked worktree fails.
-    Equally: never widen to the whole parent `.git` — that re-opens the escape
-    the sandbox exists to close.
+    tool-output + in a linked worktree the parent repo's whole git directory +
+    configured extras. Drop temp and compilers die; drop scratch/tool-output and
+    overflow spill breaks; drop the git directory and a commit from a linked
+    worktree fails. Granting all of it, not just objects and branch refs, was
+    the owner's call on 2026-11-29: it is what a plain checkout already has, and
+    what a user opening hrdr in their own worktree expects. The parent's working
+    tree stays out.
   - _`ToolContext::new` stays unconfined._ Only `Agent::new` installs a real
     policy; hundreds of tool tests build a bare context against tempdirs.
   - _Guard model-supplied paths only._ Memory storage, overflow-spill writes and

@@ -176,10 +176,11 @@ impl SandboxPolicy {
     ///
     /// Writable (mode `Write` only): `cwd`, [`std::env::temp_dir`],
     /// [`session_scratch_dir`], [`tool_output_dir`], the git metadata roots a
-    /// linked worktree needs to commit (see [`git_metadata_roots`]), the
-    /// package-manager caches ([`package_cache_roots`]), then the caller's
-    /// configured `extras`. Every root is run through [`canonicalize_nearest`]
-    /// and deduped (a root already under an earlier root is dropped).
+    /// linked worktree needs for git to work in it (see
+    /// [`git_metadata_roots`]), the package-manager caches
+    /// ([`package_cache_roots`]), then the caller's configured `extras`. Every
+    /// root is run through [`canonicalize_nearest`] and deduped (a root already
+    /// under an earlier root is dropped).
     ///
     /// Readable roots (`cwd`, scratch, tool-output) are only ever CONSULTED in
     /// [`SandboxMode::Jail`] — the one mode that confines reads. `Read` and
@@ -469,22 +470,24 @@ fn dead_pid_dirs(parent: &Path, prefix: &str, keep: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Extra writable roots a linked git worktree needs to commit, and nothing
-/// more. Empty when `<cwd>/.git` is a directory (a normal checkout: `.git` is
-/// under cwd, already writable) or absent (not a repo).
+/// Extra writable roots a linked git worktree needs for git to work in it.
+/// Empty when `<cwd>/.git` is a directory (a normal checkout: `.git` is under
+/// cwd, already writable) or absent (not a repo).
 ///
 /// In a linked worktree `<cwd>/.git` is a *file* pointing at
-/// `<repo>/.git/worktrees/<name>/`, and `git commit` writes objects into the
-/// **parent** repo's `.git/objects` and moves a branch ref there. With the
-/// whole parent `.git` writable, `git -C <parent> update-ref refs/heads/main …`
-/// would escape the boundary. So: the worktree's private gitdir, the
-/// append-only object store, and the two `hrdr/` ref namespaces — never
-/// `common` itself, its `index`, its `packed-refs`, its `config`, or any other
-/// branch's refs. The `hrdr/` namespaces are what the removed sub-agent
-/// worktrees committed to; a worktree on any other branch gets no ref root, so
-/// a commit from its confined shell fails on the ref update (where the shell
-/// is confined: Linux with Landlock, and macOS; a detached HEAD lives in the
-/// private gitdir and still commits).
+/// `<repo>/.git/worktrees/<name>/`, and git keeps nearly everything — objects,
+/// refs, reflogs, `packed-refs`, config, hooks — in the **parent** repo's
+/// `.git`. So the grant is that whole directory (and the worktree's private
+/// gitdir, normally inside it): what an agent in a plain checkout already has,
+/// its `.git` being under its cwd. Committing, tagging, stashing, fetching and
+/// git's own maintenance then work as they would there, in either ref format.
+/// That includes moving the branch the parent checkout is on, and writing the
+/// hooks and config (`core.fsmonitor`, filters, `diff.external`, …) that the
+/// user's next git command there runs, unconfined — accepted on purpose:
+/// isolating a worktree from its parent served the removed sub-agent
+/// worktrees, not a worktree the user made. The parent's working tree is not
+/// granted. `common` comes first, so the gitdir — normally inside it — is
+/// deduped away rather than listed twice.
 fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
     let dot_git = cwd.join(".git");
     if !dot_git.is_file() {
@@ -515,14 +518,7 @@ fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
     if !common.is_dir() {
         return Vec::new();
     }
-    let refs = common.join("refs").join("heads").join("hrdr");
-    let logs = common.join("logs").join("refs").join("heads").join("hrdr");
-    // They must exist to be granted (a Landlock rule is added by opening the
-    // path) and to canonicalize to themselves; git creates them lazily on the
-    // first `hrdr/` branch.
-    let _ = std::fs::create_dir_all(&refs);
-    let _ = std::fs::create_dir_all(&logs);
-    vec![gitdir, common.join("objects"), refs, logs]
+    vec![common, gitdir]
 }
 
 /// The `.git` directory of the repository `cwd` sits **inside**, when it is above
@@ -548,7 +544,7 @@ fn enclosing_git_dir(cwd: &Path) -> Option<PathBuf> {
             return Some(dot_git);
         }
         // A `.git` *file* here is a linked worktree's pointer, and following it is
-        // `git_metadata_roots`'s job — with a narrower grant than the whole gitdir.
+        // `git_metadata_roots`'s job.
         if dot_git.is_file() {
             return None;
         }
@@ -1922,8 +1918,7 @@ mod tests {
         assert_eq!(enclosing_git_dir(&canonicalize_nearest(bare.path())), None);
 
         // A linked worktree's `.git` is a FILE, and following it is
-        // `git_metadata_roots`'s job — with a much narrower grant than the whole
-        // gitdir. This resolver must not hand over the parent's metadata wholesale.
+        // `git_metadata_roots`'s job, not this resolver's.
         let wt = tempfile::tempdir().unwrap();
         let wt = canonicalize_nearest(wt.path());
         std::fs::write(wt.join(".git"), "gitdir: /elsewhere/.git/worktrees/wt\n").unwrap();
@@ -2234,8 +2229,7 @@ mod tests {
     }
 
     /// A real repo with one commit at `<root>/repo` plus a linked worktree at
-    /// `<root>/wt` on branch `hrdr/task-1`: a branch in the `hrdr/` namespace,
-    /// the one the metadata roots grant.
+    /// `<root>/wt` on a branch of its own, `feature`.
     fn repo_with_linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
         let repo = root.join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -2265,7 +2259,7 @@ mod tests {
             "add",
             "-q",
             "-b",
-            "hrdr/task-1",
+            "feature",
             wt.to_str().unwrap(),
         ]);
         (repo, wt)
@@ -2283,24 +2277,20 @@ mod tests {
         assert!(git_metadata_roots(&repo).is_empty());
 
         let roots = git_metadata_roots(&wt);
-        assert_eq!(roots.len(), 4, "{roots:?}");
         let common = canonicalize_nearest(&repo.join(".git"));
         // Both sides through `canonicalize_nearest`: macOS tempdirs live
         // behind the `/var → /private/var` symlink.
         let expected = [
+            common.clone(),
             canonicalize_nearest(&common.join("worktrees").join("wt")),
-            canonicalize_nearest(&common.join("objects")),
-            canonicalize_nearest(&common.join("refs").join("heads").join("hrdr")),
-            canonicalize_nearest(&common.join("logs").join("refs").join("heads").join("hrdr")),
         ];
         let got: Vec<PathBuf> = roots.iter().map(|r| canonicalize_nearest(r)).collect();
         assert_eq!(got, expected.to_vec());
         for root in &got {
             assert!(root.is_dir(), "{} should exist", root.display());
         }
-        // Narrow, and that is the point: the parent repo's own `index`, `config`
-        // and other branches' refs are NOT granted. The grant exists so a
-        // worktree can commit, not so it can rewrite the repository it hangs off.
+        // All of the parent repo's git directory is granted; its working tree
+        // is not.
         let policy = SandboxPolicy {
             mode: SandboxMode::Write,
             writable_roots: canonical_roots(
@@ -2310,11 +2300,21 @@ mod tests {
             cache_roots: Vec::new(),
             wrap_tool_results: false,
         };
-        check_write(&policy, &common.join("index")).unwrap_err();
-        check_write(&policy, &common.join("refs").join("heads").join("main")).unwrap_err();
-        // What IS granted is the append-only object store — bind it read-only and
-        // no commit from the worktree can complete.
-        check_write(&policy, &common.join("objects").join("aa").join("bb")).unwrap();
+        for granted in [
+            "index",
+            "config",
+            "HEAD",
+            "packed-refs",
+            "hooks/pre-commit",
+            "refs/heads/main",
+            "refs/tags/v1",
+            "objects/aa/bb",
+        ] {
+            check_write(&policy, &common.join(granted))
+                .unwrap_or_else(|e| panic!("{granted} must be writable: {e}"));
+        }
+        let parent_checkout = canonicalize_nearest(&repo).join("tracked.txt");
+        check_write(&policy, &parent_checkout).expect_err("the parent's working tree");
     }
 
     /// "Is it under a writable root" is the ONLY question a write has to answer.
@@ -2372,15 +2372,17 @@ mod tests {
     /// hrdr can itself be launched inside a linked worktree (the user made one,
     /// or another harness did), where `<cwd>/.git` is a *file* pointing at the
     /// parent repo and a commit writes objects and refs that live outside the
-    /// worktree entirely. [`git_metadata_roots`] is what keeps that working,
-    /// for a branch in the `hrdr/` namespace.
+    /// worktree entirely. The paths a real commit on the worktree's branch
+    /// writes in the parent's `.git` must be under the policy's roots — the set
+    /// the OS confinement is built from — or that commit fails from a confined
+    /// shell.
     #[test]
-    fn hrdr_inside_a_linked_worktree_still_commits() {
+    fn a_linked_worktree_commit_writes_only_inside_the_roots() {
         if which::which("git").is_err() {
             return; // best-effort: exercise the real backend when available
         }
         let dir = tempfile::tempdir().unwrap();
-        let (_repo, wt) = repo_with_linked_worktree(dir.path());
+        let (repo, wt) = repo_with_linked_worktree(dir.path());
         // The write-mode shape from `for_agent`, minus the temp/scratch roots
         // that would cover the whole test tree.
         let mut roots = vec![wt.clone()];
@@ -2393,9 +2395,6 @@ mod tests {
             wrap_tool_results: false,
         };
 
-        check_write(&policy, &wt.join("f.txt")).unwrap();
-
-        // Plumbing, as a commit runs it.
         std::fs::write(wt.join("f.txt"), "hi").unwrap();
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -2404,7 +2403,7 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
-            String::from_utf8_lossy(&out.stdout).to_string()
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         git(&["add", "f.txt"]);
         git(&[
@@ -2417,10 +2416,37 @@ mod tests {
             "-m",
             "mine",
         ]);
-        assert!(
-            git(&["log", "--oneline"]).contains("mine"),
-            "the commit did not land"
-        );
+        let commit = git(&["rev-parse", "HEAD"]);
+        let common = canonicalize_nearest(&repo.join(".git"));
+        let (fan, rest) = commit.split_at(2);
+        for written in [
+            common.join("refs").join("heads").join("feature"),
+            // The lock git renames over the ref.
+            common.join("refs").join("heads").join("feature.lock"),
+            common
+                .join("logs")
+                .join("refs")
+                .join("heads")
+                .join("feature"),
+            common.join("objects").join(fan).join(rest),
+            common.join("worktrees").join("wt").join("index"),
+            common
+                .join("worktrees")
+                .join("wt")
+                .join("logs")
+                .join("HEAD"),
+        ] {
+            // `check_write` is lexical, so a path git never wrote would pass
+            // too: hold the list to the commit. The lock is gone once renamed.
+            let lock = written.extension().is_some_and(|ext| ext == "lock");
+            assert!(
+                lock || written.exists(),
+                "the commit wrote no {}",
+                written.display()
+            );
+            check_write(&policy, &written)
+                .unwrap_or_else(|e| panic!("{} must be writable: {e}", written.display()));
+        }
     }
 
     #[test]
@@ -2897,14 +2923,13 @@ mod tests {
         let _ = std::fs::remove_file(&in_scratch);
     }
 
-    /// hrdr launched inside a linked worktree on an `hrdr/` branch commits
-    /// THERE and nowhere else:
-    /// [`git_metadata_roots`] grants the shared object store and the `hrdr/` ref
-    /// namespace, never the parent `.git` itself, so a commit against the parent
-    /// checkout is still refused at the OS layer.
+    /// hrdr launched inside a linked worktree commits there, from the
+    /// confined shell, while the parent checkout's files stay read-only:
+    /// [`git_metadata_roots`] grants the parent repo's git directory, never its
+    /// working tree.
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn a_linked_worktree_commits_but_the_parent_repo_stays_blocked() {
+    async fn a_linked_worktree_commits_but_the_parent_checkout_stays_blocked() {
         let Some(shell) = confined_shell() else {
             return;
         };
@@ -2954,30 +2979,14 @@ mod tests {
             "the commit did not land: {log:?}"
         );
 
-        // The parent repo's index is outside the roots, so committing there
-        // dies before it can touch a ref.
-        let out = run_shell(
-            shell,
-            &ctx,
-            &format!(
-                "git -C {} {ident} commit --allow-empty -m escaped",
-                repo.display()
-            ),
-        )
-        .await;
+        // The parent checkout's working tree is outside the roots.
+        let escaped = repo.join("escaped.txt");
+        let out = run_shell(shell, &ctx, &format!("printf x > '{}'", escaped.display())).await;
         assert!(
             out.contains("[exit status"),
-            "the parent commit succeeded: {out}"
+            "the parent checkout was written: {out}"
         );
-        let log = std::process::Command::new("git")
-            .args(["log", "--oneline"])
-            .current_dir(&repo)
-            .output()
-            .unwrap();
-        assert!(
-            !String::from_utf8_lossy(&log.stdout).contains("escaped"),
-            "a commit landed on the parent repo: {log:?}"
-        );
+        assert!(!escaped.exists(), "a file landed in the parent checkout");
     }
 
     /// **`jail`'s read confinement is in-process, and that is the whole of it.**

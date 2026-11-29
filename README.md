@@ -1034,8 +1034,8 @@ own permissions:
 
 - **`write`** (the default) — reads are unrestricted; writes are allowed under
   the agent's working directory, the temp dir, a per-session scratch dir, the
-  tool-output spill dir, in a linked worktree the git metadata a commit on an
-  `hrdr/` branch needs, **the package-manager caches** (see below), and any
+  tool-output spill dir, in a linked worktree the parent repository's git
+  directory, **the package-manager caches** (see below), and any
   `sandbox_writable_roots` you configure.
 - **`read`** — what a read-only agent or `--agent` profile gets automatically:
   reads are unrestricted, and **no writes are permitted anywhere** (there is no
