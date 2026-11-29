@@ -6,7 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-11-29
+
 ### Changed
+
+- **Building hrdr now needs Rust 1.99 or newer.** The `filetime` crate is
+  replaced by the standard library's `std::fs::set_times`, stable since 1.99; an
+  older compiler stops with an unstable-feature error. Built and tested on 1.100
+  only (`crates/hrdr-agent`, `crates/hrdr-tools`).
 
 - **git works from a linked worktree as it does from a plain checkout.** In
   `write` mode the sandbox granted a linked worktree only the `hrdr/…` branch
@@ -28,6 +35,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   backing off, instead of leaving the session unlisted until its id changed; the
   failure is announced once. `Messaging::refresh` now takes the session id too
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **`Messaging::last_dropped` is replaced by `Messaging::connections`.** The
+  last connection the messaging runtime dropped was the only one it recorded; it
+  now keeps a bounded log of recent connections, each accept with its peer's pid
+  and how each ended, answered or not, so a session can say what it saw of a
+  peer whose messages fail (`crates/hrdr-agent`).
 - **`hrdr update-check` expects CI's two new jobs.** CI now runs a `select jobs`
   job, which picks the jobs a pull request's changed files need, and a
   `CI result` job that gives the run's verdict, and both must succeed for a
@@ -46,7 +58,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   agent's working tree, there is no bubblewrap backend, and Windows confines
   shell commands only in `read` mode.
 
-- **Seven dependency advisories closed.** `rustls-webpki` 0.103.16 refuses the
+- **Eight dependency advisories closed.** `rustls-webpki` 0.103.16 refuses the
   distrusted intermediates RUSTSEC-2026-0382 names, and `webpki-root-certs`
   1.0.11 drops the distrusted emSign roots (RUSTSEC-2026-0383) — both on every
   HTTPS request hrdr makes. `zstd` 0.14.3 and `zstd-safe` 8.2.0 fix stream data
@@ -55,7 +67,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with it. `pulldown-cmark` 0.13.6 fixes exponential wikilink event growth
   (RUSTSEC-2026-0414) and quadratic parsing of nested image wikilinks
   (RUSTSEC-2026-0433) in the markdown renderer. `url` 2.5.9 fixes a stack
-  overflow in `Url::origin()` on nested `blob:` URLs (RUSTSEC-2026-0592)
+  overflow in `Url::origin()` on nested `blob:` URLs (RUSTSEC-2026-0592).
+  `rustix` 1.1.6 stops its xattr functions marking unwritten bytes as
+  initialized when given a zero-length buffer (RUSTSEC-2026-0486)
   (`Cargo.lock`).
 
 ## [0.18.0] - 2026-10-20
@@ -8171,7 +8185,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/kryptic-sh/hrdr/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/kryptic-sh/hrdr/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/kryptic-sh/hrdr/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/kryptic-sh/hrdr/compare/v0.16.1...v0.17.0
