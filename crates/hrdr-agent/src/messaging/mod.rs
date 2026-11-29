@@ -8,7 +8,7 @@ use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescripto
 use protocol::{DEADLINE, Hello, Payload, Reply, Request, SessionRef, VERSION};
 pub use protocol::{MAX_MESSAGE_BYTES, SendStatus};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io,
     sync::{Arc, Mutex},
     time::Duration,
@@ -38,15 +38,17 @@ const DIRECTORY_DEADLINE: Duration = Duration::from_secs(10);
 /// verifies the sender. A shorter bound would cut the exchange off while that
 /// wait is still allowed to run, and the sender would see a dropped pipe.
 const MESSAGE_DEADLINE: Duration = DEADLINE.saturating_add(DIRECTORY_DEADLINE);
+/// How many connection events [`Messaging::connections`] keeps, newest last.
+const RECENT_CONNECTIONS: usize = 16;
 
 struct State {
     descriptor: SessionDescriptor,
     open: bool,
     /// The accept error that stopped the server, when one did rather than a close.
     stopped_by: Option<String>,
-    /// Why the most recent connection was dropped without an answer: an accept
-    /// the loop treated as transient, or a worker that failed or ran out of time.
-    last_dropped: Option<String>,
+    /// The most recent connection events, oldest first: each accept, and how
+    /// each connection ended while the runtime served, answered or not.
+    connections: VecDeque<String>,
     inbox: VecDeque<PeerMessage>,
     bytes: usize,
 }
@@ -101,7 +103,7 @@ impl Messaging {
                 descriptor,
                 open: true,
                 stopped_by: None,
-                last_dropped: None,
+                connections: VecDeque::new(),
                 inbox: VecDeque::new(),
                 bytes: 0,
             }),
@@ -270,12 +272,18 @@ impl Messaging {
         self.shared.state.lock().unwrap().stopped_by.clone()
     }
 
-    /// Why the most recent connection this runtime dropped went unanswered, if
-    /// one did. The serve loop carries on after these — they are one peer's
-    /// failures, not the server's — so a session can be open and serving while
-    /// a peer's probes fail, and this is what says what failed on this side.
-    pub fn last_dropped(&self) -> Option<String> {
-        self.shared.state.lock().unwrap().last_dropped.clone()
+    /// The last [`RECENT_CONNECTIONS`] connection events, oldest first, each
+    /// stamped with the milliseconds since the runtime started: every accept
+    /// with its peer's pid, and how each connection ended while the runtime
+    /// served — what it was answered, or the step it failed at and why. The
+    /// serve loop carries on after a failed connection (one peer's failure, not
+    /// the server's), so a session can be open and serving while a peer's
+    /// probes fail; this says what this side saw of them, including the
+    /// connections it answered. Connections still open when the runtime stops
+    /// are cancelled unrecorded.
+    pub fn connections(&self) -> Vec<String> {
+        let state = self.shared.state.lock().unwrap();
+        state.connections.iter().cloned().collect()
     }
 
     /// Resolve on the next arrival or close, without inspecting the inbox — for a
@@ -325,6 +333,18 @@ async fn serve(
     shared: Arc<Shared>,
 ) {
     let mut workers = JoinSet::new();
+    // Each worker's peer, kept outside the task so a worker that panicked is
+    // still named.
+    let mut peers = HashMap::new();
+    let started = Instant::now();
+    let record = |event: String| {
+        let mut state = shared.state.lock().unwrap();
+        if state.connections.len() == RECENT_CONNECTIONS {
+            state.connections.pop_front();
+        }
+        let ms = started.elapsed().as_millis();
+        state.connections.push_back(format!("{ms}ms {event}"));
+    };
     loop {
         tokio::select! {
             _ = &mut stopping => break,
@@ -337,33 +357,34 @@ async fn serve(
                 if result.is_ok() { shared.state.lock().unwrap().descriptor = descriptor; }
                 let _ = command.reply.send(result);
             }
-            Some(joined) = workers.join_next(), if !workers.is_empty() => {
-                let dropped = match joined {
-                    Ok(Ok(Ok(()))) => None,
-                    Ok(Ok(Err(error))) => Some(format!("connection failed: {error}")),
-                    Ok(Err(_)) => Some("connection timed out".to_string()),
-                    Err(error) => Some(format!("connection worker ended: {error}")),
-                };
-                if dropped.is_some() {
-                    shared.state.lock().unwrap().last_dropped = dropped;
-                }
+            Some(joined) = workers.join_next_with_id(), if !workers.is_empty() => {
+                let id = joined.as_ref().map_or_else(|error| error.id(), |(id, _)| *id);
+                let pid = peers.remove(&id).map_or_else(|| "unknown".into(), |pid: u32| pid.to_string());
+                record(match joined {
+                    Ok((_, Ok(Ok(answered)))) => format!("pid {pid}: answered {answered}"),
+                    Ok((_, Ok(Err(error)))) => format!("pid {pid}: connection failed: {error}"),
+                    Ok((_, Err(_))) => format!("pid {pid}: connection timed out"),
+                    Err(error) => format!("pid {pid}: connection worker ended: {error}"),
+                });
             }
             accepted = listener.accept(DEADLINE), if workers.len() < MAX_WORKERS => {
                 match accepted {
                     Ok(connection) => {
+                        let pid = connection.peer_pid();
+                        record(format!("pid {pid}: accepted"));
                         let directory = directory.clone();
                         let shared = shared.clone();
-                        workers.spawn(async move {
+                        let worker = workers.spawn(async move {
                             #[cfg(test)]
                             let _exit = tests::WorkerExitGuard(shared.worker_exit.lock().unwrap().clone());
                             timeout(MESSAGE_DEADLINE, receive(connection, &directory, &shared)).await
                         });
+                        peers.insert(worker.id(), pid);
                     }
                     Err(error) if unavailable(&error) => {
-                        // An idle accept times out every DEADLINE; that is no drop.
+                        // An idle accept times out every DEADLINE; that is no event.
                         if error.kind() != io::ErrorKind::TimedOut {
-                            shared.state.lock().unwrap().last_dropped =
-                                Some(format!("accept failed: {error}"));
+                            record(format!("accept failed: {error}"));
                         }
                     },
                     Err(error) => {
@@ -380,11 +401,14 @@ async fn serve(
     while workers.join_next().await.is_some() {}
 }
 
+/// Serve one connection, returning what it was answered: the request's kind
+/// and the status sent back. An error names the step it failed at — the
+/// greeting, the request, or, once the request is read, its kind.
 async fn receive(
     mut connection: Connection,
     directory: &UserDirectory,
     shared: &Shared,
-) -> io::Result<()> {
+) -> io::Result<String> {
     let descriptor = shared.state.lock().unwrap().descriptor.clone();
     protocol::write(
         &mut connection,
@@ -393,10 +417,31 @@ async fn receive(
             descriptor: descriptor.clone(),
         },
     )
-    .await?;
-    let request: Request = protocol::read(&mut connection).await?;
-    protocol::version(request.version)?;
-    let status = if !request.receiver.matches(&descriptor) {
+    .await
+    .map_err(|error| at_step("writing the greeting", error))?;
+    let request: Request = protocol::read(&mut connection)
+        .await
+        .map_err(|error| at_step("reading the request", error))?;
+    protocol::version(request.version).map_err(|error| at_step("reading the request", error))?;
+    let kind = match request.payload {
+        Payload::Probe => "probe",
+        Payload::Message { .. } => "message",
+    };
+    answer(&mut connection, request, &descriptor, directory, shared)
+        .await
+        .map(|status| format!("{kind} with {status:?}"))
+        .map_err(|error| at_step(kind, error))
+}
+
+/// Act on `request` and send its reply, returning the status sent.
+async fn answer(
+    connection: &mut Connection,
+    request: Request,
+    descriptor: &SessionDescriptor,
+    directory: &UserDirectory,
+    shared: &Shared,
+) -> io::Result<SendStatus> {
+    let status = if !request.receiver.matches(descriptor) {
         SendStatus::SessionChanged
     } else {
         match request.payload {
@@ -450,13 +495,14 @@ async fn receive(
         }
     };
     protocol::write(
-        &mut connection,
+        connection,
         &Reply {
             version: VERSION,
             status,
         },
     )
-    .await
+    .await?;
+    Ok(status)
 }
 
 async fn exchange(

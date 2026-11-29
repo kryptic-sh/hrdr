@@ -1084,11 +1084,11 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
     let bodies = server.chat_bodies();
     assert!(
         bodies[1].to_string().contains(&peer_id),
-        "the sessions tool listed the peer (peer open: {}, stopped by: {:?}, last dropped: \
+        "the sessions tool listed the peer (peer open: {}, stopped by: {:?}, connections: \
          {:?}): {}",
         peer.is_open(),
         peer.stopped_by(),
-        peer.last_dropped(),
+        peer.connections(),
         bodies[1]
     );
 
@@ -1101,11 +1101,11 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
         // answered, so the answer itself is what explains a miss.
         assert!(
             start.elapsed() < EXIT,
-            "the peer never received the message (peer open: {}, stopped by: {:?}, last \
-             dropped: {:?}); message_session answered: {}",
+            "the peer never received the message (peer open: {}, stopped by: {:?}, \
+             connections: {:?}); message_session answered: {}",
             peer.is_open(),
             peer.stopped_by(),
-            peer.last_dropped(),
+            peer.connections(),
             bodies[2]["messages"]
                 .as_array()
                 .and_then(|messages| messages.last())
@@ -1275,9 +1275,19 @@ fn two_live_tuis_message_each_other() -> Result<(), String> {
     // The receiver's first model request is the wake, carrying the message.
     let start = Instant::now();
     while receiver_server.chat_bodies().is_empty() {
+        // Whether the receiver still answers, and at which endpoint, says which
+        // side lost the message: a runtime that closed or was replaced, or a
+        // live TUI that never acted.
         assert!(
             start.elapsed() < EXIT,
-            "the message never woke the receiver. Screen:\n{}",
+            "the message never woke the receiver (receiver now: {}). Screen:\n{}",
+            rt.block_on(observer.discover_detailed()).map_or_else(
+                |error| format!("discovery failed: {error}"),
+                |found| format!(
+                    "messaged {:?}; live: {:?}; unreachable: {:?}",
+                    target.endpoint, found.live, found.unreachable
+                )
+            ),
             receiver.snapshot()
         );
         std::thread::sleep(Duration::from_millis(50));

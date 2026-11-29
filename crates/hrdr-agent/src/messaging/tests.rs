@@ -303,29 +303,97 @@ async fn native_refresh_close_and_new_generation() {
     assert!(replacement.dequeue().is_none());
 }
 
-/// A connection the server drops unanswered leaves its reason behind, so a
-/// session that is open while a peer's probes fail can say what failed.
+/// Every connection leaves its accept and its ending behind — answered or
+/// dropped, with why — so a session that is open while a peer's probes fail
+/// can say what it saw of them.
 #[tokio::test]
-async fn a_dropped_connection_leaves_its_reason() {
+async fn each_connection_leaves_how_it_ended() {
     let root = root();
     let target = runtime(root.path(), "target", "/target").await;
-    assert_eq!(target.last_dropped(), None);
+    let prober = runtime(root.path(), "prober", "/prober").await;
+    assert_eq!(target.connections(), Vec::<String>::new());
+    let pid = format!("pid {}: ", std::process::id());
+
+    assert_eq!(prober.discover().await.unwrap().len(), 2);
+    let answered = format!("{pid}answered probe with Accepted");
+    let events = settled(&target, |event| event.ends_with(&answered)).await;
+    let accepted = format!("ms {pid}accepted");
+    assert!(
+        events.iter().any(|event| event.ends_with(&accepted)),
+        "{events:?}"
+    );
+
     assert!(
         raw(&target, serde_json::json!({"version": VERSION}))
             .await
             .is_err()
     );
-    let reason = timeout(DEADLINE, async {
+    let failed = format!("ms {pid}connection failed: ");
+    settled(&target, |event| event.contains(&failed)).await;
+}
+
+/// The ring keeps only the newest [`RECENT_CONNECTIONS`] events, in order.
+#[tokio::test]
+async fn the_connection_log_keeps_the_newest_events() {
+    let root = root();
+    let target = runtime(root.path(), "target", "/target").await;
+    let prober = runtime(root.path(), "prober", "/prober").await;
+    // A failed connection first, which the ring must evict…
+    assert!(raw(&target, serde_json::json!({})).await.is_err());
+    settled(&target, |event| event.contains("connection failed: ")).await;
+    // …and each probe adds two events, its accept and its answer, so this
+    // loop fills the ring twice over.
+    for _ in 0..RECENT_CONNECTIONS {
+        prober.discover().await.unwrap();
+    }
+    // Then one connection that ends differently, which must be the newest.
+    assert!(
+        raw(&target, serde_json::json!({"version": VERSION}))
+            .await
+            .is_err()
+    );
+    let events = settled(&target, |event| event.contains("connection failed: ")).await;
+    assert_eq!(events.len(), RECENT_CONNECTIONS, "{events:?}");
+    assert!(
+        events
+            .last()
+            .unwrap()
+            .contains("connection failed: reading the request"),
+        "{events:?}"
+    );
+    let failures = events
+        .iter()
+        .filter(|event| event.contains("connection failed: "));
+    assert_eq!(
+        failures.count(),
+        1,
+        "the first failure was evicted: {events:?}"
+    );
+    let stamps: Vec<u128> = events
+        .iter()
+        .map(|event| event.split_once("ms ").unwrap().0.parse().unwrap())
+        .collect();
+    assert!(stamps.is_sorted(), "{events:?}");
+}
+
+/// `target`'s connection events once one of them satisfies `done`.
+async fn settled(target: &Messaging, done: impl Fn(&str) -> bool) -> Vec<String> {
+    timeout(DEADLINE, async {
         loop {
-            if let Some(reason) = target.last_dropped() {
-                break reason;
+            let events = target.connections();
+            if events.iter().any(|event| done(event)) {
+                break events;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the worker's failure is recorded");
-    assert!(reason.starts_with("connection failed: "), "{reason}");
+    .unwrap_or_else(|_| {
+        panic!(
+            "connection events never settled: {:?}",
+            target.connections()
+        )
+    })
 }
 
 async fn raw(target: &Messaging, request: serde_json::Value) -> io::Result<Reply> {

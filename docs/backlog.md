@@ -369,20 +369,37 @@ push each verified slice to `main` before proceeding to the next slice.
    request"**: connecting, reading the greeting and the descriptor match all
    succeeded, and the request write got 232. So the peer's server wrote its
    greeting and then closed its end before reading the request, through no path
-   that records an error. The next step is reading the serve side between the
-   greeting write and the request read for a path that drops the connection
-   silently. The next run (`c86517d5`, run 46174870964, Windows build + smoke,
-   2026-11-29) failed the other cross-process test,
+   that records an error. That read was done on 2026-11-29 and found no such
+   path: nothing in `receive` between the greeting and the request awaits
+   anything but the request read, every way a worker can fail was recorded, and
+   mio's `NamedPipe` (connect, cancel-on-drop, read and write completion) closes
+   no handle while a worker holds it. So either the worker answered a request,
+   or it was still waiting on one while the client's write saw the pipe closing.
+   `last_dropped` could not tell those apart, since it recorded failures only;
+   it is replaced by `Messaging::connections`, the last `RECENT_CONNECTIONS`
+   events with ms stamps — each accept with its peer pid, and each ending: what
+   was answered, or the step it failed at
+   (`each_connection_leaves_how_it_ended`,
+   `the_connection_log_keeps_the_newest_events`) — and the pty test prints it.
+   The next recurrence shows whether the peer accepted the probe's connection,
+   answered it, or was still reading. The next run (`c86517d5`, run 46174870964,
+   Windows build + smoke, 2026-11-29) failed the other cross-process test,
    `two_live_tuis_message_each_other`, differently: `message_session` answered
    `accepted`, but the receiver never made its wake request within `EXIT` (its
    screen shows only the boot banner; the "needs an API key" line on it is the
    harness unsetting `HRDR_API_KEY`, normal for every run). Delivery reached the
    receiver, so this one is the wake path, not the probe exchange — the backlog
    already notes the TUI's arrival wake is guarded only by an in-process test.
-   Both runs passed on rerun. **[Deferred — question for the owner; see the
-   index at the top]** Not fixed: the cause is still unknown, and it has not
-   reproduced locally — on 2026-10-20 the test passed 15 of 15 runs alone and 36
-   of 36 under load (nine rounds of four concurrent copies, each beside a full
+   Both runs passed on rerun. The TUI's wake path was read the same day
+   (`forward_arrivals`, `maybe_deliver_peer`, the `run_loop` that calls it every
+   iteration) and nothing was found that leaves an accepted message unwoken in a
+   live, idle runtime; the two-TUI test now prints, when the wake never comes,
+   the endpoint it messaged and every session discovery still finds, so the next
+   recurrence shows whether the receiver's runtime was closed or replaced, or
+   live and not acting. **[Deferred — question for the owner; see the index at
+   the top]** Not fixed: the cause is still unknown, and it has not reproduced
+   locally — on 2026-10-20 the test passed 15 of 15 runs alone and 36 of 36
+   under load (nine rounds of four concurrent copies, each beside a full
    `hrdr-tools` lib run), Windows, pinned ConPTY host. CI's Windows runner is
    the only place it has failed. **Question:** meanwhile, retry
    `a_live_tui_messages_a_peer_and_is_woken_by_its_reply` once on CI? The
@@ -2000,6 +2017,21 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
 ---
 
 ## Test coverage gaps
+
+- **`a_config_save_reaches_the_loop_through_the_watcher` flaked once under load
+  (2026-11-29, local Windows, full workspace run, its binary taking four times
+  its usual time).** It asserted the save was applied and found the old value;
+  it passed five times in a row alone. Likely cause, not confirmed: the first
+  `ConfigChanged` the watcher sends can come from the file's create or truncate,
+  before the write lands, so the reload reads an empty or partial file. A fix
+  would wait for the applied value across pings rather than take the first one.
+
+- **`a_timeout_fails_the_call_but_a_non_zero_exit_does_not` flaked once under
+  load (2026-11-29, local Windows, full workspace run).** Its PowerShell case
+  found no unfinished line in the output, only the timeout notice; it passed
+  three times in a row alone. Not investigated: the likely cause is PowerShell
+  starting too slowly under load to print its line before the test's timeout
+  kills it.
 
 - **`watch` against a real GitHub run: manual smoke never ran.** **[Deferred —
   question for the owner; see the index at the top]** The watch-tool plan's last
