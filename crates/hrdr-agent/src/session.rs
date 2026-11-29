@@ -2168,7 +2168,10 @@ fn compress_session_file(json_path: &Path) -> Result<()> {
         .with_context(|| format!("writing {}", zst_path.display()))?;
     // Keep the compressed file's mtime equal to the plaintext's, so compression
     // does not reset the "last used" clock the purge phase reads.
-    let _ = filetime::set_file_mtime(&zst_path, filetime::FileTime::from_system_time(orig_mtime));
+    let _ = std::fs::set_times(
+        &zst_path,
+        std::fs::FileTimes::new().set_modified(orig_mtime),
+    );
     // Only now drop the plaintext: the compressed copy is fully written.
     std::fs::remove_file(json_path).with_context(|| format!("removing {}", json_path.display()))?;
     Ok(())
@@ -3132,8 +3135,9 @@ mod tests {
 
     /// Backdate a file's mtime by `secs_old` seconds so the sweep sees it as idle.
     fn age_file(path: &Path, secs_old: u64) {
-        let ts = hrdr_tools::unix_now().saturating_sub(secs_old) as i64;
-        filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(ts, 0)).unwrap();
+        let ts = hrdr_tools::unix_now().saturating_sub(secs_old);
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(ts);
+        std::fs::set_times(path, std::fs::FileTimes::new().set_modified(mtime)).unwrap();
     }
 
     #[test]

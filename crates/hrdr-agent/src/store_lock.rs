@@ -527,7 +527,7 @@ mod tests {
         // Backdate its mtime past the staleness window so it ages out.
         let old =
             std::time::SystemTime::now() - Duration::from_secs(SMALL_FILE_STALE_LOCK_AGE_SECS + 60);
-        filetime::set_file_mtime(&lock, filetime::FileTime::from_system_time(old)).unwrap();
+        std::fs::set_times(&lock, std::fs::FileTimes::new().set_modified(old)).unwrap();
         let _guard = StoreLock::acquire(&store, StoreKind::SmallFileRewrite, false).unwrap();
         assert!(lock.exists());
     }

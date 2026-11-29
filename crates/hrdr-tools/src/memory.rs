@@ -2170,7 +2170,7 @@ mod tests {
         let file = proj.join("deploy.md");
         let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
         seed(&proj, "deploy", "how to deploy", "step two");
-        filetime::set_file_mtime(&file, filetime::FileTime::from_system_time(mtime)).unwrap();
+        std::fs::set_times(&file, std::fs::FileTimes::new().set_modified(mtime)).unwrap();
 
         assert_eq!(
             load_memories(&proj).memories[0].1.body.trim(),
@@ -2225,7 +2225,7 @@ mod tests {
             .unwrap()
             .replace("old description", "new description");
         std::fs::write(&file, text).unwrap();
-        filetime::set_file_mtime(&file, filetime::FileTime::from_system_time(mtime)).unwrap();
+        std::fs::set_times(&file, std::fs::FileTimes::new().set_modified(mtime)).unwrap();
 
         rebuild_index(&proj).unwrap();
         let index = std::fs::read_to_string(proj.join("MEMORY.md")).unwrap();
@@ -3109,7 +3109,7 @@ mod tests {
         // …and a new file at the same name and mtime reads as its own content,
         // not as the entry the deleted file left behind.
         seed(&proj, "deploy", "how to deploy", "the new body");
-        filetime::set_file_mtime(&file, filetime::FileTime::from_system_time(mtime)).unwrap();
+        std::fs::set_times(&file, std::fs::FileTimes::new().set_modified(mtime)).unwrap();
         let store = load_memories(&proj);
         assert_eq!(store.memories.len(), 1);
         assert_eq!(

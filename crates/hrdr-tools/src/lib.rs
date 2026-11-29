@@ -3341,7 +3341,7 @@ mod tests {
 
         // Backdate it past the window and it goes.
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60);
-        filetime::set_file_mtime(&recent, filetime::FileTime::from_system_time(old)).unwrap();
+        std::fs::set_times(&recent, std::fs::FileTimes::new().set_modified(old)).unwrap();
         crate::sandbox::sweep_stale_session_dirs(base.path(), "s-", &mine);
         assert!(!recent.exists(), "an old dead session's spool is reaped");
     }

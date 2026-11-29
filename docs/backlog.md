@@ -975,19 +975,6 @@ On 2026-10-14 `cargo update` took every compatible release and
 `cargo tree --target all`, so they are lockfile entries held by upstream pins
 with nothing to do here.
 
-## `rustix` 1.1.5 is held back (RUSTSEC-2026-0486), 2026-11-29
-
-An "unsound" advisory: rustix's xattr functions mark unwritten bytes as
-initialized when given a zero-length buffer; patched in 1.1.6. It is
-informational, so `cargo-audit` only warns and `cargo-deny` passes. Not taken
-yet because `cargo update -p rustix --precise 1.1.6` also moved 13 dependency
-edges from `windows-sys` 0.61.2 to the older 0.60.2 and 0.52.0 already in the
-lockfile (references to 0.61.2 went from 22 to 9). Why is not known: 1.1.5 and
-1.1.6 declare the same `windows-sys` requirement, `>=0.52, <0.62`, yet unlocking
-rustix let Cargo re-resolve the crates sharing that range onto the older copies,
-reproducibly from a clean HEAD lockfile. Take it in the next dependency update,
-checking that `windows-sys` edges stay on 0.61.2.
-
 ## Needs a decision 2026-10-14 — replacing `serde_yaml_ng`
 
 **[Deferred — every item in this section is a question for the owner; see the

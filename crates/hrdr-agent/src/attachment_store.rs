@@ -249,7 +249,10 @@ pub fn write_blobs(
         for (r, a) in entry.files.iter().zip(&message.attachments) {
             let path = dir.join(&r.sha256);
             if path.exists() {
-                let _ = filetime::set_file_mtime(&path, filetime::FileTime::now());
+                let _ = std::fs::set_times(
+                    &path,
+                    std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()),
+                );
                 continue;
             }
             crate::write_atomic(&path, a.bytes()).with_context(|| {
@@ -553,12 +556,12 @@ mod tests {
         std::fs::write(&foreign, b"x").unwrap();
         // Age the referenced blob and one unreferenced one past the grace window;
         // `recent` keeps its fresh mtime.
-        let old = filetime::FileTime::from_unix_time(
-            (hrdr_tools::unix_now() - BLOB_GRACE_SECS - 60) as i64,
-            0,
+        let old = std::fs::FileTimes::new().set_modified(
+            std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(hrdr_tools::unix_now() - BLOB_GRACE_SECS - 60),
         );
-        filetime::set_file_mtime(dir.path().join(&kept), old).unwrap();
-        filetime::set_file_mtime(dir.path().join(&dead), old).unwrap();
+        std::fs::set_times(dir.path().join(&kept), old).unwrap();
+        std::fs::set_times(dir.path().join(&dead), old).unwrap();
 
         sweep_blobs(dir.path(), &HashSet::from([kept.clone()]));
 
