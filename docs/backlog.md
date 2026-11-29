@@ -48,18 +48,16 @@ only, with admin bypass off, and every publish job in `ci.yml` runs in it. Not
 verified by a push: the rulesets were read back from the API, not exercised,
 since a probe that wrongly succeeded would rewind `main` or move a release tag.
 
-Still open: the publish jobs run code from moving references beside a
-credential. `publish-crates` runs `actions-rust-lang/setup-rust-toolchain@v1` in
-the job whose next step gets `CARGO_REGISTRY_TOKEN` (an action can leave behind
-a `cargo` that captures it); `publish-github-release` runs
-`actions/download-artifact@v4` and `softprops/action-gh-release@v3` with a
-`contents: write` token; `aur-bin` runs in `archlinux:latest` and installs with
-`pacman -Sy` before the step that writes `AUR_SSH_KEY`; `alpine` runs in
-`alpine:latest`, installs with `apk add` and uses `softprops/action-gh-release`
-with `contents: write`. `brew-tap` and `scoop-bucket` run only
-`actions/checkout`. Pinning the actions by commit SHA, as `setup-zig` and
-`upload-artifact` already are, and the container images by digest would stop a
-re-pointed tag reaching them. Not done: out of this change's scope.
+Since 2026-11-29 every action in `ci.yml` and `cron.yml` is pinned by commit SHA
+(with its exact version as a comment) and both container images by digest, so a
+re-pointed tag cannot reach a job that holds a credential. The packages
+`aur-bin` and `alpine` install from their distributions' mirrors at run time are
+not pinned; those are signature-checked by `pacman` and `apk`. **Needs a
+decision:** nothing refreshes those pins — the repository has no Dependabot
+configuration. Options: add a `.github/dependabot.yml` for `github-actions`,
+which bumps `uses:` SHAs (whether it also covers the `container:` digests was
+not checked), or refresh everything by hand at each release cut. Until then the
+pins only move when someone moves them.
 
 ## Questions for the owner — index, 2026-10-15
 
