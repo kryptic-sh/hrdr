@@ -888,13 +888,12 @@ prompt = "You are a security reviewer. Focus on authn, injection, and secrets…
 
 `prompt` is appended to the sub-agent's system prompt (its role); `read_only`
 scopes it to the read-only tools; `tools` is an explicit allow-list that takes
-precedence over `read_only`. Every write-capable sub-agent automatically runs in
-a fresh git worktree on a scratch branch — auto-removed if it made no changes,
-otherwise kept with a pointer to the branch to review and merge; there's no
-per-profile setting for this. The sandbox backs that isolation with enforcement:
-a write sub-agent's file tools **and** its shell children can only write inside
-that worktree (plus temp/scratch and the git metadata a worktree commit needs) —
-see "Sandbox".
+precedence over `read_only`. Every sub-agent, read-only or write-capable, works
+in the main agent's working directory: a write sub-agent's edits land in the
+tree as it makes them, reviewable with `git diff` like any other change, and
+`max_write_subagents` defaults to one writer at a time, since writers share the
+tree. The sandbox confines its file tools **and** its shell children the same
+way as the main agent's — see "Sandbox".
 
 A profile can also tune the sub-agent's runtime knobs, each inheriting the main
 agent's when omitted: `temperature`, `effort` (`minimal`/`low`/`medium`/`high`),
@@ -1035,8 +1034,8 @@ own permissions:
 
 - **`write`** (the default) — reads are unrestricted; writes are allowed under
   the agent's working directory, the temp dir, a per-session scratch dir, the
-  tool-output spill dir, the git metadata a linked worktree needs in order to
-  commit, **the package-manager caches** (see below), and any
+  tool-output spill dir, in a linked worktree the git metadata a commit on an
+  `hrdr/` branch needs, **the package-manager caches** (see below), and any
   `sandbox_writable_roots` you configure.
 - **`read`** — what a read-only agent or `--agent` profile gets automatically:
   reads are unrestricted, and **no writes are permitted anywhere** (there is no
@@ -1061,11 +1060,11 @@ symlinks and `..` resolved first — and refuse with
 That guard can only see paths a tool is given, so `shell` children are confined
 by the OS instead:
 
-| Platform    | Backend                            | What a violation looks like                                                           |
-| ----------- | ---------------------------------- | ------------------------------------------------------------------------------------- |
-| **Linux**   | Landlock (kernel 5.13+)            | a write outside the roots → `Permission denied`                                       |
-| **macOS**   | `/usr/bin/sandbox-exec` (Seatbelt) | a write outside the roots → `Operation not permitted`                                 |
-| **Windows** | none                               | file tools stay guarded; shell commands are **not** OS-confined, and a notice says so |
+| Platform    | Backend                            | What a violation looks like                                                                                     |
+| ----------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| **Linux**   | Landlock (kernel 5.13+)            | a write outside the roots → `Permission denied`                                                                 |
+| **macOS**   | `/usr/bin/sandbox-exec` (Seatbelt) | a write outside the roots → `Operation not permitted`                                                           |
+| **Windows** | Low integrity, `read` mode only    | a write in `read` mode is refused; in `write` mode shell commands are **not** OS-confined, and a notice says so |
 
 hrdr never pretends to confine more than it does: a machine with no backend
 surfaces a notice —
@@ -1260,9 +1259,8 @@ diagnostics. `/doctor` shows each server's status. Built-ins: `rust-analyzer`
 on disk — after any formatter hooks. Each edit waits at most `wait_secs`
 (default 2 s) for the server; a slow or dead server degrades to "no
 diagnostics", never to a failed edit. Files outside the workspace the servers
-were initialized against — a worktree-isolated sub-agent's tree, temp-dir
-scratch files — are deliberately skipped rather than left to server-dependent
-behavior.
+were initialized against — temp-dir scratch files, for one — are deliberately
+skipped rather than left to server-dependent behavior.
 
 ```toml
 [lsp]
@@ -1322,7 +1320,7 @@ these are on `PATH`. It detects what's available and adapts.
 | Tool                      | Why                                                                                                               |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | **bash** (or POSIX `sh`)  | Backs the `shell` tool — lets the model run builds/tests/commands. Required on Windows via WSL or Git Bash.       |
-| **ripgrep** (`rg`)        | Fastest `grep` backend. Falls back to POSIX `grep`, then a built-in walker — but `rg` is best.                    |
+| **ripgrep** (`rg`)        | The fastest search the model can run through `shell`. The `grep` tool is built in and needs nothing.              |
 | **git**                   | Repo awareness (branch in the status bar).                                                                        |
 | **`$EDITOR` / `$VISUAL`** | Used by `Ctrl+G` and `/edit` (falls back to `vi`).                                                                |
 | A **Nerd Font**           | Status-bar icons. Otherwise set `icons = unicode` or `ascii` (config / `--icons` / `$HRDR_ICONS`).                |
@@ -1344,12 +1342,12 @@ The shell and search tools adapt to the host:
 - **Windows** — hrdr targets UNIX workflows, so run it under **WSL**, or install
   **Git for Windows** so the `shell` tool has `bash`. Without one of those there
   is no shell tool and the agent can't run commands (the rest of the TUI still
-  works). The built-in `grep` fallback means search works with nothing extra;
-  add **ripgrep** for speed.
+  works). Add **ripgrep** for the fastest search through the shell.
 
-Sandbox coverage also differs by host: bubblewrap (or Landlock) on Linux,
-Seatbelt on macOS, and on Windows the file-tool path guard only — shell commands
-there are not OS-confined, and hrdr says so once per session. See "Sandbox".
+Sandbox coverage also differs by host: Landlock on Linux, Seatbelt on macOS, and
+on Windows Low integrity for `read`-mode shell commands only — in `write` mode
+they are not OS-confined there, and hrdr says so once per session. See
+"Sandbox".
 
 ## Status / roadmap
 
@@ -1373,9 +1371,10 @@ there are not OS-confined, and hrdr says so once per session. See "Sandbox".
 - [x] MCP client (stdio + Streamable-HTTP + legacy HTTP+SSE) — `[[mcp]]`
       servers' tools, resources, and prompts join the set
 - [x] OS sandbox, on by default: a path guard on the file tools plus
-      kernel-confined shell children (bubblewrap → Landlock on Linux, Seatbelt
-      on macOS), so a write agent — main, delegated or revived — can only write
-      under its own working directory; `--no-sandbox` opts out
+      kernel-confined shell children (Landlock on Linux, Seatbelt on macOS; on
+      Windows only in `read` mode), so on Linux and macOS a write agent — main,
+      delegated or revived — can only write under its own working directory;
+      `--no-sandbox` opts out
 - [x] LSP diagnostics feedback: post-edit errors from the file's language server
       (presence-aware, lazy-spawned, session-warm) ride back with the tool
       result — see "LSP diagnostics"

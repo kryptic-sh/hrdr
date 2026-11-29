@@ -2,8 +2,9 @@
 //!
 //! Two layers share one vocabulary. [`SandboxPolicy`] is the resolved boundary
 //! — a mode plus concrete, canonicalized root sets — consulted by the
-//! in-process file tools (software guard) and, on Linux, handed to the OS for
-//! shell children (Landlock on Linux, Seatbelt on macOS). This module owns the
+//! in-process file tools (software guard) and handed to the OS for shell
+//! children (Landlock on Linux, Seatbelt on macOS, Low integrity on Windows in
+//! `read` mode only). This module owns the
 //! vocabulary, the path
 //! mechanics, and — via [`sandboxed_shell_command`] — the OS wrapper the
 //! `shell` and `watch` tools spawn through.
@@ -14,8 +15,8 @@
 //!
 //! The reason the boundary is *enforced* rather than *asked for*: hrdr runs
 //! arbitrary models, and guidance only reaches steerable ones. A delegated
-//! sub-agent that `cd`s out of its worktree and commits to the parent repo's
-//! `main` is the concrete failure this exists to make impossible.
+//! sub-agent that `cd`s out of its working directory and commits to another
+//! repository is the concrete failure this exists to make impossible.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::{canonicalize_nearest, tool_output_dir};
 
 /// How much of the filesystem an agent may touch. Enforced by the OS for
-/// shell children (Landlock/Seatbelt) and by a software path-guard for
+/// shell children (see [`OsSandboxBackend`]) and by a software path-guard for
 /// the in-process file tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -472,15 +473,18 @@ fn dead_pid_dirs(parent: &Path, prefix: &str, keep: &Path) -> Vec<PathBuf> {
 /// more. Empty when `<cwd>/.git` is a directory (a normal checkout: `.git` is
 /// under cwd, already writable) or absent (not a repo).
 ///
-/// A write sub-agent works in a linked worktree, where `<cwd>/.git` is a
-/// *file* pointing at `<repo>/.git/worktrees/<name>/` and `git commit` writes
-/// objects into the **parent** repo's `.git/objects` and moves a ref under
-/// `.git/refs/heads/hrdr/…`. Without these roots every sub-agent commit dies
-/// on EROFS; with the whole parent `.git` writable, `git -C <parent>
-/// update-ref refs/heads/main …` re-opens the exact escape this feature
-/// closes. So: the worktree's private gitdir, the append-only object store,
-/// and the two `hrdr/` ref namespaces — never `common` itself, its `index`,
-/// its `packed-refs`, its `config`, or any other branch's refs.
+/// In a linked worktree `<cwd>/.git` is a *file* pointing at
+/// `<repo>/.git/worktrees/<name>/`, and `git commit` writes objects into the
+/// **parent** repo's `.git/objects` and moves a branch ref there. With the
+/// whole parent `.git` writable, `git -C <parent> update-ref refs/heads/main …`
+/// would escape the boundary. So: the worktree's private gitdir, the
+/// append-only object store, and the two `hrdr/` ref namespaces — never
+/// `common` itself, its `index`, its `packed-refs`, its `config`, or any other
+/// branch's refs. The `hrdr/` namespaces are what the removed sub-agent
+/// worktrees committed to; a worktree on any other branch gets no ref root, so
+/// a commit from its confined shell fails on the ref update (where the shell
+/// is confined: Linux with Landlock, and macOS; a detached HEAD lives in the
+/// private gitdir and still commits).
 fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
     let dot_git = cwd.join(".git");
     if !dot_git.is_file() {
@@ -515,7 +519,7 @@ fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
     let logs = common.join("logs").join("refs").join("heads").join("hrdr");
     // They must exist to be granted (a Landlock rule is added by opening the
     // path) and to canonicalize to themselves; git creates them lazily on the
-    // first task branch.
+    // first `hrdr/` branch.
     let _ = std::fs::create_dir_all(&refs);
     let _ = std::fs::create_dir_all(&logs);
     vec![gitdir, common.join("objects"), refs, logs]
@@ -2230,8 +2234,8 @@ mod tests {
     }
 
     /// A real repo with one commit at `<root>/repo` plus a linked worktree at
-    /// `<root>/wt` on branch `hrdr/task-1` — the exact shape a write
-    /// sub-agent runs in, and the one the metadata roots exist for.
+    /// `<root>/wt` on branch `hrdr/task-1`: a branch in the `hrdr/` namespace,
+    /// the one the metadata roots grant.
     fn repo_with_linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
         let repo = root.join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -2368,7 +2372,8 @@ mod tests {
     /// hrdr can itself be launched inside a linked worktree (the user made one,
     /// or another harness did), where `<cwd>/.git` is a *file* pointing at the
     /// parent repo and a commit writes objects and refs that live outside the
-    /// worktree entirely. [`git_metadata_roots`] is what keeps that working.
+    /// worktree entirely. [`git_metadata_roots`] is what keeps that working,
+    /// for a branch in the `hrdr/` namespace.
     #[test]
     fn hrdr_inside_a_linked_worktree_still_commits() {
         if which::which("git").is_err() {
@@ -2376,7 +2381,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let (_repo, wt) = repo_with_linked_worktree(dir.path());
-        // The sub-agent shape from `for_agent`, minus the temp/scratch roots
+        // The write-mode shape from `for_agent`, minus the temp/scratch roots
         // that would cover the whole test tree.
         let mut roots = vec![wt.clone()];
         roots.extend(git_metadata_roots(&wt));
@@ -2390,7 +2395,7 @@ mod tests {
 
         check_write(&policy, &wt.join("f.txt")).unwrap();
 
-        // hrdr's plumbing, spelled the way `task_*` spells it.
+        // Plumbing, as a commit runs it.
         std::fs::write(wt.join("f.txt"), "hi").unwrap();
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -2892,7 +2897,8 @@ mod tests {
         let _ = std::fs::remove_file(&in_scratch);
     }
 
-    /// hrdr launched inside a linked worktree commits THERE and nowhere else:
+    /// hrdr launched inside a linked worktree on an `hrdr/` branch commits
+    /// THERE and nowhere else:
     /// [`git_metadata_roots`] grants the shared object store and the `hrdr/` ref
     /// namespace, never the parent `.git` itself, so a commit against the parent
     /// checkout is still refused at the OS layer.

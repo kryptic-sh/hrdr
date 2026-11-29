@@ -228,8 +228,8 @@ impl Tool for ReadTool {
             if file_len > MAX_READ_BYTES {
                 bail!(
                     "{} is {} bytes, over this tool's {MAX_READ_BYTES}-byte cap — it's too large to \
-                     load whole; use `grep` to search it or `bash` (`sed`/`head`/`tail`) to slice out \
-                     the range you need",
+                     load whole; use `grep` to search it or `shell` (`sed`/`head`/`tail`) to slice \
+                     out the range you need, whichever this session has",
                     crate::display_path(&resolved, unix_style_paths),
                     file_len
                 );

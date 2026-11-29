@@ -33,9 +33,9 @@ shell-words = "1"
 serde_yaml_ng.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The sandbox fallback for hosts where bwrap or unprivileged user namespaces
-# are unavailable: a filesystem ruleset the shell child applies to itself
-# between fork and exec (see `src/sandbox.rs`). Version tracks Codex's pin.
+# The Linux sandbox backend: a filesystem ruleset the shell child applies to
+# itself between fork and exec (see `src/sandbox.rs`). Version tracks Codex's
+# pin.
 landlock = "0.4"
 
 [target.'cfg(unix)'.dependencies]

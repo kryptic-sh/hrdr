@@ -107,7 +107,7 @@ impl Tool for GrepTool {
         "grep"
     }
     fn description(&self) -> &'static str {
-        "Search file contents (via ripgrep, grep, or a built-in walker — whichever is available). \
+        "Search file contents with a built-in regex walker. \
          Returns `path:line:match`, capped at 200 matches (50 when `context` is set) — scope with \
          `path`/`glob` or narrow `pattern` proactively rather than relying on the cap. By default \
          hidden files/dirs (dotfiles) and .gitignore'd paths are skipped; set `hidden` and/or \
@@ -145,9 +145,8 @@ impl Tool for GrepTool {
             let root = ctx.resolve_read(p)?;
             crate::guard_secret_read(&root, ctx.unix_style_paths)?;
         }
-        // Look-around needs PCRE2, which only the ripgrep backend can switch on
-        // (`--pcre2`). POSIX `grep -E` and the built-in `regex` walker have no
-        // equivalent, so say so instead of surfacing their regex-parse error.
+        // Look-around has no equivalent in the `regex` crate the walker uses, so
+        // say so instead of surfacing its regex-parse error.
         if !a.literal && has_lookaround(&a.pattern) {
             bail!(
                 "look-around (`(?=`, `(?!`, `(?<=`, `(?<!`) is not supported: this tool uses \
@@ -191,8 +190,8 @@ fn compile_pattern(a: &GrepArgs) -> Result<regex::Regex> {
         .with_context(|| format!("invalid regex: {}", a.pattern))
 }
 
-/// Pure-Rust search fallback: walk the tree (honoring `.gitignore`) and match
-/// each line with a regex. Used when neither ripgrep nor grep is installed.
+/// The search itself: walk the tree (honoring `.gitignore`) and match each line
+/// with a regex.
 pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<String> {
     if a.multiline {
         return grep_builtin_multiline(a, ctx).await;
@@ -312,8 +311,7 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
 }
 
 /// Cross-line variant of the built-in walker. Every line touched by a match is
-/// emitted as a match line. POSIX grep uses this path too because its executable
-/// has no portable cross-record matching mode.
+/// emitted as a match line.
 async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<String> {
     let re = compile_pattern(a)?;
     let root = match a.path.as_ref() {
@@ -463,8 +461,7 @@ fn walk_result(
             named.push_str(&format!(", and {} more", oversized.len() - OVERSIZED_NAMED));
         }
         result.push_str(&format!(
-            "\n[not searched — over this tool's {}-byte file cap; search them with `rg` \
-             through `shell`: {named}]",
+            "\n[not searched — over this tool's {}-byte file cap: {named}]",
             super::MAX_READ_BYTES
         ));
     }
@@ -686,9 +683,9 @@ mod tests {
         assert!(out.contains("needle"), "got: {out}");
     }
 
-    /// Same guarantee for the pure-Rust builtin fallback (used when neither
-    /// `rg` nor `grep` is installed): it already skips secret files at the
-    /// walk level, but pin it here too so a refactor can't silently regress.
+    /// Same guarantee for the pure-Rust walker: it already skips secret files
+    /// at the walk level, but pin it here too so a refactor can't silently
+    /// regress.
     #[tokio::test]
     async fn context_lines_do_not_leak_env_secrets_via_builtin() {
         let dir = tempfile::tempdir().unwrap();

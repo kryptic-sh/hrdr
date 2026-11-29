@@ -1153,17 +1153,25 @@ live here:
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
 
-- **Leftovers of removed tools, found by the 2026-11-29 backlog audit, all
-  confirmed in the tree.** `GrepTool::description` still tells the model it
-  searches "via ripgrep, grep, or a built-in walker", and comments in
-  `GrepTool::execute` and on `grep_builtin` still describe the removed ripgrep
-  and POSIX backends — only the built-in walker exists since `605ce63a`. The doc
-  comment on `git_metadata_roots` (and two nearby comments in `sandbox.rs`) say
-  a write sub-agent works in a linked worktree; sub-agent worktrees were
-  removed. `hrdr-tools` still re-exports `parse_workspace_edit` and
-  `parse_locations`, which nothing outside `lsp.rs`'s tests calls, left from the
-  removed rename and LSP-navigation tools — dropping them is a public-API break
-  of a published crate. Separately, `hjkl-*` 0.46 is out (the tree is on 0.43).
+- **`parse_workspace_edit` and `parse_locations` are dead re-exports.**
+  `hrdr-tools` still re-exports both, which nothing outside `lsp.rs`'s tests
+  calls, left from the removed rename and LSP-navigation tools. Dropping them is
+  a public-API break of a published crate, so it waits for a minor bump.
+  Separately, `hjkl-*` 0.46 is out (the tree is on 0.43).
+
+- **`git_metadata_roots` grants only the `hrdr/` branch namespace — needs a
+  decision (2026-11-29).** It existed for the removed sub-agent worktrees, which
+  committed to `hrdr/…` branches. A user who opens hrdr in their own linked
+  worktree on any other branch cannot commit from the confined shell (Linux with
+  Landlock, and macOS; Windows does not confine `write`-mode shells): the ref
+  update needs `refs/heads/<branch>` in the parent repo, which is not granted.
+  It also creates `refs/heads/hrdr` and `logs/refs/heads/hrdr` in the parent
+  repo whenever a `write` policy is built inside any linked worktree. Options:
+  grant the checked-out branch's ref (read from `<gitdir>/HEAD`), or drop the
+  `hrdr/` special case. Read from the code, not reproduced. Separately,
+  `hrdr_inside_a_linked_worktree_still_commits` cannot fail on what its name
+  says: it runs git through an unconfined `std::process::Command` and only calls
+  `check_write` on a file inside the worktree.
 
 ## Deferred 2026-08-05
 

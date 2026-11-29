@@ -27,6 +27,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Tool text no longer names removed tools.** The `grep` tool's description
+  told the model it searched via ripgrep or POSIX `grep` when only the built-in
+  walker exists, its note on oversized files sent the model to a `shell` that
+  jail mode does not have, and the `read` and `edit` tools' size errors pointed
+  at a `bash` tool that is now `shell`. The README's sub-agent, sandbox and
+  optional-tools sections are corrected the same way: sub-agents share the main
+  agent's working tree, there is no bubblewrap backend, and Windows confines
+  shell commands only in `read` mode.
+
 - **Seven dependency advisories closed.** `rustls-webpki` 0.103.16 refuses the
   distrusted intermediates RUSTSEC-2026-0382 names, and `webpki-root-certs`
   1.0.11 drops the distrusted emSign roots (RUSTSEC-2026-0383) — both on every

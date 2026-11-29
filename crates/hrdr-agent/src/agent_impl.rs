@@ -196,8 +196,9 @@ impl Agent {
         // read-only sub-agent drops the writer) and resolve its storage roots
         // (used for the `ctx` below and the auto-loaded index).
         // Prefer explicit roots (a delegated sub-agent inherits the parent's, so
-        // it shares the repo's project memory instead of keying by its worktree
-        // cwd); otherwise derive from cwd (the main agent's path).
+        // it shares the repo's project memory instead of keying by its own,
+        // possibly narrower, cwd); otherwise derive from cwd (the main agent's
+        // path).
         let mem_dirs = config
             .memory
             .then(|| {

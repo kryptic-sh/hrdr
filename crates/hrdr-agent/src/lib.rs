@@ -4544,7 +4544,7 @@ mod tests {
 
     /// Explicit `memory_roots` override the cwd-derived scope — a delegated
     /// sub-agent inherits the parent's roots, so it shares the repo's project
-    /// memory instead of keying the project scope by its (worktree) cwd.
+    /// memory instead of keying the project scope by its own cwd.
     #[test]
     fn explicit_memory_roots_override_cwd_derivation() {
         let proj = std::path::PathBuf::from("/parent/repo/.mem/project");
@@ -4552,11 +4552,11 @@ mod tests {
         let cfg = AgentConfig {
             memory: true,
             memory_roots: Some((proj.clone(), glob.clone())),
-            cwd: std::path::PathBuf::from("/some/worktree"),
+            cwd: std::path::PathBuf::from("/parent/repo/crates/foo"),
             ..Default::default()
         };
         let agent = Agent::new(cfg).unwrap();
-        // The project scope is the inherited root, NOT projects/<worktree-slug>.
+        // The project scope is the inherited root, NOT projects/<cwd-slug>.
         assert_eq!(agent.ctx.memory_project.as_deref(), Some(proj.as_path()));
         assert_eq!(agent.ctx.memory_global.as_deref(), Some(glob.as_path()));
     }
@@ -4567,8 +4567,9 @@ mod tests {
     /// this regresses, and nothing else would fail.
     ///
     /// The sandbox section is the one thing below environment: its roots name the
-    /// per-agent worktree cwd, and the cache split is taken *before* environment,
-    /// so appending it there costs the shared prefix nothing.
+    /// agent's cwd, which a sub-agent's `task` can narrow, and the cache split is
+    /// taken *before* environment, so appending it there costs the shared prefix
+    /// nothing.
     #[test]
     fn system_prompt_is_ordered_least_volatile_first() {
         use super::prompt::{

@@ -1,9 +1,8 @@
 //! `hrdr-tools` — the agentic tool set.
 //!
-//! The built-in set: `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`,
-//! `todo`, `fetch`, `search`. Each implements [`Tool`] and is exposed to the model
-//! as a native OpenAI function. Efficiency is in the design: token-bounded
-//! outputs, line-numbered reads for precise edits, ripgrep-backed search.
+//! Each built-in tool implements [`Tool`] and is exposed to the model as a
+//! native OpenAI function. Efficiency is in the design: token-bounded
+//! outputs, line-numbered reads for precise edits, a built-in regex search.
 
 // Every test in this crate — including one written tomorrow by someone who read none
 // of this — runs with `$HOME` and the XDG roots pointed at a throwaway directory. The

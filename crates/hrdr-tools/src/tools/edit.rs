@@ -335,7 +335,7 @@ impl Tool for EditTool {
             && meta.len() > MAX_READ_BYTES
         {
             bail!(
-                "{} is {} bytes; too large to edit — narrow the change or use `replace`/`bash`",
+                "{} is {} bytes; too large to edit — narrow the change or use `replace`/`shell`",
                 crate::display_path(&path, ctx.unix_style_paths),
                 meta.len()
             );
