@@ -4,44 +4,10 @@ use std::pin::Pin;
 
 use serde_json::{Value, json};
 
+use crate::ci_jobs::{ALLOWED_SKIPS, REQUIRED_JOBS};
+
 const GIT: &str = "git";
 const GH: &str = "gh";
-const REQUIRED_JOBS: &[&str] = &[
-    "select jobs",
-    "rustfmt",
-    "clippy ubuntu-latest",
-    "clippy macos-latest",
-    "clippy windows-latest",
-    "cargo-machete (unused deps)",
-    "cargo-deny",
-    "cargo-audit",
-    "test ubuntu-latest",
-    "test macos-latest",
-    "test windows-latest",
-    "no test writes real user state ubuntu-latest",
-    "no test writes real user state macos-latest",
-    "no test writes real user state windows-latest",
-    "build + smoke ubuntu-latest",
-    "build + smoke macos-latest",
-    "build + smoke windows-latest",
-    "Build x86_64-unknown-linux-gnu",
-    "Build aarch64-unknown-linux-gnu",
-    "Build x86_64-unknown-linux-musl",
-    "Build aarch64-unknown-linux-musl",
-    "Build x86_64-pc-windows-msvc",
-    "Build aarch64-apple-darwin",
-    "Build x86_64-apple-darwin",
-    "CI result",
-];
-const ALLOWED_SKIPS: &[&str] = &[
-    "Publish GitHub Release",
-    "Publish to crates.io",
-    "Publish AUR (hrdr-bin)",
-    "Publish Homebrew formula",
-    "Publish Scoop manifest",
-    "Publish Alpine .apk",
-    "tag-release status",
-];
 
 #[derive(Debug, Clone)]
 struct ProbeResult {
@@ -846,5 +812,215 @@ mod tests {
         let (_, code) = run_with(&probe, Path::new(".")).await;
         probe.assert_finished();
         assert_eq!(code, 1);
+    }
+
+    /// One job name a workflow's runs report, and whether only a release-tag
+    /// run (pushed or dispatched) runs it.
+    #[derive(Debug, PartialEq)]
+    struct WorkflowJob {
+        name: String,
+        tag_only: bool,
+    }
+
+    /// The jobs a workflow's runs report: each job's `name` (its key when it
+    /// has none), once per matrix combination with `${{ matrix.* }}`
+    /// substituted. A job is tag-only when its `if:` tests for a `refs/tags/v`
+    /// ref, or when a job it `needs` is tag-only.
+    ///
+    /// Understood: matrix lists crossed with each other, or an `include` list
+    /// on its own, all of string values, under a name that uses them. Anything
+    /// GitHub would name differently panics instead of being expanded wrongly:
+    /// `exclude`, a matrix given as an expression, a matrix job whose name does
+    /// not use its matrix (GitHub appends the values), and a reusable-workflow
+    /// `uses:` job (GitHub reports the called workflow's jobs).
+    fn workflow_jobs(workflow: &str) -> Vec<WorkflowJob> {
+        use serde_yaml_ng::{Mapping, Value};
+
+        fn text(value: &Value, what: &str) -> String {
+            let text = value.as_str();
+            text.unwrap_or_else(|| panic!("{what} is not a string: {value:?}"))
+                .to_string()
+        }
+        fn tag_only(jobs: &Mapping, key: &str) -> bool {
+            let job = &jobs[key];
+            let gated = job["if"]
+                .as_str()
+                .is_some_and(|condition| condition.contains("refs/tags/v"));
+            let needs = match &job["needs"] {
+                Value::Null => Vec::new(),
+                Value::Sequence(needs) => needs.iter().map(|need| text(need, key)).collect(),
+                need => vec![text(need, key)],
+            };
+            gated || needs.iter().any(|need| tag_only(jobs, need))
+        }
+
+        let workflow: Value = serde_yaml_ng::from_str(workflow).unwrap();
+        let jobs = workflow["jobs"].as_mapping().expect("a jobs mapping");
+        let mut found = Vec::new();
+        for (key, job) in jobs {
+            let key = key.as_str().unwrap();
+            assert!(job["uses"].is_null(), "{key}: a reusable-workflow job");
+            let name = job["name"].as_str().unwrap_or(key);
+            let mut combinations = vec![Vec::<(String, String)>::new()];
+            let matrix = &job["strategy"]["matrix"];
+            if !matrix.is_null() {
+                let matrix = matrix
+                    .as_mapping()
+                    .unwrap_or_else(|| panic!("{key}: the matrix is not a mapping"));
+                assert!(
+                    name.contains("${{ matrix."),
+                    "{key}: a matrix job named without its matrix"
+                );
+                for (axis, values) in matrix {
+                    let axis = axis.as_str().unwrap();
+                    let values = values
+                        .as_sequence()
+                        .unwrap_or_else(|| panic!("{key}: matrix `{axis}` is not a list"));
+                    match axis {
+                        "include" => {
+                            assert_eq!(matrix.len(), 1, "{key}: include beside other axes");
+                            combinations = values
+                                .iter()
+                                .map(|entry| {
+                                    let entry = entry.as_mapping().unwrap();
+                                    let entry = entry
+                                        .iter()
+                                        .map(|(axis, value)| (text(axis, key), text(value, key)));
+                                    entry.collect()
+                                })
+                                .collect();
+                        }
+                        "exclude" => panic!("{key}: matrix `exclude` is not understood"),
+                        _ => {
+                            combinations = combinations
+                                .iter()
+                                .flat_map(|combination| {
+                                    values.iter().map(move |value| {
+                                        let mut next = combination.clone();
+                                        next.push((axis.to_string(), text(value, key)));
+                                        next
+                                    })
+                                })
+                                .collect();
+                        }
+                    }
+                }
+            }
+            let tag_only = tag_only(jobs, key);
+            for combination in combinations {
+                let mut name = name.to_string();
+                for (axis, value) in &combination {
+                    name = name.replace(&format!("${{{{ matrix.{axis} }}}}"), value);
+                }
+                assert!(!name.contains("${{"), "{key}: unexpanded `{name}`");
+                found.push(WorkflowJob { name, tag_only });
+            }
+        }
+        found
+    }
+
+    /// Renaming or adding a CI job without updating [`REQUIRED_JOBS`] or
+    /// [`ALLOWED_SKIPS`], or listing it in the wrong one, would refuse every
+    /// later self-update with every other test green: a main-branch run skips
+    /// the tag-only jobs and runs the rest. Hold each list to the jobs
+    /// `ci.yml` produces of its kind.
+    #[test]
+    fn the_job_lists_match_the_ci_workflow() {
+        let jobs = workflow_jobs(include_str!("../../../.github/workflows/ci.yml"));
+        let names = |tag_only: bool| {
+            let mut names: Vec<&str> = jobs
+                .iter()
+                .filter(|job| job.tag_only == tag_only)
+                .map(|job| job.name.as_str())
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        let sorted = |list: &[&'static str]| {
+            let mut list = list.to_vec();
+            list.sort_unstable();
+            let mut unique = list.clone();
+            unique.dedup();
+            assert_eq!(unique, list, "a job is listed twice");
+            list
+        };
+        assert_eq!(
+            sorted(REQUIRED_JOBS),
+            names(false),
+            "REQUIRED_JOBS vs ci.yml"
+        );
+        assert_eq!(
+            sorted(ALLOWED_SKIPS),
+            names(true),
+            "ALLOWED_SKIPS vs ci.yml"
+        );
+    }
+
+    /// The expansion the test above relies on, against a workflow small enough
+    /// to read: names, crossed lists, an `include` list, a nameless job, and
+    /// tag-only jobs by their own `if:` and through `needs`.
+    #[test]
+    fn workflow_jobs_expand_each_matrix_shape() {
+        let workflow = r#"
+jobs:
+  plain:
+    name: just one
+    if: github.event_name != 'pull_request'
+  crossed:
+    name: "x ${{ matrix.os }} ${{ matrix.rust }}"
+    needs: [plain]
+    strategy:
+      matrix:
+        os: [linux, mac]
+        rust: [stable, beta]
+  included:
+    name: Build ${{ matrix.target }}
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            target: a
+          - os: mac
+            target: b
+  unnamed: {}
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+  after-release:
+    needs: release
+"#;
+        let job = |name: &str, tag_only| WorkflowJob {
+            name: name.to_string(),
+            tag_only,
+        };
+        assert_eq!(
+            workflow_jobs(workflow),
+            [
+                job("just one", false),
+                job("x linux stable", false),
+                job("x linux beta", false),
+                job("x mac stable", false),
+                job("x mac beta", false),
+                job("Build a", false),
+                job("Build b", false),
+                job("unnamed", false),
+                job("Release", true),
+                job("after-release", true),
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a matrix job named without its matrix")]
+    fn workflow_jobs_refuse_a_matrix_name_github_would_suffix() {
+        workflow_jobs(
+            "jobs:\n  t:\n    name: t\n    strategy:\n      matrix:\n        os: [a, b]\n",
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a reusable-workflow job")]
+    fn workflow_jobs_refuse_a_reusable_workflow_job() {
+        workflow_jobs("jobs:\n  t:\n    uses: ./.github/workflows/other.yml\n");
     }
 }

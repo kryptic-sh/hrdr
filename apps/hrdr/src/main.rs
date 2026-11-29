@@ -19,6 +19,7 @@
 #[cfg(test)]
 extern crate hrdr_test_support;
 
+mod ci_jobs;
 mod headless_messaging;
 mod update_check;
 mod update_coordinator;

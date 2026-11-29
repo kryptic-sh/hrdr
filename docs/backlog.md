@@ -61,14 +61,6 @@ with `contents: write`. `brew-tap` and `scoop-bucket` run only
 `upload-artifact` already are, and the container images by digest would stop a
 re-pointed tag reaching them. Not done: out of this change's scope.
 
-## `update-check`'s job list is not tied to `ci.yml`
-
-`REQUIRED_JOBS` exists twice (`apps/hrdr/src/update_check.rs` and the e2e
-fixture in `apps/hrdr/tests/common/update.rs`), and nothing compares either with
-the job names `ci.yml` produces, so renaming or adding a job breaks self-update
-with every test green. A test that expands `ci.yml`'s job names (matrix
-included) and compares would close it.
-
 ## Questions for the owner — index, 2026-10-15
 
 Everything below that waits on an owner decision rather than on work. Each line
@@ -1010,10 +1002,12 @@ still its newest release. `deny.toml` now ignores it with a reason, the same
 treatment as the two syntect-borne advisories. **Question for the owner:**
 should the YAML crate be replaced? It is used for memory/skill frontmatter
 (`parse_frontmatter`) and for CI workflow parsing in `gate.rs`, which reads
-untrusted YAML. A pure-Rust parser such as `noyalib` or `serde-saphyr` would
-remove the C-transpiled `unsafe` code, but it is a new dependency. Any swap must
-keep `gate.rs`'s recursion and byte caps, and the strict-frontmatter behaviour
-described above. Until there is a decision, the ignore stays.
+untrusted YAML, and since 2026-11-29 by `update_check`'s tests in `apps/hrdr`,
+which read `ci.yml` to check the self-update job lists. A pure-Rust parser such
+as `noyalib` or `serde-saphyr` would remove the C-transpiled `unsafe` code, but
+it is a new dependency. Any swap must keep `gate.rs`'s recursion and byte caps,
+and the strict-frontmatter behaviour described above. Until there is a decision,
+the ignore stays.
 
 ## Needs a decision 2026-11-28 — replacing chrono
 

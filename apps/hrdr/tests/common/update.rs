@@ -9,33 +9,11 @@ use std::process::{Command, Stdio};
 
 use super::{Chat, stop_chunk, tool_args_chunk, tool_calls_stop_chunk, tool_start_chunk};
 
-pub const REQUIRED_JOBS: &[&str] = &[
-    "select jobs",
-    "rustfmt",
-    "clippy ubuntu-latest",
-    "clippy macos-latest",
-    "clippy windows-latest",
-    "cargo-machete (unused deps)",
-    "cargo-deny",
-    "cargo-audit",
-    "test ubuntu-latest",
-    "test macos-latest",
-    "test windows-latest",
-    "no test writes real user state ubuntu-latest",
-    "no test writes real user state macos-latest",
-    "no test writes real user state windows-latest",
-    "build + smoke ubuntu-latest",
-    "build + smoke macos-latest",
-    "build + smoke windows-latest",
-    "Build x86_64-unknown-linux-gnu",
-    "Build aarch64-unknown-linux-gnu",
-    "Build x86_64-unknown-linux-musl",
-    "Build aarch64-unknown-linux-musl",
-    "Build x86_64-pc-windows-msvc",
-    "Build aarch64-apple-darwin",
-    "Build x86_64-apple-darwin",
-    "CI result",
-];
+// The required jobs `update_check` enforces, so this fixture's green run
+// cannot drift from them.
+#[path = "../../src/ci_jobs.rs"]
+mod ci_jobs;
+use ci_jobs::REQUIRED_JOBS;
 
 /// What `gh` answers for the admitted commit: the run list, then that run's
 /// jobs, every required one green.
