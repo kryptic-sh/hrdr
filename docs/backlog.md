@@ -24,46 +24,42 @@ Conventions:
 
 ---
 
-## Publishing secrets are still org-wide (owner, 2026-11-28)
+## Considered and declined 2026-11-29 — moving the publishing secrets off the org
 
-The owner asked that CI's secrets be usable only by protected builds. Done on
-2026-11-28: rulesets keep `main` from force-pushes and deletion, keep `v*` tags
-from being moved or deleted by anyone, and let only repository admins create
-them; the `release` environment admits `v*` tags only, with admin bypass off,
-and every publish job in `ci.yml` runs in it. **Not done, because it needs the
-secret values, which GitHub never returns:** `AUR_SSH_KEY`, `BREW_SSH_KEY`,
-`CARGO_REGISTRY_TOKEN` and `SCOOP_SSH_KEY` are **organization** secrets with
-visibility `all`, so every job on any ref of any kryptic-sh repository can still
-read them. To finish for hrdr: set each as a `release` environment secret
-(`gh secret set NAME --env release --repo kryptic-sh/hrdr`) — an environment
-secret overrides the org secret of the same name, so the publish jobs use it at
-once — then switch each org secret's visibility from `all` to `selected`,
-listing every repository that uses it except hrdr. The same secrets serve buffr,
-gpur, hjkl, infr, krypt, tmxr and wayr (by code search, 2026-11-28), which still
-expose them the same way — each needs the same environment, rulesets and
-workflow change. Not verified by a push: the rulesets were read back from the
-API, not exercised, since a probe that wrongly succeeded would rewind `main` or
-move a release tag.
+`AUR_SSH_KEY`, `BREW_SSH_KEY`, `CARGO_REGISTRY_TOKEN` and `SCOOP_SSH_KEY` stay
+**organization** secrets with visibility `all`, so a job on any ref of any
+kryptic-sh repository can read them. The alternative was to set each as a
+`release` environment secret in every repository that publishes (hrdr, buffr,
+gpur, hjkl, infr, krypt, tmxr, wayr), then narrow the org secrets to `selected`.
+The owner declined: a fork's pull request gets no secrets, so only someone who
+can push to a kryptic-sh repository can start a run that reads them, and that is
+the owner alone. Read 2026-11-29: the org has one member, no outside
+collaborators and default repository permission `read`; no repository has a
+direct collaborator other than the owner; no workflow in any repository uses
+`pull_request_target` or `workflow_run`. Revisit when any of those changes — a
+second member or collaborator, a token or app granted write access, or a
+workflow with either trigger — since each lets a run on an unprotected branch
+read the secrets.
 
-Exposure while the secrets are org-wide (read 2026-11-28): a fork's pull request
-gets no secrets, so the path is anything that runs a workflow inside a
-kryptic-sh repository — an account or token with write access (the org has one
-member, default repository permission `read`; hrdr's only collaborator is the
-owner), a `pull_request_target` workflow in any of the repositories (hrdr has
-none; the others were not audited), or a repository created later, which
-visibility `all` includes. Separately, the publish jobs run code from moving
-references beside a credential. `publish-crates` runs
-`actions-rust-lang/setup-rust-toolchain@v1` in the job whose next step gets
-`CARGO_REGISTRY_TOKEN` (an action can leave behind a `cargo` that captures it);
-`publish-github-release` runs `actions/download-artifact@v4` and
-`softprops/action-gh-release@v3` with a `contents: write` token; `aur-bin` runs
-in `archlinux:latest` and installs with `pacman -Sy` before the step that writes
-`AUR_SSH_KEY`; `alpine` runs in `alpine:latest`, installs with `apk add` and
-uses `softprops/action-gh-release` with `contents: write`. `brew-tap` and
-`scoop-bucket` run only `actions/checkout`. Pinning the actions by commit SHA,
-as `setup-zig` and `upload-artifact` already are, and the container images by
-digest would stop a re-pointed tag reaching them. Not done: out of this change's
-scope.
+What did ship on 2026-11-28, for hrdr only: rulesets keep `main` from
+force-pushes and deletion, keep `v*` tags from being moved or deleted, and let
+only repository admins create them; the `release` environment admits `v*` tags
+only, with admin bypass off, and every publish job in `ci.yml` runs in it. Not
+verified by a push: the rulesets were read back from the API, not exercised,
+since a probe that wrongly succeeded would rewind `main` or move a release tag.
+
+Still open: the publish jobs run code from moving references beside a
+credential. `publish-crates` runs `actions-rust-lang/setup-rust-toolchain@v1` in
+the job whose next step gets `CARGO_REGISTRY_TOKEN` (an action can leave behind
+a `cargo` that captures it); `publish-github-release` runs
+`actions/download-artifact@v4` and `softprops/action-gh-release@v3` with a
+`contents: write` token; `aur-bin` runs in `archlinux:latest` and installs with
+`pacman -Sy` before the step that writes `AUR_SSH_KEY`; `alpine` runs in
+`alpine:latest`, installs with `apk add` and uses `softprops/action-gh-release`
+with `contents: write`. `brew-tap` and `scoop-bucket` run only
+`actions/checkout`. Pinning the actions by commit SHA, as `setup-zig` and
+`upload-artifact` already are, and the container images by digest would stop a
+re-pointed tag reaching them. Not done: out of this change's scope.
 
 ## `update-check`'s job list is not tied to `ci.yml`
 
