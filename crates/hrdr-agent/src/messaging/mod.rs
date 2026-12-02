@@ -259,6 +259,18 @@ impl Messaging {
         self.shared.state.lock().unwrap().inbox.len()
     }
 
+    /// The accepted-but-undelivered inbox, oldest first, as peer steers.
+    ///
+    /// Read without dequeuing: the caller is a handoff that is about to exit and
+    /// needs a durable copy. The sender was already told `Accepted`, so a
+    /// message carried here is delivered at least once — a sender that retries
+    /// can produce a duplicate, which is the accepted trade for never losing
+    /// one.
+    pub fn pending_steers(&self) -> Vec<Steer> {
+        let state = self.shared.state.lock().unwrap();
+        state.inbox.iter().cloned().map(Steer::peer).collect()
+    }
+
     /// Whether the runtime still admits messages.
     pub fn is_open(&self) -> bool {
         self.shared.state.lock().unwrap().open

@@ -94,14 +94,15 @@ watches (a finished, undelivered result still blocks). Tests:
 `a_running_watch_rides_the_handoff_sidecar_with_its_remaining_budget`,
 `a_carried_watch_rearms_under_its_id_after_recovery`.
 
-**Slice 3 — peer inbox and drafts.** The drafts half shipped 2026-12-02:
-`<id>.handoff-drafts` carries the composer text and the stash (text only) and
-restores them after the continuation turn launches
-(`a_draft_and_stash_ride_the_handoff_sidecar`,
+**Slice 3 — peer inbox and drafts, shipped 2026-12-02.** `<id>.handoff-drafts`
+carries the composer text and the stash (text only) and restores them after the
+continuation turn launches; accepted-but-undelivered peer messages ride the
+steering sidecar and are replayed with their sender intact (at-least-once: a
+sender that retries can duplicate). Tests:
+`a_draft_and_stash_ride_the_handoff_sidecar`,
 `a_carried_draft_is_restored_before_the_continuation_turn`,
-`a_stash_entry_holding_an_attachment_blocks_the_handoff`). Still open: persist
-accepted peer messages and decide at-least-once semantics for messages the
-sender was told were accepted.
+`a_stash_entry_holding_an_attachment_blocks_the_handoff`,
+`a_pending_peer_message_rides_the_handoff_sidecar`.
 
 **Slice 4 — sub-agents.** Capture the brief, model, cwd and background row at
 spawn; on recovery, offer to re-brief rather than pretend the run continues.

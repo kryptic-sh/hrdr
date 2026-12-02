@@ -32,6 +32,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   handoff back rather than being silently emptied (`crates/hrdr-agent`,
   `crates/hrdr-tui`).
 
+- **A peer message the sender was told was accepted survives a self-update.** An
+  undelivered peer message now rides the same steering sidecar and is replayed
+  into the continuation turn with its sender intact, instead of holding the
+  handoff back. Delivery is at-least-once: a sender that retries can produce a
+  duplicate, which is the trade for never dropping an accepted message
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
 ### Changed
 
 - **The handoff journal and its steering sidecar are opened without following a

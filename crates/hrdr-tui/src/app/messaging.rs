@@ -132,10 +132,18 @@ impl MessagingState {
     }
 
     /// Accepted peer messages the agent has not been handed yet.
+    #[cfg(test)]
     pub(crate) fn pending(&self) -> usize {
         self.active
             .as_ref()
             .map_or(0, |active| active.runtime.pending())
+    }
+
+    /// The pending peer messages as steers, so a handoff can carry them.
+    pub(crate) fn pending_steers(&self) -> Vec<hrdr_agent::Steer> {
+        self.active
+            .as_ref()
+            .map_or_else(Vec::new, |active| active.runtime.pending_steers())
     }
 }
 

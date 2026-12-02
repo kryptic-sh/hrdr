@@ -223,7 +223,7 @@ impl App {
 
         let operation_id = admitted.operation_id.clone();
         let payload = update_handoff_payload(&operation_id)?;
-        let queued = self.main_steering_messages();
+        let queued = self.carried_steering();
         let queue_bytes = if queued.is_empty() {
             None
         } else {
@@ -421,7 +421,6 @@ impl App {
                 .is_some_and(|lock| lock.is_backed())
             && self.state().id.is_some()
             && self.drafts_carriable(carry_drafts)
-            && self.messaging.pending() == 0
     }
 
     /// The unsent draft and stash, as the sidecar would carry them.
@@ -475,6 +474,18 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// Everything a handoff carries for the continuation turn: the queued
+    /// steering messages, then the accepted-but-undelivered peer messages.
+    ///
+    /// The peer half is at-least-once: a sender was already told the message was
+    /// accepted, so losing it would break that promise; carrying it can duplicate
+    /// a message the sender also retried, which is the lesser failure.
+    fn carried_steering(&self) -> Vec<hrdr_agent::Steer> {
+        let mut carried = self.main_steering_messages();
+        carried.extend(self.messaging.pending_steers());
+        carried
+    }
+
     /// Whether a non-empty main steering queue can ride the handoff sidecar.
     ///
     /// The registry half of the gate already tolerates this queue; this is the
@@ -482,10 +493,14 @@ impl App {
     /// operation id is not known yet on the prepare path, so the bound is
     /// re-checked at commit with the real one.
     fn handoff_steering_carriable(&self) -> bool {
-        let Ok(queue) = self.steering.lock() else {
-            return false;
-        };
-        if queue.is_empty() {
+        self.steering_carriable(&self.carried_steering())
+    }
+
+    /// Whether `messages` can ride the steering sidecar: text only, within its
+    /// count and byte bounds. The operation id is not known yet on the prepare
+    /// path, so the byte bound is re-checked at commit with the real one.
+    fn steering_carriable(&self, messages: &[hrdr_agent::Steer]) -> bool {
+        if messages.is_empty() {
             return true;
         }
         let Some(id) = self.state().id.clone() else {
@@ -494,8 +509,10 @@ impl App {
         // The sidecar's shape rules are cheap and must not be skipped by the
         // byte bounds below: an attachment has no durable representation here,
         // and the count is its own limit.
-        if queue.len() > hrdr_agent::MAX_HANDOFF_QUEUE_MESSAGES
-            || queue.iter().any(|message| !message.attachments.is_empty())
+        if messages.len() > hrdr_agent::MAX_HANDOFF_QUEUE_MESSAGES
+            || messages
+                .iter()
+                .any(|message| !message.attachments.is_empty())
         {
             return false;
         }
@@ -507,7 +524,7 @@ impl App {
         // bound it never does.
         const ENVELOPE: usize = 512;
         const MESSAGE_OVERHEAD: usize = 64;
-        let plain: usize = queue
+        let plain: usize = messages
             .iter()
             .map(|message| {
                 let peer = message.peer.as_ref().map_or(0, |peer| {
@@ -525,19 +542,17 @@ impl App {
         }
         let upper = plain
             .saturating_mul(6)
-            .saturating_add(MESSAGE_OVERHEAD.saturating_mul(queue.len()))
+            .saturating_add(MESSAGE_OVERHEAD.saturating_mul(messages.len()))
             .saturating_add(ENVELOPE);
         if upper <= hrdr_agent::MAX_HANDOFF_QUEUE_BYTES {
             return true;
         }
-        let messages: Vec<hrdr_agent::Steer> = queue.iter().cloned().collect();
-        drop(queue);
         let operation_id = self
             .admitted_update
             .as_ref()
             .map(|update| update.operation_id.as_str())
             .unwrap_or("");
-        hrdr_agent::encode_handoff_queue(&id, operation_id, &messages).is_ok()
+        hrdr_agent::encode_handoff_queue(&id, operation_id, messages).is_ok()
     }
 
     fn discard_handoff_queue(&mut self, path: &std::path::Path) {
