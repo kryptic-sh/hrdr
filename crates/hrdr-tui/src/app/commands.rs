@@ -394,6 +394,35 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.scroll_offset = 0;
         self.app.launch_hidden_without_goal_nudge(prompt);
     }
+    /// The frontend-local goal commands act on the *visible* pane's list, while
+    /// `/goal <text>` launches a turn on the main agent — the asymmetry is
+    /// deliberate: reading and clearing are views of what is on screen, while
+    /// setting a goal is a conversation with the session's agent.
+    ///
+    /// Both read and mutate the goal list under its own mutex, and neither blocks
+    /// on the agent lock, so they work while a turn runs.
+    fn goals(&self) -> Vec<hrdr_agent::Goal> {
+        let goals = self.app.panes.active_pane().goals.clone();
+        let list = goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        list.clone()
+    }
+    fn clear_goals(&mut self) -> usize {
+        let goals = self.app.panes.active_pane().goals.clone();
+        let mut list = goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cleared = hrdr_app::cancel_active_goals(&mut list);
+        drop(list);
+        // Only the main agent's goals are session state. The save `try_lock`s
+        // the agent and is skipped mid-turn, which is fine: the turn-end
+        // autosave persists the list that has already been mutated in place.
+        if cleared > 0 && self.app.panes.active() == hrdr_app::PaneId::MAIN {
+            self.autosave();
+        }
+        cleared
+    }
     fn set_input(&mut self, text: String) {
         self.app.editor.set_content(&text);
     }

@@ -963,9 +963,16 @@ async fn goal_rows_render_above_todo_rows_in_the_todo_panel() {
     h.submit("track work").await;
 
     let screen = h.render();
-    let goal_at = screen
-        .find("goal#1 keep releases green")
+    let goal_line = screen
+        .lines()
+        .find(|line| line.contains("○ /goal active"))
         .unwrap_or_else(|| panic!("goal row missing:\n{screen}"));
+    // One compact row for the whole list: the intention itself is not on it.
+    assert!(
+        !goal_line.contains("keep releases green"),
+        "the row carries no goal text: {goal_line}"
+    );
+    let goal_at = screen.find("○ /goal active").unwrap();
     let todo_at = screen
         .find("write more tests")
         .unwrap_or_else(|| panic!("todo row missing:\n{screen}"));
@@ -973,6 +980,201 @@ async fn goal_rows_render_above_todo_rows_in_the_todo_panel() {
         goal_at < todo_at,
         "goal row must render above todo row:\n{screen}"
     );
+}
+
+/// Clicking the panel's `/goal` row is the same implementation as `/goal read`:
+/// the goals themselves live in the popup, not the panel.
+#[tokio::test]
+async fn clicking_the_goal_row_opens_the_goals_popup() {
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "goal".to_string(),
+            args: r#"{"op":"add","content":"keep releases green"}"#.to_string(),
+        },
+        MockReply::Text("Tracked.".to_string()),
+    ])
+    .await;
+    h.submit("track work").await;
+    // The first render is what adopts the agent's goal list onto the pane.
+    let screen = h.render();
+    let row = (0..30)
+        .find(|&y| {
+            screen
+                .lines()
+                .nth(y as usize)
+                .is_some_and(|l| l.contains("○ /goal active"))
+        })
+        .unwrap_or_else(|| panic!("goal row missing:\n{screen}"));
+
+    click_at(&mut h.app, 2, row);
+
+    let popup = h.app.popup.as_ref().expect("the goals popup is open");
+    assert!(popup.text.contains("goal#1"), "{}", popup.text);
+    assert!(popup.text.contains("keep releases green"), "{}", popup.text);
+}
+
+/// No goals means no goal row: the panel is the tasks alone.
+#[tokio::test]
+async fn no_goals_means_no_goal_row() {
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "todo".to_string(),
+            args: r#"{"todos":[{"content":"write more tests","status":"in_progress"}]}"#
+                .to_string(),
+        },
+        MockReply::Text("Planned.".to_string()),
+    ])
+    .await;
+    h.submit("make a plan").await;
+
+    let screen = h.render();
+    assert!(screen.contains("write more tests"), "{screen}");
+    assert!(!screen.contains("/goal active"), "{screen}");
+}
+
+/// Several goals are still one row, labelled with how many are active — never
+/// one row each, so a long intention cannot push the tasks off the panel.
+#[tokio::test]
+async fn several_goals_show_their_count_in_the_panel() {
+    let mut h = Harness::new(vec![
+        MockReply::ToolCalls(vec![
+            (
+                "goal".to_string(),
+                r#"{"op":"add","content":"first intention"}"#.to_string(),
+            ),
+            (
+                "goal".to_string(),
+                r#"{"op":"add","content":"second intention"}"#.to_string(),
+            ),
+            (
+                "goal".to_string(),
+                r#"{"op":"add","content":"third intention"}"#.to_string(),
+            ),
+        ]),
+        MockReply::Text("Tracked.".to_string()),
+    ])
+    .await;
+    h.submit("track three goals").await;
+
+    let screen = h.render();
+    let row = screen
+        .lines()
+        .find(|line| line.contains("/goal active"))
+        .unwrap_or_else(|| panic!("goal row missing:\n{screen}"));
+    assert!(row.contains("○ /goal active ×3"), "{row}");
+    assert_eq!(
+        screen.matches("○ /goal active").count(),
+        1,
+        "the whole list is one row, not one row each:\n{screen}"
+    );
+    for content in ["first intention", "second intention", "third intention"] {
+        assert!(
+            !screen.contains(content),
+            "no goal content is on the panel: {content} in\n{screen}"
+        );
+    }
+}
+
+/// `/goal read` shows the list in the popup and reaches no model.
+#[tokio::test]
+async fn slash_goal_read_opens_the_popup_and_sends_no_prompt() {
+    let mut h = Harness::new(vec![]).await;
+    // Render first: the pane adopts the agent's goal list on the first sync.
+    h.render();
+    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
+        content: "keep releases green".to_string(),
+        id: 1,
+        status: "pending".to_string(),
+    });
+
+    h.submit("/goal read").await;
+
+    let popup = h.app.popup.as_ref().expect("the goals popup is open");
+    assert!(
+        popup
+            .text
+            .contains("goal#1 · pending · keep releases green"),
+        "{}",
+        popup.text
+    );
+    assert_eq!(h._mock.request_count(), 0);
+
+    // Reading again re-opens the popup with the list as it is NOW, not the one
+    // the first read froze. Dismiss first: an open popup swallows input.
+    h.press(KeyCode::Esc);
+    assert!(h.app.popup.is_none(), "Esc dismissed the popup");
+    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
+        content: "ship the docs".to_string(),
+        id: 2,
+        status: "pending".to_string(),
+    });
+    h.submit("/goal read").await;
+    let popup = h.app.popup.as_ref().expect("the popup is open again");
+    assert!(
+        popup.text.contains("goal#2 · pending · ship the docs"),
+        "the second read shows the current list: {}",
+        popup.text
+    );
+    assert_eq!(h._mock.request_count(), 0);
+}
+
+/// `/goal clear` cancels the active goals from the frontend — no model turn,
+/// and a cancelled goal is spared.
+#[tokio::test]
+async fn slash_goal_clear_cancels_goals_without_a_turn() {
+    let mut h = Harness::new(vec![]).await;
+    h.render();
+    {
+        let mut goals = h.app.goals.lock().unwrap();
+        goals.push(hrdr_agent::Goal {
+            content: "keep releases green".to_string(),
+            id: 1,
+            status: "pending".to_string(),
+        });
+        goals.push(hrdr_agent::Goal {
+            content: "old intention".to_string(),
+            id: 2,
+            status: "cancelled".to_string(),
+        });
+    }
+
+    h.submit("/goal clear").await;
+    let goals = h.app.goals.lock().unwrap().clone();
+    assert_eq!(goals.len(), 2);
+    assert!(goals.iter().all(|g| g.status == "cancelled"), "{goals:?}");
+    assert_eq!(h._mock.request_count(), 0);
+    assert_eq!(h.app.toasts.last_body(), Some("cleared 1 active goal"));
+
+    h.submit("/goal clear").await;
+    assert_eq!(h.app.toasts.last_body(), Some("no active goals to clear"));
+    assert_eq!(h._mock.request_count(), 0);
+}
+
+/// `/goal clear` runs while a turn holds the agent lock. Dispatch is synchronous
+/// here on purpose: an implementation that awaited that lock could not have
+/// changed the list before the guard drops — it would have had to wait for the
+/// turn instead. The frontend-local commands touch only the goal list's own
+/// mutex.
+#[tokio::test]
+async fn slash_goal_clear_does_not_wait_on_the_agent_lock() {
+    let mut h = Harness::new(vec![]).await;
+    // Render first, so the pane's goal list is the agent's own.
+    h.render();
+    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
+        content: "keep releases green".to_string(),
+        id: 1,
+        status: "pending".to_string(),
+    });
+
+    let agent = h.app.agent.clone();
+    let guard = agent.lock().await;
+    h.type_str("/goal clear");
+    h.press(KeyCode::Enter);
+    drop(guard);
+
+    let goals = h.app.goals.lock().unwrap().clone();
+    assert_eq!(goals[0].status, "cancelled", "{goals:?}");
+    assert_eq!(h._mock.request_count(), 0);
 }
 
 #[tokio::test]
@@ -7616,6 +7818,152 @@ async fn clicking_the_finished_row_unfolds_the_done_todos() {
     let screen = draw(&mut h, &mut term);
     assert!(!h.app.show_done_todos, "clicking again folds them");
     assert!(!screen.contains("landed"), "hidden again:\n{screen}");
+}
+
+/// The goal row and the finished-fold row are separate click targets, and the
+/// fold row stays on its own index while the panel grows above it — the
+/// interaction the compact goal row could have broken.
+#[tokio::test]
+async fn the_goal_row_and_the_finished_row_are_separate_click_targets() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
+        content: "keep releases green".to_string(),
+        id: 1,
+        status: "pending".to_string(),
+    });
+    *h.app.todos.lock().unwrap() = vec![
+        hrdr_agent::Todo {
+            content: "ship it".to_string(),
+            id: 0,
+            status: "in_progress".to_string(),
+            evidence: None,
+            waits_on: None,
+        },
+        hrdr_agent::Todo {
+            content: "landed".to_string(),
+            id: 0,
+            status: "completed".to_string(),
+            evidence: None,
+            waits_on: None,
+        },
+    ];
+
+    let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    let draw = |h: &mut Harness, term: &mut Terminal<TestBackend>| -> String {
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        buffer_to_string(term.backend().buffer())
+    };
+    let row_of = |screen: &str, needle: &str| -> u16 {
+        (0..30)
+            .find(|&y| {
+                screen
+                    .lines()
+                    .nth(y as usize)
+                    .is_some_and(|l| l.contains(needle))
+            })
+            .unwrap_or_else(|| panic!("{needle} missing:\n{screen}"))
+    };
+
+    let screen = draw(&mut h, &mut term);
+    let goal_y = row_of(&screen, "○ /goal active");
+    let fold_y = row_of(&screen, "1 finished");
+    assert!(goal_y < fold_y, "the goal row leads:\n{screen}");
+
+    click_at(&mut h.app, 4, goal_y);
+    let popup = h.app.popup.as_ref().expect("the goals popup is open");
+    assert!(popup.text.contains("keep releases green"), "{}", popup.text);
+    h.app.popup = None;
+
+    // The fold row, one line lower in the same panel, still unfolds.
+    click_at(&mut h.app, 4, fold_y);
+    assert!(h.app.show_done_todos, "the fold row toggled");
+    let screen = draw(&mut h, &mut term);
+    assert!(
+        screen.contains("landed"),
+        "the done task is shown:\n{screen}"
+    );
+
+    // With the done task shown the fold row moves down one body index; it must
+    // still close what it opened.
+    let fold_y = row_of(&screen, "finished — click to hide");
+    click_at(&mut h.app, 4, fold_y);
+    assert!(
+        !h.app.show_done_todos,
+        "the fold row still toggles when grown"
+    );
+    let screen = draw(&mut h, &mut term);
+    assert!(!screen.contains("landed"), "{screen}");
+
+    // And the goal row still opens the popup with the panel grown.
+    let goal_y = row_of(&screen, "○ /goal active");
+    click_at(&mut h.app, 4, goal_y);
+    let popup = h.app.popup.as_ref().expect("the goals popup still opens");
+    assert!(popup.text.contains("keep releases green"), "{}", popup.text);
+}
+
+/// Panel rows are truncated, not wrapped: at a narrow width a wrapped row would
+/// push every click target below it one line off.
+#[tokio::test]
+async fn a_narrow_panel_truncates_rows_so_the_fold_row_still_clicks() {
+    let mut h = Harness::new(vec![]).await;
+    for (id, content) in [(1, "first"), (2, "second"), (3, "third")] {
+        h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
+            content: content.to_string(),
+            id,
+            status: "pending".to_string(),
+        });
+    }
+    *h.app.todos.lock().unwrap() = vec![
+        hrdr_agent::Todo {
+            // Twelve chars, twenty-four display columns: truncating by chars
+            // would leave it too wide, it would wrap, and the fold hit below
+            // would land on the wrong line.
+            content: "这是一段很长的中文文本哈".to_string(),
+            id: 0,
+            status: "in_progress".to_string(),
+            evidence: None,
+            waits_on: None,
+        },
+        hrdr_agent::Todo {
+            content: "landed".to_string(),
+            id: 0,
+            status: "completed".to_string(),
+            evidence: None,
+            waits_on: None,
+        },
+    ];
+
+    let mut term = Terminal::new(TestBackend::new(18, 24)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+
+    let goal_y = (0..24)
+        .find(|&y| {
+            screen
+                .lines()
+                .nth(y as usize)
+                .is_some_and(|l| l.contains("/goal act"))
+        })
+        .unwrap_or_else(|| panic!("goal row missing:\n{screen}"));
+    assert!(
+        !screen.contains("×3"),
+        "the count is truncated with the row, not wrapped onto a second line:\n{screen}"
+    );
+    let fold_y = (0..24)
+        .find(|&y| {
+            screen
+                .lines()
+                .nth(y as usize)
+                .is_some_and(|l| l.contains("1 finished"))
+        })
+        .unwrap_or_else(|| panic!("fold row missing:\n{screen}"));
+    assert!(fold_y > goal_y, "{screen}");
+
+    click_at(&mut h.app, 2, fold_y);
+    assert!(
+        h.app.show_done_todos,
+        "the fold row's hit is on the row it is drawn on:\n{screen}"
+    );
 }
 
 /// Every live panel carries a blank row above itself, so it never butts up

@@ -6,6 +6,7 @@ use hrdr_agent::Agent;
 use tokio::sync::Mutex;
 
 use super::dispatch::open_system_handler;
+use super::helpers::goals_popup_text;
 use super::types::{ExpandMode, LineFuture, LineKind};
 
 /// The sink [`CommandHost::identity_poster`] hands to a switch task: the identity the
@@ -145,6 +146,19 @@ pub trait CommandHost {
     fn send_goal_prompt(&mut self, prompt: String) {
         self.send_prompt(prompt, false);
     }
+    /// The goal list of the agent commands act on, copied under the list's own
+    /// mutex. Nothing here blocks on the agent lock, so a command can read it
+    /// while a turn runs.
+    fn goals(&self) -> Vec<hrdr_agent::Goal>;
+    /// Show that agent's goals in the frontend popup. The one implementation
+    /// behind `/goal read` and a click on the TODO panel's `/goal` row.
+    fn show_goals(&mut self) {
+        let text = goals_popup_text(&self.goals());
+        self.popup(text);
+    }
+    /// Cancel that agent's still-active goals from the frontend, with no model
+    /// turn. Returns how many it cancelled (0 when none were active).
+    fn clear_goals(&mut self) -> usize;
     /// Replace the input buffer.
     fn set_input(&mut self, text: String);
     /// Prepend text to the input buffer (`/add` attaches a file block).

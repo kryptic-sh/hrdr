@@ -164,6 +164,15 @@ pub struct GoalItem {
     pub status: String,
 }
 
+impl GoalItem {
+    /// Whether this goal still counts as standing — everything except an
+    /// explicit `cancelled`. One rule, so the panel's count, the popup and
+    /// `/goal clear` cannot disagree.
+    pub fn is_active(&self) -> bool {
+        self.status != "cancelled"
+    }
+}
+
 /// A single recurring reminder tracked by `cron` — a schedule (5-field cron
 /// expression) plus the reminder content delivered to the model each time it
 /// fires. The per-cron scheduler task is spawned by the tool (and re-armed on

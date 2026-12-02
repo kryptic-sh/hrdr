@@ -2191,6 +2191,11 @@ impl App {
                 crate::ui::RowHit::ToggleDoneTodos => {
                     self.show_done_todos = !self.show_done_todos;
                 }
+                crate::ui::RowHit::ShowGoals => {
+                    // The panel's row and `/goal read` are one implementation.
+                    let mut host = commands::TuiHost { app: self };
+                    hrdr_app::CommandHost::show_goals(&mut host);
+                }
                 crate::ui::RowHit::ToggleToolCall(idx) => self.toggle_tool_call_at(idx, row),
             }
             return;

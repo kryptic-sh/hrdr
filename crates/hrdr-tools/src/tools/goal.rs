@@ -272,6 +272,25 @@ mod tests {
         assert!(err.contains("already cancelled"), "{err}");
     }
 
+    /// The one active/cancelled rule the panel, the popup and `/goal clear`
+    /// share: only an explicit `cancelled` stops a goal counting as standing.
+    #[test]
+    fn is_active_counts_everything_but_cancelled() {
+        let pending = GoalItem {
+            content: "keep releases green".to_string(),
+            id: 1,
+            status: "pending".to_string(),
+        };
+        assert!(pending.is_active());
+
+        let cancelled = GoalItem {
+            content: "old intention".to_string(),
+            id: 2,
+            status: "cancelled".to_string(),
+        };
+        assert!(!cancelled.is_active());
+    }
+
     #[tokio::test]
     async fn list_renders_ids_and_marks() {
         let dir = tempfile::tempdir().unwrap();

@@ -13,6 +13,40 @@ pub fn busy_generic() -> String {
     "busy — try again after the current turn".to_string()
 }
 
+/// The `/goal read` popup body: one line per goal with its status, under a
+/// count of how many are still active. The list is the agent's own, in stored
+/// order — the order the `goal` tool shows it in.
+pub fn goals_popup_text(goals: &[hrdr_agent::Goal]) -> String {
+    if goals.is_empty() {
+        return "(no goals)".to_string();
+    }
+    let active = goals.iter().filter(|g| g.is_active()).count();
+    let mut out = format!("goals — {active} active · {} total\n\n", goals.len());
+    let rows: Vec<String> = goals
+        .iter()
+        .map(|g| {
+            let mark = if g.is_active() { "○" } else { "✗" };
+            // A goal's text may contain line breaks (`normalize_cron_goal_content`
+            // keeps them), so the popup folds them: one goal, one row.
+            let content = g.content.replace(['\n', '\r', '\t'], " ");
+            format!("{mark} goal#{} · {} · {content}", g.id, g.status)
+        })
+        .collect();
+    out.push_str(&rows.join("\n"));
+    out
+}
+
+/// Cancel every still-active goal in place (`/goal clear`), returning how many
+/// changed. An already-cancelled goal stays cancelled and is not counted again.
+pub fn cancel_active_goals(goals: &mut [hrdr_agent::Goal]) -> usize {
+    let mut cleared = 0;
+    for goal in goals.iter_mut().filter(|g| g.is_active()) {
+        goal.status = "cancelled".to_string();
+        cleared += 1;
+    }
+    cleared
+}
+
 /// `/verbose` status lines.
 pub mod expand_msg {
     pub const ALL: &str = "verbose mode on";
@@ -925,5 +959,67 @@ mod clipboard_paste_tests {
         let padded =
             hrdr_tools::Attachment::new(png(8), hrdr_tools::MediaType::Png, "odd.png").unwrap();
         assert_eq!(attachment_summary(&padded), "odd.png (image/png, 18 B)");
+    }
+}
+
+#[cfg(test)]
+mod goal_helpers_tests {
+    use super::{cancel_active_goals, goals_popup_text};
+
+    fn goal(id: u64, status: &str, content: &str) -> hrdr_agent::Goal {
+        hrdr_agent::Goal {
+            content: content.to_string(),
+            id,
+            status: status.to_string(),
+        }
+    }
+
+    /// The popup counts the active goals and then lists every one — cancelled
+    /// included, marked `✗`, in stored order.
+    #[test]
+    fn the_goals_popup_lists_every_goal_with_its_status() {
+        let goals = [
+            goal(1, "pending", "keep releases green"),
+            goal(2, "cancelled", "old intention"),
+            goal(3, "pending", "ship the docs"),
+        ];
+        assert_eq!(
+            goals_popup_text(&goals),
+            "goals — 2 active · 3 total\n\n\
+             ○ goal#1 · pending · keep releases green\n\
+             ✗ goal#2 · cancelled · old intention\n\
+             ○ goal#3 · pending · ship the docs"
+        );
+    }
+
+    /// A goal's text can carry the line breaks `normalize_cron_goal_content`
+    /// keeps; the popup is the only place the text is shown now, so it must not
+    /// let one goal masquerade as two.
+    #[test]
+    fn a_goal_with_line_breaks_is_still_one_popup_row() {
+        let goals = [goal(1, "pending", "line one\nline two\tindented")];
+        let text = goals_popup_text(&goals);
+        assert_eq!(text.lines().count(), 3, "header, blank, one row: {text:?}");
+        assert!(text.contains("line one line two indented"), "{text:?}");
+    }
+
+    #[test]
+    fn an_empty_goal_list_renders_the_empty_state() {
+        assert_eq!(goals_popup_text(&[]), "(no goals)");
+    }
+
+    /// Only active goals are cancelled, and a second call finds nothing left to
+    /// do — the count is what changed, not how many goals exist.
+    #[test]
+    fn cancel_active_goals_spares_cancelled_and_is_idempotent() {
+        let mut goals = [
+            goal(1, "pending", "keep releases green"),
+            goal(2, "cancelled", "old intention"),
+            goal(3, "pending", "ship the docs"),
+        ];
+        assert_eq!(cancel_active_goals(&mut goals), 2);
+        assert!(goals.iter().all(|g| g.status == "cancelled"));
+        assert_eq!(cancel_active_goals(&mut goals), 0);
+        assert!(goals.iter().all(|g| g.status == "cancelled"));
     }
 }

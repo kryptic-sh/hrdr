@@ -1316,6 +1316,11 @@ mod tests {
         model_picker_for: Option<String>,
         info_lines: Vec<String>,
         opened: Vec<String>,
+        /// The list `/goal read` shows and `/goal clear` cancels. Stored here
+        /// rather than read from the agent: a routing test that set goals could
+        /// not otherwise observe them, and a held agent lock would answer "none"
+        /// instead of failing.
+        goals: Vec<hrdr_agent::Goal>,
     }
 
     impl RouteTestHost {
@@ -1333,6 +1338,7 @@ mod tests {
                 model_picker_for: None,
                 opened: Vec::new(),
                 info_lines: Vec::new(),
+                goals: Vec::new(),
             }
         }
     }
@@ -1389,6 +1395,12 @@ mod tests {
             false
         }
         fn send_prompt(&mut self, _prompt: String, _show_as_user: bool) {}
+        fn goals(&self) -> Vec<hrdr_agent::Goal> {
+            self.goals.clone()
+        }
+        fn clear_goals(&mut self) -> usize {
+            crate::commands::cancel_active_goals(&mut self.goals)
+        }
         fn set_input(&mut self, _text: String) {}
         fn prepend_input(&mut self, _text: String) {}
         fn insert_input(&mut self, _text: String) {}

@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **The TODO panel shows goals as one compact row, and `/goal` can read or clear
+  them.** A long-standing goal used to take a row of the panel per goal, pushing
+  the tasks off it; the panel now shows `○ /goal active` (with `×N` when several
+  are active), and the text lives in the notice popup — opened by clicking that
+  row or with the new `/goal read`. `/goal clear` cancels the active goals from
+  the frontend, reporting how many it cleared, with no model turn; both
+  subcommands work while a turn is running, and `read`/`clear` are reserved
+  words for `/goal` (`crates/hrdr-tui`, `crates/hrdr-app`, `crates/hrdr-tools`).
+
 ### Changed
 
 - **A shared `AGENTS.md` is measured by what hrdr injects from it.** The 64 KiB
@@ -26,6 +37,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refuses only what would be lost, and says plainly that an approval given in
   chat cannot unblock the guard. The write-mode prompt says the same
   (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
+- **`CommandHost` gained two required methods, `goals()` and `clear_goals()`.**
+  Every in-tree host implements them; an out-of-tree implementor of the trait
+  must add both (a source-breaking change, released as a minor bump below 1.0).
 
 ### Fixed
 

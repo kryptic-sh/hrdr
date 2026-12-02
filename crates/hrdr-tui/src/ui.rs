@@ -838,6 +838,39 @@ fn truncate_chars(s: &str, max: usize) -> String {
     format!("{}…", s.chars().take(keep).collect::<String>())
 }
 
+/// Truncate to `max` terminal **columns**, for rows whose click target must stay
+/// on one line. The renderer wraps by display width, so a count of chars is not
+/// enough: a wide glyph (CJK, emoji) takes two columns and a "short" string can
+/// wrap anyway, putting every hit below it one row off.
+fn truncate_columns(s: &str, max: usize) -> String {
+    if UnicodeWidthStr::width(s) <= max {
+        return s.to_string();
+    }
+    // Measure each candidate prefix with the same function the early return
+    // uses. Summing per-char widths would disagree with it: a text-presentation
+    // base plus U+FE0F (❤️, ⌚, keycaps) is 1 + 0 by char and 2 as a string, and
+    // a newline is 1 as a string but `None` as a char — both would let the row
+    // outgrow its budget and wrap.
+    let budget = max.saturating_sub(1);
+    let mut end = 0;
+    // Bounded: a run of zero-width chars (combining marks, joiners) never
+    // advances the width, so only the budget's worth of columns can be visible;
+    // past a small multiple of it, everything left is invisible padding. Without
+    // the bound an adversarial row would make this quadratic per frame.
+    let scan_cap = budget.saturating_mul(4).saturating_add(16);
+    for (seen, (i, ch)) in s.char_indices().enumerate() {
+        if seen >= scan_cap {
+            break;
+        }
+        let next = i + ch.len_utf8();
+        if UnicodeWidthStr::width(&s[..next]) > budget {
+            break;
+        }
+        end = next;
+    }
+    format!("{}…", &s[..end])
+}
+
 /// Rows the completion popup shows at once; the selection scrolls the window.
 const COMPLETION_MAX_ROWS: usize = 5;
 
@@ -1292,36 +1325,48 @@ fn todo_row(t: &hrdr_tools::TodoItem, mark: &str) -> String {
     format!("{mark} #{} {}", t.id, t.content)
 }
 
-/// One goal panel row. The `goal#N` prefix keeps goal references distinct from
-/// TODO `#N` rows while keeping both lists in the same panel.
-fn goal_row(g: &hrdr_agent::Goal) -> String {
-    format!("○ goal#{} {}", g.id, g.content)
+/// The goal panel's one row: a compact label for the whole list, so a long
+/// intention cannot push the tasks off the panel. The goals themselves live in
+/// the popup (`/goal read`, or a click on this row).
+fn goal_row(active: usize) -> String {
+    if active == 1 {
+        "○ /goal active".to_string()
+    } else {
+        format!("○ /goal active ×{active}")
+    }
 }
 
-/// The TODO panel's rows — pending goals first, then one row per task still to
-/// do, marked by status — and the index of the "finished" row, when there is
-/// one. `None` when the panel has nothing to show at all.
+/// A live panel's laid-out body rows, plus what a click on each row does.
+type PanelBody = (Vec<Line<'static>>, Vec<(usize, RowHit)>);
+
+/// The TODO panel's rows — one compact goal row first (when any goal is
+/// active), then one row per task still to do, marked by status — and what a
+/// click on each row does. `None` when the panel has nothing to show at all.
 ///
-/// Finished tasks (completed, cancelled) are folded away behind that last row:
+/// Finished tasks (completed, cancelled) are folded away behind a last row:
 /// the panel is about what is left, and a list that keeps everything ever done
 /// pushes the live work off the bottom. Clicking the row unfolds them, until
 /// they age out of the list entirely (`todo_ttl`).
 ///
 /// The list belongs to the agent on screen — every agent has its own, and the
 /// `todo` tool a sub-agent calls writes to *its* list, not the main one's.
-fn todo_lines(app: &App) -> Option<(Vec<Line<'static>>, Option<usize>)> {
-    let goals: Vec<hrdr_agent::Goal> = app
+///
+/// Rows are truncated to the panel's inner width, never wrapped: one row is one
+/// click target, and a wrapped row would put every hit below it one line off.
+fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
+    // Counted under the list's own lock, without cloning it: the panel only
+    // needs the number, and the popup is where the items are read. A poisoned
+    // lock still yields its data, as it does for the `goal` tool and `/goal read`
+    // — a poisoned list must not make the row vanish while the popup lists it.
+    let active_goals = app
         .panes
         .active_pane()
         .goals
         .lock()
-        .map(|g| {
-            g.iter()
-                .filter(|goal| goal.status != "cancelled")
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|goal| goal.is_active())
+        .count();
     // Sorted by reference under the lock: this runs every frame, and the rows
     // below format fresh strings anyway, so cloning the items would buy nothing.
     let todos_guard = app.panes.active_pane().todos.lock().ok();
@@ -1329,7 +1374,7 @@ fn todo_lines(app: &App) -> Option<(Vec<Line<'static>>, Option<usize>)> {
         .as_deref()
         .map(|todos| todos.iter().collect())
         .unwrap_or_default();
-    if goals.is_empty() && todos.is_empty() {
+    if active_goals == 0 && todos.is_empty() {
         return None;
     }
     // The one being worked on (in_progress) at the top, then the not-yet-started
@@ -1346,16 +1391,16 @@ fn todo_lines(app: &App) -> Option<(Vec<Line<'static>>, Option<usize>)> {
 
     let bg = app.theme.user_bg;
     let frame = spinner_frame(app.header_anchor.elapsed());
-    let mut lines: Vec<Line<'static>> = goals
-        .iter()
-        .take(TODO_PANEL_MAX_ITEMS as usize)
-        .map(|g| {
-            Line::from(Span::styled(
-                goal_row(g),
-                Style::default().fg(app.theme.accent).bg(bg),
-            ))
-        })
-        .collect();
+    let inner = inner_width(width) as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut hits: Vec<(usize, RowHit)> = Vec::new();
+    if active_goals > 0 {
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&goal_row(active_goals), inner),
+            Style::default().fg(app.theme.accent).bg(bg),
+        )));
+        hits.push((0, RowHit::ShowGoals));
+    }
 
     let remaining = (TODO_PANEL_MAX_ITEMS as usize).saturating_sub(lines.len());
     lines.extend(todos.iter().take(remaining).map(|t| {
@@ -1366,29 +1411,29 @@ fn todo_lines(app: &App) -> Option<(Vec<Line<'static>>, Option<usize>)> {
             _ => (" ", app.theme.dim),
         };
         Line::from(Span::styled(
-            todo_row(t, mark),
+            truncate_columns(&todo_row(t, mark), inner),
             Style::default().fg(color).bg(bg),
         ))
     }));
 
     // The finished ones are still in the list (they age out after `todo_ttl`),
     // so the panel offers them rather than pretending they never happened.
-    let toggle = (done > 0).then(|| {
+    if done > 0 {
         let label = if app.show_done_todos {
             format!("▾ {done} finished — click to hide")
         } else {
             format!("▸ {done} finished — click to show")
         };
         lines.push(Line::from(Span::styled(
-            label,
+            truncate_columns(&label, inner),
             Style::default().fg(app.theme.dim).bg(bg),
         )));
-        lines.len() - 1
-    });
+        hits.push((lines.len() - 1, RowHit::ToggleDoneTodos));
+    }
     if lines.is_empty() {
         return None;
     }
-    Some((lines, toggle))
+    Some((lines, hits))
 }
 
 #[cfg(test)]
@@ -1422,13 +1467,45 @@ mod todo_panel_tests {
     }
 
     #[test]
-    fn a_goal_row_leads_with_goal_reference() {
-        let g = hrdr_agent::Goal {
-            content: "keep releases green".to_string(),
-            id: 3,
-            status: "pending".to_string(),
-        };
-        assert_eq!(goal_row(&g), "○ goal#3 keep releases green");
+    fn a_single_active_goal_is_one_compact_row() {
+        assert_eq!(goal_row(1), "○ /goal active");
+    }
+
+    #[test]
+    fn several_active_goals_show_their_count() {
+        assert_eq!(goal_row(3), "○ /goal active ×3");
+    }
+
+    /// A switcher row is a click target too: a wide sub-agent label must be cut
+    /// by columns, not chars, or it wraps and shifts every row below it.
+    #[test]
+    fn an_agent_row_title_is_cut_to_columns() {
+        use unicode_width::UnicodeWidthStr;
+        let title = super::agent_row_title("⠹", "日本語のとても長いサブエージェント名", 12);
+        assert!(
+            UnicodeWidthStr::width(title.as_str()) <= 12,
+            "{title:?} is {} columns",
+            UnicodeWidthStr::width(title.as_str())
+        );
+        assert!(title.ends_with('…'), "{title:?}");
+    }
+
+    /// The cut is by display width, and a VS16 sequence counts as the two
+    /// columns it renders as — measuring chars would let the row wrap.
+    #[test]
+    fn truncation_counts_display_columns_not_chars() {
+        use unicode_width::UnicodeWidthStr;
+        assert_eq!(super::truncate_columns("abc", 3), "abc");
+        assert_eq!(super::truncate_columns("abcd", 3), "ab…");
+        assert_eq!(super::truncate_columns("❤️❤️❤️", 3), "❤️…");
+        for s in ["❤️❤️❤️", "日本語の文章です", "line\nbreak"] {
+            let cut = super::truncate_columns(s, 7);
+            assert!(
+                UnicodeWidthStr::width(cut.as_str()) <= 7,
+                "{cut:?} from {s:?} is {} columns",
+                UnicodeWidthStr::width(cut.as_str())
+            );
+        }
     }
 }
 
@@ -1474,12 +1551,19 @@ fn subagent_lines(app: &App, width: usize) -> Option<(Vec<Line<'static>>, Vec<hr
                 style = style.add_modifier(Modifier::REVERSED);
             }
             // Truncated, not wrapped: one agent is one row, which is what lets a
-            // click on row N mean agent N.
-            let title = truncate_chars(&format!("{marker} {}", item.title.trim()), inner);
+            // click on row N mean agent N. Column width, not chars — a wide
+            // label would otherwise wrap and shift every hit below it.
+            let title = agent_row_title(&marker, &item.title, inner);
             (Line::from(Span::styled(title, style)), item.id)
         })
         .unzip();
     Some((lines, ids))
+}
+
+/// One switcher row's label, cut to the panel's inner **columns** — the row is
+/// a click target, so it must never wrap.
+fn agent_row_title(marker: &str, title: &str, inner: usize) -> String {
+    truncate_columns(&format!("{marker} {}", title.trim()), inner)
 }
 
 /// The 4-of-8-dot braille spinner: a four-dot window sliding one dot at a time
@@ -1667,18 +1751,11 @@ fn live_panel_chunks(app: &App, width: u16, above: Option<Color>) -> Vec<Chunk<'
     } else {
         above.is_some_and(|bg| bg != Color::Reset)
     };
-    if let Some((body, toggle)) = todo_lines(app) {
+    if let Some((body, hits)) = todo_lines(app, w) {
         if spacer {
             out.push(separator());
         }
-        let hits = toggle.map(|i| (i, RowHit::ToggleDoneTodos));
-        out.extend(panel(
-            body,
-            w,
-            app.theme.user_bg,
-            app.theme.success,
-            hits.into_iter().collect(),
-        ));
+        out.extend(panel(body, w, app.theme.user_bg, app.theme.success, hits));
         // The sub-agent panel below is tinted too: it needs its own separator.
         spacer = true;
     }
@@ -2792,6 +2869,8 @@ impl<'a> Chunk<'a> {
 pub(crate) enum RowHit {
     /// Switch the view to this agent.
     Agent(hrdr_app::PaneId),
+    /// Show the agent's goals in the notice popup (`/goal read`).
+    ShowGoals,
     /// Unfold (or fold) the finished TODO items.
     ToggleDoneTodos,
     /// Expand or collapse one call inside a group (its preview → full body, or
