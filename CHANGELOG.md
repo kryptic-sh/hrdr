@@ -49,6 +49,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Clearing the conversation cancels an update it asked for.** `/clear` now
+  drops a pending or admitted update instead of leaving it to commit the handoff
+  afterwards and exit the process out from under the new session
+  (`crates/hrdr-tui`).
+
 - **The handoff journal and its steering sidecar are opened without following a
   final-component symlink.** Both live beside the session snapshot, and the
   journal decides whether — and how — a session recovers, so a link planted in

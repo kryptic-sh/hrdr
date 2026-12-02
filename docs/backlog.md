@@ -875,17 +875,7 @@ push each verified slice to `main` before proceeding to the next slice.
     and without a window, the boundary on both sides, clamping, and a
     `MockServer` e2e that the threshold crossing compacts at the next round
     boundary and not mid-round.
-24. **Two self-update handoff notes left open by the carried-steer slice
-    (2026-12-02).** The slice shipped — a queued text steer now survives an
-    update in a sibling `<id>.handoff-queue` and reopens the continuation (see
-    `[Unreleased]` in the changelog; the cross-process proof is
-    `apps/hrdr/tests/{unix,windows}_update_e2e.rs`). Still open from the
-    reviews: **one cwd source for the journal** (`current_cwd()` vs
-    `state().cwd` — the sidecar already uses `state().cwd`, the journal does
-    not), and **`/clear` not dropping an admitted update** (a cleared session
-    leaves `admitted_update` in place, so the deferred update can still commit
-    after the user cleared; decide whether clearing should cancel it).
-25. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+24. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
     rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After

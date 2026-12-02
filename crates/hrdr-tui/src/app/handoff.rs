@@ -152,7 +152,10 @@ impl App {
             return Ok(false);
         }
 
-        let journal = hrdr_agent::HandoffJournal::open(&self.current_cwd(), &id, lock)?;
+        // Filed by `state.cwd`, the same directory `Session::save` writes the
+        // snapshot to and recovery looks for it in — never the live agent cwd,
+        // which may have moved since the snapshot was filed.
+        let journal = hrdr_agent::HandoffJournal::open(&self.state().cwd, &id, lock)?;
         let epoch = hrdr_tools::unix_now();
         journal.append(
             epoch,
@@ -179,8 +182,7 @@ impl App {
             .active_lock
             .as_ref()
             .expect("quiescent handoff retains a backed session lock");
-        hrdr_agent::HandoffJournal::open(&self.current_cwd(), id, lock)?
-            .append(epoch, state, payload)
+        hrdr_agent::HandoffJournal::open(&self.state().cwd, id, lock)?.append(epoch, state, payload)
     }
 
     /// Commit a prepared update handoff, then let its prepared owner take over.

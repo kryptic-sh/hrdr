@@ -124,6 +124,14 @@ impl super::App {
         self.recovery_watches_claim = None;
         self.recovery_drafts = None;
         self.recovery_drafts_claim = None;
+        self.recovery_subagents.clear();
+        self.recovery_subagents_claim = None;
+        // Clearing the conversation cancels an update it asked for: the handoff
+        // belongs to the session being left, and committing it afterwards would
+        // exit the process out from under whatever the user started instead.
+        self.admitted_update = None;
+        self.pending_update = None;
+        self.update_preparing = false;
         // Drop any armed fork offer — it referred to the session we're leaving.
         self.pending_fork = None;
         // Detach the sub-agent transcript dir with it — otherwise a `task`

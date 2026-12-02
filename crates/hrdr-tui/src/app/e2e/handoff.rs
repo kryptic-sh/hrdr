@@ -1758,3 +1758,36 @@ async fn recovery_reports_an_interrupted_subagent_instead_of_pretending() {
         app.on_turn_msg(msg);
     }
 }
+/// `/clear` cancels an update the cleared session had already admitted: the
+/// handoff belongs to that session, and committing it afterwards would exit the
+/// process out from under whatever the user started next.
+#[tokio::test]
+async fn clearing_the_session_cancels_an_admitted_update() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.app.reserve_session_id("clear cancels the update");
+    h.app.await_saves().await;
+    let launches = Arc::new(AtomicUsize::new(0));
+    h.app.admitted_update = Some(AdmittedUpdate::new(
+        hrdr_agent::UpdateOperationId::new("cleared-op").unwrap(),
+        TestPreparedUpdate {
+            launches: launches.clone(),
+            fail: false,
+        },
+    ));
+
+    h.submit("/clear").await;
+
+    assert!(
+        h.app.admitted_update.is_none(),
+        "the cleared session's admitted update is dropped"
+    );
+    h.app.commit_pending_update_now();
+    assert_eq!(
+        launches.load(Ordering::SeqCst),
+        0,
+        "no coordinator launched for a cleared session"
+    );
+    assert!(!h.app.should_quit, "the TUI keeps running");
+    assert!(!h.app.handoff_gate);
+}
