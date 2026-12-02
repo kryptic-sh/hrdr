@@ -895,6 +895,25 @@ push each verified slice to `main` before proceeding to the next slice.
     dropping an admitted update. CI verdicts owed at wrap-up: `ee836b2`'s run
     was queued; the earlier docs pushes were superseded (cancelled) by
     successive pushes, and the last green on this cumulative tree is `49fb58b`.
+25. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+    — decided 2026-12-02.** The shell guard refuses force-deleting a branch with
+    "force-deleting a branch destroys any unmerged commits on it — ask the user
+    before deleting" (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` /
+    `--delete --force` rules; test
+    `branch_force_delete_blocked_but_plain_delete_allowed`). But "ask the user"
+    is not a mechanism: after the owner twice said to delete a branch, the
+    command was still refused, so the agent had to hand the one-line command
+    back. Reproduced on `wip/windows-paste-transport`, which was fully pushed,
+    had no PR, was not in `main`, and was duplicated on origin by
+    `wip/windows-paste-transport-rebased`; the equivalent remote delete
+    (`git push origin --delete …`) went through, which is the more consequential
+    of the two. Investigate: a way to carry an approval into the guard for one
+    command (a session-scoped confirmation the tool layer can see), or downgrade
+    to a warning that the model must report, or allow `-D` when the branch is
+    reachable from a remote (the guard has no repo context today); and decide
+    whether the published delete deserves the same protection it lacks now. Keep
+    `git branch -d` allowed, and do not open a hole that makes an unapproved
+    delete one flag away.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
