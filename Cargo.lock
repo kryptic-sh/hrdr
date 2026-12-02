@@ -1289,7 +1289,6 @@ name = "hrdr"
 version = "0.19.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "clap",
  "clap_complete",
  "clap_complete_nushell",
@@ -1305,7 +1304,6 @@ dependencies = [
  "portable-pty",
  "serde_json",
  "serde_yaml_ng",
- "sha2 0.11.2",
  "tempfile",
  "tokio",
  "tracing-subscriber",
