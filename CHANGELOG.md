@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A queued steering message survives a self-update.** A message typed while
+  the update turn is still running used to be relaunched as an ordinary next
+  turn — or dropped — because the handoff waited for a fully quiescent session.
+  It is now written to a sibling `<id>.handoff-queue` beside the handoff journal
+  and replayed on recovery as the continuation turn's opener, with its peer
+  provenance intact; only text messages ride the sidecar, and the frozen v1
+  payload is untouched so a failed Windows install still recovers on the
+  retained binary (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
 ### Changed
 
 - **A shared `AGENTS.md` is measured by what hrdr injects from it.** The 64 KiB
