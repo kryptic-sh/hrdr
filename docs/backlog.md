@@ -683,6 +683,35 @@ push each verified slice to `main` before proceeding to the next slice.
     speak, `task_steer` is parent-only and its result arrives as a
     `drain_background` user message). Plan, open questions and current state:
     [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md).
+14. **Port the global rules hrdr's templates lack — requested 2026-12-02.** The
+    user's `AGENTS.md` is truncated at `<!-- hrdr:ignore-below -->` on the
+    promise that hrdr ships everything below it; a read-only gap analysis found
+    that promise false in both directions. Missing entirely: the attribution ban
+    and its pre-push grep, push-each-finished-slice and watching
+    `git rev-parse @{u}`, the wrap-up procedure, `docs/plan/`, the per-repo
+    sub-agent caps, the coder→reviewer loop (blockers and nits, light/full
+    gate), waiting on a PID instead of `pgrep -f`, the secrets copy procedure,
+    and build-output/`~/.cache` hygiene. Contradicted: `write_main.md` bans
+    force-push outright where the user's rule allows
+    `--force-with-lease=<branch>:<sha>` on our own working branches, and its
+    release flow pushes the tag before the bump commit's CI is green;
+    `prompt.rs` states sub-agent caps as session-wide; `delegate.md` makes
+    review conditional on the change being subtle or security-relevant.
+    Insertion points are in the gap report; the user's file also applies to this
+    machine, so deliberately skip what is machine-specific (krypt dotfiles, tmxr
+    `t`/`c`, `agent-lock`) and keep the prompt general.
+15. **Read a pull request's whole thread before reviewing it — reported
+    2026-12-02 by the `infr` session.** An hrdr agent asked to review open PRs
+    read each PR's diff and description but not the comments and reviews already
+    on it, then drafted a review of `kryptic-sh/infr#110` that duplicated a
+    detailed maintainer review posted days earlier and mis-framed the requested
+    rework. Nothing in the templates covers this: `write_main.md` mentions
+    `gh pr create` and no `gh pr view`. Add review guidance: before reviewing or
+    commenting on a PR, read its description, every comment, every review and
+    review thread, and the linked issue, and check the thread for a review
+    already given, before drafting anything — do not review from the diff alone.
+    `gh pr view <n> --json body,comments,reviews,commits,files` (and
+    `--comments`) is the surface, not only `gh pr diff`.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
