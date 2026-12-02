@@ -838,6 +838,24 @@ push each verified slice to `main` before proceeding to the next slice.
     whether `pause` with several active goals pauses all of them, and whether
     `resume` without an argument resumes all paused ones; record the answer here
     when it is made.
+22. **Compact an idle open session before its prompt cache expires — requested
+    2026-12-02.** After a pause, the next turn re-reads the whole history at
+    full price because the provider's cache expired; compacting while the prefix
+    is still a cache hit costs a cheap read plus the summary, and the next turn
+    then sends the summary instead of the full history. Per session: track the
+    last request time and the provider's cache TTL (Anthropic's 5 minute default
+    or the configured `prompt_cache_ttl = "1h"`; providers without an explicit
+    TTL have no signal and must default to off rather than a guessed timer), and
+    when an **open** session is idle, the TTL is within a lead window of expiry,
+    and the history is large enough for the summary to save more than it costs,
+    run the compaction path `maybe_self_compact` uses. It must not fire
+    mid-turn, while a manual `/compact` is pending, twice for the same cache
+    window, or when `budget_preflight` refuses; it reports a notice when it
+    fires. Add a config key (default off until the cost model is measured) and
+    decide its interaction with the context-full trigger in `compaction.rs`.
+    Tests: trigger math (inside/outside the window, small history, manual
+    compaction pending, disabled) and a `MockServer` e2e proving a compaction
+    request is issued inside the window and none outside it.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
