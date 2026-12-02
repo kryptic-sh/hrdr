@@ -409,6 +409,45 @@ impl App {
         let Some(id) = self.state().id.clone() else {
             return false;
         };
+        // The sidecar's shape rules are cheap and must not be skipped by the
+        // byte bounds below: an attachment has no durable representation here,
+        // and the count is its own limit.
+        if queue.len() > hrdr_agent::MAX_HANDOFF_QUEUE_MESSAGES
+            || queue.iter().any(|message| !message.attachments.is_empty())
+        {
+            return false;
+        }
+        // This runs on every turn message while an update is in play, so the
+        // full encoding is kept for the one band where it decides. Every byte
+        // the sidecar encodes comes from these strings, and JSON escaping can
+        // inflate a byte to `\u00XX`; the fixed envelope covers the field names
+        // and separators. Below the lower bound it always fits, above the upper
+        // bound it never does.
+        const ENVELOPE: usize = 512;
+        const MESSAGE_OVERHEAD: usize = 64;
+        let plain: usize = queue
+            .iter()
+            .map(|message| {
+                let peer = message.peer.as_ref().map_or(0, |peer| {
+                    peer.session_id.len()
+                        + peer.session_name.len()
+                        + peer.cwd.len()
+                        + peer.agent.len()
+                });
+                message.sent.len() + message.display.len() + peer
+            })
+            .sum();
+        let lower = plain.saturating_add(ENVELOPE);
+        if lower > hrdr_agent::MAX_HANDOFF_QUEUE_BYTES {
+            return false;
+        }
+        let upper = plain
+            .saturating_mul(6)
+            .saturating_add(MESSAGE_OVERHEAD.saturating_mul(queue.len()))
+            .saturating_add(ENVELOPE);
+        if upper <= hrdr_agent::MAX_HANDOFF_QUEUE_BYTES {
+            return true;
+        }
         let messages: Vec<hrdr_agent::Steer> = queue.iter().cloned().collect();
         drop(queue);
         let operation_id = self
@@ -459,12 +498,23 @@ impl App {
                 self.recovery_queue_claim = Some(path);
             }
             Ok(None) => {}
-            Err(error) => {
+            // The bytes were read and are not this claim's: the file is an
+            // orphan no later recovery would use.
+            Err(error @ hrdr_agent::HandoffQueueReadError::Invalid(_)) => {
                 let display = hrdr_tools::display_path(&path, self.unix_style_paths());
                 self.system(format!(
                     "ignoring handoff steering queue {display}: {error:#}"
                 ));
                 self.discard_handoff_queue(&path);
+            }
+            // The path could not be read at all, which says nothing about whose
+            // sidecar it is — and this file may be the only durable copy of an
+            // opener the crashed session never saved. Report it and keep it.
+            Err(error @ hrdr_agent::HandoffQueueReadError::Io(_)) => {
+                let display = hrdr_tools::display_path(&path, self.unix_style_paths());
+                self.system(format!(
+                    "could not read handoff steering queue {display}: {error:#}"
+                ));
             }
         }
     }

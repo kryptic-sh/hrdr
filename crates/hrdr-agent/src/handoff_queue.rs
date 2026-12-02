@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{PeerIdentity, Steer, sanitize_name, session_file_path};
@@ -140,34 +140,70 @@ pub fn decode_handoff_queue(
     Ok(queue.messages)
 }
 
+/// Why a sidecar could not be read.
+///
+/// The distinction matters to recovery: an [`Io`](Self::Io) failure says nothing
+/// about whose sidecar the file is, so the file must be kept — it may be the
+/// only durable copy of a replayed opener. Only an
+/// [`Invalid`](Self::Invalid) one is safe to discard.
+#[derive(Debug)]
+pub enum HandoffQueueReadError {
+    /// The path could not be read (permissions, a transient lock, I/O).
+    Io(anyhow::Error),
+    /// The bytes were read, but they are not this claim's sidecar.
+    Invalid(anyhow::Error),
+}
+
+impl std::fmt::Display for HandoffQueueReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "{error}"),
+            Self::Invalid(error) => write!(f, "{error:#}"),
+        }
+    }
+}
+
+impl std::error::Error for HandoffQueueReadError {}
+
 /// Read the sidecar for `session_id`/`operation_id`, if it exists.
 ///
 /// A missing sidecar is the ordinary case (`Ok(None)`); a malformed, oversized,
-/// or mismatched one is an error the caller reports.
+/// or mismatched one is [`HandoffQueueReadError::Invalid`], and a failure to read
+/// the path at all is [`HandoffQueueReadError::Io`].
 pub fn read_handoff_queue(
     path: &Path,
     session_id: &str,
     operation_id: &str,
-) -> Result<Option<Vec<HandoffQueueMessage>>> {
+) -> Result<Option<Vec<HandoffQueueMessage>>, HandoffQueueReadError> {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(error).with_context(|| format!("reading {}", path.display()));
+            return Err(HandoffQueueReadError::Io(
+                anyhow::Error::new(error).context(format!("reading {}", path.display())),
+            ));
         }
     };
-    ensure!(
-        metadata.is_file(),
-        "handoff steering queue is not a file: {}",
-        path.display()
-    );
-    ensure!(
-        metadata.len() <= MAX_HANDOFF_QUEUE_BYTES as u64,
-        "handoff steering queue is {} bytes (max {MAX_HANDOFF_QUEUE_BYTES})",
-        metadata.len()
-    );
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    decode_handoff_queue(&bytes, session_id, operation_id).map(Some)
+    if !metadata.is_file() {
+        return Err(HandoffQueueReadError::Invalid(anyhow::anyhow!(
+            "handoff steering queue is not a file: {}",
+            path.display()
+        )));
+    }
+    if metadata.len() > MAX_HANDOFF_QUEUE_BYTES as u64 {
+        return Err(HandoffQueueReadError::Invalid(anyhow::anyhow!(
+            "handoff steering queue is {} bytes (max {MAX_HANDOFF_QUEUE_BYTES})",
+            metadata.len()
+        )));
+    }
+    let bytes = std::fs::read(path).map_err(|error| {
+        HandoffQueueReadError::Io(
+            anyhow::Error::new(error).context(format!("reading {}", path.display())),
+        )
+    })?;
+    decode_handoff_queue(&bytes, session_id, operation_id)
+        .map(Some)
+        .map_err(HandoffQueueReadError::Invalid)
 }
 
 /// Remove the sidecar; an already-absent file is not an error.
@@ -287,6 +323,20 @@ mod tests {
         remove_handoff_queue(&path).unwrap();
         assert!(!path.exists());
         remove_handoff_queue(&path).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_path_is_an_io_error_not_an_invalid_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        // A path whose parent is a regular file fails to stat with ENOTDIR:
+        // an I/O failure, which must not be read as "this is not our sidecar".
+        let file = dir.path().join("not-a-directory");
+        std::fs::write(&file, b"x").unwrap();
+        let error = read_handoff_queue(&file.join("sidecar"), "session-1", "op-1").unwrap_err();
+        assert!(
+            matches!(error, HandoffQueueReadError::Io(_)),
+            "expected an I/O error, got {error:?}"
+        );
     }
 
     fn write_handoff_queue(path: &Path, session_id: &str, operation_id: &str, messages: &[Steer]) {

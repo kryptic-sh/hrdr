@@ -241,6 +241,26 @@ fn input_events()
     Box::pin(EventStream::new())
 }
 
+/// Apply the messages that only the quit path handles: a finished save (which
+/// can clear a replayed handoff sidecar) and a turn-end sync that lost the race
+/// with the exit.
+async fn drain_quit_messages(
+    app: &mut App,
+    rx: &mut tokio::sync::mpsc::Receiver<crate::app::TurnMsg>,
+) {
+    while let Ok(msg) = rx.try_recv() {
+        match msg {
+            crate::app::TurnMsg::SaveDone { result, messages } => {
+                app.on_save_done_at_quit(result, messages);
+            }
+            crate::app::TurnMsg::TurnEndSynced { id, messages, cwd } => {
+                app.on_turn_end_synced_at_quit(id, messages, cwd).await;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Drive `app` against the terminal until it quits: draw, then await terminal
 /// input, agent messages, config-file changes, or a spinner tick.
 pub(crate) async fn run_loop(
@@ -356,16 +376,12 @@ pub(crate) async fn run_loop(
             // that waited for the agent lock, which the reap above released. Its
             // turn-end save is queued then, and awaited before the loop drains
             // again, so the reply reaches disk too.
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    crate::app::TurnMsg::SaveDone { result, messages } => {
-                        app.on_save_done_at_quit(result, messages);
-                    }
-                    crate::app::TurnMsg::TurnEndSynced { id, messages, cwd } => {
-                        app.on_turn_end_synced_at_quit(id, messages, cwd).await;
-                    }
-                    _ => {}
-                }
+            drain_quit_messages(app, &mut rx).await;
+            // The drain above only sees messages already posted. If a turn-end
+            // save is still marked as waiting for the lock, its task may not
+            // have posted yet — settle it directly rather than exit without it.
+            if app.settle_handoff_turn_save_at_quit().await {
+                drain_quit_messages(app, &mut rx).await;
             }
             // `session_end` hooks run after the final save, awaited (each
             // hook's timeout bounds the wait) — a spawned task would be

@@ -562,6 +562,33 @@ impl super::App {
         }
     }
 
+    /// Settle a turn-end save that was still waiting for the agent lock when the
+    /// user quit. Returns whether it saved.
+    ///
+    /// The quit drain only sees messages already posted, and the lock-waiting
+    /// task posts its `TurnEndSynced` after that point — an empty channel does
+    /// not mean nothing is owed. Take the lock here (the quit path already
+    /// reaped the cancelled turn, so nothing else holds it) and save the
+    /// completed turn, so the reply cannot be lost to the exit.
+    pub(crate) async fn settle_handoff_turn_save_at_quit(&mut self) -> bool {
+        if self.handoff_turn_save != HandoffTurnSave::WaitingForLock {
+            return false;
+        }
+        let agent = self.agent.clone();
+        let agent = agent.lock().await;
+        let messages = agent.messages_owned();
+        let cwd = agent.cwd().display().to_string();
+        drop(agent);
+        if self.sync_and_enqueue_turn_save(messages, cwd) {
+            self.handoff_turn_save = HandoffTurnSave::Enqueued;
+            self.await_saves().await;
+            true
+        } else {
+            self.handoff_turn_save = HandoffTurnSave::None;
+            false
+        }
+    }
+
     /// Queue a save of the current session state. Called only once the session
     /// has an id — the mint stays synchronous, only the write is off-thread.
     ///
@@ -747,12 +774,10 @@ impl super::App {
     /// land. The quit path calls this after its final `autosave`: the process
     /// must not exit before the last snapshot reaches disk.
     ///
-    /// Each save posts its `SaveDone` to the channel and then notifies; on the
-    /// quit path the channel is never drained (the loop has already stopped
-    /// selecting on it), so `on_save_done` never runs — reflect each
-    /// completion here instead: clear the in-flight flag and promote the
-    /// pending snapshot, exactly as `on_save_done` would. The write lands
-    /// BEFORE the notification, so waking is the durability signal.
+    /// Each save posts its `SaveDone` and notifies; the wait reflects the
+    /// completion itself (clear the in-flight flag, promote the pending
+    /// snapshot) rather than draining the channel, so it works whether or not
+    /// the caller is also draining — the quit path drains after this.
     pub(crate) async fn await_saves(&mut self) {
         while self.save_in_flight || self.pending_save.is_some() {
             self.save_done.notified().await;

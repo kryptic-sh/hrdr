@@ -96,7 +96,7 @@ pub fn update_conversation() -> Vec<Chat> {
 pub fn update_conversation_with_carried_steer() -> (Vec<Chat>, std::sync::mpsc::Sender<()>) {
     let (release, gate) = std::sync::mpsc::channel();
     let mut chats = update_conversation();
-    let Chat::Sse(lines) = chats.swap_remove(4) else {
+    let Chat::Sse(lines) = chats.remove(4) else {
         panic!("the update turn's final reply is an SSE stream");
     };
     chats.insert(4, Chat::Gated(gate, lines));

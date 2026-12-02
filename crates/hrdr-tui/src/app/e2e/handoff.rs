@@ -22,6 +22,11 @@ async fn handoff_gate_carries_a_text_queue_and_refuses_an_oversized_one() {
         h.app.handoff_quiescent(),
         "a text-only main steering message rides the sidecar"
     );
+    assert_eq!(
+        h.app.steering.lock().unwrap().len(),
+        1,
+        "the registry queue is the app's steering queue"
+    );
 
     let image = hrdr_tools::Attachment::new(
         vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
@@ -39,6 +44,18 @@ async fn handoff_gate_carries_a_text_queue_and_refuses_an_oversized_one() {
     );
 
     let oversized = hrdr_agent::Steer::plain("x".repeat(hrdr_agent::MAX_HANDOFF_QUEUE_BYTES));
+    // Start from an empty queue: adjacent non-peer messages merge, so an
+    // oversized text added after the attachment above would prove nothing —
+    // the attachment alone already refuses the handoff.
+    h.app
+        .steering
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+    assert!(
+        h.app.handoff_quiescent(),
+        "an empty queue is carriable again"
+    );
     h.app.registry.enqueue(hrdr_agent::MAIN_KEY, oversized);
     assert!(
         !h.app.handoff_quiescent(),
@@ -756,6 +773,7 @@ async fn failed_save_keeps_the_claimed_handoff_sidecar() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     hrdr_agent::write_atomic(&path, b"claimed").unwrap();
     h.app.handoff_queue_to_clear = Some(path.clone());
+    h.app.handoff_queue_session = Some(id.clone());
     h.app.handoff_queue_opener_base = Some(0);
     // A snapshot that does contain the opener: success would clear the file, so
     // only the failed-save guard can keep it here.
@@ -773,6 +791,15 @@ async fn failed_save_keeps_the_claimed_handoff_sidecar() {
         path.exists(),
         "a failed save cannot have made the opener durable"
     );
+
+    // The positive control: the same claim, a save that succeeded, and the file
+    // goes — so the assertion above is about the failure, not about a claim the
+    // clear would have refused anyway.
+    h.app.on_turn_msg(TurnMsg::SaveDone {
+        result: Ok(String::new()),
+        messages: 1,
+    });
+    assert!(!path.exists(), "a successful save clears the sidecar");
 }
 
 #[tokio::test]
@@ -891,6 +918,42 @@ async fn quit_drain_lands_a_late_turn_end_sync() {
     assert_eq!(
         loaded.state.messages[1].content.as_deref(),
         Some("finished")
+    );
+}
+
+#[tokio::test]
+async fn quit_settles_a_turn_end_save_still_waiting_for_the_lock() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .reserve_session_id("settle a turn-end save waiting for the lock");
+    h.app.await_saves().await;
+    let id = h.app.state().id.clone().unwrap();
+    let cwd = h.app.current_cwd();
+    h.app.with_agent(|agent| {
+        agent.set_messages(vec![
+            hrdr_agent::Message::user("finish this"),
+            hrdr_agent::Message::assistant("finished"),
+        ]);
+    });
+    // The lock-waiting task has not posted its sync yet: an empty channel on
+    // the quit path must not mean the reply is lost.
+    h.app.handoff_turn_save = HandoffTurnSave::WaitingForLock;
+
+    assert!(
+        h.app.settle_handoff_turn_save_at_quit().await,
+        "a waiting turn-end save is settled, not abandoned"
+    );
+
+    let loaded = hrdr_app::Session::load(&cwd, &id, true).expect("the save landed");
+    assert_eq!(
+        loaded
+            .state
+            .messages
+            .last()
+            .and_then(|m| m.content.as_deref()),
+        Some("finished"),
+        "the quit path persisted the completed turn"
     );
 }
 
