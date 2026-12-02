@@ -727,6 +727,18 @@ push each verified slice to `main` before proceeding to the next slice.
     `gh pr comment <n> --body-file <file>`, `gh pr create --body-file <file>`.
     One file per draft, deleted after the post. Pairs with item 15: read the
     whole thread first, then post the exact approved draft.
+17. **Review drafts speak as the user, in the first person — reported 2026-12-02
+    by the `infr` session.** Reviews posted under the user's GitHub account were
+    written impersonally ("The author should…", "Ask the author to split…",
+    "Please confirm…"), which reads as an agent talking about the user rather
+    than the user speaking. Write review bodies and inline comments in the
+    user's voice, first person — "I'd like…", "I think…", "I'm not going to
+    merge this until…" — not third person ("the author should", "the maintainer
+    wants") and not impersonal imperatives. The posted text is the user's words.
+    Nothing in the templates covers review voice. Applies to future drafts only;
+    reviews already posted (`infr` #125, #126) are not edited. Items 15–17 are
+    one prompt section: read the whole thread, write the draft as the user, post
+    the approved bytes from a file.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
