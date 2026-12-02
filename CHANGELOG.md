@@ -29,6 +29,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Compaction starts like a fresh session.** `Agent::compact` rebuilt the
+  system prompt from the project docs gathered at launch, so an `AGENTS.md`
+  edited mid-session stayed invisible for the rest of it. It now refreshes
+  through `refresh_system`, re-gathering the docs and re-discovering commands,
+  skills and the project gate, while keeping the memory-index refresh that
+  exists because a note saved this session is otherwise summarized away.
+  Explicit `memory_roots` still win over cwd derivation there — a delegated
+  sub-agent inherits its parent's scope while its own cwd is narrower, and
+  compaction must not move its project memory — and an over-cap `AGENTS.md`
+  notice is not raised again on every compaction (`crates/hrdr-agent`).
+
 - **A refused launch model no longer stops hrdr from starting.** When
   `startup_checks` gets an entitlement refusal for the identity the launch
   settled on, `main` classifies it (`NotEntitled`, now exported from

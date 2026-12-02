@@ -43,11 +43,14 @@ pub fn reload_invalid_message(e: &dyn std::fmt::Display) -> String {
 pub const PROJECT_DOCS_LOADED_MSG: &str = "loaded project instructions from AGENTS.md";
 
 /// Shown by `/new` when the `AGENTS.md` it just re-read differs from the one that
-/// was in the prompt — the only point at which project docs are re-seeded.
+/// was in the prompt — a fresh-conversation boundary where project docs are
+/// re-seeded.
 ///
-/// A running conversation is never re-seeded: the agent that edited the file has
-/// the change in its context already, and another session that wants it starts a
-/// new conversation.
+/// A running conversation is not re-seeded by a turn's own bookkeeping: the agent
+/// that edited the file has the change in its context already, and another session
+/// that wants it starts a new conversation. Two places do re-seed a running one —
+/// compaction (which can fire before any request) and a `/cwd` switch — and
+/// neither raises this notice.
 pub const PROJECT_DOCS_RELOADED_MSG: &str =
     "AGENTS.md changed on disk — reloaded into the system prompt";
 

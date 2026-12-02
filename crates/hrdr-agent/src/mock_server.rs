@@ -3541,6 +3541,239 @@ async fn compacting_reports_the_context_that_remains() {
     );
 }
 
+/// Compaction is "a fresh session plus a summary", so the project instructions
+/// it rebuilds into `messages[0]` must be read from disk at that moment. Carrying
+/// the launch-time snapshot forward left an `AGENTS.md` edited mid-session
+/// invisible to every prompt after the compaction that was supposed to re-seed
+/// it.
+#[tokio::test]
+async fn compaction_rereads_the_project_instructions_from_disk() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("s1", "Summary of the conversation so far."),
+        stop_chunk("s1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("AGENTS.md");
+    std::fs::write(&agents, "# Project\n\nRULE_BEFORE: always use tabs.\n").unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    assert!(
+        agent.messages[0]
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("RULE_BEFORE"),
+        "control: the launch-time prompt carried the file: {}",
+        agent.messages[0].content.as_deref().unwrap_or_default()
+    );
+    for i in 0..8 {
+        Arc::make_mut(&mut agent.messages)
+            .push(ChatMessage::user(format!("turn {i} {}", "x".repeat(400))));
+        Arc::make_mut(&mut agent.messages).push(ChatMessage::assistant(format!(
+            "reply {i} {}",
+            "x".repeat(400)
+        )));
+    }
+    // Keep the tail budget out of the way so the pass really summarizes.
+    agent.compaction_tail_turns = 1;
+    agent.preserve_recent_tokens = 0;
+
+    std::fs::write(&agents, "# Project\n\nRULE_AFTER: always use spaces.\n").unwrap();
+
+    let report = agent
+        .compact(crate::CompactionReason::UserRequested, None, &mut |_| {})
+        .await
+        .expect("the summarizer succeeds");
+    // Controls: the pass replaced the history and kept the summary the mock
+    // returned, rather than returning early and leaving the old prompt in place.
+    assert!(report.shrank());
+    assert!(
+        agent.messages[1]
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Summary of the conversation so far."),
+        "the summary is at index 1 of the rebuilt history"
+    );
+
+    let system = agent.messages.first().expect("a system prompt remains");
+    assert_eq!(system.role, Role::System);
+    let prompt = system.content.as_deref().unwrap_or_default();
+    assert!(
+        prompt.contains("RULE_AFTER"),
+        "the edited AGENTS.md is in the post-compaction prompt: {prompt}"
+    );
+    assert!(
+        !prompt.contains("RULE_BEFORE"),
+        "the launch-time snapshot is gone, not carried forward"
+    );
+}
+
+/// A delegated sub-agent inherits its parent's memory roots while its own cwd is
+/// narrower (`delegation.rs`). Compaction rebuilds the prompt like a fresh
+/// session, and must keep those explicit roots: re-deriving them from the narrow
+/// cwd would move the sub-agent's project memory, dropping notes it already saved
+/// from the index and sending later saves to a scope the parent never reads.
+#[tokio::test]
+async fn compaction_keeps_explicitly_set_memory_roots() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("s1", "Summary of the conversation so far."),
+        stop_chunk("s1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let narrow = dir.path().join("crates").join("foo");
+    std::fs::create_dir_all(&narrow).unwrap();
+    let proj = dir.path().join("inherited-project");
+    let glob = dir.path().join("inherited-global");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&glob).unwrap();
+    std::fs::write(proj.join("MEMORY.md"), "- INHERITED_MEMORY_FACT\n").unwrap();
+
+    let mut cfg = test_cfg(server.base_url(), &narrow);
+    cfg.memory = true;
+    cfg.memory_roots = Some((proj.clone(), glob.clone()));
+    let mut agent = Agent::new(cfg).unwrap();
+    assert_eq!(
+        agent.ctx.memory_project.as_deref(),
+        Some(proj.as_path()),
+        "control: construction honours the explicit roots"
+    );
+
+    for i in 0..8 {
+        Arc::make_mut(&mut agent.messages)
+            .push(ChatMessage::user(format!("turn {i} {}", "x".repeat(400))));
+        Arc::make_mut(&mut agent.messages).push(ChatMessage::assistant(format!(
+            "reply {i} {}",
+            "x".repeat(400)
+        )));
+    }
+    agent.compaction_tail_turns = 1;
+    agent.preserve_recent_tokens = 0;
+
+    agent
+        .compact(crate::CompactionReason::UserRequested, None, &mut |_| {})
+        .await
+        .expect("the summarizer succeeds");
+
+    assert_eq!(
+        agent.ctx.memory_project.as_deref(),
+        Some(proj.as_path()),
+        "compaction must not re-derive the project root from the narrow cwd"
+    );
+    assert_eq!(
+        agent.ctx.memory_global.as_deref(),
+        Some(glob.as_path()),
+        "and the global root moves with it"
+    );
+    let prompt = agent.messages[0]
+        .content
+        .as_deref()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        prompt.contains("INHERITED_MEMORY_FACT"),
+        "the inherited project memory is still in the rebuilt prompt: {prompt}"
+    );
+}
+
+/// A session is told once that its `AGENTS.md` is too large to inject. Compaction
+/// re-gathers the docs, and it runs repeatedly on one session — it must not
+/// re-raise a warning the user has already read.
+#[tokio::test]
+async fn compaction_does_not_repeat_an_oversized_agents_md_notice() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("s1", "Summary of the conversation so far."),
+        stop_chunk("s1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("AGENTS.md"), "x".repeat(70_000)).unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    let first = agent.take_pending_notices();
+    assert!(
+        first.iter().any(|n| n.contains("AGENTS.md")),
+        "control: launching with an over-cap file says so once: {first:?}"
+    );
+
+    for i in 0..8 {
+        Arc::make_mut(&mut agent.messages)
+            .push(ChatMessage::user(format!("turn {i} {}", "x".repeat(400))));
+        Arc::make_mut(&mut agent.messages).push(ChatMessage::assistant(format!(
+            "reply {i} {}",
+            "x".repeat(400)
+        )));
+    }
+    agent.compaction_tail_turns = 1;
+    agent.preserve_recent_tokens = 0;
+    let report = agent
+        .compact(crate::CompactionReason::UserRequested, None, &mut |_| {})
+        .await
+        .expect("the summarizer succeeds");
+    assert!(
+        report.shrank(),
+        "control: compaction really rebuilt the history"
+    );
+    let repeated = agent.take_pending_notices();
+    assert!(
+        !repeated.iter().any(|n| n.contains("AGENTS.md")),
+        "compaction must not re-raise a notice already shown: {repeated:?}"
+    );
+}
+
+/// The other half of the skip notice: an `AGENTS.md` that was fine at launch and
+/// crossed the cap mid-session has never been announced, and compaction is the
+/// boundary that would otherwise drop its instructions silently.
+#[tokio::test]
+async fn compaction_announces_a_file_that_crossed_the_cap_mid_session() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("s1", "Summary of the conversation so far."),
+        stop_chunk("s1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("AGENTS.md");
+    std::fs::write(&agents, "keep it short").unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    assert!(
+        !agent
+            .take_pending_notices()
+            .iter()
+            .any(|n| n.contains("AGENTS.md")),
+        "control: the launch file fits and says nothing"
+    );
+
+    for i in 0..8 {
+        Arc::make_mut(&mut agent.messages)
+            .push(ChatMessage::user(format!("turn {i} {}", "x".repeat(400))));
+        Arc::make_mut(&mut agent.messages).push(ChatMessage::assistant(format!(
+            "reply {i} {}",
+            "x".repeat(400)
+        )));
+    }
+    agent.compaction_tail_turns = 1;
+    agent.preserve_recent_tokens = 0;
+    std::fs::write(&agents, "x".repeat(70_000)).unwrap();
+
+    let report = agent
+        .compact(crate::CompactionReason::UserRequested, None, &mut |_| {})
+        .await
+        .expect("the summarizer succeeds");
+    assert!(
+        report.shrank(),
+        "control: compaction really rebuilt the history"
+    );
+    let notices = agent.take_pending_notices();
+    assert!(
+        notices.iter().any(|n| n.contains("AGENTS.md")),
+        "a file that crossed the cap before this compaction is announced: {notices:?}"
+    );
+}
+
 #[tokio::test]
 async fn compaction_retries_once_without_the_unsupported_output_cap() {
     let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -4210,14 +4443,18 @@ async fn compaction_carries_a_note_saved_this_session_into_the_prompt() {
     .await;
 
     let dir = tempfile::tempdir().unwrap();
-    let proj = dir.path().join("mem-project");
-    let glob = dir.path().join("mem-global");
+    // The paths compaction's refresh re-resolves must be the ones the note is
+    // written to, so the base override goes on the config rather than the
+    // resolved roots: `refresh_system` re-derives them from cwd + override.
+    let base = dir.path().join("memory-base");
+    let (proj, glob) = crate::memory_dirs(dir.path(), Some(&base)).expect("a memory base");
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&glob).unwrap();
 
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     // `test_cfg` disables memory for isolation; this test is about it.
     agent.memory_enabled = true;
+    agent.memory_dir = Some(base);
     agent.ctx.memory_project = Some(proj.clone());
     agent.ctx.memory_global = Some(glob.clone());
     for i in 0..8 {

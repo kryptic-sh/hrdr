@@ -3542,7 +3542,8 @@ impl App {
                 // `AGENTS.md` it just wrote. The agent wrote it — it has the content
                 // in its context already, and injecting it again would say the same
                 // thing twice. The next conversation (`/new`) starts from the file on
-                // disk, which is where a change belongs.
+                // disk, which is where a change belongs — and so does the next
+                // compaction, which rebuilds like a fresh session.
                 // NOTE: no auto-compaction here any more. The agent compacts itself
                 // when its context fills (`Agent::maybe_self_compact`), before each
                 // request rather than only between turns — so it also protects a

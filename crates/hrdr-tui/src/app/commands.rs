@@ -48,9 +48,10 @@ impl super::App {
             self.cancel_turn();
         }
         // `Agent::clear` re-reads `AGENTS.md` from disk: a *new* conversation starts
-        // from what the project says now. (A *running* one is never re-seeded — the
-        // agent that edited the file already has the change in its context.) Say so
-        // when it actually changed.
+        // from what the project says now. (A *running* one is not re-seeded by a
+        // turn's own bookkeeping — the agent that edited the file already has the
+        // change in its context; compaction, which can fire before any request, and
+        // a `/cwd` switch are what re-seed it.) Say so when it actually changed.
         let reloaded = if let Ok(mut a) = self.agent.try_lock() {
             a.clear();
             a.project_docs_changed()
@@ -178,7 +179,8 @@ impl super::App {
     /// are part of the system prompt this conversation was started with; replacing
     /// them underneath it means the model has been told two different things about
     /// the project in one context. A changed `AGENTS.md` is picked up by the next
-    /// conversation (`/new`).
+    /// conversation (`/new`) or by the next compaction, which rebuilds the prompt
+    /// like a fresh session.
     fn reload_cmd(&mut self) {
         self.apply_config_reload(true);
         let cwd = std::path::PathBuf::from(self.current_cwd());

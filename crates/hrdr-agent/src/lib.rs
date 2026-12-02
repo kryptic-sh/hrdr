@@ -1032,6 +1032,13 @@ pub struct Agent {
     /// Base-directory override for memory storage (see [`AgentConfig::memory_dir`]),
     /// kept so the roots re-resolve correctly on `clear`/`set_cwd`.
     memory_dir: Option<PathBuf>,
+    /// Roots that were set explicitly (see [`AgentConfig::memory_roots`]), kept so a
+    /// rebuild never re-derives a scope the caller chose: a delegated sub-agent
+    /// inherits the parent's roots while its cwd is narrower, and deriving from
+    /// that cwd would silently move its project memory. Fixed for the agent's life
+    /// — only a delegated agent sets them, and `set_cwd` is reachable only on the
+    /// session host, so they cannot go stale behind a project switch.
+    memory_roots: Option<(PathBuf, PathBuf)>,
     /// Names of the sub-agents available via the `task` tool (built-ins +
     /// discovered files + config), for `@name` mention routing in the frontend.
     agent_names: Vec<String>,
@@ -1593,10 +1600,12 @@ mod tests {
     /// A new conversation starts from the `AGENTS.md` that is on disk *now*, and
     /// says so when that differs from what was in the prompt.
     ///
-    /// A running conversation is never re-seeded with it. The agent that edited the
+    /// A running conversation is not re-seeded with it. The agent that edited the
     /// file has the change in its context already — telling it again would state the
     /// project's rules twice in one context, from two different versions of the file.
-    /// Another session that wants the change starts a new conversation.
+    /// Compaction and a `/cwd` switch are the exceptions — both rebuild like a fresh
+    /// session, so a change on disk takes effect at the next summary or directory
+    /// switch. Another session that wants the change starts a new conversation.
     #[test]
     fn a_new_conversation_picks_up_a_changed_agents_md() {
         let dir = tempfile::tempdir().unwrap();

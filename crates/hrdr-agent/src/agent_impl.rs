@@ -616,6 +616,7 @@ impl Agent {
             agent_prompt: config.agent_prompt,
             memory_enabled: config.memory,
             memory_dir: config.memory_dir,
+            memory_roots: config.memory_roots,
             agent_names,
             commands,
             skills,
@@ -724,7 +725,7 @@ impl Agent {
         }
         // New tools changed the set the model is told about — rebuild the prompt.
         if !self.mcp_clients.is_empty() {
-            self.refresh_system();
+            self.refresh_system(true);
         }
         notices
     }
@@ -733,11 +734,12 @@ impl Agent {
     /// Whether the project docs re-read by the last [`Self::clear`] / [`Self::set_cwd`]
     /// differ from the ones that were in the prompt.
     ///
-    /// A *running* conversation is never re-seeded with a changed `AGENTS.md`: the
-    /// agent that edited the file already has the change in its context, and
-    /// re-injecting it would say the same thing twice. A new conversation
-    /// (`/new`) starts from whatever is on disk now, and this is how a frontend
-    /// knows to mention it.
+    /// A running conversation is not re-seeded with a changed `AGENTS.md` by a
+    /// turn's own bookkeeping: the agent that edited the file already has the
+    /// change in its context, and re-injecting it would say the same thing twice.
+    /// Compaction re-seeds it (and deliberately does not raise this flag), as does
+    /// a `/cwd` switch. A new conversation (`/new`) starts from whatever is on disk
+    /// now, and this is how a frontend knows to mention it.
     pub fn project_docs_changed(&self) -> bool {
         self.project_docs_changed
     }
@@ -779,7 +781,7 @@ impl Agent {
         Arc::make_mut(&mut self.messages).clear();
         self.reset_read_files();
         self.reset_session_cost();
-        self.refresh_system();
+        self.refresh_system(true);
         // A fresh conversation deserves a fresh chance at proactive compaction —
         // whatever made the summarizer fail belonged to the old history (or was
         // transient), not to this agent for the rest of the session.
@@ -804,13 +806,16 @@ impl Agent {
     /// Rebuild `messages[0]` with a freshly-read memory index, leaving project
     /// docs as they are.
     ///
-    /// Compaction and path-style changes call this. A running conversation is deliberately never
-    /// re-seeded from `AGENTS.md` — the agent that edited the file already has
-    /// the change in its context — but the *memory index* is different: a note
-    /// the agent saves this session exists for it only as a tool exchange in the
-    /// history, and compaction summarizes that exchange away. Without this the
-    /// note would be on disk, missing from the index, and gone from the
-    /// conversation: saved and then invisible.
+    /// Tool registration and path-style changes call this. A running conversation
+    /// is not re-seeded from `AGENTS.md` — the agent that edited the file already
+    /// has the change in its context, and the places that do re-seed it
+    /// (compaction and a `/cwd` switch) go through [`Self::refresh_system`]
+    /// instead — but the *memory index* is different: a note the agent saves this
+    /// session exists for it only as a tool exchange in the history, and compaction
+    /// summarizes that exchange away. Without re-reading, a rebuild would carry the
+    /// old index forward:
+    /// the note on disk, missing from the index, and no longer in the
+    /// conversation — saved and then invisible.
     ///
     /// Re-reads from the memory roots already resolved for this cwd, so it does
     /// no path resolution and cannot change scope.
@@ -865,8 +870,18 @@ impl Agent {
 
     /// Re-gather `AGENTS.md` for the current cwd and rebuild the system prompt
     /// in `messages[0]` (seeding it if the history is empty). Shared by
-    /// [`Self::clear`], [`Self::set_cwd`] and [`Self::set_messages`].
-    fn refresh_system(&mut self) {
+    /// [`Self::clear`], [`Self::set_cwd`], [`Self::set_messages`],
+    /// [`Self::connect_mcp`] and [`Self::compact`], which calls it so that a
+    /// session's first post-compaction prompt reflects the project files as they
+    /// are now — compaction is a fresh session plus a summary.
+    ///
+    /// `announce_skips` re-queues the notices for instruction files that were
+    /// found and not loaded. A fresh session or a project switch must say so for
+    /// every one of them; compaction runs repeatedly on one session, so it
+    /// re-raises only the files that are new since the snapshot it replaces — a
+    /// file that crossed a cap mid-session has never been announced, and losing
+    /// its instructions silently is the failure the notice exists to prevent.
+    pub(crate) fn refresh_system(&mut self, announce_skips: bool) {
         // Whether the project docs on disk differ from the ones already in the
         // prompt. Content, not just mtime: a `touch` moves the timestamp without
         // changing a word, and re-announcing a reload that changed nothing is a lie.
@@ -875,11 +890,19 @@ impl Agent {
         // A `set_cwd` into a project whose AGENTS.md is over a cap has to say so
         // too — the file is missing from the prompt this call just rebuilt. Deduped,
         // since `/clear` re-runs this against the same tree.
-        for notice in docs
-            .skipped
-            .iter()
-            .map(|s| s.notice(self.ctx.unix_style_paths))
-        {
+        //
+        // Compared by path, not by the whole `SkippedAgentDoc`: a file already over
+        // the cap that grows (or was edited) would otherwise look new every time and
+        // re-announce on each compaction.
+        for skip in docs.skipped.iter().filter(|skip| {
+            announce_skips
+                || !self
+                    .project_docs
+                    .skipped
+                    .iter()
+                    .any(|previous| previous.path == skip.path)
+        }) {
+            let notice = skip.notice(self.ctx.unix_style_paths);
             if !self.pending_notices.contains(&notice) {
                 self.pending_notices.push(notice);
             }
@@ -887,8 +910,15 @@ impl Agent {
         self.project_docs = docs;
         // Re-resolve memory roots for the (possibly changed) cwd and reload the
         // index, so `/clear` and `set_cwd` reflect saved notes for this project.
+        // Roots that were set explicitly win, as they do at construction: a
+        // delegated sub-agent inherits its parent's scope while its own cwd is
+        // narrower, and deriving here would silently move its project memory.
+        let roots = self
+            .memory_roots
+            .clone()
+            .or_else(|| memory_dirs(&self.ctx.cwd, self.memory_dir.as_deref()));
         let memory = if self.memory_enabled {
-            if let Some((proj, glob)) = memory_dirs(&self.ctx.cwd, self.memory_dir.as_deref()) {
+            if let Some((proj, glob)) = roots {
                 let mem = gather_memory(&proj, &glob, self.ctx.unix_style_paths);
                 self.ctx.memory_project = Some(proj);
                 self.ctx.memory_global = Some(glob);
@@ -987,7 +1017,7 @@ impl Agent {
         // picked up an edited file, tell the user" — a resume is not that event
         // and must not raise the notice, so restore whatever it was.
         let docs_changed = self.project_docs_changed;
-        self.refresh_system();
+        self.refresh_system(true);
         self.project_docs_changed = docs_changed;
     }
 
@@ -1400,7 +1430,7 @@ impl Agent {
     /// directory and refreshes the system prompt in place.
     pub fn set_cwd(&mut self, cwd: std::path::PathBuf) {
         self.ctx.cwd = cwd;
-        self.refresh_system();
+        self.refresh_system(true);
     }
 
     /// The rendered system prompt currently in effect (message 0).

@@ -999,17 +999,34 @@ impl Agent {
         // Replace history: the system prompt, a user message carrying the
         // summary as the continuation seed, then the recent tail verbatim.
         //
-        // The system prompt is rebuilt rather than cloned, so the memory index
-        // reflects notes saved during THIS session. It has to happen here
-        // specifically: the agent's own `memory` write is visible to it only as a
-        // tool exchange in the history, and compaction is the moment that exchange
-        // is summarized away. Cloning the old prompt forward would leave the note
-        // on disk, absent from the index, and no longer in the conversation —
-        // saved and then invisible. Refreshing costs nothing here because
-        // compaction rewrites the history anyway, so the prefix cache is already
-        // gone. (A *running* session is otherwise never re-seeded — see
-        // `refresh_system`'s callers.)
-        self.refresh_system_prompt_in_place();
+        // The system prompt is rebuilt rather than cloned, for two reasons.
+        //
+        // The memory index must reflect notes saved during THIS session. It has
+        // to happen here specifically: the agent's own `memory` write is visible
+        // to it only as a tool exchange in the history, and compaction is the
+        // moment that exchange is summarized away. Cloning the old prompt forward
+        // would leave the note on disk, absent from the index, and no longer in
+        // the conversation — saved and then invisible.
+        //
+        // The project docs — and the commands, skills and gate re-discovered
+        // beside them — must be gathered from disk again, because compaction is a
+        // fresh session plus a summary: an `AGENTS.md` edited during the session
+        // applies to the next prompt the way it would at launch. The docs held
+        // since launch are a snapshot, and carrying it forward would keep an
+        // edited rule invisible for the rest of the session.
+        //
+        // Refreshing costs nothing here because compaction rewrites the history
+        // anyway, so the prefix cache is already gone. (A turn's own bookkeeping
+        // never re-seeds a running session from `AGENTS.md`; compaction and a
+        // `/cwd` switch are what do — see `refresh_system`'s callers.)
+        //
+        // `false`: a fresh-session boundary announces every file it could not
+        // load; compaction repeats on one session, so it raises only the ones that
+        // were not skipped in the snapshot it replaces. The docs-changed flag
+        // belongs to `/clear`, so it is kept rather than raised here.
+        let docs_changed = self.project_docs_changed;
+        self.refresh_system(false);
+        self.project_docs_changed = docs_changed;
         let system = self.messages[0].clone();
         let tail: Vec<ChatMessage> = self.messages[tail_start..].to_vec();
         let continuation = format!(
