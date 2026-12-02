@@ -61,10 +61,63 @@ That is what makes "agents talking to each other" safe: a reply is authenticated
 as that agent whether it crosses a pipe or the internet, so phase 2 below is the
 layer, not an optional hardening step.
 
+## One protocol, local or network
+
+The protocol is transport-agnostic: the same frames, the same signed envelope,
+the same 64 KiB bound and deadline, with a transport adapter underneath. Two
+adapters are first-class, chosen per peer:
+
+- **local** — `local_ipc`, authenticated by the kernel as the same OS user. The
+  default for a peer on this machine, and the only one that carries that
+  guarantee.
+- **network** — loopback or tailnet TCP, or SSH exec, authenticated by the
+  envelope (and SSH/tailnet for the machine). Required for another machine.
+
+Selection is per peer (`transport = "local" | "ssh" | "tcp"`, default `auto`:
+local when the peer is this machine). That keeps the protocol one implementation
+and lets the same-machine transport change later without a protocol change.
+
+**Same-machine over the network** (owner's suggestion) becomes an experiment,
+not a rewrite: point a local peer at the loopback adapter. The local pipe cannot
+simply be dropped — a loopback listener has no peer credentials, so any local
+user could connect — so it needs either:
+
+- **a token handshake — recommended.** The local endpoint stays but only as an
+  authenticator: the client connects, the kernel proves its uid/SID (both
+  platforms already do this), and receives a short-lived, single-use token bound
+  to the listener's port and the client's address. The message itself goes over
+  TCP with the envelope: the token proves the OS user, the key proves the
+  device.
+- **key-only**, with the guarantee dropping from "same OS user" to "holds the
+  key file".
+
+It is worth trying because one framing and one auth check for local and remote
+removes a second failure mode (the Windows named-pipe path is where the
+long-running cross-process messaging flake lives). Costs: one loopback listener
+per session, bound to `127.0.0.1` only; single-use, short-TTL tokens; the token
+must never appear in the discovery record.
+
 ## Options
 
-**A. SSH exec transport — recommended for phase 1.** No listener and no daemon:
-discovery is `ssh <host> hrdr __peer list --json`, delivery is
+**Recommended: length-prefixed frames over TCP, wrapped in Noise IK.** The
+protocol already frames at 64 KiB; TCP gives ordering and is available on
+loopback and across the internet; Noise IK (the `snow` crate) authenticates both
+ends with static X25519 keys, encrypts the stream, and gives replay resistance
+and forward secrecy from the ephemeral keys. Pairing is a pinned per-peer public
+key — the same shape as SSH host keys, no CA, no hostnames, no certificate
+generation, one small dependency. Same-machine: bind `127.0.0.1`; when the "same
+OS user" guarantee matters, keep the token handshake above as well. Remote
+reachability stays SSH/Tailscale; where no route exists,
+`ssh <host> hrdr __peer send` remains the zero-listener fallback.
+
+Alternatives: **mutual TLS with `rustls`** (already present transitively via
+`reqwest`) needs `rcgen` for self-signed identities plus certificate pinning —
+standard, but more moving parts for the same property. **QUIC (`quinn`)** adds
+muxing and TLS for no benefit at 64 KiB. **SSH exec** has no dependencies at all
+but costs one handshake per message and has no push channel.
+
+**A. SSH exec transport — the zero-dependency fallback.** No listener and no
+daemon: discovery is `ssh <host> hrdr __peer list --json`, delivery is
 `ssh <host> hrdr __peer send` with the body on **stdin** (never argv). Hosts
 come from a config list, never from model output. Authentication is the SSH key
 the user already has; host keys authenticate the machine. Cost: one SSH
@@ -119,12 +172,16 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    session and agent, receiver-side verification before queueing, dedupe by
    request id. This is the authenticated messaging layer: it covers the local
    pipe first, so the guarantee is uniform before any byte leaves the machine.
-2. **SSH transport.** `[[peers]]` config (`host`, `name`, optional port); `ssh`
-   discovery merged into `sessions`; delivery via stdin; remote provenance in
-   the peer block. Tests use a fake `ssh` script (the E2E fixtures already stub
-   `gh` this way), so CI needs no network.
-3. **Tailnet TCP.** The same envelope over a direct connection; no per-message
-   process.
+2. **TCP + Noise IK for both transports.** Length-prefixed frames over TCP,
+   Noise IK with pinned static keys: loopback for same-machine peers (plus the
+   token handshake where the OS-user guarantee matters), tailnet/LAN for remote
+   ones. One framing, one auth check, one failure mode; replacing the local pipe
+   with loopback TCP is the same change.
+3. **SSH exec fallback.** `[[peers]]` config (`host`, `name`, optional port);
+   `ssh` discovery merged into `sessions`; delivery via stdin; remote provenance
+   in the peer block. For machines with no direct route and for a first remote
+   slice without a listener. Tests use a fake `ssh` script (the E2E fixtures
+   already stub `gh` this way), so CI needs no network.
 4. **Relay / offline queue** only if asked for.
 
 ## Open questions for the owner
