@@ -674,6 +674,16 @@ push each verified slice to `main` before proceeding to the next slice.
     the live stream is call-scoped. There is no running-tools panel; the only
     panel renders `BackgroundTask` rows (`hrdr-app::subagents`).
 
+13. **One messaging seam — investigation started 2026-12-02.** Cross-session
+    messaging and main ↔ sub-agent messaging should be the same seam with a
+    different transport: in process for an agent and the sub-agent it started,
+    `local_ipc` for two sessions. Today only the final `Steer` delivery is
+    shared; identity, discovery, transport, wake and provenance live in the
+    session layer, and a sub-agent has none of them (no address, no tools to
+    speak, `task_steer` is parent-only and its result arrives as a
+    `drain_background` user message). Plan, open questions and current state:
+    [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md).
+
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
 with `WLR_BACKENDS=headless`. Neither was run: this machine's WSL has neither

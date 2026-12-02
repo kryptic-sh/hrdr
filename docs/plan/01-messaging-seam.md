@@ -1,0 +1,73 @@
+# 01 — One messaging seam
+
+Status: **investigation** (started 2026-12-02). Nothing implemented.
+
+## What is wanted
+
+One messaging seam that both kinds of conversation use, with the transport as
+the only difference:
+
+- **In process** — the main (orchestrating) agent and a sub-agent it started. No
+  OS pipe, no network.
+- **Cross agent** — two sessions on the same machine, over the existing
+  `local_ipc` transport.
+
+The same capabilities on both sides: a child can be asked something while it
+works and can ask the main agent something back, and sessions keep the identity,
+discovery, wake and provenance they have today. The session transport is a
+transport, not the layer that owns messaging.
+
+## What exists today (verified 2026-12-02)
+
+- **Shared at the last hop only.** `hrdr-agent::events::Steer` (`sent`,
+  `display`, attachments) is the value every delivery ends in.
+  `Messaging::dequeue` returns `Option<Steer>`
+  (`crates/hrdr-agent/src/messaging/mod.rs`), and a sub-agent's run loop drains
+  a queue of the same type (`delegation.rs`: `steering_queue`, the `SteerTool`).
+- **Session layer** (`crates/hrdr-agent/src/messaging/`,
+  `hrdr_tools::local_ipc`): identity and registration
+  (`Messaging::{start, refresh, descriptor}`), discovery (`discover`,
+  `discover_detailed`), the pipe transport and its per-client authentication,
+  the inbox, `wait`/`arrival`, `close`, and the `sessions` / `message_session`
+  tools in `hrdr-tui`'s `app::messaging_tools`.
+- **Sub-agent layer** (`crates/hrdr-agent/src/delegation.rs`): every `task` runs
+  detached; the parent steers it by task id (`task_steer`); the child has no
+  identity, no messaging tools, and no way to address the parent. Its result is
+  delivered by `drain_background` as a user message, not as a message on a
+  channel.
+- **Provenance** is a concern the session layer already solves; the sub-agent
+  path carries none.
+
+## Design questions to settle
+
+1. **The seam's shape.** A channel/envelope abstraction with an addressable
+   endpoint (`send`, `receive`/dequeue, wake), plus two transports: an
+   in-process one keyed by a task/session handle and the existing IPC one. Which
+   layer owns the queue — the channel, or the agent run loop as today?
+2. **Identity.** A sub-agent needs an address and a provenance marker the parent
+   (and, if policy allows, other sessions) can see. Is a child addressable only
+   by its parent (private channel) or also by discovery?
+3. **Replies.** The child must be able to ask the parent a question mid-work and
+   wait for an answer without ending its turn, and the parent must be able to
+   answer a question without cancelling the child's work. What delivery points
+   exist for that (the turn loop's steering drain is the only one today)?
+4. **Capabilities.** Which tools does a child get — the same `sessions` /
+   `message_session`, or a narrower pair? Can a child message a peer session, or
+   only its parent? What does that do to the per-repo sub-agent caps and to
+   provenance?
+5. **Delivery guarantees.** Ordering, one message at a time on a busy agent,
+   undelivered messages on rotation/exit, wake of an idle runtime — the session
+   layer's rules, and whether the in-process transport inherits them unchanged.
+6. **The existing seams to keep.** `task_steer` (parent → child) and
+   `drain_background` (child result → parent) must keep working or be expressed
+   as the new seam; decide which, and migrate rather than duplicate.
+
+## Order of work
+
+1. Finish the investigation: trace both layers end to end, list every place a
+   message enters or leaves an agent, and settle questions 1–3 with the owner.
+2. Design note in this file: the seam's types and the two transports.
+3. Implement the seam with the in-process transport first (parent ↔ child), then
+   move the IPC transport behind it without changing its behaviour.
+4. Tests: a child asking the parent and being answered; a session and a
+   sub-agent exchanging through the same code path; the IPC suite unchanged.
