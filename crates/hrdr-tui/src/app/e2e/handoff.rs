@@ -246,7 +246,11 @@ async fn invalid_handoff_sidecar_is_ignored_but_the_session_recovers() {
     app.adopt_handoff_queue(Some(&operation_id));
     assert!(
         !queue_path.exists(),
-        "an invalid sidecar cannot belong to the claim and is removed"
+        "an invalid sidecar cannot belong to the claim and is removed; transcript: {:?}",
+        app.transcript()
+            .iter()
+            .map(|entry| format!("{:?}", entry.kind))
+            .collect::<Vec<_>>()
     );
     assert!(app.activate_update_continuation());
     while app.running() {

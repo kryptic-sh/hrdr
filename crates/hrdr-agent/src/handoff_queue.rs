@@ -386,6 +386,14 @@ mod tests {
         );
     }
 
+    /// A failure to open the path is an I/O error, not "this is not our
+    /// sidecar" — the distinction decides whether recovery keeps or deletes the
+    /// file, and the file may be the only copy of a replayed opener.
+    ///
+    /// Unix only: the fixture is a path whose parent is a regular file, which is
+    /// `ENOTDIR` here. Windows reports the same path as not-found, so the
+    /// classification of a genuine I/O failure cannot be pinned with it there.
+    #[cfg(unix)]
     #[test]
     fn an_unreadable_path_is_an_io_error_not_an_invalid_sidecar() {
         let dir = tempfile::tempdir().unwrap();
