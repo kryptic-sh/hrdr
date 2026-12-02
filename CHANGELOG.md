@@ -18,7 +18,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is larger) is ignored with a notice, and compaction keeps the
   context-full trigger instead of switching off. Unset keeps the previous
   behaviour exactly. Sub-agents inherit the setting at launch and resolve a
-  share against their own window (`crates/hrdr-agent`).
+  share against their own window; the `--auto-compact-size` flag sets it for one
+  run, and a config reload moves it live. The status gauge draws its red line
+  from the token count the agent actually compacts at, so it can no longer
+  disagree with the agent (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`, `apps/hrdr`).
 
 - **The TODO panel shows goals as one compact row, and `/goal` can read or clear
   them.** A long-standing goal used to take a row of the panel per goal, pushing

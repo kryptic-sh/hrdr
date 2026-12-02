@@ -1993,10 +1993,12 @@ fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>) 
         tokens_out: pane.state().usage.tokens_out,
         ctx_used: pane.state().usage.ctx_used(),
         context_window: pane.state().usage.context_window,
-        // Both belong to the agent being shown: they set where *its* gauge turns
-        // red, and a sub-agent on a 64k local model has its own threshold.
+        // All of these belong to the agent being shown: together they set where
+        // *its* gauge turns red, and a sub-agent on a 64k local model has its own
+        // threshold.
         auto_compact_enabled: pane.auto_compact,
         compaction_reserved: pane.compaction_reserved,
+        auto_compact_at: pane.auto_compact_at,
         provider: Some(pane.provider()),
         model: pane.model(),
         session: Some(session.as_str()),

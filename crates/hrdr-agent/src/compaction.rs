@@ -22,13 +22,15 @@ use crate::{
     is_context_overflow,
 };
 
-/// The context-usage token count at which proactive compaction fires:
-/// `context_window − reserved`. The reserve is clamped to a quarter of the window
-/// so a `reserved` larger than a small model's context still leaves a sane trigger
-/// (a trigger of 0 would compact every turn).
+/// The context-usage token count at which proactive compaction fires when no
+/// [`AutoCompactSize`] is configured: `context_window − reserved`. The reserve is
+/// clamped to a quarter of the window so a `reserved` larger than a small model's
+/// context still leaves a sane trigger (a trigger of 0 would compact every turn).
 ///
-/// One owner, used by the agent's own [`Agent::maybe_self_compact`] and by a
-/// frontend's threshold check, so the two cannot drift apart.
+/// The agent resolves it through its [`CompactionPolicy`] and publishes the result
+/// as [`AgentEntry::auto_compact_at`](crate::AgentEntry::auto_compact_at), so a
+/// frontend draws the gauge from the same figure the agent actually decides with —
+/// a configured size included — rather than recomputing a threshold of its own.
 pub fn compaction_trigger(window: u32, reserved: u32) -> u32 {
     window.saturating_sub(reserved.min(window / 4))
 }
@@ -1404,6 +1406,9 @@ impl Agent {
             self.auto_compact_size_noted = None;
         }
         self.auto_compact_size = size;
+        // The resolved threshold this publishes moves with the size, so a reload
+        // that changes only `auto_compact_size` moves the gauge with it.
+        self.publish_chrome();
     }
 
     /// Compact this agent's own history when it is close to filling its context

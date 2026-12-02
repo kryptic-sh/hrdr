@@ -462,6 +462,7 @@ async fn spawn_background(
         effort: None,
         auto_compact: true,
         compaction_reserved: 0,
+        auto_compact_at: None,
         // The sub-agent's own confinement — a jailed delegation is confined,
         // and the badge must say so rather than mirror the parent's mode.
         sandbox: sub
@@ -3051,6 +3052,7 @@ mod attachment_tests {
             effort: None,
             auto_compact: true,
             compaction_reserved: 0,
+            auto_compact_at: None,
             sandbox: hrdr_tools::SandboxMode::None,
             todos: Default::default(),
             goals: Default::default(),

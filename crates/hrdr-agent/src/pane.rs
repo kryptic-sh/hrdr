@@ -103,6 +103,9 @@ pub struct Pane {
     /// 64k local model has a different threshold from a main agent on 200k.
     pub auto_compact: bool,
     pub compaction_reserved: u32,
+    /// The token count this agent would actually compact at — the threshold its
+    /// context gauge turns red at. `None` when the agent cannot decide yet.
+    pub auto_compact_at: Option<u32>,
     /// The sandbox confinement this agent's tools enforce — the badge the status
     /// bar shows next to the context gauge. Per agent: a jailed delegation has
     /// its own.
@@ -289,6 +292,7 @@ impl Default for PaneSet {
                 effort: None,
                 auto_compact: true,
                 compaction_reserved: 0,
+                auto_compact_at: None,
                 sandbox: hrdr_tools::SandboxMode::None,
                 todos: Default::default(),
                 goals: Default::default(),
@@ -452,6 +456,7 @@ impl PaneSet {
                         effort: None,
                         auto_compact: true,
                         compaction_reserved: 0,
+                        auto_compact_at: None,
                         sandbox: s.sandbox,
                         todos: Default::default(),
                         goals: Default::default(),
@@ -472,6 +477,7 @@ impl PaneSet {
             pane.effort = s.effort;
             pane.auto_compact = s.auto_compact;
             pane.compaction_reserved = s.compaction_reserved;
+            pane.auto_compact_at = s.auto_compact_at;
             pane.sandbox = s.sandbox;
             pane.todos = s.todos;
             pane.goals = s.goals;
@@ -538,6 +544,7 @@ struct LiveSnapshot {
     effort: Option<String>,
     auto_compact: bool,
     compaction_reserved: u32,
+    auto_compact_at: Option<u32>,
     sandbox: hrdr_tools::SandboxMode,
     todos: std::sync::Arc<std::sync::Mutex<Vec<hrdr_tools::TodoItem>>>,
     goals: std::sync::Arc<std::sync::Mutex<Vec<hrdr_tools::GoalItem>>>,
@@ -585,6 +592,7 @@ impl From<&AgentEntry> for LiveSnapshot {
             effort: e.effort.clone(),
             auto_compact: e.auto_compact,
             compaction_reserved: e.compaction_reserved,
+            auto_compact_at: e.auto_compact_at,
             sandbox: e.sandbox,
             todos: std::sync::Arc::clone(&e.todos),
             goals: std::sync::Arc::clone(&e.goals),
@@ -647,6 +655,7 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
         && pane.effort.as_deref() == entry.effort.as_deref()
         && pane.auto_compact == entry.auto_compact
         && pane.compaction_reserved == entry.compaction_reserved
+        && pane.auto_compact_at == entry.auto_compact_at
         && pane.sandbox == entry.sandbox
         // Same Arc means an in-place `todo` mutation is visible without a rebuild.
         && std::sync::Arc::ptr_eq(&pane.todos, &entry.todos)
@@ -1062,6 +1071,7 @@ mod tests {
             e.effort = Some("high".into());
             e.auto_compact = false;
             e.compaction_reserved = 4_000;
+            e.auto_compact_at = Some(5_000);
             e.todos = std::sync::Arc::clone(&todos);
         });
 
@@ -1073,6 +1083,11 @@ mod tests {
         assert_eq!(p.effort.as_deref(), Some("high"));
         assert!(!p.auto_compact, "its own auto-compact setting");
         assert_eq!(p.compaction_reserved, 4_000, "its own red-line");
+        assert_eq!(
+            p.auto_compact_at,
+            Some(5_000),
+            "and the threshold it actually fires at"
+        );
         assert_eq!(
             p.todos.lock().unwrap()[0].content,
             "the sub-agent's own task",
@@ -1163,6 +1178,7 @@ mod tests {
             effort: None,
             auto_compact: true,
             compaction_reserved: 0,
+            auto_compact_at: None,
             sandbox: hrdr_tools::SandboxMode::Write,
             todos: Default::default(),
             goals: Default::default(),
@@ -1217,6 +1233,7 @@ mod tests {
                 effort: None,
                 auto_compact: true,
                 compaction_reserved: 0,
+                auto_compact_at: None,
                 sandbox: hrdr_tools::SandboxMode::None,
                 todos: Default::default(),
                 goals: Default::default(),

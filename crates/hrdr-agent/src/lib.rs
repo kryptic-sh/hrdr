@@ -3342,6 +3342,98 @@ mod tests {
         assert_eq!(agent.context_window, Some(272_000));
     }
 
+    /// The agent publishes the exact token count its own policy compacts at, so
+    /// a frontend's gauge turns red where compaction actually fires — including
+    /// a configured `auto_compact_size`, which the raw `window − reserved`
+    /// figure knows nothing about.
+    #[test]
+    fn publish_chrome_carries_the_agents_resolved_compaction_threshold() {
+        use crate::{AgentUsage, AutoCompactSize};
+
+        let published = |size: Option<AutoCompactSize>| -> Option<u32> {
+            let agent = Agent::new(AgentConfig {
+                context_window: Some(200_000),
+                auto_compact_size: size,
+                ..Default::default()
+            })
+            .unwrap();
+            let shared = Arc::new(tokio::sync::Mutex::new(agent));
+            let live = AgentRegistry::new();
+            live.register_session(
+                Arc::clone(&shared),
+                steering_queue(),
+                "m".to_string(),
+                None,
+                String::new(),
+                AgentUsage::default(),
+            );
+            shared
+                .try_lock()
+                .expect("the agent is not locked")
+                .attach_live(live.clone(), MAIN_KEY);
+            live.with(|v| {
+                v.iter()
+                    .find(|e| e.key == MAIN_KEY)
+                    .and_then(|e| e.auto_compact_at)
+            })
+        };
+
+        // A share resolves against the model's own window: 50% of 200k.
+        assert_eq!(published(Some(AutoCompactSize::Percent(50))), Some(100_000));
+
+        // A reload that changes only the size republishes the threshold: without
+        // it the gauge would keep drawing the old red line.
+        let agent = Agent::new(AgentConfig {
+            context_window: Some(200_000),
+            ..Default::default()
+        })
+        .unwrap();
+        let shared = Arc::new(tokio::sync::Mutex::new(agent));
+        let live = AgentRegistry::new();
+        live.register_session(
+            Arc::clone(&shared),
+            steering_queue(),
+            "m".to_string(),
+            None,
+            String::new(),
+            AgentUsage::default(),
+        );
+        let published_at = |live: &AgentRegistry| {
+            live.with(|v| {
+                v.iter()
+                    .find(|e| e.key == MAIN_KEY)
+                    .and_then(|e| e.auto_compact_at)
+            })
+        };
+        {
+            let mut agent = shared.try_lock().expect("the agent is not locked");
+            agent.attach_live(live.clone(), MAIN_KEY);
+            assert_eq!(
+                published_at(&live),
+                Some(crate::compaction_trigger(
+                    200_000,
+                    crate::DEFAULT_COMPACTION_RESERVED
+                )),
+                "control: unset publishes the context-full trigger"
+            );
+            agent.set_auto_compact_size(Some(AutoCompactSize::Percent(50)));
+        }
+        assert_eq!(
+            published_at(&live),
+            Some(100_000),
+            "the setter republishes the resolved threshold for the gauge"
+        );
+        // Unset uses the context-full trigger — the same fallback the gauge had
+        // before the agent published a resolved threshold at all.
+        assert_eq!(
+            published(None),
+            Some(crate::compaction_trigger(
+                200_000,
+                crate::DEFAULT_COMPACTION_RESERVED
+            ))
+        );
+    }
+
     #[test]
     fn subagent_window_on_codex_endpoint_always_rederives_never_inheriting() {
         use super::{CHATGPT_CODEX_BASE_URL, child_context_window};
@@ -6181,6 +6273,7 @@ mod tests {
                     effort: None,
                     auto_compact: true,
                     compaction_reserved: 0,
+                    auto_compact_at: None,
                     sandbox: hrdr_tools::SandboxMode::None,
                     todos: Default::default(),
                     goals: Default::default(),
@@ -6300,6 +6393,7 @@ mod tests {
                     effort: None,
                     auto_compact: true,
                     compaction_reserved: 0,
+                    auto_compact_at: None,
                     sandbox: hrdr_tools::SandboxMode::None,
                     todos: Default::default(),
                     goals: Default::default(),

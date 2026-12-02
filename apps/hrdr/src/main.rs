@@ -187,8 +187,18 @@ struct Cli {
     #[arg(long, global = true)]
     auto_compact: Option<String>,
 
+    /// Where proactive compaction fires: a share of the model's context window
+    /// (`50%`) or an absolute token count (`100000`). Unset leaves the configured
+    /// value in force, or the context-full trigger when none is set.
+    #[arg(
+        long = "auto-compact-size",
+        global = true,
+        value_name = "PERCENT|TOKENS"
+    )]
+    auto_compact_size: Option<String>,
+
     /// Tokens reserved below the context window before auto-compaction fires
-    /// (default 20000); compaction triggers at context_window − this.
+    /// (default 16384); compaction triggers at context_window − this.
     #[arg(long, global = true)]
     compaction_reserved: Option<u32>,
 
@@ -909,6 +919,31 @@ async fn main() -> Result<()> {
                  keeping {}",
                 b, config.auto_compact
             ),
+        }
+    }
+    if let Some(s) = cli.auto_compact_size.as_deref() {
+        // Same rule as the config file and env: a value the agent cannot use is
+        // reported and the current setting kept, never dropped silently.
+        let current = config
+            .auto_compact_size
+            .map(hrdr_agent::AutoCompactSize::as_str)
+            .unwrap_or_else(|| "unset".to_string());
+        match hrdr_agent::AutoCompactSize::parse(s) {
+            Ok(size) => {
+                let floor = hrdr_agent::auto_compact_floor(config.preserve_recent_tokens);
+                match size {
+                    hrdr_agent::AutoCompactSize::Tokens(tokens) if tokens < floor => eprintln!(
+                        "warning: --auto-compact-size: resolves to {tokens} tokens, below the \
+                         {floor}-token minimum (preserve_recent_tokens = {}); must be at least \
+                         {floor} — keeping {current}",
+                        config.preserve_recent_tokens
+                    ),
+                    _ => config.auto_compact_size = Some(size),
+                }
+            }
+            Err(reason) => {
+                eprintln!("warning: --auto-compact-size: {reason} — keeping {current}");
+            }
         }
     }
     if let Some(n) = cli.compaction_reserved {

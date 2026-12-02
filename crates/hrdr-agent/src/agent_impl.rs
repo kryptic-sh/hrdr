@@ -1074,6 +1074,16 @@ impl Agent {
         let effort = self.client.effort().map(str::to_string);
         let window = self.context_window;
         let (auto_compact, reserved) = (self.auto_compact, self.compaction_reserved);
+        // The same policy the agent decides with (`maybe_self_compact`), so the
+        // gauge's red line cannot drift from where compaction actually fires.
+        let auto_compact_at = CompactionPolicy {
+            enabled: auto_compact,
+            size: self.auto_compact_size,
+            window,
+            reserved,
+            floor: auto_compact_floor(self.preserve_recent_tokens),
+        }
+        .fire_at();
         live.update(*key, |e| {
             e.model = model;
             e.provider = provider;
@@ -1081,6 +1091,7 @@ impl Agent {
             e.effort = effort;
             e.auto_compact = auto_compact;
             e.compaction_reserved = reserved;
+            e.auto_compact_at = auto_compact_at;
             e.usage.context_window = window;
         });
     }

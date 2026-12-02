@@ -196,6 +196,12 @@ pub struct AgentEntry {
     /// model has its own — and they set where its context gauge turns red.
     pub auto_compact: bool,
     pub compaction_reserved: u32,
+    /// The token count this agent would actually compact at, resolved from its
+    /// own policy (configured size, window, reserve and floor) — the threshold
+    /// its context gauge turns red at. `None` when it cannot decide: an unset
+    /// size with an unknown window, or a share whose window is not known yet.
+    /// The `auto_compact` toggle is applied by whoever draws the gauge, not here.
+    pub auto_compact_at: Option<u32>,
     /// The filesystem confinement this agent's tools enforce — what a frontend
     /// shows as the sandbox badge on the status bar. Set once from the agent's
     /// policy at registration; it is fixed for the agent's lifetime.
@@ -367,6 +373,7 @@ impl AgentRegistry {
                 effort: None,
                 auto_compact: true,
                 compaction_reserved: 0,
+                auto_compact_at: None,
                 sandbox,
                 todos: Default::default(),
                 goals: Default::default(),
@@ -1066,6 +1073,7 @@ mod tests {
             effort: None,
             auto_compact: true,
             compaction_reserved: 0,
+            auto_compact_at: None,
             sandbox: hrdr_tools::SandboxMode::None,
             todos: Default::default(),
             goals: Default::default(),

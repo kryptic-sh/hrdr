@@ -200,9 +200,14 @@ pub struct StatusInputs<'a> {
     /// Whether auto-compaction is enabled (the `auto_compact` toggle; `false`
     /// disables the red level).
     pub auto_compact_enabled: bool,
-    /// Token buffer reserved below the window — the gauge turns red once usage
-    /// reaches `context_window − compaction_reserved` (opencode's model).
+    /// Token buffer reserved below the window — the gauge's fallback red line is
+    /// `context_window − compaction_reserved` when the agent has not published a
+    /// resolved threshold ([`Self::auto_compact_at`]).
     pub compaction_reserved: u32,
+    /// The token count the agent would actually compact at, resolved from its
+    /// own policy. When set it overrides the `context_window − reserved` red
+    /// line, so a configured `auto_compact_size` moves the gauge with it.
+    pub auto_compact_at: Option<u32>,
     /// Active provider name, shown before the model when set.
     pub provider: Option<&'a str>,
     pub model: &'a str,
@@ -276,9 +281,13 @@ pub fn status_sections(i: &StatusInputs) -> Vec<StatusSeg> {
         Some(w) if w > 0 => {
             let frac = (i.ctx_used as f64 / w as f64).clamp(0.0, 1.0);
             // Fill color escalates with usage: green → amber → red at the
-            // auto-compact threshold (window − reserved, where compaction kicks
-            // in next turn).
-            let critical_at = crate::compaction_trigger(w, i.compaction_reserved);
+            // threshold the agent itself compacts at. The agent publishes the
+            // resolved figure (a configured `auto_compact_size` included), so
+            // the red line cannot drift from where compaction actually fires;
+            // fall back to the context-full trigger when it could not decide.
+            let critical_at = i
+                .auto_compact_at
+                .unwrap_or_else(|| crate::compaction_trigger(w, i.compaction_reserved));
             let level = if i.auto_compact_enabled && i.ctx_used as u32 >= critical_at {
                 CtxLevel::Critical
             } else if frac >= 0.70 {
@@ -386,6 +395,7 @@ mod tests {
             context_window: Some(1000),
             auto_compact_enabled: true,
             compaction_reserved: 150, // critical at 1000 − 150 = 850 ≤ 900
+            auto_compact_at: None,
             provider: Some("zen"),
             model: "qwen3",
             session: Some("my-session"),
@@ -508,5 +518,25 @@ mod tests {
                 .iter()
                 .any(|s| s.runs.iter().any(|r| r.role == StatusRole::CtxPlain))
         );
+    }
+
+    /// The gauge's red line is the threshold the agent publishes, not the raw
+    /// `window − reserved` figure: a configured `auto_compact_size` moves the
+    /// point where it turns red along with it.
+    #[test]
+    fn the_context_gauge_is_critical_at_the_agents_published_threshold() {
+        let level_at = |used: usize| {
+            let i = StatusInputs {
+                ctx_used: used,
+                auto_compact_at: Some(500),
+                ..inputs()
+            };
+            status_sections(&i)
+                .iter()
+                .find_map(|s| s.gauge.as_ref().map(|g| g.level))
+                .expect("the context gauge exists")
+        };
+        assert_eq!(level_at(500), CtxLevel::Critical);
+        assert_eq!(level_at(499), CtxLevel::Ok);
     }
 }

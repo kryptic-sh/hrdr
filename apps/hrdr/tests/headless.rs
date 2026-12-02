@@ -476,6 +476,45 @@ fn run_warns_on_a_mistyped_auto_compact() {
     );
 }
 
+/// A mistyped `--auto-compact-size` is warned about and the current setting kept,
+/// never dropped silently — the run proceeds (exit 0) with the flag named on
+/// stderr, like `--auto-compact`.
+#[test]
+fn run_warns_on_a_mistyped_auto_compact_size() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let out = run_hrdr(&server, &["run", "--auto-compact-size", "bogus", "hi"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "a mistyped size is a warning, not a usage error: {stderr:?}"
+    );
+    assert!(
+        stderr.contains("auto-compact-size") && stderr.contains("keeping"),
+        "stderr names the flag and says what was kept: {stderr:?}"
+    );
+    assert!(
+        stderr.contains("must be a percentage"),
+        "and repeats the parser's own reason: {stderr:?}"
+    );
+}
+
+/// An absolute size below the floor is warned about the same way, and the run
+/// proceeds: the agent falls back to the context-full trigger at run time.
+#[test]
+fn run_warns_on_an_auto_compact_size_below_the_floor() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let out = run_hrdr(&server, &["run", "--auto-compact-size", "10000", "hi"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "a below-floor size is a warning, not a usage error: {stderr:?}"
+    );
+    assert!(
+        stderr.contains("auto-compact-size") && stderr.contains("16384"),
+        "the warning names the floor: {stderr:?}"
+    );
+}
+
 // ── 6. a rejected optional parameter ─────────────────────────────────────────
 
 /// REGRESSION, process level: a provider that refuses an optional parameter used
