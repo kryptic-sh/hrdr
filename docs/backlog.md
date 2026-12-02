@@ -798,6 +798,19 @@ push each verified slice to `main` before proceeding to the next slice.
     starts on the local pipe before any remote transport exists (recommended, so
     the guarantee is uniform), and whether an agent's identity is its key plus a
     session-scoped id or a per-agent key.
+20. **Goals in the TODO panel are one compact label, not their full text —
+    requested 2026-12-02.** `todo_lines` (`crates/hrdr-tui/src/ui.rs`) renders
+    every non-cancelled goal as `goal_row`: `○ goal#<id> <content>`, so a long
+    standing intention fills the panel and pushes the actual tasks off it. Show
+    one row — `○ /goal active` (with `×N` when more than one) — and open a modal
+    popup listing the goals (id, content, status) on click, reusing the existing
+    modal chrome (`app.popup`, `draw_notice_popup`/`popup_bar`) and the todo
+    panel's click handling. Give it a keyboard path too (activating the row, or
+    a `/goal` command), since mouse-only would be inaccessible. Tests: the panel
+    row does not contain the goal content; the popup does; with zero goals the
+    row is absent and with several the count is shown. The existing
+    `goal_rows_render_above_todo_rows_in_the_todo_panel` test (`app/e2e.rs`)
+    needs updating for the compact form.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
