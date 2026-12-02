@@ -47,6 +47,21 @@ crash durability: a sudden power loss may lose or ambiguously preserve the
 newest handoff. Queues, child tasks and watches are not preserved; recovery
 restores the saved conversation and continues the turn, nothing else.
 
+**Status: partly done — check before relying on it (note dated 2026-12-02).**
+The tool itself is shipped and works for a quiescent session on Windows and
+Unix; this machine runs 0.19.0 at `8e66cb2b`, clean. What is **not** done is
+carrying work across the restart: the handoff requires queues, child tasks,
+watches and drafts to be empty first, and broadening it is an open owner
+decision in `docs/backlog.md` (queue item 8). Until that lands, do not treat
+`update` as a way to restart with work outstanding — finish or park the work,
+then update.
+
+**Update this note when the state changes.** Before using the tool, confirm
+readiness with `hrdr update-check --json` and `hrdr --build-info`; before
+trusting this paragraph, check whether the broadening item is still in the
+backlog. When it ships, rewrite the status above and delete the backlog entry —
+a stale "in progress" note is the same defect as a stale backlog.
+
 ## Project bookkeeping
 
 - Unsolved work and decisions: `docs/backlog.md` (delete an entry when it
