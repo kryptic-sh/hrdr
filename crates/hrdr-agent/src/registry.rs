@@ -604,41 +604,6 @@ impl AgentRegistry {
         });
     }
 
-    /// Whether every retained agent is idle with no queued or in-flight work.
-    ///
-    /// A handoff checkpoint cannot serialize a live turn, steering queue, tool
-    /// call, or compaction, so callers use this as the registry half of their
-    /// quiescence gate.
-    pub fn is_handoff_quiescent(&self) -> bool {
-        self.is_handoff_quiescent_tolerating_steering(None)
-    }
-
-    /// Like [`Self::is_handoff_quiescent`], but tolerates a queued steering
-    /// message for `key` only.
-    ///
-    /// That one queue can be persisted beside the handoff snapshot, so a
-    /// non-empty queue is the frontend's to carry; every other agent's queue,
-    /// and every turn, tool call and compaction, still blocks the handoff.
-    pub fn is_handoff_quiescent_tolerating_steering(&self, key: Option<u64>) -> bool {
-        self.with(|entries| {
-            entries.iter().all(|entry| {
-                !entry.running
-                    && !entry.compacting
-                    && (key == Some(entry.key)
-                        || entry
-                            .steering
-                            .lock()
-                            .map(|queue| queue.is_empty())
-                            .unwrap_or(false))
-                    && entry
-                        .events
-                        .lock()
-                        .map(|events| events.open_tools().is_empty())
-                        .unwrap_or(false)
-            })
-        })
-    }
-
     /// Whether agent `key` has a turn in flight.
     pub fn is_running(&self, key: u64) -> bool {
         self.with(|v| v.iter().any(|e| e.key == key && e.running))
@@ -1166,33 +1131,6 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    #[test]
-    fn tolerant_handoff_gate_still_blocks_a_sub_agent_queue() {
-        let live = AgentRegistry::new();
-        live.register(entry(MAIN_KEY));
-        live.update(MAIN_KEY, |e| e.running = false);
-        let sub = AgentRegistry::next_key();
-        live.register(entry(sub));
-        live.update(sub, |e| e.running = false);
-
-        live.enqueue(MAIN_KEY, crate::Steer::plain("carries with the handoff"));
-        assert!(
-            live.is_handoff_quiescent_tolerating_steering(Some(MAIN_KEY)),
-            "only the main queue — the one the sidecar carries — is tolerated"
-        );
-
-        live.enqueue(sub, crate::Steer::plain("belongs to a sub-agent"));
-        assert!(
-            !live.is_handoff_quiescent_tolerating_steering(Some(MAIN_KEY)),
-            "a sub-agent's queued message still blocks the handoff"
-        );
-        assert!(!live.is_handoff_quiescent());
-    }
-
-    /// The TODO list is agent state the model re-reads every turn, so ageing it is
-    /// the agent's job. It used to happen only in the TUI — meaning a headless run
-    /// and every delegated sub-agent kept their finished items forever and paid for
-    /// them in context on every request.
     #[test]
     fn completed_todos_age_out_after_their_ttl() {
         use hrdr_tools::TodoItem;

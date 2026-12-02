@@ -7,7 +7,6 @@
 //! module of `app`, so it reaches `App`'s private methods and fields directly.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -20,15 +19,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use super::DeferredUpdate;
-use super::{
-    AdmittedUpdate, App, Entry, EntryKind, LoginModal, PreparedUpdateCoordinator, StatusBarMode,
-    TurnMsg,
-};
+use super::{App, Entry, EntryKind, LoginModal, StatusBarMode, TurnMsg};
 use crate::ui;
 use hrdr_agent::AgentConfig;
 
-mod handoff;
 mod messaging;
 mod title;
 
@@ -65,7 +59,6 @@ enum MockReply {
 struct MockServer {
     base_url: String,
     requests: Arc<std::sync::atomic::AtomicUsize>,
-    bodies: Arc<Mutex<Vec<String>>>,
     _handle: tokio::task::JoinHandle<()>,
 }
 
@@ -77,8 +70,6 @@ impl MockServer {
         let queue = Arc::new(Mutex::new(VecDeque::from(replies)));
         let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let request_count = Arc::clone(&requests);
-        let bodies = Arc::new(Mutex::new(Vec::new()));
-        let task_bodies = Arc::clone(&bodies);
 
         let handle = tokio::spawn(async move {
             loop {
@@ -87,10 +78,9 @@ impl MockServer {
                 };
                 let queue = queue.clone();
                 let requests = Arc::clone(&request_count);
-                let bodies = Arc::clone(&task_bodies);
                 tokio::spawn(async move {
                     requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let (head, body) = read_request(&mut sock).await;
+                    let (head, _body) = read_request(&mut sock).await;
                     let path = head
                         .lines()
                         .next()
@@ -101,10 +91,6 @@ impl MockServer {
                     let (ctype, payload) = if path.ends_with("/models") {
                         ("application/json", models_body())
                     } else {
-                        bodies
-                            .lock()
-                            .unwrap()
-                            .push(String::from_utf8_lossy(&body).to_string());
                         let reply = queue
                             .lock()
                             .unwrap()
@@ -126,18 +112,12 @@ impl MockServer {
         Self {
             base_url,
             requests,
-            bodies,
             _handle: handle,
         }
     }
 
     fn request_count(&self) -> usize {
         self.requests.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// The JSON bodies of the `chat/completions` requests, in arrival order.
-    fn request_bodies(&self) -> Vec<String> {
-        self.bodies.lock().unwrap().clone()
     }
 }
 
@@ -3685,72 +3665,6 @@ async fn resuming_a_session_repoints_the_agent_to_its_provider() {
         h.app.state().model.to_string(),
         "zen://deepseek-v4-flash",
         "the bar names the identity the agent is actually talking to"
-    );
-}
-
-#[tokio::test]
-async fn update_recovery_continues_saved_tool_result_once_without_an_opener() {
-    let mock = MockServer::start(vec![MockReply::Text("continued".to_string())]).await;
-    let tmp = tempfile::tempdir().unwrap();
-    let config = AgentConfig {
-        base_url: mock.base_url.clone(),
-        model: "local://test-model".parse().unwrap(),
-        cwd: tmp.path().to_path_buf(),
-        context_window: Some(1000),
-        sandbox: hrdr_tools::SandboxMode::None,
-        ..Default::default()
-    };
-    let ui = hrdr_app::UiConfig {
-        auto_resume: false,
-        ..Default::default()
-    };
-    let mut app = App::new_recovery(
-        config,
-        ui,
-        TEST_LOGO,
-        hrdr_agent::HandoffIntent::UpdateContinuation,
-    )
-    .unwrap();
-    app.recovery_state = Some(hrdr_app::SessionState {
-        cwd: tmp.path().to_string_lossy().into_owned(),
-        model: "local://test-model".parse().unwrap(),
-        messages: vec![
-            hrdr_agent::Message::user("run update"),
-            hrdr_agent::Message::tool_result("call_0", "saved update result"),
-        ],
-        ..Default::default()
-    });
-    let mut rx = app.rx.take().unwrap();
-
-    assert!(app.activate_update_continuation().await);
-    while app.running() {
-        app.on_turn_msg(rx.recv().await.unwrap());
-    }
-    while let Ok(msg) = rx.try_recv() {
-        app.on_turn_msg(msg);
-    }
-
-    assert!(app.recovery_activated());
-    assert_eq!(
-        mock.request_count(),
-        1,
-        "only the continuation is requested"
-    );
-    assert_eq!(
-        app.state()
-            .messages
-            .iter()
-            .filter(|message| message.content.as_deref() == Some("run update"))
-            .count(),
-        1,
-        "recovery must not synthesize a user opener",
-    );
-    assert_eq!(app.steering_len_for_test(), 0);
-    assert!(!app.activate_update_continuation().await);
-    assert_eq!(
-        mock.request_count(),
-        1,
-        "a second activation cannot launch another turn"
     );
 }
 
@@ -13157,41 +13071,6 @@ async fn ctrl_c_with_only_an_attachment_pending_clears_it_instead_of_arming_quit
     assert!(!h.app.should_quit);
 }
 
-struct TestDeferredUpdate {
-    prepared: Arc<AtomicUsize>,
-    recovery_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
-    launches: Arc<AtomicUsize>,
-}
-
-impl DeferredUpdate for TestDeferredUpdate {
-    fn prepare(
-        self: Box<Self>,
-        _: &str,
-        recovery_cwd: &std::path::Path,
-    ) -> anyhow::Result<AdmittedUpdate> {
-        *self.recovery_cwd.lock().unwrap() = Some(recovery_cwd.to_path_buf());
-        self.prepared.fetch_add(1, Ordering::SeqCst);
-        Ok(AdmittedUpdate::new(
-            hrdr_agent::UpdateOperationId::new("deferred-update").unwrap(),
-            TestPreparedUpdate {
-                launches: self.launches.clone(),
-                fail: false,
-            },
-        ))
-    }
-}
-
-struct FailingDeferredUpdate {
-    prepared: Arc<AtomicUsize>,
-}
-
-impl DeferredUpdate for FailingDeferredUpdate {
-    fn prepare(self: Box<Self>, _: &str, _: &std::path::Path) -> anyhow::Result<AdmittedUpdate> {
-        self.prepared.fetch_add(1, Ordering::SeqCst);
-        anyhow::bail!("test update preparation failure")
-    }
-}
-
 #[cfg(windows)]
 #[test]
 fn frontend_tool_registration_excludes_restricted_agents() {
@@ -13218,245 +13097,4 @@ fn frontend_tool_registration_excludes_restricted_agents() {
         config.allowed_tools = Some(vec!["shell".to_string()]);
     })));
     assert!(!install(&mut agent_with(|config| config.delegated = true)));
-}
-
-#[tokio::test]
-async fn deferred_update_keeps_preexisting_drafts_editable_until_quiescent() {
-    let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    h.app.reserve_session_id("deferred update handoff");
-    h.app.await_saves().await;
-
-    let (sender, receiver) = crate::update_request_bridge();
-    h.app.update_requests = Some(receiver);
-    let prepared = Arc::new(AtomicUsize::new(0));
-    let recovery_cwd = Arc::new(Mutex::new(None));
-    let launches = Arc::new(AtomicUsize::new(0));
-    sender
-        .send(Box::new(TestDeferredUpdate {
-            prepared: prepared.clone(),
-            recovery_cwd: recovery_cwd.clone(),
-            launches: launches.clone(),
-        }))
-        .unwrap();
-
-    // The tool's request has arrived while a turn is live, but its admission is
-    // only driven by the terminal Done event.
-    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
-    h.app.turn_handle = Some(tokio::spawn(std::future::pending()));
-    assert_eq!(prepared.load(Ordering::SeqCst), 0);
-    h.app.on_turn_msg(TurnMsg::Done(None));
-    assert_eq!(
-        prepared.load(Ordering::SeqCst),
-        0,
-        "prepare is asynchronous after Done"
-    );
-    assert!(
-        !h.app.handoff_gate,
-        "a queued update must not freeze input before quiescence"
-    );
-
-    h.type_str("a draft remains editable");
-    assert_eq!(h.app.editor.content(), "a draft remains editable");
-
-    // The prepared update stays owned by the app and commits while the draft is
-    // still in the box: the draft is carriable, so it rides the handoff sidecar
-    // instead of holding the update back.
-    h.wait_for("deferred update preparation", |msg| {
-        matches!(msg, TurnMsg::UpdatePrepared(_))
-    })
-    .await;
-    assert_eq!(prepared.load(Ordering::SeqCst), 1);
-    let session_cwd = h.app.state().cwd.clone();
-    assert!(!session_cwd.is_empty(), "the reserved session has a cwd");
-    assert_eq!(
-        *recovery_cwd.lock().unwrap(),
-        Some(std::path::PathBuf::from(&session_cwd)),
-        "the coordinator receives the exact saved-session cwd"
-    );
-    let session_id = h.app.state().id.clone().expect("the session is reserved");
-    // The commit follows preparation without waiting for the box to empty: a
-    // draft is carriable, so it rides the handoff sidecar.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while launches.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert_eq!(launches.load(Ordering::SeqCst), 1);
-    assert!(h.app.should_quit);
-    let drafts = hrdr_agent::read_handoff_drafts(
-        &hrdr_agent::handoff_drafts_path(&session_cwd, &session_id),
-        &session_id,
-        "deferred-update",
-    )
-    .expect("read the draft sidecar")
-    .expect("the draft rode the handoff");
-    assert_eq!(
-        drafts.composer.as_deref(),
-        Some("a draft remains editable"),
-        "the box the user was typing in is carried, not dropped"
-    );
-}
-
-#[tokio::test]
-async fn failed_update_preparation_leaves_no_success_evidence_and_releases_retry_slot() {
-    let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    h.app.reserve_session_id("failed update preparation");
-    h.app.await_saves().await;
-    let (sender, receiver) = crate::update_request_bridge();
-    h.app.update_requests = Some(receiver);
-    let failed = Arc::new(AtomicUsize::new(0));
-    sender
-        .send(Box::new(FailingDeferredUpdate {
-            prepared: failed.clone(),
-        }))
-        .unwrap();
-    h.app.prepare_deferred_update();
-    h.wait_for("failed update preparation", |msg| {
-        matches!(msg, TurnMsg::UpdatePrepared(Err(_)))
-    })
-    .await;
-
-    assert_eq!(failed.load(Ordering::SeqCst), 1);
-    assert!(
-        !h.app
-            .agent
-            .lock()
-            .await
-            .messages_owned()
-            .iter()
-            .any(|message| message
-                .content
-                .as_deref()
-                .is_some_and(|text| text.contains("successful_update"))),
-        "a failed preparation must not persist successful update evidence"
-    );
-
-    let prepared = Arc::new(AtomicUsize::new(0));
-    let recovery_cwd = Arc::new(Mutex::new(None));
-    let launches = Arc::new(AtomicUsize::new(0));
-    sender
-        .send(Box::new(TestDeferredUpdate {
-            prepared: prepared.clone(),
-            recovery_cwd: recovery_cwd.clone(),
-            launches: launches.clone(),
-        }))
-        .unwrap();
-    h.app.prepare_deferred_update();
-    h.wait_for("retry update preparation", |msg| {
-        matches!(msg, TurnMsg::UpdatePrepared(Ok(_)))
-    })
-    .await;
-    assert_eq!(prepared.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        *recovery_cwd.lock().unwrap(),
-        Some(std::path::PathBuf::from(&h.app.state().cwd))
-    );
-    h.app.commit_pending_update().await;
-    assert_eq!(launches.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn update_prepared_for_one_cwd_does_not_commit_after_the_session_moves() {
-    let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    h.app.reserve_session_id("moved update handoff");
-    h.app.await_saves().await;
-    let (sender, receiver) = crate::update_request_bridge();
-    h.app.update_requests = Some(receiver);
-    let prepared = Arc::new(AtomicUsize::new(0));
-    let launches = Arc::new(AtomicUsize::new(0));
-    sender
-        .send(Box::new(TestDeferredUpdate {
-            prepared: prepared.clone(),
-            recovery_cwd: Arc::new(Mutex::new(None)),
-            launches: launches.clone(),
-        }))
-        .unwrap();
-    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
-    h.app.turn_handle = Some(tokio::spawn(std::future::pending()));
-    h.app.on_turn_msg(TurnMsg::Done(None));
-    // A running sub-agent keeps the session nonquiescent, so the prepared update
-    // waits (a draft no longer does: it rides the handoff sidecar).
-    h.app
-        .background_tasks
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(hrdr_tools::BackgroundTask {
-            id: 7,
-            kind: hrdr_tools::BackgroundKind::Task,
-            label: "busy agent".to_string(),
-            ..Default::default()
-        });
-    h.wait_for("update preparation", |msg| {
-        matches!(msg, TurnMsg::UpdatePrepared(Ok(_)))
-    })
-    .await;
-    assert_eq!(prepared.load(Ordering::SeqCst), 1);
-    assert!(h.app.admitted_update.is_some());
-
-    let elsewhere = tempfile::tempdir().unwrap();
-    h.app.apply_cwd(elsewhere.path().to_path_buf());
-    h.app.autosave();
-    h.app.await_saves().await;
-    h.app
-        .background_tasks
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clear();
-    h.app.commit_pending_update().await;
-
-    assert_eq!(
-        launches.load(Ordering::SeqCst),
-        0,
-        "no coordinator launched"
-    );
-    assert!(h.app.admitted_update.is_none());
-    assert!(!h.app.should_quit);
-    assert!(!h.app.handoff_gate);
-    assert!(
-        h.app
-            .toasts
-            .last_body()
-            .is_some_and(|body| body.starts_with("update handoff failed")),
-        "the refused handoff is reported"
-    );
-}
-
-struct TestPreparedUpdate {
-    launches: Arc<AtomicUsize>,
-    fail: bool,
-}
-
-impl PreparedUpdateCoordinator for TestPreparedUpdate {
-    fn launch(self: Box<Self>) -> anyhow::Result<()> {
-        self.launches.fetch_add(1, Ordering::SeqCst);
-        if self.fail {
-            anyhow::bail!("test launch failure");
-        }
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn admitted_update_commits_before_launching_and_exits_after_success() {
-    let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    h.app.reserve_session_id("prepare update handoff");
-    h.app.await_saves().await;
-
-    let launches = Arc::new(AtomicUsize::new(0));
-    let update = AdmittedUpdate::new(
-        hrdr_agent::UpdateOperationId::new("update-1").unwrap(),
-        TestPreparedUpdate {
-            launches: Arc::clone(&launches),
-            fail: false,
-        },
-    );
-    assert!(h.app.commit_admitted_update(update).await.unwrap());
-    assert_eq!(launches.load(Ordering::SeqCst), 1);
-    assert!(h.app.handoff_gate);
-    assert!(h.app.active_lock.is_none());
-    assert!(h.app.handoff_exit);
-    assert!(h.app.should_quit);
 }

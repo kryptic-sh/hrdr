@@ -108,30 +108,6 @@ impl super::App {
         // the pending snapshot), so the `.id.lock` must go too or it lingers
         // until it ages out as stale.
         self.pending_reservation = None;
-        // A turn-end save a handoff was waiting on belonged to the session we
-        // are leaving; cancel the wait so its late `TurnEndSynced` cannot land
-        // in the next session.
-        self.handoff_turn_save = HandoffTurnSave::None;
-        // The claimed sidecar belonged to the session we are leaving. Keep the
-        // file — it may be the only copy of that session's opener — but stop
-        // treating it as this session's to clear.
-        self.handoff_queue_to_clear = None;
-        self.handoff_queue_session = None;
-        self.handoff_queue_opener_base = None;
-        // A recovered continuation's carried work belongs to the session we are
-        // leaving too.
-        self.recovery_watches.clear();
-        self.recovery_watches_claim = None;
-        self.recovery_drafts = None;
-        self.recovery_drafts_claim = None;
-        self.recovery_subagents.clear();
-        self.recovery_subagents_claim = None;
-        // Clearing the conversation cancels an update it asked for: the handoff
-        // belongs to the session being left, and committing it afterwards would
-        // exit the process out from under whatever the user started instead.
-        self.admitted_update = None;
-        self.pending_update = None;
-        self.update_preparing = false;
         // Drop any armed fork offer — it referred to the session we're leaving.
         self.pending_fork = None;
         // Detach the sub-agent transcript dir with it — otherwise a `task`

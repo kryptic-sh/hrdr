@@ -64,7 +64,6 @@ pub use proc::{
 pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
 pub use tools::cron::{CronTool, arm_crons};
-pub use tools::watch::{WatchSpec, arm_watch};
 pub use tools::{
     CommandRun, CommandRun as ShellCommandRun, DEFAULT_TOOL_TIMEOUT_SECS,
     DEFAULT_VERIFY_TIMEOUT_SECS, DEFAULT_WATCH_INTERVAL_SECS, DEFAULT_WATCH_TIMEOUT_SECS, EditTool,
@@ -228,26 +227,6 @@ pub struct BackgroundTask {
     /// Whether the task was cancelled by the parent (`task_cancel`) — its result
     /// (if any) is discarded, not delivered.
     pub cancelled: bool,
-    /// The parameters a `watch` entry needs to be re-armed after a handoff:
-    /// `Some` while a watch is running, `None` for every other kind and once it
-    /// has finished.
-    pub watch: Option<crate::tools::watch::WatchSpec>,
-    /// When the poller started, so a handoff can carry what is left of the
-    /// watch's ceiling instead of restarting it.
-    pub started: Option<std::time::Instant>,
-    /// What a recovered session needs to re-brief a sub-agent a handoff
-    /// interrupted: the brief it was given, the model it ran on, and where.
-    /// `None` for every other kind and once the task finishes.
-    pub brief: Option<SubagentBrief>,
-}
-
-/// The re-brief material for a sub-agent: its work cannot survive a process
-/// handoff, so what survives is everything needed to ask for it again.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SubagentBrief {
-    pub prompt: String,
-    pub model: String,
-    pub cwd: String,
 }
 
 /// A background task's coarse state, derived from its flags for reporting by the
@@ -266,17 +245,6 @@ impl BackgroundTask {
     /// `id` alone. `fetch_add(1) + 1` so ids start at 1.
     pub fn next_id() -> u64 {
         BG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
-    }
-
-    /// Ensure the next minted id is greater than `id`.
-    ///
-    /// Recovery restores background work under the ids a previous process
-    /// minted ([`Self::next_id`] starts over at 1 in a new process), so the
-    /// counter has to be advanced past every carried id before anything new is
-    /// spawned — otherwise a fresh `task` or `watch` takes an id a restored
-    /// entry already holds, and `waits_on`/`task_cancel` address the wrong one.
-    pub fn reserve_through(id: u64) {
-        BG_SEQ.fetch_max(id, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The task's reportable status.

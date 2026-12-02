@@ -138,13 +138,6 @@ impl MessagingState {
             .as_ref()
             .map_or(0, |active| active.runtime.pending())
     }
-
-    /// The pending peer messages as steers, so a handoff can carry them.
-    pub(crate) fn pending_steers(&self) -> Vec<hrdr_agent::Steer> {
-        self.active
-            .as_ref()
-            .map_or_else(Vec::new, |active| active.runtime.pending_steers())
-    }
 }
 
 impl App {
@@ -379,7 +372,6 @@ impl App {
     pub(crate) fn maybe_deliver_peer(&mut self) {
         // Once quitting, what is left stays in the inbox for the exit report.
         if self.should_quit
-            || self.handoff_gate
             || self.compacting()
             || self
                 .user_shell

@@ -34,7 +34,6 @@ const SESSION_LOCK_LEASE_FIELD: usize = 2;
 /// security scanners) without turning an access failure into permission to claim
 /// an unknown lock.
 const OPEN_LOCK_ACQUIRE_ATTEMPTS: u32 = 600;
-const OPEN_LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// v2: the identity is ONE key — `model: "provider://model"` — where v1 wrote
 /// `model` and `provider` side by side. A v1 file still loads (see
@@ -682,17 +681,6 @@ impl SessionLock {
         let dir = session_path.parent();
         matches!((id, dir), (Some(id), Some(dir)) if self.lock_path == open_lock_path(dir, &id))
     }
-
-    #[cfg(test)]
-    pub(crate) fn test_unbacked() -> Self {
-        Self {
-            lock_path: PathBuf::new(),
-            session_id: String::new(),
-            backed: false,
-            pid: 0,
-            created: None,
-        }
-    }
 }
 
 impl Drop for SessionLock {
@@ -743,32 +731,6 @@ fn read_open_lock_owner(path: &Path) -> SessionBusy {
     SessionBusy { pid, started }
 }
 
-fn handoff_source_is_reclaimable(source: hrdr_tools::ProcessLease) -> bool {
-    matches!(
-        hrdr_tools::process_lease_liveness(source),
-        hrdr_tools::ProcessLiveness::Dead | hrdr_tools::ProcessLiveness::Replaced
-    )
-}
-
-fn handoff_source_lock_is_reclaimable(
-    path: &Path,
-    source: hrdr_tools::ProcessLease,
-    require_exact_format: bool,
-) -> bool {
-    handoff_source_is_reclaimable(source)
-        && std::fs::read_to_string(path).ok().is_some_and(|content| {
-            let mut parts = content.split_whitespace();
-            let matches_source = parts.next().and_then(|value| value.parse().ok())
-                == Some(source.pid)
-                && parts
-                    .next()
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .is_some()
-                && parts.next().and_then(|value| value.parse().ok()) == Some(source.created);
-            matches_source && (!require_exact_format || parts.next().is_none())
-        })
-}
-
 /// Acquire the per-session open-lock for `id` in `dir`.
 ///
 /// `O_EXCL`-creates `.{id}.open.lock` and writes `PID TIMESTAMP` (the exact
@@ -796,8 +758,6 @@ fn acquire_open_lock_mode(
     dir: &Path,
     id: &str,
     allow_degraded: bool,
-    handoff_source: Option<hrdr_tools::ProcessLease>,
-    require_exact_handoff_lock: bool,
 ) -> Result<SessionLock, SessionBusy> {
     let lock_path = open_lock_path(dir, id);
     for _ in 0..OPEN_LOCK_ACQUIRE_ATTEMPTS {
@@ -825,45 +785,16 @@ fn acquire_open_lock_mode(
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let source_lock_is_reclaimable = handoff_source.is_some_and(|source| {
-                    handoff_source_lock_is_reclaimable(
-                        &lock_path,
-                        source,
-                        require_exact_handoff_lock,
-                    )
-                });
-                if source_lock_is_reclaimable {
-                    // The coordinator proved this exact source has exited. Windows can
-                    // temporarily deny deletion while an external handle drains; keep
-                    // retrying the verified dead lock rather than mistaking it for a
-                    // live owner.
-                    let _ = std::fs::remove_file(&lock_path);
-                    std::thread::sleep(OPEN_LOCK_RETRY_DELAY);
-                    continue;
-                }
-                if !require_exact_handoff_lock
-                    && crate::store_lock::is_stale_lock(
-                        &lock_path,
-                        STALE_LOCK_AGE_SECS,
-                        SESSION_LOCK_LEASE_FIELD,
-                    )
-                {
+                if crate::store_lock::is_stale_lock(
+                    &lock_path,
+                    STALE_LOCK_AGE_SECS,
+                    SESSION_LOCK_LEASE_FIELD,
+                ) {
                     // A dead abandoned lock: reap it and retry the O_EXCL create.
                     let _ = std::fs::remove_file(&lock_path);
                     continue;
                 }
                 return Err(read_open_lock_owner(&lock_path));
-            }
-            Err(e)
-                if cfg!(windows)
-                    && e.kind() == std::io::ErrorKind::PermissionDenied
-                    && handoff_source.is_some_and(handoff_source_is_reclaimable) =>
-            {
-                // A coordinator has proved this exact source lease is gone, but
-                // Windows can keep its deleted lock inaccessible until the final
-                // handle closes. Retry only to recheck/reclaim/acquire: a live,
-                // unknown, unmatched, or legacy lock remains unavailable.
-                std::thread::sleep(OPEN_LOCK_RETRY_DELAY);
             }
             // New-session creation may retain the documented best-effort mode.
             // Existing sessions fail closed: an unbacked guard cannot prove exclusive
@@ -886,28 +817,12 @@ fn acquire_open_lock_mode(
 /// Acquire the open-lock for an already-saved session. Lock creation failures are
 /// refusals because returning an unbacked guard would permit concurrent writers.
 fn acquire_existing_open_lock(dir: &Path, id: &str) -> Result<SessionLock, SessionBusy> {
-    acquire_open_lock_mode(dir, id, false, None, false)
-}
-
-fn acquire_handoff_open_lock(
-    dir: &Path,
-    id: &str,
-    source: hrdr_tools::ProcessLease,
-) -> Result<SessionLock, SessionBusy> {
-    acquire_open_lock_mode(dir, id, false, Some(source), false)
-}
-
-fn acquire_discovered_handoff_open_lock(
-    dir: &Path,
-    id: &str,
-    source: hrdr_tools::ProcessLease,
-) -> Result<SessionLock, SessionBusy> {
-    acquire_open_lock_mode(dir, id, false, Some(source), true)
+    acquire_open_lock_mode(dir, id, false)
 }
 
 /// Acquire the per-session lock while creating a new snapshot.
 pub fn acquire_open_lock(dir: &Path, id: &str) -> Result<SessionLock, SessionBusy> {
-    acquire_open_lock_mode(dir, id, true, None, false)
+    acquire_open_lock_mode(dir, id, true)
 }
 
 /// Acquire the open-lock for session `id` living under `cwd`'s directory.
@@ -926,30 +841,6 @@ pub fn session_file_path(cwd: &str, id: &str) -> PathBuf {
 fn session_id_from_path(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
     Some(stem.strip_suffix(".json").unwrap_or(stem).to_string())
-}
-
-/// An ordinary resume encountered a committed handoff checkpoint.
-#[derive(Debug)]
-pub struct HandoffPending;
-
-impl std::fmt::Display for HandoffPending {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "session has a committed handoff pending recovery; ordinary resume is refused"
-        )
-    }
-}
-
-impl std::error::Error for HandoffPending {}
-
-/// A claimed handoff snapshot held under its existing open-lock.
-#[derive(Debug)]
-pub struct HandoffRecovery<T> {
-    pub session: Session,
-    pub lock: SessionLock,
-    pub record: crate::HandoffRecord,
-    pub intent: T,
 }
 
 /// Why [`Session::open_path`] couldn't take ownership of a session.
@@ -1058,8 +949,7 @@ struct JournalChunk {
     messages: Vec<Message>,
 }
 
-/// `<id>.rounds` beside `<id>.json`: the round journal. (Not the handoff
-/// journal, which is `<id>.handoff`.)
+/// `<id>.rounds` beside `<id>.json`: the round journal.
 fn journal_file(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{}.rounds", sanitize_name(id)))
 }
@@ -1485,17 +1375,7 @@ impl Session {
                 if path != session_file_path(&cwd, &id) {
                     return Ok((session, lock));
                 }
-                match crate::HandoffJournal::requires_recovery(&cwd, &id, &lock) {
-                    Ok(true) => {
-                        drop(lock);
-                        Err(OpenError::Load(HandoffPending.into()))
-                    }
-                    Ok(false) => Ok((session, lock)),
-                    Err(e) => {
-                        drop(lock);
-                        Err(OpenError::Load(e))
-                    }
-                }
+                Ok((session, lock))
             }
             Err(e) => {
                 drop(lock); // release the lock we just took before surfacing the error
@@ -1512,202 +1392,6 @@ impl Session {
         unix_style_paths: bool,
     ) -> Result<(Session, SessionLock), OpenError> {
         Self::open_path(&session_file_path(cwd, id), unix_style_paths)
-    }
-
-    /// Discover the one recoverable committed handoff for `cwd` without claiming it.
-    ///
-    /// Every candidate is loaded under its existing open-lock and checked against the
-    /// exact snapshot before startup chooses one. A live or indeterminate source is
-    /// an error, rather than permission to start another UI beside the owner.
-    pub fn discover_handoff<F>(
-        cwd: &str,
-        unix_style_paths: bool,
-        validate: F,
-    ) -> Result<Option<String>, OpenError>
-    where
-        F: Fn(&[u8], &Session) -> Result<()>,
-    {
-        let dir = session_dir(cwd);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(OpenError::Load(error.into())),
-        };
-        let mut candidates = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|error| OpenError::Load(error.into()))?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            let Some(id) = name.strip_suffix(".handoff") else {
-                continue;
-            };
-            if id.is_empty() || sanitize_name(id) != id {
-                continue;
-            }
-            let path = session_file_path(cwd, id);
-            if !path.is_file() {
-                continue;
-            }
-            let Some(source) =
-                crate::HandoffJournal::claimable_source(cwd, id).map_err(OpenError::Load)?
-            else {
-                continue;
-            };
-            let lock = acquire_discovered_handoff_open_lock(&dir, id, source)
-                .map_err(|SessionBusy { pid, started }| OpenError::Busy { pid, started })?;
-            let session = Self::load_path(&path, unix_style_paths).map_err(OpenError::Load)?;
-            if session.state.cwd != cwd || session.state.id.as_deref() != Some(id) {
-                return Err(OpenError::Load(anyhow::anyhow!(
-                    "saved session does not match handoff"
-                )));
-            }
-            let journal = crate::HandoffJournal::open_for_loaded(cwd, id, &lock, &session)
-                .map_err(OpenError::Load)?;
-            if let Some(record) = journal.claimable().map_err(OpenError::Load)? {
-                validate(&record.payload, &session).map_err(OpenError::Load)?;
-                candidates.push(id.to_owned());
-            }
-        }
-        match candidates.as_slice() {
-            [] => Ok(None),
-            [id] => Ok(Some(id.clone())),
-            _ => Err(OpenError::Load(anyhow::anyhow!(
-                "multiple recoverable committed handoffs found"
-            ))),
-        }
-    }
-
-    /// Recover a committed handoff under the saved session's exact existing lock.
-    ///
-    /// This path never falls back to an unbacked lock. It loads the snapshot before
-    /// claiming its bound journal record and releases the lock on every failure.
-    pub fn recover_handoff<T, F>(
-        cwd: &str,
-        id: &str,
-        unix_style_paths: bool,
-        source: Option<hrdr_tools::ProcessLease>,
-        validate: F,
-    ) -> Result<HandoffRecovery<T>, OpenError>
-    where
-        F: FnOnce(&[u8], &Session) -> Result<T>,
-    {
-        let path = session_file_path(cwd, id);
-        let dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let id = sanitize_name(id);
-        let lock = match source {
-            Some(source) => {
-                let claimable_source =
-                    crate::HandoffJournal::claimable_source(cwd, &id).map_err(OpenError::Load)?;
-                if claimable_source != Some(source) {
-                    return Err(OpenError::Load(anyhow::anyhow!(
-                        "no matching claimable committed handoff"
-                    )));
-                }
-                acquire_handoff_open_lock(dir, &id, source)
-            }
-            None => {
-                let source = crate::HandoffJournal::claimable_source(cwd, &id)
-                    .map_err(OpenError::Load)?
-                    .ok_or_else(|| {
-                        OpenError::Load(anyhow::anyhow!("no claimable committed handoff"))
-                    })?;
-                acquire_discovered_handoff_open_lock(dir, &id, source)
-            }
-        }
-        .map_err(|SessionBusy { pid, started }| OpenError::Busy { pid, started })?;
-        Self::claim_locked_handoff(
-            cwd,
-            &id,
-            &path,
-            lock,
-            unix_style_paths,
-            crate::HandoffClaimant::Recovery,
-            validate,
-        )
-    }
-
-    /// Recover the handoff this very process instance committed before replacing
-    /// its own image (unix `exec`, which keeps the PID and start time).
-    ///
-    /// The committing image released the session lock before the `exec`, so the
-    /// ordinary lock is taken. Only the process whose lease the checkpoint names
-    /// can claim it this way; any other process is refused.
-    pub fn recover_handoff_as_successor<T, F>(
-        cwd: &str,
-        id: &str,
-        unix_style_paths: bool,
-        validate: F,
-    ) -> Result<HandoffRecovery<T>, OpenError>
-    where
-        F: FnOnce(&[u8], &Session) -> Result<T>,
-    {
-        let path = session_file_path(cwd, id);
-        let dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let id = sanitize_name(id);
-        crate::HandoffJournal::claimable_source_by(cwd, &id, crate::HandoffClaimant::Successor)
-            .map_err(OpenError::Load)?
-            .ok_or_else(|| OpenError::Load(anyhow::anyhow!("no claimable committed handoff")))?;
-        let lock = acquire_open_lock_mode(dir, &id, false, None, false)
-            .map_err(|SessionBusy { pid, started }| OpenError::Busy { pid, started })?;
-        Self::claim_locked_handoff(
-            cwd,
-            &id,
-            &path,
-            lock,
-            unix_style_paths,
-            crate::HandoffClaimant::Successor,
-            validate,
-        )
-    }
-
-    /// The shared tail of handoff recovery, under the session's held lock: load
-    /// the snapshot, check it is the handoff's, and claim its journal record.
-    fn claim_locked_handoff<T, F>(
-        cwd: &str,
-        id: &str,
-        path: &Path,
-        lock: SessionLock,
-        unix_style_paths: bool,
-        claimant: crate::HandoffClaimant,
-        validate: F,
-    ) -> Result<HandoffRecovery<T>, OpenError>
-    where
-        F: FnOnce(&[u8], &Session) -> Result<T>,
-    {
-        let session = match Self::load_path(path, unix_style_paths) {
-            Ok(session) => session,
-            Err(error) => {
-                return Err(OpenError::Load(crate::handoff_journal::snapshot_io_error(
-                    error,
-                )));
-            }
-        };
-        if session.state.cwd != cwd || session.state.id.as_deref() != Some(id) {
-            return Err(OpenError::Load(anyhow::anyhow!(
-                "saved session does not match handoff"
-            )));
-        }
-        let journal = match crate::HandoffJournal::open_for_loaded(cwd, id, &lock, &session) {
-            Ok(journal) => journal,
-            Err(error) => return Err(OpenError::Load(error)),
-        };
-        let (record, intent) =
-            match journal.claim_by(claimant, |payload| validate(payload, &session)) {
-                Ok(Some(recovery)) => recovery,
-                Ok(None) => {
-                    return Err(OpenError::Load(anyhow::anyhow!(
-                        "no claimable committed handoff"
-                    )));
-                }
-                Err(error) => return Err(OpenError::Load(error)),
-            };
-        Ok(HandoffRecovery {
-            session,
-            lock,
-            record,
-            intent,
-        })
     }
 
     /// Open a **copy** of the session at `source_path` as a fresh, independently
@@ -2585,43 +2269,6 @@ mod tests {
     }
 
     #[test]
-    fn handoff_journal_requires_the_saved_session_and_its_backed_lock() {
-        with_test_env(|_tmp| {
-            let cwd = std::env::current_dir()
-                .unwrap()
-                .to_string_lossy()
-                .to_string();
-            Session::new(state("handoff", &cwd))
-                .save("handoff", false)
-                .unwrap();
-            let lock = acquire_session_lock(&cwd, "handoff").unwrap();
-            let journal = crate::HandoffJournal::open(&cwd, "handoff", &lock).unwrap();
-            assert!(journal.claimable().unwrap().is_none());
-            let wrong = acquire_open_lock(&session_dir(&cwd), "other").unwrap();
-            assert!(crate::HandoffJournal::open(&cwd, "handoff", &wrong).is_err());
-            let other_cwd = format!("{cwd}-other");
-            Session::new(state("handoff", &other_cwd))
-                .save("handoff", false)
-                .unwrap();
-            assert!(crate::HandoffJournal::open(&other_cwd, "handoff", &lock).is_err());
-            let unbacked = SessionLock {
-                lock_path: session_dir(&cwd).join(".unbacked.open.lock"),
-                session_id: "handoff".to_string(),
-                backed: false,
-                pid: std::process::id(),
-                created: hrdr_tools::current_process_lease().map(|lease| lease.created),
-            };
-            assert!(crate::HandoffJournal::open(&cwd, "handoff", &unbacked).is_err());
-        });
-    }
-
-    /// `Session::save` preserves the original `created` across repeated
-    /// autosaves via the in-process cache (`created_cache`) rather than by
-    /// re-reading the previous file on every write. Proven by deleting the
-    /// file between saves: a save that fell back to reading it would find
-    /// nothing there and mint a fresh timestamp instead of the original one —
-    /// the cache must supply it regardless.
-    #[test]
     fn save_preserves_created_via_cache_without_rereading_the_file() {
         with_test_env(|_tmp| {
             let cwd = std::env::current_dir()
@@ -3496,163 +3143,6 @@ mod tests {
         });
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn discovery_reclaims_a_fresh_dead_committed_source_lock() {
-        with_test_env(|tmp| {
-            let project = tmp.path().join("project");
-            std::fs::create_dir(&project).unwrap();
-            let cwd = project.to_str().unwrap().to_string();
-            Session::new(state("Handoff", &cwd))
-                .save("handoff", true)
-                .unwrap();
-            let source = hrdr_tools::ProcessLease {
-                pid: u32::MAX - 1,
-                created: 1,
-            };
-            let dir = session_dir(&cwd);
-            let lock = acquire_existing_open_lock(&dir, "handoff").unwrap();
-            let journal = crate::HandoffJournal::open(&cwd, "handoff", &lock).unwrap();
-            journal
-                .append_for_source(1, crate::HandoffState::Commit, source, b"{}")
-                .unwrap();
-            drop(lock);
-            std::fs::write(
-                dir.join(".handoff.open.lock"),
-                format!(
-                    "{} {} {}",
-                    source.pid,
-                    hrdr_tools::unix_now(),
-                    source.created
-                ),
-            )
-            .unwrap();
-
-            assert_eq!(
-                Session::discover_handoff(&cwd, true, |_, _| Ok(())).unwrap(),
-                Some("handoff".to_string())
-            );
-        });
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn recovery_refuses_a_different_dead_checkpoint_source() {
-        with_test_env(|tmp| {
-            let project = tmp.path().join("project");
-            std::fs::create_dir(&project).unwrap();
-            let cwd = project.to_str().unwrap().to_string();
-            Session::new(state("Handoff", &cwd))
-                .save("handoff", true)
-                .unwrap();
-            let checkpoint_source = hrdr_tools::ProcessLease {
-                pid: u32::MAX - 1,
-                created: 1,
-            };
-            let coordinator_source = hrdr_tools::ProcessLease {
-                pid: u32::MAX - 2,
-                created: 2,
-            };
-            let dir = session_dir(&cwd);
-            let lock = acquire_existing_open_lock(&dir, "handoff").unwrap();
-            let journal = crate::HandoffJournal::open(&cwd, "handoff", &lock).unwrap();
-            journal
-                .append_for_source(1, crate::HandoffState::Commit, checkpoint_source, b"{}")
-                .unwrap();
-            drop(lock);
-
-            let error = Session::recover_handoff(
-                &cwd,
-                "handoff",
-                true,
-                Some(coordinator_source),
-                |_, _| Ok::<_, anyhow::Error>(()),
-            )
-            .unwrap_err();
-            assert!(error.to_string().contains("matching claimable"));
-            assert!(
-                crate::HandoffJournal::claimable_source(&cwd, "handoff")
-                    .unwrap()
-                    .is_some(),
-                "a mismatched coordinator must not claim the checkpoint"
-            );
-        });
-    }
-
-    /// A process that commits a handoff and then replaces its own image (unix
-    /// `exec`) is still the same process instance, so an ordinary recovery sees
-    /// a live source and refuses — while the successor claims it as itself. No
-    /// other process can claim a checkpoint as its successor.
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn only_the_committing_process_claims_as_its_successor() {
-        with_test_env(|tmp| {
-            let project = tmp.path().join("project");
-            std::fs::create_dir(&project).unwrap();
-            let cwd = project.to_str().unwrap().to_string();
-            let dir = session_dir(&cwd);
-            for id in ["mine", "theirs"] {
-                Session::new(state(id, &cwd)).save(id, true).unwrap();
-            }
-            let lock = acquire_existing_open_lock(&dir, "mine").unwrap();
-            crate::HandoffJournal::open(&cwd, "mine", &lock)
-                .unwrap()
-                .append(1, crate::HandoffState::Commit, b"{}")
-                .unwrap();
-            drop(lock);
-            let lock = acquire_existing_open_lock(&dir, "theirs").unwrap();
-            crate::HandoffJournal::open(&cwd, "theirs", &lock)
-                .unwrap()
-                .append_for_source(
-                    1,
-                    crate::HandoffState::Commit,
-                    hrdr_tools::ProcessLease {
-                        pid: u32::MAX - 3,
-                        created: 3,
-                    },
-                    b"{}",
-                )
-                .unwrap();
-            drop(lock);
-            let accept = |_: &[u8], _: &Session| Ok::<_, anyhow::Error>(());
-
-            let error = Session::recover_handoff(&cwd, "mine", true, None, accept).unwrap_err();
-            assert!(error.to_string().contains("still live"), "{error}");
-
-            let recovery = Session::recover_handoff_as_successor(&cwd, "mine", true, accept)
-                .expect("the committing process claims as its successor");
-            assert_eq!(recovery.session.state.id.as_deref(), Some("mine"));
-            drop(recovery);
-
-            let error =
-                Session::recover_handoff_as_successor(&cwd, "theirs", true, accept).unwrap_err();
-            assert!(error.to_string().contains("another process"), "{error}");
-        });
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn discovery_blocks_a_live_committed_handoff() {
-        with_test_env(|tmp| {
-            let project = tmp.path().join("project");
-            std::fs::create_dir(&project).unwrap();
-            let cwd = project.to_str().unwrap().to_string();
-            Session::new(state("Handoff", &cwd))
-                .save("handoff", true)
-                .unwrap();
-            let dir = session_dir(&cwd);
-            let lock = acquire_existing_open_lock(&dir, "handoff").unwrap();
-            let journal = crate::HandoffJournal::open(&cwd, "handoff", &lock).unwrap();
-            journal
-                .append(1, crate::HandoffState::Commit, b"{}")
-                .unwrap();
-            drop(lock);
-
-            let error = Session::discover_handoff(&cwd, true, |_, _| Ok(())).unwrap_err();
-            assert!(error.to_string().contains("still live"));
-        });
-    }
-
     /// A stale lock file (old timestamp, dead PID) is reaped by
     /// `unique_session_id` so the candidate can be claimed.
     #[test]
@@ -3848,118 +3338,6 @@ mod tests {
             !lock_path.exists(),
             "an un-backed guard leaves no lock file behind"
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn handoff_recovery_retries_delete_pending_exact_source_lock() {
-        use std::os::windows::fs::OpenOptionsExt;
-
-        const FILE_SHARE_ALL: u32 = 0x0000_0007;
-
-        let dir = tempfile::tempdir().unwrap();
-        let lock_path = dir.path().join(".chat.open.lock");
-        let source = hrdr_tools::ProcessLease {
-            pid: u32::MAX - 1,
-            created: 1,
-        };
-        std::fs::write(
-            &lock_path,
-            format!(
-                "{} {} {}",
-                source.pid,
-                hrdr_tools::unix_now(),
-                source.created
-            ),
-        )
-        .unwrap();
-        let (ready, wait_for_cleanup) = std::sync::mpsc::channel();
-        let cleanup_path = lock_path.clone();
-        let cleanup = std::thread::spawn(move || {
-            let held = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_ALL)
-                .open(&cleanup_path)
-                .unwrap();
-            std::fs::remove_file(&cleanup_path).unwrap();
-            ready.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            drop(held);
-        });
-        wait_for_cleanup.recv().unwrap();
-
-        let acquired = acquire_handoff_open_lock(dir.path(), "chat", source);
-        cleanup.join().unwrap();
-        let lock = acquired.expect("a delete-pending exact source lock is retried");
-        assert!(lock.is_backed());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn handoff_recovery_retries_visible_exact_source_lock() {
-        use std::os::windows::fs::OpenOptionsExt;
-
-        const FILE_SHARE_READ: u32 = 0x0000_0001;
-
-        let dir = tempfile::tempdir().unwrap();
-        let lock_path = dir.path().join(".chat.open.lock");
-        let source = hrdr_tools::ProcessLease {
-            pid: u32::MAX - 1,
-            created: 1,
-        };
-        std::fs::write(
-            &lock_path,
-            format!(
-                "{} {} {}",
-                source.pid,
-                hrdr_tools::unix_now(),
-                source.created
-            ),
-        )
-        .unwrap();
-        let (ready, wait_for_cleanup) = std::sync::mpsc::channel();
-        let cleanup_path = lock_path.clone();
-        let cleanup = std::thread::spawn(move || {
-            let held = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ)
-                .open(&cleanup_path)
-                .unwrap();
-            ready.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            drop(held);
-        });
-        wait_for_cleanup.recv().unwrap();
-
-        let acquired = acquire_handoff_open_lock(dir.path(), "chat", source);
-        cleanup.join().unwrap();
-        let lock = acquired.expect("a visible exact source lock is retried while deletion drains");
-        assert!(lock.is_backed());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn handoff_recovery_reclaims_a_verified_dead_source_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        let lock_path = dir.path().join(".chat.open.lock");
-        let source = hrdr_tools::ProcessLease {
-            pid: u32::MAX - 1,
-            created: 1,
-        };
-        std::fs::write(
-            &lock_path,
-            format!(
-                "{} {} {}",
-                source.pid,
-                hrdr_tools::unix_now(),
-                source.created
-            ),
-        )
-        .unwrap();
-
-        let lock = acquire_handoff_open_lock(dir.path(), "chat", source)
-            .expect("a dead coordinator source lock is reclaimed without aging");
-        assert!(lock.is_backed());
     }
 
     #[test]

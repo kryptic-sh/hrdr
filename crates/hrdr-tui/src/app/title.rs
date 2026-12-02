@@ -39,10 +39,7 @@ impl App {
             .is_some_and(|shell| !shell.handle.is_finished());
         if self.running() || self.compacting() || shell_running {
             TitleStatus::Working
-        } else if self.login_modal.is_some()
-            || self.passive_recovery.is_some()
-            || (self.turn_unseen && self.last_reply_asks())
-        {
+        } else if self.login_modal.is_some() || (self.turn_unseen && self.last_reply_asks()) {
             TitleStatus::Waiting
         } else if self.turn_unseen {
             TitleStatus::Done

@@ -83,7 +83,7 @@ mod tests {
         );
     }
 
-    use super::{App, edited_file_message, handle_recovery_event};
+    use super::edited_file_message;
 
     #[test]
     fn edited_file_path_style_preserves_raw_path() {
@@ -97,41 +97,6 @@ mod tests {
             assert_eq!(edited_file_message(&path, style), format!("edited {label}"));
             assert_eq!(path.as_os_str(), std::ffi::OsStr::new(raw));
         }
-    }
-
-    #[test]
-    fn recovery_loop_ignores_paste_and_mouse_events() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config = hrdr_agent::AgentConfig {
-            base_url: "http://127.0.0.1:1/v1".to_string(),
-            model: "local://test-model".parse().unwrap(),
-            cwd: tmp.path().to_path_buf(),
-            sandbox: hrdr_tools::SandboxMode::None,
-            ..Default::default()
-        };
-        let ui = hrdr_app::UiConfig {
-            auto_resume: false,
-            ..Default::default()
-        };
-        let mut app =
-            App::new_recovery(config, ui, "logo", hrdr_agent::HandoffIntent::Idle).unwrap();
-
-        handle_recovery_event(
-            &mut app,
-            crossterm::event::Event::Paste("!echo unsafe".into()),
-        );
-        handle_recovery_event(
-            &mut app,
-            crossterm::event::Event::Mouse(crossterm::event::MouseEvent {
-                kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
-                column: 0,
-                row: 0,
-                modifiers: crossterm::event::KeyModifiers::NONE,
-            }),
-        );
-
-        assert!(app.composer_is_empty());
-        assert_eq!(app.steering_len_for_test(), 0);
     }
 }
 
@@ -191,41 +156,6 @@ fn defer_message_frame(
     (woken_by_messages && now < due).then_some(due)
 }
 
-fn handle_recovery_event(app: &mut App, event: Event) {
-    if let Event::Key(key) = event {
-        app.on_recovery_key(key);
-    }
-}
-
-pub(crate) async fn run_recovery_loop(app: &mut App, terminal: &mut Tui) -> Result<()> {
-    let mut events = EventStream::new();
-    let mut cursor_insert = None;
-    let mut terminal_title_sent = None;
-
-    loop {
-        crate::cursor_backend::draw_frame(terminal, |f| ui::draw(f, app))?;
-        sync_title(
-            terminal.backend_mut(),
-            app.terminal_title(),
-            &mut terminal_title_sent,
-        )?;
-        sync_cursor(
-            terminal.backend_mut(),
-            app.editor.is_insert(),
-            &mut cursor_insert,
-        )?;
-        if app.should_quit || app.recovery_activated() {
-            break;
-        }
-
-        match events.next().await {
-            Some(Ok(event)) => handle_recovery_event(app, event),
-            Some(Err(_)) | None => break,
-        }
-    }
-    Ok(())
-}
-
 /// The terminal's input. On Windows under a modern console host it is read
 /// as VT sequences (see `vt_input`), which is what lets a bracketed paste
 /// arrive as one paste; everywhere else crossterm reads it. If the VT reader
@@ -239,26 +169,6 @@ fn input_events()
         return Box::pin(input);
     }
     Box::pin(EventStream::new())
-}
-
-/// Apply the messages that only the quit path handles: a finished save (which
-/// can clear a replayed handoff sidecar) and a turn-end sync that lost the race
-/// with the exit.
-async fn drain_quit_messages(
-    app: &mut App,
-    rx: &mut tokio::sync::mpsc::Receiver<crate::app::TurnMsg>,
-) {
-    while let Ok(msg) = rx.try_recv() {
-        match msg {
-            crate::app::TurnMsg::SaveDone { result, messages } => {
-                app.on_save_done_at_quit(result, messages);
-            }
-            crate::app::TurnMsg::TurnEndSynced { id, messages, cwd } => {
-                app.on_turn_end_synced_at_quit(id, messages, cwd).await;
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Drive `app` against the terminal until it quits: draw, then await terminal
@@ -348,9 +258,6 @@ pub(crate) async fn run_loop(
         }
         if app.should_quit {
             app.shutdown_messaging().await;
-            if app.handoff_exit {
-                break;
-            }
             // Reap a turn cancelled on the quit path first: awaiting the aborted
             // task drops its future and releases the agent lock, so the save
             // below can't lose the race and skip. Then the final save — a
@@ -364,25 +271,6 @@ pub(crate) async fn run_loop(
             // `await_saves` waits for the in-flight save (and any newer
             // snapshot coalesced behind it) to reach disk.
             app.await_saves().await;
-            // The final save reports only as `SaveDone`, which this loop stopped
-            // selecting on. Apply those results through the quit-specific
-            // handler: it clears a replayed handoff sidecar once its opener is
-            // durable, and deliberately does not prepare or commit a deferred
-            // update after the user asked to quit (that could launch a
-            // coordinator). A failed save leaves the sidecar for the next
-            // handoff commit's cleanup.
-            //
-            // A `TurnEndSynced` can still arrive here: it is posted by the task
-            // that waited for the agent lock, which the reap above released. Its
-            // turn-end save is queued then, and awaited before the loop drains
-            // again, so the reply reaches disk too.
-            drain_quit_messages(app, &mut rx).await;
-            // The drain above only sees messages already posted. If a turn-end
-            // save is still marked as waiting for the lock, its task may not
-            // have posted yet — settle it directly rather than exit without it.
-            if app.settle_handoff_turn_save_at_quit().await {
-                drain_quit_messages(app, &mut rx).await;
-            }
             // `session_end` hooks run after the final save, awaited (each
             // hook's timeout bounds the wait) — a spawned task would be
             // killed when the process exits right after.
@@ -418,13 +306,11 @@ pub(crate) async fn run_loop(
             },
             Wake::Message(msg) => {
                 app.on_turn_msg(msg);
-                app.commit_pending_update().await;
                 // Drain any further messages that arrived in the same burst so
                 // fast-streaming endpoints don't cause 100+ full redraws/sec —
                 // all buffered tokens are folded into state before the next draw.
                 while let Ok(msg) = rx.try_recv() {
                     app.on_turn_msg(msg);
-                    app.commit_pending_update().await;
                 }
             }
             Wake::Animation => {}

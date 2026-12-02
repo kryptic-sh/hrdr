@@ -20,10 +20,6 @@ mod cursor_backend;
 mod theme;
 mod trust_prompt;
 mod tui;
-pub use app::{
-    AdmittedUpdate, DeferredUpdate, PreparedUpdateCoordinator, UpdateRequestReceiver,
-    UpdateRequestSender, update_request_bridge,
-};
 pub use trust_prompt::ask_trust;
 mod ui;
 #[cfg(windows)]
@@ -133,167 +129,6 @@ pub(crate) fn resume_terminal(terminal: &mut Tui) -> Result<()> {
     Ok(())
 }
 
-pub fn discover_handoff_recovery(config: &AgentConfig) -> Result<Option<String>> {
-    let cwd = config.cwd.to_string_lossy();
-    hrdr_agent::Session::discover_handoff(&cwd, config.unix_style_paths, |payload, session| {
-        app::validate_handoff_payload(payload, session).map(|_| ())
-    })
-    .map_err(anyhow::Error::from)
-}
-
-const HANDOFF_RECOVERY_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
-const HANDOFF_RECOVERY_RETRY_WINDOW: std::time::Duration =
-    std::time::Duration::from_secs(24 * 60 * 60);
-
-#[cfg(feature = "test-support")]
-async fn handoff_recovery_retry_test_barrier() {
-    let (Some(marker), Some(release)) = (
-        std::env::var_os("HRDR_TEST_HANDOFF_RETRY_MARKER"),
-        std::env::var_os("HRDR_TEST_HANDOFF_RETRY_RELEASE"),
-    ) else {
-        return;
-    };
-    let marker = std::path::PathBuf::from(marker);
-    let release = std::path::PathBuf::from(release);
-    assert!(
-        !marker.exists(),
-        "handoff retry test marker already exists: {}",
-        marker.display()
-    );
-    std::fs::write(&marker, b"snapshot retry reached").expect("write handoff retry test marker");
-    while !release.exists() {
-        tokio::time::sleep(HANDOFF_RECOVERY_RETRY_DELAY).await;
-    }
-}
-
-fn can_retry_handoff_recovery(
-    cwd: &str,
-    id: &str,
-    source: Option<hrdr_tools::ProcessLease>,
-    deadline: std::time::Instant,
-) -> bool {
-    source.is_some_and(|source| {
-        std::time::Instant::now() < deadline
-            && matches!(
-                hrdr_tools::process_lease_liveness(source),
-                hrdr_tools::ProcessLiveness::Dead | hrdr_tools::ProcessLiveness::Replaced
-            )
-            && hrdr_agent::HandoffJournal::claimable_source(cwd, id)
-                .is_ok_and(|claimable| claimable == Some(source))
-    })
-}
-
-fn can_retry_snapshot_io_handoff_recovery(
-    cwd: &str,
-    id: &str,
-    source: Option<hrdr_tools::ProcessLease>,
-    deadline: std::time::Instant,
-) -> bool {
-    source.is_some_and(|source| {
-        std::time::Instant::now() < deadline
-            && matches!(
-                hrdr_tools::process_lease_liveness(source),
-                hrdr_tools::ProcessLiveness::Dead | hrdr_tools::ProcessLiveness::Replaced
-            )
-            && hrdr_agent::HandoffJournal::has_claimable_source_without_snapshot(cwd, id, source)
-                .unwrap_or(false)
-    })
-}
-
-/// Which process a handoff recovery claims the checkpoint as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecoveryClaim {
-    /// The newest committed checkpoint, whose source is found dead.
-    Discovered,
-    /// The checkpoint committed by this exact source, which a coordinator saw
-    /// exit.
-    Source(hrdr_tools::ProcessLease),
-    /// The checkpoint this very process committed before `exec`ing its
-    /// successor image (unix self-update).
-    Successor,
-}
-
-pub async fn run_handoff_recovery(
-    config: AgentConfig,
-    mut ui: hrdr_app::UiConfig,
-    logo: &'static str,
-    id: &str,
-    update_failure: Option<&str>,
-    claim: RecoveryClaim,
-) -> Result<()> {
-    ui.auto_resume = false;
-    let cwd = config.cwd.to_string_lossy();
-    let deadline = std::time::Instant::now() + HANDOFF_RECOVERY_RETRY_WINDOW;
-    let source = match claim {
-        RecoveryClaim::Source(source) => Some(source),
-        RecoveryClaim::Discovered | RecoveryClaim::Successor => None,
-    };
-    let recovery = loop {
-        if claim == RecoveryClaim::Successor {
-            // The committing image released the lock before the `exec`, and
-            // nothing else can claim this checkpoint, so there is nothing to
-            // wait out.
-            break hrdr_agent::Session::recover_handoff_as_successor(
-                &cwd,
-                id,
-                config.unix_style_paths,
-                app::validate_handoff_payload,
-            )?;
-        }
-        match hrdr_agent::Session::recover_handoff(
-            &cwd,
-            id,
-            config.unix_style_paths,
-            source,
-            app::validate_handoff_payload,
-        ) {
-            Ok(recovery) => break recovery,
-            Err(hrdr_agent::OpenError::Busy { .. })
-                if can_retry_handoff_recovery(&cwd, id, source, deadline) =>
-            {
-                tokio::time::sleep(HANDOFF_RECOVERY_RETRY_DELAY).await;
-            }
-            Err(hrdr_agent::OpenError::Load(error))
-                if hrdr_agent::HandoffJournal::is_transient_snapshot_io_error(&error)
-                    && can_retry_snapshot_io_handoff_recovery(&cwd, id, source, deadline) =>
-            {
-                #[cfg(feature = "test-support")]
-                handoff_recovery_retry_test_barrier().await;
-                tokio::time::sleep(HANDOFF_RECOVERY_RETRY_DELAY).await;
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
-
-    let _guard = TerminalGuard::enter()?;
-    let backend = cursor_backend::CursorBackend::new(CrosstermBackend::new(stdout()));
-    let mut terminal: Tui = Terminal::new(backend)?;
-    let mut app = App::new_recovery(config, ui, logo, recovery.intent)?;
-    app.adopt_handoff_recovery(id.to_string(), recovery.session, recovery.lock);
-    let operation_id = hrdr_agent::HandoffPayload::parse_typed(&recovery.record.payload)
-        .ok()
-        .and_then(|(_, operation_id)| operation_id);
-    app.adopt_handoff_queue(operation_id.as_ref());
-    app.adopt_handoff_watches(operation_id.as_ref());
-    app.adopt_handoff_drafts(operation_id.as_ref());
-    app.adopt_handoff_subagents(operation_id.as_ref());
-    if let Some(update_failure) = update_failure {
-        app.update_recovery_failure(update_failure);
-    }
-    if app.activate_update_continuation().await {
-        tui::run_loop(&mut app, &mut terminal, None, false).await?;
-    } else {
-        tui::run_recovery_loop(&mut app, &mut terminal).await?;
-        if app.recovery_activated() {
-            tui::run_loop(&mut app, &mut terminal, None, false).await?;
-        }
-    }
-    drop(terminal);
-    drop(_guard);
-    report_undelivered_peer_messages(&app);
-    Ok(())
-}
-
 /// Launch the interactive TUI against the configured agent, with `ui` holding
 /// the display knobs (theme, icons, vim mode, …) split out of the agent config.
 ///
@@ -310,28 +145,6 @@ pub async fn run(
     ui: hrdr_app::UiConfig,
     logo: &'static str,
     command: Option<String>,
-) -> Result<()> {
-    run_inner(config, ui, logo, command, None).await
-}
-
-/// Launch the interactive TUI with a frontend-owned tool installed on the main agent.
-pub async fn run_with_update_tool(
-    config: AgentConfig,
-    ui: hrdr_app::UiConfig,
-    logo: &'static str,
-    command: Option<String>,
-    receiver: UpdateRequestReceiver,
-    tool: std::sync::Arc<dyn hrdr_tools::Tool>,
-) -> Result<()> {
-    run_inner(config, ui, logo, command, Some((receiver, tool))).await
-}
-
-async fn run_inner(
-    config: AgentConfig,
-    ui: hrdr_app::UiConfig,
-    logo: &'static str,
-    command: Option<String>,
-    update_tool: Option<(UpdateRequestReceiver, std::sync::Arc<dyn hrdr_tools::Tool>)>,
 ) -> Result<()> {
     // Install a panic hook that restores the terminal to its normal state
     // *before* the panic message and backtrace are printed.  Without this the
@@ -374,9 +187,6 @@ async fn run_inner(
     }
 
     let mut app = App::new(config, ui, logo)?;
-    if let Some((receiver, tool)) = update_tool {
-        app.install_update_tool(receiver, tool).await;
-    }
     app.connect_mcp().await;
     tui::run_loop(&mut app, &mut terminal, command, true).await?;
     drop(terminal);

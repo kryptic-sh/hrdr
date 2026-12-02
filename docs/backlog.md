@@ -87,7 +87,7 @@ only the list. Delete a line when its question is answered.
   the screen by stripping escapes"._
 - **Per-pane compaction cancel; main-scoped system lines.** _Left open by the
   compaction fix._
-- **Queue items 4, 5, 7, 10** — LLM-managed session names, Windows terminal
+- **Queue items 4, 5, 7, 9** — LLM-managed session names, Windows terminal
   titles, TODO-to-TODO dependencies, OpenAI usage-dashboard parity. _Session
   coordination and queued work._
 - **Replacing `serde_yaml_ng`.** _Needs a decision 2026-10-14._
@@ -135,7 +135,7 @@ only the list. Delete a line when its question is answered.
   2026-08-14_); `verify` dry run and resumed `read_only` (_Security audit
   2026-08-30_); the cron late fire (_Correctness review 2026-09-04_); the unix
   completion-identity red/green (_Windows support review_); per-surface shell
-  choice (queue item 6) and broadening the self-update handoff (queue item 8).
+  choice (queue item 6).
 - **Added 2026-10-20, second pass — each tagged where it lives:** an endpoint
   override for testing the OAuth exchanges (_Session coordination →
   "Config-mutation path tests"_); measuring a head-only summarization request,
@@ -244,28 +244,28 @@ push each verified slice to `main` before proceeding to the next slice.
    in `hrdr-tui`'s `app::messaging` (start once the session has an id, refresh
    name/cwd, rotate on session replacement, wake idle agents, one peer message
    at a time on a busy agent's steering queue, report undelivered messages on
-   rotation and exit, peer inbox blocks update handoff), and the `sessions` /
-   `message_session` tools (`hrdr-tui`'s `app::messaging_tools`; targets are
-   resolved by session id plus cwd against a fresh discovery, so no endpoint
-   reaches the model, and the sender identity is this session's registration).
-   Discovery now probes at most `PROBE_CONCURRENCY` candidates at once and skips
-   a candidate whose probe fails instead of failing the whole scan. A brand-new
-   session registers as it opens, under `new-<pid>`, and is renamed in place
-   when its first message mints the id (2026-10-29). A failed start is retried,
-   backing off from `START_RETRY_DELAY`
-   (`a_failed_start_is_retried_and_announced_once`). Only the main agent gets
-   the tools — sub-agents cannot message peers, so no child identity is issued
-   yet. **[Deferred — question for the owner; see the index at the top]**
-   **Question:** should sub-agents message other sessions too (each would need
-   its own identity on the wire — `PeerIdentity.agent` is always `"main"` today
-   — and a peer's reply would have to reach that sub-agent, not the main agent),
-   or is the session the unit that talks? Headless `hrdr run` (`apps/hrdr`'s
-   `headless_messaging`) registers as `run-<pid>` during its prompt's turn,
-   closes admission when that turn ends, and runs the accepted messages as
-   further turns; `tests/headless_messaging.rs` covers it across real processes.
-   One full-suite run saw the peer's `Messaging::start` fail with `WouldBlock`:
-   the directory mutation lock is held across an fsync in `MutationGuard`, and
-   the retry budget was the 2s wire deadline. Directory operations now retry for
+   rotation and exit), and the `sessions` / `message_session` tools
+   (`hrdr-tui`'s `app::messaging_tools`; targets are resolved by session id plus
+   cwd against a fresh discovery, so no endpoint reaches the model, and the
+   sender identity is this session's registration). Discovery now probes at most
+   `PROBE_CONCURRENCY` candidates at once and skips a candidate whose probe
+   fails instead of failing the whole scan. A brand-new session registers as it
+   opens, under `new-<pid>`, and is renamed in place when its first message
+   mints the id (2026-10-29). A failed start is retried, backing off from
+   `START_RETRY_DELAY` (`a_failed_start_is_retried_and_announced_once`). Only
+   the main agent gets the tools — sub-agents cannot message peers, so no child
+   identity is issued yet. **[Deferred — question for the owner; see the index
+   at the top]** **Question:** should sub-agents message other sessions too
+   (each would need its own identity on the wire — `PeerIdentity.agent` is
+   always `"main"` today — and a peer's reply would have to reach that
+   sub-agent, not the main agent), or is the session the unit that talks?
+   Headless `hrdr run` (`apps/hrdr`'s `headless_messaging`) registers as
+   `run-<pid>` during its prompt's turn, closes admission when that turn ends,
+   and runs the accepted messages as further turns;
+   `tests/headless_messaging.rs` covers it across real processes. One full-suite
+   run saw the peer's `Messaging::start` fail with `WouldBlock`: the directory
+   mutation lock is held across an fsync in `MutationGuard`, and the retry
+   budget was the 2s wire deadline. Directory operations now retry for
    `DIRECTORY_DEADLINE`; one later full run passed, which does not prove the
    flake is gone. That fix left both ends of a message exchange on the 2s wire
    deadline while the receiver's sender check could wait out the full directory
@@ -479,105 +479,7 @@ push each verified slice to `main` before proceeding to the next slice.
    request's repeated "TODO item" wording could also mean one TODO item waiting
    on another; that was not built. Should it be, and should a blocked item then
    be exempt from the nudge the same way?
-8. **Self-update, restart, and turn continuation — requested 2026-10-09.**
-   Highest priority after finishing the current path-rendering slice, per the
-   user's clarification; take this before the other Windows backlog items. Add a
-   model tool for working on the hrdr codebase that installs hrdr through Cargo,
-   restarts the running application into the newly installed version, and
-   automatically resumes the same session and continues the interrupted turn.
-   Support the agent working on hrdr itself: install the exact version/source
-   revision it has tested, rather than silently fetching an unrelated newer
-   revision. Preserve session history, goals, TODOs, working directory, and the
-   continuation point durably before handing control to the replacement process.
-   Avoid replaying completed side-effecting tool calls or recursively repeating
-   the update on resume. Define handling for active child tasks, watches, queued
-   messages, and session locks; do not claim they survive without a tested
-   handoff/recovery mechanism. Handle Windows executable-in-use replacement and
-   terminal handoff as well as Unix restart behavior. A failed build/install
-   must leave the current instance usable; a failed restart must leave a
-   recoverable session and actionable diagnostics. Approved on 2026-10-09: build
-   the current clean working copy on `main`, requiring its commit to match live
-   `origin/main` and successful GitHub CI for that exact hash in the origin
-   repository (forks supported). Install into the default user Cargo location.
-   No permanent launcher: if Windows refuses safe executable promotion, abort
-   and keep the current instance usable. After committed handoff, recover from
-   durable state rather than letting both processes continue. Resolve the
-   detailed recovery protocol before implementation. Test actual process
-   replacement, version identity, automatic turn continuation, exact goal/TODO
-   preservation, and failure recovery on the supported platform matrix.
-   Completed first slice: `hrdr --build-info` exposes compile-time version, full
-   commit (or `unknown`), target, and clean/dirty/unknown source state before
-   startup config, trust, model, or session initialization. It is diagnostic
-   only, not installation authorization. `hrdr update-check --json` now
-   validates local cleanliness, `main`, live origin-main equality, direct-fork
-   lineage, and the exact origin-repository CI run/job matrix before
-   configuration/session startup. It emits only sanitized fixed-status
-   diagnostics and still does not install or restart. Durable continuation is
-   blocked on new, reviewed primitives: session checkpoint validation while
-   holding the ordinary session lock; process-instance (not PID-only) ownership;
-   anti-symlink journal storage; and a cross-platform crash-durable record
-   replacement API whose parent-directory durability failures are surfaced. Do
-   not add an update/restart surface until those invariants have focused
-   recovery tests. A best-effort foundation now exists: an append-only
-   checksummed, flushed journal binds a backed session-lock holder to a
-   parseable hashed saved checkpoint and recovers only the newest validated
-   frame. Sudden Windows power loss may lose or ambiguously preserve the newest
-   handoff; no update/restart surface may claim otherwise. An internal
-   coordinator now commits only an idle saved session and rejects runtime
-   queues, child tasks, watches, drafts, active turns, and save errors. Hidden
-   passive recovery now claims only dead-owner committed checkpoints, restoring
-   no queues and starting no runtime work. Interactive Windows `update` now
-   stages only after its tool turn ends, then uses one attested recovery
-   continuation; it still refuses queues, tasks, watches, drafts, and active
-   work. Windows CI now exercises isolated default-Cargo installation,
-   retained-old fallback recovery, and request reuse. Next persist queues before
-   broadening the handoff contract. CI eligibility is approved: require the
-   latest `push` CI run and latest attempt on `main` for the exact
-   origin-repository hash, with verification and packaging jobs successful; only
-   tag-only publishing jobs may be skipped. Manual and older runs do not
-   qualify. **Windows recovery cwd, fixed 2026-10-14:** CI runs `38207254188`
-   and `38211455090` failed every self-update E2E recovery because the
-   coordinator canonicalized the recovery cwd, so a session saved under an 8.3
-   short name (`RUNNER~1`) was looked up under a different session directory.
-   The E2E fixture now launches through a junction so the alias case runs on
-   every machine. Without the fix it fails locally with the CI error; with it,
-   all five E2E tests pass locally. CI run `38478769569` (`b319222d`) passed the
-   `Windows Cargo self-update E2E` step after the install waits got their own
-   budget. The 2026-10-12 `auth.json.lock` timeout in
-   `hrdr-agent::auth_store::tests::concurrent_writers_different_providers_all_preserved`
-   was the lock's whole-wait budget running out behind fifteen progressing
-   writers; fixed in `StoreLock::acquire`. **Unix self-update, 2026-10-14:**
-   `apps/hrdr`'s `update_exec` installs in place and `exec`s the installed
-   binary, which claims the checkpoint as its own successor
-   (`Session::recover_handoff_as_successor`); process leases exist on Linux and
-   macOS. `tests/unix_update_e2e.rs` passed in WSL (Linux) and fails without
-   `--exec-successor`; macOS relies on CI's `Unix Cargo self-update E2E` step.
-   Until then the Windows E2E's recovery-cwd check passed vacuously:
-   `/cwd apps/hrdr` was refused as untrusted, and PowerShell echoed the marker
-   in its own error. With both fixed it caught `/cwd` storing the verbatim
-   `\\?\` spelling, under which recovery could not find the session.
-   **Remaining:** Queue persistence is not needed for today's contract: the
-   handoff waits for quiescence, and a queued steer relaunches a turn at `Done`,
-   so queued messages are delivered before the handoff rather than lost. It
-   becomes necessary once the contract is broadened to hand off with work
-   outstanding. **[Deferred — question for the owner; see the index at the
-   top]** **Question:** broaden the handoff to carry queued messages, child
-   tasks and watches (needs queue persistence and a recovery test per kind), or
-   keep the quiescent-only contract?
-
-   **Planned 2026-12-02 —
-   [docs/plan/02-self-update-handoff.md](plan/02-self-update-handoff.md).** The
-   owner asked for the broadening. The plan keeps the v1 payload byte-compatible
-   (a failed Windows install recovers on the retained old binary) and carries
-   new state in a sibling file; the first slice is one queued text message. Two
-   facts verified while mapping: the journal opens `<id>.handoff` with
-   `create(true)` and follows a final-component symlink, so the anti-symlink
-   primitive this entry requires is still missing; and production Windows
-   promotion is `cargo install --path apps/hrdr --locked --force` from a staged
-   copy, not `ReplaceFileW` (that helper is `#[cfg(all(windows, test))]` only).
-   The `AGENTS.md` note was corrected.
-
-9. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
+8. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
    verified by hand: pasting and typing in a real Windows Terminal and in a
    classic console window (the pty tests run under ConPTY only). CI's Windows
    jobs pin Microsoft's ConPTY host (`scripts/pin-conpty.ps1`), so crossterm's
@@ -594,49 +496,49 @@ push each verified slice to `main` before proceeding to the next slice.
    `every_registered_command_is_recognized_by_dispatch`. What is still open is
    only the hand check: pasting and typing in a real Windows Terminal and in a
    classic console window, which needs your machine's terminals.
-10. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
-    **[Deferred — question for the owner; see the index at the top]** Deferred
-    until the earlier queued work is finished. Compare hrdr's
-    OAuth-authenticated OpenAI requests with the official `openai/codex`
-    implementation: usage accounting, request categorization, and credit usage
-    as reflected in the GPT usage dashboard. Identify which request metadata,
-    endpoint behavior, and response usage/rate-limit fields Codex actually uses;
-    do not assume dashboard attribution is entirely client-controlled or invent
-    unsupported accounting fields. Trace hrdr's corresponding paths, implement
-    evidenced parity, and test request construction and usage interpretation.
-    Verify dashboard attribution with an authorized real account separately;
-    record any server-side visibility limits. Never log tokens or send private
-    request contents as diagnostics. Reference checkout:
-    `~/Projects/mxaddict/codex` from `https://github.com/openai/codex.git`,
-    cloned at `a06545b311fe01e51ce855c7aa5d8da21e9e7aaf`; pin the reference
-    revision used for the comparison. **Comparison done 2026-10-14, against
-    `openai/codex` at `a06545b311fe01e51ce855c7aa5d8da21e9e7aaf`
-    (`~/Projects/mxaddict/codex`); nothing implemented — it needs the owner's
-    answers below.** hrdr's `hrdr-llm::codex` request sends `originator: hrdr`,
-    the bearer token, the provider's `ChatGPT-Account-Id`, an optional
-    `x-openai-internal-codex-responses-lite`, and `prompt_cache_key` in the
-    body. Codex additionally sends: `originator: codex_cli_rs` (its
-    `DEFAULT_ORIGINATOR`, `login/src/auth/default_client.rs`) and a matching
-    `User-Agent`; `session-id` / `thread-id` and `x-client-request-id`
-    (`codex-api/src/requests/headers.rs`, `endpoint/responses.rs`);
-    `x-openai-subagent` naming the request kind for review, compaction and
-    memory consolidation requests; the sticky-routing `x-codex-turn-state`
-    token, read from a response and replayed for the rest of the turn;
-    `x-codex-installation-id`, `x-codex-window-id`, `x-codex-turn-metadata`,
-    `x-codex-beta-features`; and a `client_metadata` body object (installation,
-    session, thread and turn ids, `request_kind`, …;
-    `core/src/responses_metadata.rs`). **Questions for the owner:** (a)
-    Dashboard attribution most plausibly keys on `originator`, but sending
-    `codex_cli_rs` from hrdr would present hrdr to OpenAI as Codex — a client
-    impersonation. Recommended: keep `hrdr`. Is that acceptable even if hrdr
-    usage then shows under a different category, or not at all? (b) Which
-    discrepancy prompted this — usage missing, mis-categorized, or counted
-    differently? Answering needs an authorized account and a before/after look
-    at the dashboard, which this session could not do. (c) Independently of
-    attribution, `x-codex-turn-state` sticky routing and `x-openai-subagent` on
-    compaction requests may have functional effects (cache locality, request
-    classification). Adopt them as Codex-private headers, or leave them?
-11. **Send a queued message now — requested 2026-12-02.** A user message
+9. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
+   **[Deferred — question for the owner; see the index at the top]** Deferred
+   until the earlier queued work is finished. Compare hrdr's OAuth-authenticated
+   OpenAI requests with the official `openai/codex` implementation: usage
+   accounting, request categorization, and credit usage as reflected in the GPT
+   usage dashboard. Identify which request metadata, endpoint behavior, and
+   response usage/rate-limit fields Codex actually uses; do not assume dashboard
+   attribution is entirely client-controlled or invent unsupported accounting
+   fields. Trace hrdr's corresponding paths, implement evidenced parity, and
+   test request construction and usage interpretation. Verify dashboard
+   attribution with an authorized real account separately; record any
+   server-side visibility limits. Never log tokens or send private request
+   contents as diagnostics. Reference checkout: `~/Projects/mxaddict/codex` from
+   `https://github.com/openai/codex.git`, cloned at
+   `a06545b311fe01e51ce855c7aa5d8da21e9e7aaf`; pin the reference revision used
+   for the comparison. **Comparison done 2026-10-14, against `openai/codex` at
+   `a06545b311fe01e51ce855c7aa5d8da21e9e7aaf` (`~/Projects/mxaddict/codex`);
+   nothing implemented — it needs the owner's answers below.** hrdr's
+   `hrdr-llm::codex` request sends `originator: hrdr`, the bearer token, the
+   provider's `ChatGPT-Account-Id`, an optional
+   `x-openai-internal-codex-responses-lite`, and `prompt_cache_key` in the body.
+   Codex additionally sends: `originator: codex_cli_rs` (its
+   `DEFAULT_ORIGINATOR`, `login/src/auth/default_client.rs`) and a matching
+   `User-Agent`; `session-id` / `thread-id` and `x-client-request-id`
+   (`codex-api/src/requests/headers.rs`, `endpoint/responses.rs`);
+   `x-openai-subagent` naming the request kind for review, compaction and memory
+   consolidation requests; the sticky-routing `x-codex-turn-state` token, read
+   from a response and replayed for the rest of the turn;
+   `x-codex-installation-id`, `x-codex-window-id`, `x-codex-turn-metadata`,
+   `x-codex-beta-features`; and a `client_metadata` body object (installation,
+   session, thread and turn ids, `request_kind`, …;
+   `core/src/responses_metadata.rs`). **Questions for the owner:** (a) Dashboard
+   attribution most plausibly keys on `originator`, but sending `codex_cli_rs`
+   from hrdr would present hrdr to OpenAI as Codex — a client impersonation.
+   Recommended: keep `hrdr`. Is that acceptable even if hrdr usage then shows
+   under a different category, or not at all? (b) Which discrepancy prompted
+   this — usage missing, mis-categorized, or counted differently? Answering
+   needs an authorized account and a before/after look at the dashboard, which
+   this session could not do. (c) Independently of attribution,
+   `x-codex-turn-state` sticky routing and `x-openai-subagent` on compaction
+   requests may have functional effects (cache locality, request
+   classification). Adopt them as Codex-private headers, or leave them?
+10. **Send a queued message now — requested 2026-12-02.** A user message
     submitted while a turn runs goes to the steering queue and is delivered at
     the top of the next round (`Agent::run` calls `drain_steering` in
     `turn_loop.rs` before each model request), i.e. only after the current
@@ -651,7 +553,7 @@ push each verified slice to `main` before proceeding to the next slice.
     Also decide whether it flushes one message or the whole queue, whether peer
     messages waiting behind a busy agent are included, and what happens to the
     entry-time stamp and the `Steered` event on a forced delivery.
-12. **Detach a foreground task so a message can land — requested 2026-12-02.**
+11. **Detach a foreground task so a message can land — requested 2026-12-02.**
     `shell` and `verify` run in the foreground of a tool call: the model waits
     for the result, so a queued message cannot be delivered until the command
     finishes or the turn is cancelled — and cancelling loses the work.
@@ -689,7 +591,7 @@ push each verified slice to `main` before proceeding to the next slice.
     the live stream is call-scoped. There is no running-tools panel; the only
     panel renders `BackgroundTask` rows (`hrdr-app::subagents`).
 
-13. **One messaging seam — investigation started 2026-12-02.** Cross-session
+12. **One messaging seam — investigation started 2026-12-02.** Cross-session
     messaging and main ↔ sub-agent messaging should be the same seam with a
     different transport: in process for an agent and the sub-agent it started,
     `local_ipc` for two sessions. Today only the final `Steer` delivery is
@@ -698,7 +600,7 @@ push each verified slice to `main` before proceeding to the next slice.
     speak, `task_steer` is parent-only and its result arrives as a
     `drain_background` user message). Plan, open questions and current state:
     [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md).
-14. **Port the global rules hrdr's templates lack — requested 2026-12-02.** The
+13. **Port the global rules hrdr's templates lack — requested 2026-12-02.** The
     user's `AGENTS.md` is truncated at `<!-- hrdr:ignore-below -->` on the
     promise that hrdr ships everything below it; a read-only gap analysis found
     that promise false in both directions. Missing entirely: the attribution ban
@@ -715,7 +617,7 @@ push each verified slice to `main` before proceeding to the next slice.
     Insertion points are in the gap report; the user's file also applies to this
     machine, so deliberately skip what is machine-specific (krypt dotfiles, tmxr
     `t`/`c`, `agent-lock`) and keep the prompt general.
-15. **Read a pull request's whole thread before reviewing it — reported
+14. **Read a pull request's whole thread before reviewing it — reported
     2026-12-02 by the `infr` session.** An hrdr agent asked to review open PRs
     read each PR's diff and description but not the comments and reviews already
     on it, then drafted a review of `kryptic-sh/infr#110` that duplicated a
@@ -727,7 +629,7 @@ push each verified slice to `main` before proceeding to the next slice.
     already given, before drafting anything — do not review from the diff alone.
     `gh pr view <n> --json body,comments,reviews,commits,files` (and
     `--comments`) is the surface, not only `gh pr diff`.
-16. **Post approved review text from a file, not from memory — reported
+15. **Post approved review text from a file, not from memory — reported
     2026-12-02 by the `infr` session.** An hrdr agent drafts a PR review in
     chat; when the user approves, it re-types the text into
     `gh pr review --body "…"`. That re-emission is the model reproducing its own
@@ -740,9 +642,9 @@ push each verified slice to `main` before proceeding to the next slice.
     approved bytes straight from that file with the host CLI's body-file option
     — `gh pr review <n> --body-file <file>`,
     `gh pr comment <n> --body-file <file>`, `gh pr create --body-file <file>`.
-    One file per draft, deleted after the post. Pairs with item 15: read the
+    One file per draft, deleted after the post. Pairs with item 14: read the
     whole thread first, then post the exact approved draft.
-17. **Anything written on the user's behalf is the user's voice — reported
+16. **Anything written on the user's behalf is the user's voice — reported
     2026-12-02 by the `infr` session.** Reviews posted under the user's GitHub
     account were written impersonally ("The author should…", "Ask the author to
     split…", "Please confirm…"), which reads as an agent talking about the user
@@ -762,11 +664,11 @@ push each verified slice to `main` before proceeding to the next slice.
 
     **This belongs in hrdr's system prompt, not a project file.** It is a
     general rule about every user-authored text the agent produces on any
-    machine, so it goes into the templates with the rest of item 14 — not into
-    this repo's `AGENTS.md`. Items 15–17 are one section of that port: read the
+    machine, so it goes into the templates with the rest of item 13 — not into
+    this repo's `AGENTS.md`. Items 14–16 are one section of that port: read the
     whole thread, write as the user, post the approved bytes from a file.
 
-18. **A stale default model must not stop hrdr from starting — reported
+17. **A stale default model must not stop hrdr from starting — reported
     2026-12-02.** When the configured default model is one the user no longer
     has auth or access to (revoked key, lost entitlement, a model retired from
     the provider's catalog), startup is fatal: `startup_checks` (`apps/hrdr`)
@@ -784,7 +686,7 @@ push each verified slice to `main` before proceeding to the next slice.
     or a session-pinned model is a deliberate choice and should still fail
     loudly; if nothing on the provider is usable, keep today's fatal error with
     the reason.
-19. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
+18. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
     system needs one authenticated messaging layer that agents use to talk to
     each other, not authentication bolted onto whichever transport carries the
     bytes. Every install holds a device key (Ed25519); every message is an
@@ -800,7 +702,7 @@ push each verified slice to `main` before proceeding to the next slice.
     starts on the local pipe before any remote transport exists (recommended, so
     the guarantee is uniform), and whether an agent's identity is its key plus a
     session-scoped id or a per-agent key.
-20. **Goals in the TODO panel are one compact label, not their full text —
+19. **Goals in the TODO panel are one compact label, not their full text —
     requested 2026-12-02.** `todo_lines` (`crates/hrdr-tui/src/ui.rs`) renders
     every non-cancelled goal as `goal_row`: `○ goal#<id> <content>`, so a long
     standing intention fills the panel and pushes the actual tasks off it. Show
@@ -827,7 +729,7 @@ push each verified slice to `main` before proceeding to the next slice.
     cancelled, both are idempotent, and `/goal clear` never blocks on a busy
     agent.
 
-21. **`/goal pause` (and resume) — requested 2026-12-02.** Pausing a goal keeps
+20. **`/goal pause` (and resume) — requested 2026-12-02.** Pausing a goal keeps
     it in the list but stops it counting as active — it must not drive the
     turn-end nudge, and the compact marker should say `○ /goal paused` (or show
     both when the list is mixed). `GoalItem.status` (`hrdr-tools::lib`)
@@ -840,7 +742,7 @@ push each verified slice to `main` before proceeding to the next slice.
     whether `pause` with several active goals pauses all of them, and whether
     `resume` without an argument resumes all paused ones; record the answer here
     when it is made.
-22. **Compact an idle open session before its prompt cache expires — requested
+21. **Compact an idle open session before its prompt cache expires — requested
     2026-12-02.** After a pause, the next turn re-reads the whole history at
     full price because the provider's cache expired; compacting while the prefix
     is still a cache hit costs a cheap read plus the summary, and the next turn
@@ -859,7 +761,7 @@ push each verified slice to `main` before proceeding to the next slice.
     sides, inside/outside the TTL window, manual compaction pending, a provider
     with no TTL, and a `MockServer` e2e proving a compaction request is issued
     inside the window and none outside it.
-23. **`auto_compact_size`: compact when the context passes a configured share or
+22. **`auto_compact_size`: compact when the context passes a configured share or
     token count — requested 2026-12-02.** New config key that accepts either a
     percentage of the model's context window (`"50%"`) or an absolute token
     count, and compacts at the next round boundary once the estimated context
@@ -868,14 +770,14 @@ push each verified slice to `main` before proceeding to the next slice.
     above the window is clamped with a notice, and a value below a floor is
     refused rather than thrashing compaction every round. Unset keeps today's
     behaviour (`maybe_self_compact`'s context-full trigger) unchanged. It
-    composes with the cache-expiry trigger in item 22 — whichever fires first,
+    composes with the cache-expiry trigger in item 21 — whichever fires first,
     never both for the same window — and both go through the same compaction
     path. Config parsing accepts the string and integer forms with a clear error
     for anything else; tests cover `"50%"` and a token count, resolution with
     and without a window, the boundary on both sides, clamping, and a
     `MockServer` e2e that the threshold crossing compacts at the next round
     boundary and not mid-round.
-24. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+23. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
     rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After
@@ -1275,12 +1177,10 @@ still its newest release. `deny.toml` now ignores it with a reason, the same
 treatment as the two syntect-borne advisories. **Question for the owner:**
 should the YAML crate be replaced? It is used for memory/skill frontmatter
 (`parse_frontmatter`) and for CI workflow parsing in `gate.rs`, which reads
-untrusted YAML, and since 2026-11-29 by `update_check`'s tests in `apps/hrdr`,
-which read `ci.yml` to check the self-update job lists. A pure-Rust parser such
-as `noyalib` or `serde-saphyr` would remove the C-transpiled `unsafe` code, but
-it is a new dependency. Any swap must keep `gate.rs`'s recursion and byte caps,
-and the strict-frontmatter behaviour described above. Until there is a decision,
-the ignore stays.
+untrusted YAML. A pure-Rust parser such as `noyalib` or `serde-saphyr` would
+remove the C-transpiled `unsafe` code, but it is a new dependency. Any swap must
+keep `gate.rs`'s recursion and byte caps, and the strict-frontmatter behaviour
+described above. Until there is a decision, the ignore stays.
 
 ## Needs a decision 2026-11-28 — replacing chrono
 
@@ -3412,7 +3312,7 @@ and **not** fixed.
 
 - **Multiline paste** — fixed for modern console hosts (`58b2c631`); the
   bracketed-paste pty regressions run ungated on Linux, macOS and Windows CI.
-  What is left is under queue item 9 at the top of this file.
+  What is left is under queue item 8 at the top of this file.
 - **`cwd_slug` keys session folders on the raw cwd string, through an unstable
   **[Deferred — question for the owner; see the index at the top]** hash — needs
   a decision.** Two problems in `hrdr-agent`'s `paths::cwd_slug`. (1) Windows
@@ -3787,9 +3687,9 @@ guardrails, gate, mcp/*, the tool implementations), hrdr-tui (render paths,
 budget.rs, MCP client wiring, the TUI's `app.rs` input-handler detail and
 selectors, `apps/hrdr/tests/*` beyond the headless suite. GAP:
 `hrdr-agent/src/prompt.rs` prompt _text_ — read, not audited line-by-line.
-(`hrdr-app/src/login.rs`, also listed here, was reviewed in full 2026-10-20.)
-`apps/hrdr/src/main.rs` beyond the trust gate was not audited by chunk 1
-(covered by chunk 2).
+(`hrdr-app/src/login.rs`, also
+listed here, was reviewed in full 2026-10-20.) `apps/hrdr/src/main.rs` beyond
+the trust gate was not audited by chunk 1 (covered by chunk 2).
 
 ## Performance review 2026-08-14
 

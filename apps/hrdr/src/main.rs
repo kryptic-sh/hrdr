@@ -19,13 +19,7 @@
 #[cfg(test)]
 extern crate hrdr_test_support;
 
-mod ci_jobs;
 mod headless_messaging;
-mod update_check;
-mod update_coordinator;
-#[cfg(unix)]
-mod update_exec;
-mod update_tool;
 
 use std::io::Write;
 use std::time::Duration;
@@ -365,12 +359,6 @@ enum Command {
         #[arg(trailing_var_arg = true, required = true)]
         prompt: Vec<String>,
     },
-    /// Inspect this checkout's source/origin update admission state.
-    UpdateCheck {
-        /// Emit the machine-readable diagnostic (required).
-        #[arg(long, required = true)]
-        json: bool,
-    },
     /// List available models, as `provider://model`, across every provider this
     /// machine is set up for.
     Models,
@@ -538,135 +526,8 @@ fn run_sandbox_exec_wrapper() -> Option<Result<i32>> {
     })())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UpdateFailure {
-    Stale,
-    InstallFailed,
-    IdentityFailed,
-    LaunchFailed,
-    OperationMarkerError,
-}
-
-impl UpdateFailure {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "stale" => Some(Self::Stale),
-            "install_failed" => Some(Self::InstallFailed),
-            "identity_failed" => Some(Self::IdentityFailed),
-            "launch_failed" => Some(Self::LaunchFailed),
-            "operation_marker_error" => Some(Self::OperationMarkerError),
-            _ => None,
-        }
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Stale => "stale",
-            Self::InstallFailed => "install_failed",
-            Self::IdentityFailed => "identity_failed",
-            Self::LaunchFailed => "launch_failed",
-            Self::OperationMarkerError => "operation_marker_error",
-        }
-    }
-}
-
-type HandoffRecoveryArgs = (String, Option<UpdateFailure>, hrdr_tui::RecoveryClaim);
-
-fn handoff_recovery_arg() -> Option<Result<HandoffRecoveryArgs>> {
-    handoff_recovery_arg_from(std::env::args_os().skip(1))
-}
-
-fn handoff_recovery_arg_from(
-    mut argv: impl Iterator<Item = std::ffi::OsString>,
-) -> Option<Result<HandoffRecoveryArgs>> {
-    if argv.next()?.as_os_str() != "__recover-handoff" {
-        return None;
-    }
-    Some((|| {
-        let id = argv
-            .next()
-            .and_then(|value| value.into_string().ok())
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("__recover-handoff requires a session id"))?;
-        let mut update_failure = None;
-        let mut source = None;
-        let mut successor = false;
-        while let Some(flag) = argv.next() {
-            match flag.to_str() {
-                Some("--update-failure") if update_failure.is_none() => {
-                    update_failure = Some(
-                        argv.next()
-                            .and_then(|value| value.into_string().ok())
-                            .and_then(|value| UpdateFailure::parse(&value))
-                            .ok_or_else(|| {
-                                anyhow::anyhow!("invalid __recover-handoff update failure")
-                            })?,
-                    );
-                }
-                Some("--source-lease") if source.is_none() => {
-                    let pid = argv
-                        .next()
-                        .and_then(|value| value.into_string().ok())
-                        .and_then(|value| value.parse().ok())
-                        .filter(|pid| *pid != 0)
-                        .ok_or_else(|| anyhow::anyhow!("invalid __recover-handoff source pid"))?;
-                    let created = argv
-                        .next()
-                        .and_then(|value| value.into_string().ok())
-                        .and_then(|value| value.parse().ok())
-                        .filter(|created| *created != 0)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("invalid __recover-handoff source creation")
-                        })?;
-                    source = Some(hrdr_tools::ProcessLease { pid, created });
-                }
-                Some("--exec-successor") if !successor => successor = true,
-                _ => anyhow::bail!(
-                    "__recover-handoff accepts --update-failure STATUS and either \
-                     --source-lease PID CREATED or --exec-successor"
-                ),
-            }
-        }
-        let claim = match (source, successor) {
-            (Some(_), true) => {
-                anyhow::bail!(
-                    "__recover-handoff takes --source-lease or --exec-successor, not both"
-                )
-            }
-            (Some(source), false) => hrdr_tui::RecoveryClaim::Source(source),
-            (None, true) => hrdr_tui::RecoveryClaim::Successor,
-            (None, false) => hrdr_tui::RecoveryClaim::Discovered,
-        };
-        Ok((id, update_failure, claim))
-    })())
-}
-
-fn hydrate_recovery_endpoint(config: &mut AgentConfig) -> Result<()> {
-    let name = config.model.provider().as_str().to_string();
-    let provider = config.resolve_provider(&name).ok_or_else(|| {
-        anyhow::anyhow!(
-            "unknown provider '{name}' (built-ins: {}; or define [providers.{name}] in config)",
-            hrdr_agent::BUILTIN_PROVIDERS.join(", ")
-        )
-    })?;
-    config.base_url = provider.base_url.clone();
-    if let Some(key) = hrdr_agent::resolve_api_key_or_public(&name, &provider, None, None) {
-        config.api_key = Some(key);
-    }
-    if config.context_window.is_none() && provider.base_url != hrdr_agent::CHATGPT_CODEX_BASE_URL {
-        config.context_window = provider.context_window;
-    }
-    config.headers = provider.headers.into_iter().collect();
-    config.api_version = provider.api_version;
-    Ok(())
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
-    if let Some(result) = update_coordinator::run_from_args() {
-        return result;
-    }
-
     // Before anything else, including the tracing subscriber and clap: this
     // process may be a confinement wrapper rather than an hrdr session.
     #[cfg(windows)]
@@ -674,25 +535,6 @@ async fn main() -> Result<()> {
         // Exit here, with the child's own code: the wrapper must not fall through
         // into a session.
         std::process::exit(result?);
-    }
-
-    if let Some(recovery) = handoff_recovery_arg() {
-        let (id, update_failure, claim) = recovery?;
-        let (mut config, diagnostics) = AgentConfig::load_diagnosed();
-        if let Some(message) = diagnostics.error_message() {
-            anyhow::bail!(message);
-        }
-        hydrate_recovery_endpoint(&mut config)?;
-        let (ui, _) = hrdr_app::UiConfig::load_diagnosed();
-        return hrdr_tui::run_handoff_recovery(
-            config,
-            ui,
-            LOGO_ART,
-            &id,
-            update_failure.map(UpdateFailure::as_str),
-            claim,
-        )
-        .await;
     }
 
     tracing_subscriber::fmt()
@@ -722,12 +564,6 @@ async fn main() -> Result<()> {
         use clap::CommandFactory;
         clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
         return Ok(());
-    }
-
-    if matches!(cli.command, Some(Command::UpdateCheck { json: true })) {
-        let (output, code) = update_check::run_json(std::path::Path::new(".")).await;
-        println!("{output}");
-        std::process::exit(code);
     }
 
     // A config still written in the old two-key form (`provider = …` beside
@@ -1016,20 +852,6 @@ async fn main() -> Result<()> {
         TrustGate::Stop => return Ok(()),
     }
 
-    if cli.command.is_none()
-        && let Some(id) = hrdr_tui::discover_handoff_recovery(&config)?
-    {
-        return hrdr_tui::run_handoff_recovery(
-            config,
-            ui,
-            LOGO_ART,
-            &id,
-            None,
-            hrdr_tui::RecoveryClaim::Discovered,
-        )
-        .await;
-    }
-
     match cli.command {
         Some(Command::Run {
             json,
@@ -1058,30 +880,12 @@ async fn main() -> Result<()> {
             run_headless(config, prompt.join(" "), json, quiet).await
         }
         Some(Command::Models) => list_models(config).await,
-        // `update-check` exited before configuration/trust/session startup.
-        Some(Command::UpdateCheck { .. }) => unreachable!("handled before configuration startup"),
         // Trailing words are a command for the TUI to run at startup — the same
         // line the input box would take. Joined, so `hrdr /model gpt-5` and
         // `hrdr "/model gpt-5"` mean the same thing.
         None => {
             let command = (!cli.input.is_empty()).then(|| cli.input.join(" "));
-            let (sender, receiver) = hrdr_tui::update_request_bridge();
-            hrdr_tui::run_with_update_tool(
-                config,
-                ui,
-                LOGO_ART,
-                command,
-                receiver,
-                update_tool::UpdateTool::new(sender),
-            )
-            .await?;
-            // A committed update handoff leaves its successor to exec now that
-            // the TUI has given the terminal back.
-            #[cfg(unix)]
-            if let Some(error) = update_exec::exec_pending() {
-                return Err(error);
-            }
-            Ok(())
+            hrdr_tui::run(config, ui, LOGO_ART, command).await
         }
     }
 }
@@ -1664,6 +1468,15 @@ mod cli_tests {
     /// these are subcommands, and none of them should be *mistaken* for one. They
     /// are the line the input box would have taken, handed over before the first
     /// frame.
+    /// A bare `hrdr` is neither a subcommand nor startup input: it opens the TUI
+    /// with nothing queued.
+    #[test]
+    fn no_command_is_no_startup_input() {
+        let cli = Cli::parse_from(["hrdr"]);
+        assert!(cli.command.is_none());
+        assert!(cli.input.is_empty());
+    }
+
     #[test]
     fn a_trailing_command_is_collected_for_the_tui() {
         for (argv, want) in [
@@ -1997,121 +1810,6 @@ mod cli_tests {
             .resolve_provider(identity.provider().as_str())
             .expect("a [providers.*] table defines a provider");
         assert_eq!(p.base_url, "http://localhost:1234/v1");
-    }
-
-    #[test]
-    fn handoff_recovery_resolves_the_configured_provider_endpoint() {
-        use hrdr_agent::ProviderConfig;
-
-        let mut cfg = AgentConfig {
-            model: "mock://mock-model".parse().unwrap(),
-            ..Default::default()
-        };
-        cfg.providers.insert(
-            "mock".to_string(),
-            ProviderConfig {
-                base_url: "http://127.0.0.1:9876/v1".to_string(),
-                key_env: None,
-                api_key: None,
-                model: None,
-                remote: Some(false),
-                context_window: Some(200_000),
-                headers: Default::default(),
-                api_version: None,
-            },
-        );
-
-        hydrate_recovery_endpoint(&mut cfg).unwrap();
-
-        assert_eq!(cfg.model.to_string(), "mock://mock-model");
-        assert_eq!(cfg.base_url, "http://127.0.0.1:9876/v1");
-        assert_eq!(cfg.context_window, Some(200_000));
-    }
-
-    /// No command → nothing to run at startup (the plain TUI).
-    #[test]
-    fn no_command_is_no_startup_input() {
-        let cli = Cli::parse_from(["hrdr"]);
-        assert!(cli.command.is_none());
-        assert!(cli.input.is_empty());
-    }
-    #[test]
-    fn hidden_handoff_recovery_is_parsed_before_clap() {
-        let args = |args: &[&str]| {
-            args.iter()
-                .map(std::ffi::OsString::from)
-                .collect::<Vec<_>>()
-                .into_iter()
-        };
-        assert_eq!(
-            handoff_recovery_arg_from(args(&["__recover-handoff", "saved-session"]))
-                .transpose()
-                .unwrap(),
-            Some((
-                "saved-session".to_string(),
-                None,
-                hrdr_tui::RecoveryClaim::Discovered
-            ))
-        );
-        assert_eq!(
-            handoff_recovery_arg_from(args(&[
-                "__recover-handoff",
-                "saved-session",
-                "--update-failure",
-                "install_failed",
-                "--source-lease",
-                "123",
-                "456",
-            ]))
-            .transpose()
-            .unwrap(),
-            Some((
-                "saved-session".to_string(),
-                Some(UpdateFailure::InstallFailed),
-                hrdr_tui::RecoveryClaim::Source(hrdr_tools::ProcessLease {
-                    pid: 123,
-                    created: 456,
-                }),
-            ))
-        );
-        assert_eq!(
-            handoff_recovery_arg_from(args(&[
-                "__recover-handoff",
-                "saved-session",
-                "--exec-successor",
-            ]))
-            .transpose()
-            .unwrap(),
-            Some((
-                "saved-session".to_string(),
-                None,
-                hrdr_tui::RecoveryClaim::Successor
-            ))
-        );
-        assert!(
-            handoff_recovery_arg_from(args(&[
-                "__recover-handoff",
-                "saved-session",
-                "--exec-successor",
-                "--source-lease",
-                "123",
-                "456",
-            ]))
-            .unwrap()
-            .is_err(),
-            "a successor claims as itself, not as a named source"
-        );
-        assert!(handoff_recovery_arg_from(args(&["/new"])).is_none());
-        assert!(
-            handoff_recovery_arg_from(args(&["__recover-handoff"]))
-                .unwrap()
-                .is_err()
-        );
-        assert!(
-            handoff_recovery_arg_from(args(&["__recover-handoff", "id", "extra"]))
-                .unwrap()
-                .is_err()
-        );
     }
 }
 

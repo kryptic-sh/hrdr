@@ -72,16 +72,6 @@ mod attachment_store;
 pub use attachment_store::{
     AttachmentLoss, AttachmentLossReason, AttachmentRef, MessageAttachments,
 };
-mod handoff_journal;
-pub use handoff_journal::*;
-mod handoff_queue;
-pub use handoff_queue::*;
-mod handoff_watches;
-pub use handoff_watches::*;
-mod handoff_drafts;
-pub use handoff_drafts::*;
-mod handoff_subagents;
-pub use handoff_subagents::*;
 mod session;
 pub use session::*;
 mod pane;

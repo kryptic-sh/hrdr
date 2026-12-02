@@ -256,10 +256,6 @@ async fn a_busy_session_takes_one_peer_message_at_a_time() {
         1,
         "the rest stays in the bounded inbox"
     );
-    assert!(
-        !h.app.handoff_quiescent(),
-        "undelivered peer messages block an update handoff"
-    );
     sender.close().await;
 }
 
@@ -585,65 +581,5 @@ async fn a_peer_message_arriving_before_done_is_run_after_it() {
     let texts = peer_texts(&h);
     assert_eq!(texts.len(), 1, "{texts:?}");
     assert!(texts[0].contains("check the logs"));
-    sender.close().await;
-}
-
-/// A peer message the sender was told was accepted must not die with the
-/// process that accepted it: it rides the steering sidecar and is replayed as
-/// the continuation turn's opener, with its provenance intact.
-#[tokio::test]
-async fn a_pending_peer_message_rides_the_handoff_sidecar() {
-    let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    let provisional = started_provisional(&mut h).await;
-    let sender = peer("handoff-sender").await;
-    let target = find(&sender, &provisional).await.unwrap();
-    assert_eq!(
-        sender
-            .send(&target, "carry me across".into())
-            .await
-            .unwrap(),
-        SendStatus::Accepted
-    );
-    assert_eq!(h.app.messaging.pending(), 1);
-
-    h.app.reserve_session_id("peer handoff");
-    h.app.await_saves().await;
-    h.app.sync_messaging();
-    h.wait_for("the rename", |msg| {
-        matches!(msg, TurnMsg::MessagingRefreshed(..))
-    })
-    .await;
-    let id = h.app.state().id.clone().unwrap();
-
-    assert_eq!(
-        h.app.messaging.pending(),
-        1,
-        "the message is still in the inbox, not yet delivered"
-    );
-    let launches = Arc::new(AtomicUsize::new(0));
-    let update = AdmittedUpdate::new(
-        hrdr_agent::UpdateOperationId::new("peer-op").unwrap(),
-        TestPreparedUpdate {
-            launches: launches.clone(),
-            fail: false,
-        },
-    );
-    assert!(
-        h.app.commit_admitted_update(update).await.unwrap(),
-        "an accepted peer message no longer holds the handoff back"
-    );
-    assert_eq!(launches.load(Ordering::SeqCst), 1);
-
-    let path = hrdr_agent::handoff_queue_path(&h.app.current_cwd(), &id);
-    let carried = hrdr_agent::read_handoff_queue(&path, &id, "peer-op")
-        .expect("read the sidecar")
-        .expect("the pending peer message was carried");
-    assert_eq!(carried.len(), 1);
-    assert_eq!(carried[0].sent, "carry me across");
-    assert!(
-        carried[0].peer.is_some(),
-        "the recovered opener keeps its sender"
-    );
     sender.close().await;
 }

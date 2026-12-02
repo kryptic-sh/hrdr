@@ -76,14 +76,6 @@ struct WatchArgs {
     timeout_secs: Option<u64>,
 }
 
-/// What a running watch needs to be re-armed after a self-update handoff.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
-pub struct WatchSpec {
-    pub check: String,
-    pub interval_secs: u64,
-    pub timeout_secs: u64,
-}
-
 #[async_trait]
 impl Tool for WatchTool {
     fn name(&self) -> &'static str {
@@ -225,13 +217,6 @@ impl Tool for WatchTool {
                 result: None,
                 delivered: false,
                 cancelled: false,
-                watch: Some(WatchSpec {
-                    check: check.clone(),
-                    interval_secs: interval,
-                    timeout_secs: timeout,
-                }),
-                started: Some(std::time::Instant::now()),
-                brief: None,
             });
         }
         // The poller's own context, with the stream nulled: `run_streamed_command`
@@ -256,54 +241,6 @@ impl Tool for WatchTool {
              be woken when it completes. End your turn. Cancel with `task_cancel {id}`."
         ))
     }
-}
-
-/// Re-arm a watch carried across a self-update handoff: register the entry under
-/// its original id — so a `TodoItem::waits_on` still names it — and start the
-/// poller with the **remaining** budget rather than the original ceiling.
-///
-/// Idempotent per id: an entry that already exists is left running. The id
-/// counter is advanced past it first, because a fresh process starts minting
-/// from 1 and a later `task`/`watch` must not take an id this entry holds.
-pub fn arm_watch(
-    ctx: &ToolContext,
-    shell: Shell,
-    id: u64,
-    spec: &WatchSpec,
-    remaining_secs: u64,
-    label: String,
-) {
-    BackgroundTask::reserve_through(id);
-    {
-        let mut v = ctx
-            .background_tasks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if v.iter().any(|task| task.id == id) {
-            return;
-        }
-        v.push(BackgroundTask {
-            id,
-            kind: BackgroundKind::Watch,
-            tool_id: None,
-            label,
-            log: String::new(),
-            done: false,
-            result: None,
-            delivered: false,
-            cancelled: false,
-            watch: Some(spec.clone()),
-            started: Some(std::time::Instant::now()),
-            brief: None,
-        });
-    }
-    let mut poller_ctx = ctx.clone();
-    poller_ctx.stream = None;
-    let check = spec.check.clone();
-    let interval = spec.interval_secs;
-    tokio::spawn(async move {
-        poll_watch(id, shell, check, interval, remaining_secs, &poller_ctx).await;
-    });
 }
 
 /// The poller: run `check` once immediately, then every `interval_secs`, until
@@ -456,7 +393,6 @@ fn finish(ctx: &ToolContext, id: u64, result: String) {
     if let Some(entry) = v.iter_mut().find(|t| t.id == id) {
         entry.done = true;
         entry.result = Some(result);
-        entry.watch = None;
     }
 }
 
@@ -850,70 +786,6 @@ mod tests {
             .to_string();
         assert!(err.contains("`timeout_ms` is gone"), "{err}");
         assert!(err.contains("pass `timeout_secs`"), "{err}");
-    }
-
-    /// A carried watch keeps its id (so `waits_on` still names it), is armed
-    /// once, advances the id counter past itself, and drops its spec when it
-    /// finishes so a later handoff does not carry a completed watch.
-    #[tokio::test]
-    async fn an_armed_watch_keeps_its_id_and_is_not_armed_twice() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = ToolContext::new(dir.path());
-        let spec = WatchSpec {
-            check: instant_success(shell()).to_string(),
-            interval_secs: 1,
-            timeout_secs: 30,
-        };
-        arm_watch(&ctx, shell(), 4242, &spec, 30, "watch: carried".to_string());
-        arm_watch(&ctx, shell(), 4242, &spec, 30, "watch: carried".to_string());
-        {
-            let v = ctx
-                .background_tasks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let armed: Vec<_> = v.iter().filter(|t| t.id == 4242).collect();
-            assert_eq!(armed.len(), 1, "the second arm is a no-op");
-            assert_eq!(armed[0].kind, BackgroundKind::Watch);
-            assert_eq!(armed[0].watch.as_ref(), Some(&spec));
-        }
-
-        let entry = wait_done(&ctx, 4242, Duration::from_secs(10)).await;
-        assert!(entry.result.unwrap().contains("exited 0"));
-        assert!(
-            entry.watch.is_none(),
-            "a finished watch must not be carried by the next handoff"
-        );
-    }
-
-    /// A restored id must not be minted again: the next fresh id is past it.
-    #[test]
-    fn reserving_a_carried_id_advances_the_counter_past_it() {
-        BackgroundTask::reserve_through(9_000_000);
-        assert!(
-            BackgroundTask::next_id() > 9_000_000,
-            "a fresh id can collide with a restored entry"
-        );
-    }
-
-    /// The budget that reaches the poller is the caller's remaining one, not the
-    /// spec's original ceiling: a carried watch with nothing left times out
-    /// immediately rather than restarting a full 30 minutes.
-    #[tokio::test]
-    async fn an_armed_watch_runs_with_the_remaining_budget() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = ToolContext::new(dir.path());
-        let spec = WatchSpec {
-            check: instant_failure(shell()).to_string(),
-            interval_secs: 1,
-            timeout_secs: 1800,
-        };
-        arm_watch(&ctx, shell(), 77, &spec, 0, "watch: expired".to_string());
-        let entry = wait_done(&ctx, 77, Duration::from_secs(10)).await;
-        let result = entry.result.expect("a done watch has a result");
-        assert!(
-            result.contains("timed out after 0s"),
-            "the remaining budget is what the poller enforces: {result}"
-        );
     }
 
     /// The ring buffer is a HARD bound: a single chunk larger than the whole

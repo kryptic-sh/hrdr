@@ -6,63 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
-
-- **A queued steering message survives a self-update.** A message typed while
-  the update turn is still running used to be relaunched as an ordinary next
-  turn — or dropped — because the handoff waited for a fully quiescent session.
-  It is now written to a sibling `<id>.handoff-queue` beside the handoff journal
-  and replayed on recovery as the continuation turn's opener, with its peer
-  provenance intact; only text messages ride the sidecar, and the frozen v1
-  payload is untouched so a failed Windows install still recovers on the
-  retained binary (`crates/hrdr-agent`, `crates/hrdr-tui`).
-
-- **A running `watch` survives a self-update.** Its check, interval and the time
-  left on its ceiling ride a second sibling, `<id>.handoff-watches`, and the
-  poller is re-armed on recovery under the same id — so a `TodoItem::waits_on`
-  still resolves and the wake is still delivered into the conversation. A watch
-  with nothing left of its budget is not carried, and a finished-but-undelivered
-  result still blocks the handoff rather than being lost (`crates/hrdr-agent`,
-  `crates/hrdr-tools`, `crates/hrdr-tui`).
-
-- **An unsent draft and the stash survive a self-update.** The composer text and
-  the stash ride `<id>.handoff-drafts` (text only, 32 entries / 64 KiB) and are
-  restored after the continuation turn starts, so the box shows exactly what was
-  left in it. A draft or stash entry holding an attachment still holds the
-  handoff back rather than being silently emptied (`crates/hrdr-agent`,
-  `crates/hrdr-tui`).
-
-- **A peer message the sender was told was accepted survives a self-update.** An
-  undelivered peer message now rides the same steering sidecar and is replayed
-  into the continuation turn with its sender intact, instead of holding the
-  handoff back. Delivery is at-least-once: a sender that retries can produce a
-  duplicate, which is the trade for never dropping an accepted message
-  (`crates/hrdr-agent`, `crates/hrdr-tui`).
-
-- **An interrupted sub-agent is reported, not silently lost.** A running `task`
-  no longer blocks the handoff; its brief, model and working directory are
-  recorded in `<id>.handoff-subagents` and recovery reports each run as
-  interrupted — with the material needed to re-brief it. A sub-agent's reasoning
-  never survives, and a run spawned without a brief, or one finished but not yet
-  delivered, still holds the handoff back (`crates/hrdr-agent`,
-  `crates/hrdr-tools`, `crates/hrdr-tui`).
-
 ### Changed
-
-- **Clearing the conversation cancels an update it asked for.** `/clear` now
-  drops a pending or admitted update instead of leaving it to commit the handoff
-  afterwards and exit the process out from under the new session
-  (`crates/hrdr-tui`).
-
-- **The handoff journal and its steering sidecar are opened without following a
-  final-component symlink.** Both live beside the session snapshot, and the
-  journal decides whether — and how — a session recovers, so a link planted in
-  that directory could have redirected a read or an append through
-  attacker-chosen content. Opens now refuse a final-component symlink
-  (`O_NOFOLLOW` on unix; on Windows the reparse point itself is opened and the
-  handle must be a regular file), the journal is created owner-only, and the
-  sidecar read is bounded to its maximum size even if the file grows during the
-  read (`crates/hrdr-agent`).
 
 - **A shared `AGENTS.md` is measured by what hrdr injects from it.** The 64 KiB
   per-file cap now applies to the part above `<!-- hrdr:ignore-below -->` — or
@@ -82,6 +26,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refuses only what would be lost, and says plainly that an approval given in
   chat cannot unblock the guard. The write-mode prompt says the same
   (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
+### Removed
+
+- **Self-update is gone.** The `update` tool, its CI-gated admission
+  (`update_check`, the `ci_jobs` lists and `hrdr update-check`), the coordinator
+  and exec path (`update_coordinator`, `update_exec`, the hidden
+  `__recover-handoff` entrypoint), and the handoff journal and recovery
+  machinery in `crates/hrdr-agent` and `crates/hrdr-tui` — with the queue,
+  watch, draft, peer-message and sub-agent sidecars that had been built on it —
+  are removed, along with their end-to-end suites and `docs/plan/02`. hrdr is
+  updated by reinstalling it (`cargo install --path apps/hrdr`); nothing
+  restarts the running session.
 
 ## [0.19.0] - 2026-11-29
 
