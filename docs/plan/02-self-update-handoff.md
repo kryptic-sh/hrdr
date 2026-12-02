@@ -80,31 +80,19 @@ and it proves the whole path.
    carries one text message and recovery issues exactly one request whose opener
    is that text; launch failure removes the sidecar; a v1 payload still parses.
 
-**Slice 2 — watches.** Persist
-`{id, check, interval_secs, timeout_secs, remaining budget}` for
-`BackgroundKind::Watch`, restart the poller on recovery under the same id, and
-re-link `TodoItem::waits_on`.
-
-_Designed 2026-12-02._ `WatchSpec { check, interval_secs, timeout_secs }`
-becomes a field on `BackgroundTask` (`watch: Option<WatchSpec>`), set by
-`WatchTool::execute` and dropped when the entry finishes. At commit the TUI
-snapshots every `kind == Watch && !done` entry into a second sibling,
-`<id>.handoff-watches` (strict serde: version, session id, operation id,
-`[{id, check, interval_secs, remaining_secs, label}]`, same 32-entry / 64 KiB
-bounds), written before `Prepare` and removed on every abort arm and after
-adoption. The budget carried is the **remaining** one (`timeout_secs` minus the
-poller's elapsed time), not the original ceiling: a long install must not
-silently extend a watch. Re-arming goes through
-`hrdr-tools::arm_watch(ctx, shell, id, spec, remaining_secs, label)` —
-registering the entry with the carried id and spawning `poll_watch` — and
-`Agent::arm_watches(specs)` supplies its own `ctx`, exactly as
-`Agent::arm_crons` does; the TUI calls it after `adopt_recovery_state` has
-published the main agent. Two hazards the slice must close: the shell must be
-the one the agent already resolved (not a fresh `Shell::detect`), and
-`BackgroundTask::next_id()` is a process-global counter starting at 1, so a
-carried id can collide with a later `task`/`watch` id — add
-`BackgroundTask::reserve_through(id)` and call it for every carried id before
-any new spawn, or `waits_on`/`task_cancel` address the wrong entry.
+**Slice 2 — watches, shipped 2026-12-02.** `WatchSpec` on `BackgroundTask`,
+`<id>.handoff-watches` carrying
+`{id, check, interval_secs, remaining_secs, label}`, and
+`arm_watch`/`Agent::arm_watches` re-arming each poller under its original id
+with the remaining budget; `BackgroundTask::reserve_through` keeps a fresh
+`task`/`watch` from minting a carried id. The handoff gate now tolerates running
+watches (a finished, undelivered result still blocks). Tests:
+`an_armed_watch_keeps_its_id_and_is_not_armed_twice`,
+`an_armed_watch_runs_with_the_remaining_budget`,
+`reserving_a_carried_id_advances_the_counter_past_it`,
+`a_running_watch_is_quiescent_but_a_finished_one_is_not`,
+`a_running_watch_rides_the_handoff_sidecar_with_its_remaining_budget`,
+`a_carried_watch_rearms_under_its_id_after_recovery`.
 
 **Slice 3 — peer inbox and drafts.** Persist accepted peer messages and the
 composer/stash text; decide at-least-once semantics for messages the sender was

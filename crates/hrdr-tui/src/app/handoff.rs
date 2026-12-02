@@ -233,10 +233,21 @@ impl App {
                 &queued,
             )?)
         };
-        // The sidecar lives beside the session file, which `Session::save` and
+        let watches = self.running_handoff_watches();
+        let watches_bytes = if watches.is_empty() {
+            None
+        } else {
+            Some(hrdr_agent::encode_handoff_watches(
+                &id,
+                operation_id.as_str(),
+                &watches,
+            )?)
+        };
+        // The sidecars live beside the session file, which `Session::save` and
         // recovery locate by `state.cwd` — not the live agent cwd, which may
         // have moved since the snapshot was filed.
         let queue_path = hrdr_agent::handoff_queue_path(&self.state().cwd, &id);
+        let watches_path = hrdr_agent::handoff_watches_path(&self.state().cwd, &id);
         let epoch = hrdr_tools::unix_now();
 
         // A sidecar left by an earlier, failed handoff cannot belong to this one.
@@ -253,6 +264,7 @@ impl App {
         if self.handoff_queue_to_clear.as_deref() != Some(queue_path.as_path()) {
             self.discard_handoff_queue(&queue_path);
         }
+        self.discard_handoff_watches(&watches_path);
 
         // The tool execution has already appended the assistant call and deferred
         // result. Persist that exact exchange before binding it to the handoff.
@@ -264,9 +276,17 @@ impl App {
             self.discard_handoff_queue(&queue_path);
             return Err(error).with_context(|| format!("writing {}", queue_path.display()));
         }
+        if let Some(bytes) = &watches_bytes
+            && let Err(error) = hrdr_agent::write_atomic(&watches_path, bytes)
+        {
+            self.discard_handoff_watches(&watches_path);
+            self.discard_handoff_queue(&queue_path);
+            return Err(error).with_context(|| format!("writing {}", watches_path.display()));
+        }
         if let Err(error) =
             self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Prepare, &payload)
         {
+            self.discard_handoff_watches(&watches_path);
             self.discard_handoff_queue(&queue_path);
             return Err(error);
         }
@@ -275,6 +295,7 @@ impl App {
         {
             let _ =
                 self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Abort, &payload);
+            self.discard_handoff_watches(&watches_path);
             self.discard_handoff_queue(&queue_path);
             return Err(error);
         }
@@ -291,22 +312,19 @@ impl App {
                 Err(error) => Err(error),
             };
             let clear_queue = hrdr_agent::remove_handoff_queue(&queue_path);
+            let clear_watches = hrdr_agent::remove_handoff_watches(&watches_path);
             self.handoff_gate = false;
-            return match (clear, clear_queue) {
-                (Ok(()), Ok(())) => {
-                    Err(launch_error.context("prepared update launch failed; handoff aborted"))
-                }
-                (Err(clear), Ok(())) => Err(launch_error.context(format!(
-                    "prepared update launch failed; clearing the handoff journal: {clear:?}"
-                ))),
-                (Ok(()), Err(clear)) => Err(launch_error.context(format!(
-                    "prepared update launch failed; clearing the handoff steering queue: {clear:?}"
-                ))),
-                (Err(clear), Err(clear_queue)) => Err(launch_error.context(format!(
-                    "prepared update launch failed; clearing the handoff journal: {clear:?}; \
-                     clearing the handoff steering queue: {clear_queue:?}"
-                ))),
-            };
+            let mut context = "prepared update launch failed; handoff aborted".to_string();
+            if let Err(error) = &clear {
+                context.push_str(&format!("; clearing the handoff journal: {error:?}"));
+            }
+            if let Err(error) = &clear_queue {
+                context.push_str(&format!("; clearing the handoff steering queue: {error:?}"));
+            }
+            if let Err(error) = &clear_watches {
+                context.push_str(&format!("; clearing the handoff watch sidecar: {error:?}"));
+            }
+            return Err(launch_error.context(context));
         }
 
         // The coordinator now owns a committed checkpoint and will not launch
@@ -358,11 +376,7 @@ impl App {
     fn handoff_quiescent_inner(&self, require_saves_settled: bool) -> bool {
         self.registry
             .is_handoff_quiescent_tolerating_steering(Some(hrdr_agent::MAIN_KEY))
-            && self
-                .background_tasks
-                .lock()
-                .map(|tasks| tasks.is_empty())
-                .unwrap_or(false)
+            && self.background_is_handoff_carriable()
             && self.turn_handle.is_none()
             && self.quit_reap.is_none()
             && self.user_shell.is_none()
@@ -462,6 +476,104 @@ impl App {
         if let Err(error) = hrdr_agent::remove_handoff_queue(path) {
             self.toasts
                 .info(format!("clearing {}: {error}", path.display()));
+        }
+    }
+
+    /// Whether the background registry holds nothing a handoff would lose.
+    ///
+    /// A running `watch` is carriable: it rides `<id>.handoff-watches` and is
+    /// re-armed under its id. Everything else blocks — a sub-agent, a cron, or a
+    /// finished-but-undelivered result, which the next process could not deliver.
+    fn background_is_handoff_carriable(&self) -> bool {
+        self.background_tasks
+            .lock()
+            .map(|tasks| {
+                tasks.iter().all(|task| {
+                    task.kind == hrdr_tools::BackgroundKind::Watch
+                        && !task.done
+                        && !task.cancelled
+                        && task.watch.is_some()
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    /// The running watches a handoff must carry, each with what is left of its
+    /// ceiling (never the original one: a long install must not extend a watch).
+    fn running_handoff_watches(&self) -> Vec<hrdr_agent::HandoffWatch> {
+        let Ok(tasks) = self.background_tasks.lock() else {
+            return Vec::new();
+        };
+        let now = std::time::Instant::now();
+        tasks
+            .iter()
+            .filter(|task| {
+                task.kind == hrdr_tools::BackgroundKind::Watch && !task.done && !task.cancelled
+            })
+            .filter_map(|task| {
+                let spec = task.watch.as_ref()?;
+                let elapsed = task
+                    .started
+                    .map(|started| now.saturating_duration_since(started).as_secs())
+                    .unwrap_or(0);
+                let remaining = spec.timeout_secs.saturating_sub(elapsed);
+                (remaining > 0).then(|| hrdr_agent::HandoffWatch {
+                    id: task.id,
+                    check: spec.check.clone(),
+                    interval_secs: spec.interval_secs,
+                    remaining_secs: remaining,
+                    label: task.label.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn discard_handoff_watches(&mut self, path: &std::path::Path) {
+        if let Err(error) = hrdr_agent::remove_handoff_watches(path) {
+            self.toasts
+                .info(format!("clearing {}: {error}", path.display()));
+        }
+    }
+
+    /// Read the watches a recovered continuation carries and hold them until
+    /// activation can re-arm them, exactly as [`Self::adopt_handoff_queue`] does
+    /// for the queued steering messages.
+    pub(crate) fn adopt_handoff_watches(
+        &mut self,
+        operation_id: Option<&hrdr_agent::UpdateOperationId>,
+    ) {
+        if self.passive_recovery != Some(hrdr_agent::HandoffIntent::UpdateContinuation) {
+            return;
+        }
+        let Some(operation_id) = operation_id else {
+            return;
+        };
+        let Some(state) = self.recovery_state.as_ref() else {
+            return;
+        };
+        let Some(id) = state.id.clone() else {
+            return;
+        };
+        let path = hrdr_agent::handoff_watches_path(&state.cwd, &id);
+        match hrdr_agent::read_handoff_watches(&path, &id, operation_id.as_str()) {
+            Ok(Some(watches)) => {
+                self.recovery_watches = watches;
+                self.recovery_watches_claim = Some(path);
+            }
+            Ok(None) => {}
+            Err(error @ hrdr_agent::HandoffQueueReadError::Invalid(_)) => {
+                let display = hrdr_tools::display_path(&path, self.unix_style_paths());
+                self.system(format!(
+                    "ignoring handoff watch sidecar {display}: {error:#}"
+                ));
+                self.discard_handoff_watches(&path);
+            }
+            Err(error @ hrdr_agent::HandoffQueueReadError::Io(_)) => {
+                let display = hrdr_tools::display_path(&path, self.unix_style_paths());
+                self.system(format!(
+                    "could not read handoff watch sidecar {display}: {error:#}"
+                ));
+            }
         }
     }
 

@@ -962,6 +962,182 @@ async fn quit_settles_a_turn_end_save_still_waiting_for_the_lock() {
 }
 
 #[tokio::test]
+async fn a_running_watch_is_quiescent_but_a_finished_one_is_not() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.app.reserve_session_id("watch gate");
+    h.app.await_saves().await;
+    assert!(h.app.handoff_quiescent());
+
+    let mut watch = hrdr_tools::BackgroundTask {
+        id: 11,
+        kind: hrdr_tools::BackgroundKind::Watch,
+        label: "watch: ci".to_string(),
+        watch: Some(hrdr_tools::WatchSpec {
+            check: "true".to_string(),
+            interval_secs: 30,
+            timeout_secs: 600,
+        }),
+        started: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(watch.clone());
+    assert!(
+        h.app.handoff_quiescent(),
+        "a running watch rides the handoff sidecar"
+    );
+
+    watch.done = true;
+    watch.result = Some("watch #11 finished".to_string());
+    *h.app
+        .background_tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = vec![watch];
+    assert!(
+        !h.app.handoff_quiescent(),
+        "a finished, undelivered result cannot be carried"
+    );
+}
+
+#[tokio::test]
+async fn a_running_watch_rides_the_handoff_sidecar_with_its_remaining_budget() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.app.reserve_session_id("carry a watch");
+    h.app.await_saves().await;
+    let id = h.app.state().id.clone().unwrap();
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(hrdr_tools::BackgroundTask {
+            id: 4242,
+            kind: hrdr_tools::BackgroundKind::Watch,
+            label: "watch: ci".to_string(),
+            watch: Some(hrdr_tools::WatchSpec {
+                check: "true".to_string(),
+                interval_secs: 30,
+                timeout_secs: 600,
+            }),
+            started: Some(std::time::Instant::now() - std::time::Duration::from_secs(60)),
+            ..Default::default()
+        });
+
+    let launches = Arc::new(AtomicUsize::new(0));
+    let update = AdmittedUpdate::new(
+        hrdr_agent::UpdateOperationId::new("watch-op").unwrap(),
+        TestPreparedUpdate {
+            launches: launches.clone(),
+            fail: false,
+        },
+    );
+    assert!(h.app.commit_admitted_update(update).await.unwrap());
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+
+    let path = hrdr_agent::handoff_watches_path(&h.app.current_cwd(), &id);
+    let watches = hrdr_agent::read_handoff_watches(&path, &id, "watch-op")
+        .expect("read the sidecar")
+        .expect("the running watch was carried");
+    assert_eq!(watches.len(), 1);
+    assert_eq!(watches[0].id, 4242);
+    assert_eq!(watches[0].check, "true");
+    assert_eq!(watches[0].interval_secs, 30);
+    assert!(
+        (530..=540).contains(&watches[0].remaining_secs),
+        "the carried budget is what is left of the ceiling, got {}",
+        watches[0].remaining_secs
+    );
+}
+
+#[tokio::test]
+async fn a_carried_watch_rearms_under_its_id_after_recovery() {
+    let mock = MockServer::start(vec![MockReply::Text("continued".to_string())]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().into_owned();
+    let id = "carried-watch";
+    let operation_id = hrdr_agent::UpdateOperationId::new("carried-watch-op").unwrap();
+    let path = hrdr_agent::handoff_watches_path(&cwd, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = hrdr_agent::encode_handoff_watches(
+        id,
+        operation_id.as_str(),
+        &[hrdr_agent::HandoffWatch {
+            id: 99,
+            check: "true".to_string(),
+            interval_secs: 30,
+            remaining_secs: 60,
+            label: "watch: ci".to_string(),
+        }],
+    )
+    .unwrap();
+    hrdr_agent::write_atomic(&path, &bytes).unwrap();
+
+    let config = AgentConfig {
+        base_url: mock.base_url.clone(),
+        model: "local://test-model".parse().unwrap(),
+        cwd: tmp.path().to_path_buf(),
+        context_window: Some(1000),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        ..Default::default()
+    };
+    let mut app = App::new_recovery(
+        config,
+        ui,
+        TEST_LOGO,
+        hrdr_agent::HandoffIntent::UpdateContinuation,
+    )
+    .unwrap();
+    app.recovery_state = Some(hrdr_app::SessionState {
+        id: Some(id.to_string()),
+        cwd: cwd.clone(),
+        model: "local://test-model".parse().unwrap(),
+        messages: vec![
+            hrdr_agent::Message::user("run update"),
+            hrdr_agent::Message::tool_result("call_0", "saved update result"),
+        ],
+        ..Default::default()
+    });
+    let mut rx = app.rx.take().unwrap();
+
+    app.adopt_handoff_watches(Some(&operation_id));
+    assert!(app.activate_update_continuation());
+
+    let armed = app
+        .background_tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|task| task.id == 99)
+        .cloned()
+        .expect("the carried watch keeps its id");
+    assert_eq!(armed.kind, hrdr_tools::BackgroundKind::Watch);
+    assert_eq!(
+        armed.watch.as_ref().map(|spec| spec.check.as_str()),
+        Some("true")
+    );
+    assert!(armed.started.is_some());
+    assert!(
+        !path.exists(),
+        "the sidecar is removed once its watches are armed"
+    );
+
+    while app.running() {
+        app.on_turn_msg(rx.recv().await.unwrap());
+    }
+    while let Ok(msg) = rx.try_recv() {
+        app.on_turn_msg(msg);
+    }
+}
+
+#[tokio::test]
 async fn sidecar_clear_uses_the_completed_saves_snapshot_count() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;

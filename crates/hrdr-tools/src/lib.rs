@@ -232,6 +232,9 @@ pub struct BackgroundTask {
     /// `Some` while a watch is running, `None` for every other kind and once it
     /// has finished.
     pub watch: Option<crate::tools::watch::WatchSpec>,
+    /// When the poller started, so a handoff can carry what is left of the
+    /// watch's ceiling instead of restarting it.
+    pub started: Option<std::time::Instant>,
 }
 
 /// A background task's coarse state, derived from its flags for reporting by the

@@ -179,6 +179,24 @@ pub fn read_handoff_queue(
     // No final-component symlink: a link planted beside the snapshot must not
     // redirect the read. On Windows the reparse-point open lands on the link
     // itself, so the handle is required to be a regular file.
+    let Some(bytes) = read_sidecar_bytes(path, MAX_HANDOFF_QUEUE_BYTES)? else {
+        return Ok(None);
+    };
+    decode_handoff_queue(&bytes, session_id, operation_id)
+        .map(Some)
+        .map_err(HandoffQueueReadError::Invalid)
+}
+
+/// Read a handoff sidecar's bytes without following a final-component symlink,
+/// bounded to `max` bytes even if the file grows during the read.
+///
+/// Shared by every sidecar: they sit in the same directory as the snapshot, so
+/// each inherits the same no-follow rule and the same invalid-versus-unreadable
+/// split (see [`HandoffQueueReadError`]).
+pub(crate) fn read_sidecar_bytes(
+    path: &Path,
+    max: usize,
+) -> Result<Option<Vec<u8>>, HandoffQueueReadError> {
     let mut file = match hrdr_llm::fs::owner_only_options_no_follow()
         .read(true)
         .open(path)
@@ -193,7 +211,7 @@ pub fn read_handoff_queue(
         {
             return Err(HandoffQueueReadError::Invalid(
                 anyhow::Error::new(error).context(format!(
-                    "handoff steering queue {} is a symbolic link",
+                    "handoff sidecar {} is a symbolic link",
                     path.display()
                 )),
             ));
@@ -211,32 +229,30 @@ pub fn read_handoff_queue(
     })?;
     if !metadata.is_file() {
         return Err(HandoffQueueReadError::Invalid(anyhow::anyhow!(
-            "handoff steering queue is not a file: {}",
+            "handoff sidecar is not a file: {}",
             path.display()
         )));
     }
-    if metadata.len() > MAX_HANDOFF_QUEUE_BYTES as u64 {
+    if metadata.len() > max as u64 {
         return Err(HandoffQueueReadError::Invalid(anyhow::anyhow!(
-            "handoff steering queue is {} bytes (max {MAX_HANDOFF_QUEUE_BYTES})",
+            "handoff sidecar is {} bytes (max {max})",
             metadata.len()
         )));
     }
     let mut bytes = Vec::new();
-    std::io::Read::take(&mut file, MAX_HANDOFF_QUEUE_BYTES as u64 + 1)
+    std::io::Read::take(&mut file, max as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| {
             HandoffQueueReadError::Io(
                 anyhow::Error::new(error).context(format!("reading {}", path.display())),
             )
         })?;
-    if bytes.len() > MAX_HANDOFF_QUEUE_BYTES {
+    if bytes.len() > max {
         return Err(HandoffQueueReadError::Invalid(anyhow::anyhow!(
-            "handoff steering queue grew past {MAX_HANDOFF_QUEUE_BYTES} bytes while reading"
+            "handoff sidecar grew past {max} bytes while reading"
         )));
     }
-    decode_handoff_queue(&bytes, session_id, operation_id)
-        .map(Some)
-        .map_err(HandoffQueueReadError::Invalid)
+    Ok(Some(bytes))
 }
 
 /// Remove the sidecar; an already-absent file is not an error.

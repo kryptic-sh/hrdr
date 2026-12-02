@@ -17,6 +17,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   payload is untouched so a failed Windows install still recovers on the
   retained binary (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
+- **A running `watch` survives a self-update.** Its check, interval and the time
+  left on its ceiling ride a second sibling, `<id>.handoff-watches`, and the
+  poller is re-armed on recovery under the same id — so a `TodoItem::waits_on`
+  still resolves and the wake is still delivered into the conversation. A watch
+  with nothing left of its budget is not carried, and a finished-but-undelivered
+  result still blocks the handoff rather than being lost (`crates/hrdr-agent`,
+  `crates/hrdr-tools`, `crates/hrdr-tui`).
+
 ### Changed
 
 - **The handoff journal and its steering sidecar are opened without following a

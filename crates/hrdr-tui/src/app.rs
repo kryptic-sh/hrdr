@@ -867,6 +867,11 @@ pub(crate) struct App {
     /// The sidecar `recovery_steering` was claimed from, kept until activation
     /// hands it to `handoff_queue_to_clear`.
     recovery_queue_claim: Option<std::path::PathBuf>,
+    /// Running watches the recovered handoff carried, waiting for
+    /// [`Self::activate_update_continuation`] to re-arm them under their ids.
+    recovery_watches: Vec<hrdr_agent::HandoffWatch>,
+    /// The watch sidecar those were read from, removed once they are armed.
+    recovery_watches_claim: Option<std::path::PathBuf>,
     /// A claimed sidecar whose opener now has a turn, waiting for a successful
     /// session save that includes the opener (see
     /// `handoff_queue_opener_base`) to make it durable. `None` once the user
@@ -1218,6 +1223,8 @@ impl App {
             steering: hrdr_agent::steering_queue(),
             recovery_steering: Vec::new(),
             recovery_queue_claim: None,
+            recovery_watches: Vec::new(),
+            recovery_watches_claim: None,
             handoff_queue_to_clear: None,
             handoff_queue_session: None,
             handoff_queue_opener_base: None,
@@ -1432,6 +1439,22 @@ impl App {
         // fresh queue.
         for message in std::mem::take(&mut self.recovery_steering) {
             self.registry.enqueue(hrdr_agent::MAIN_KEY, message);
+        }
+        // Re-arm the carried watches under their original ids before anything can
+        // mint a new one, so a `TodoItem::waits_on` still resolves. The sidecar
+        // has no other copy: once armed, the arms are in memory, so it is
+        // removed here (a crash before the wake loses the watch, which is the
+        // same best effort the rest of the handoff gives).
+        let watches = std::mem::take(&mut self.recovery_watches);
+        if !watches.is_empty()
+            && self
+                .with_agent(|agent| agent.arm_watches(&watches))
+                .is_none()
+        {
+            self.system("recovered watches could not be re-armed: the agent is busy".to_string());
+        }
+        if let Some(path) = self.recovery_watches_claim.take() {
+            self.discard_handoff_watches(&path);
         }
         // The claim keeps the sidecar on disk until a successful save persists
         // this continuation's opener. Record the pre-opener message count so the

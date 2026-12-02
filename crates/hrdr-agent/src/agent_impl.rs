@@ -1544,6 +1544,29 @@ impl Agent {
         hrdr_tools::arm_crons(&self.ctx);
     }
 
+    /// Re-arm the watches a recovered handoff carried: same ids (a
+    /// `TodoItem::waits_on` still names them), the shell this agent's `watch`
+    /// tool runs, and the remaining budget rather than the original ceiling.
+    pub fn arm_watches(&self, watches: &[crate::HandoffWatch]) {
+        let Some(shell) = self.tools.shell() else {
+            return;
+        };
+        for watch in watches {
+            hrdr_tools::arm_watch(
+                &self.ctx,
+                shell,
+                watch.id,
+                &hrdr_tools::WatchSpec {
+                    check: watch.check.clone(),
+                    interval_secs: watch.interval_secs,
+                    timeout_secs: watch.remaining_secs,
+                },
+                watch.remaining_secs,
+                watch.label.clone(),
+            );
+        }
+    }
+
     /// Shared registry of detached background sub-agents (for the frontend's
     /// live panel). Mutated by the `task` tool's `background` mode.
     pub fn background_tasks(&self) -> Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>> {
