@@ -1418,7 +1418,7 @@ impl App {
 
     /// Activate an attested update continuation exactly once, without introducing
     /// user input or replaying the model/tool exchange that produced the handoff.
-    pub(crate) fn activate_update_continuation(&mut self) -> bool {
+    pub(crate) async fn activate_update_continuation(&mut self) -> bool {
         if self.passive_recovery != Some(HandoffIntent::UpdateContinuation)
             || self.recovery_confirmation_used
         {
@@ -1446,12 +1446,14 @@ impl App {
         // removed here (a crash before the wake loses the watch, which is the
         // same best effort the rest of the handoff gives).
         let watches = std::mem::take(&mut self.recovery_watches);
-        if !watches.is_empty()
-            && self
-                .with_agent(|agent| agent.arm_watches(&watches))
-                .is_none()
-        {
-            self.system("recovered watches could not be re-armed: the agent is busy".to_string());
+        if !watches.is_empty() {
+            // The agent lock is free at recovery (no turn has been launched yet),
+            // but wait for it rather than `try_lock`: a skipped arm would leave
+            // the ids dangling and a `waits_on` pointing at nothing.
+            let agent = Arc::clone(&self.agent);
+            let agent = agent.lock().await;
+            agent.arm_watches(&watches);
+            drop(agent);
         }
         if let Some(path) = self.recovery_watches_claim.take() {
             self.discard_handoff_watches(&path);

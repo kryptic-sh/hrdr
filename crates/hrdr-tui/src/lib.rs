@@ -278,7 +278,7 @@ pub async fn run_handoff_recovery(
     if let Some(update_failure) = update_failure {
         app.update_recovery_failure(update_failure);
     }
-    if app.activate_update_continuation() {
+    if app.activate_update_continuation().await {
         tui::run_loop(&mut app, &mut terminal, None, false).await?;
     } else {
         tui::run_recovery_loop(&mut app, &mut terminal).await?;

@@ -3722,7 +3722,7 @@ async fn update_recovery_continues_saved_tool_result_once_without_an_opener() {
     });
     let mut rx = app.rx.take().unwrap();
 
-    assert!(app.activate_update_continuation());
+    assert!(app.activate_update_continuation().await);
     while app.running() {
         app.on_turn_msg(rx.recv().await.unwrap());
     }
@@ -3746,7 +3746,7 @@ async fn update_recovery_continues_saved_tool_result_once_without_an_opener() {
         "recovery must not synthesize a user opener",
     );
     assert_eq!(app.steering_len_for_test(), 0);
-    assert!(!app.activate_update_continuation());
+    assert!(!app.activate_update_continuation().await);
     assert_eq!(
         mock.request_count(),
         1,

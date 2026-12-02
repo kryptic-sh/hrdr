@@ -128,7 +128,7 @@ async fn recovered_handoff_replays_the_sidecar_messages_as_the_opener() {
         queue_path.exists(),
         "the claimed sidecar stays until the opener is saved"
     );
-    assert!(app.activate_update_continuation());
+    assert!(app.activate_update_continuation().await);
     // `Done` may arrive before the running flag drops, so break on it directly
     // instead of looping on `running()` and leaving it for a later `recv`.
     loop {
@@ -252,7 +252,7 @@ async fn invalid_handoff_sidecar_is_ignored_but_the_session_recovers() {
             .map(|entry| format!("{:?}", entry.kind))
             .collect::<Vec<_>>()
     );
-    assert!(app.activate_update_continuation());
+    assert!(app.activate_update_continuation().await);
     while app.running() {
         app.on_turn_msg(rx.recv().await.unwrap());
     }
@@ -354,7 +354,7 @@ async fn queued_text_steer_commits_with_the_update_and_replays_as_the_continuati
     app.recovery_state = Some(saved);
     let mut rx = app.rx.take().unwrap();
     app.adopt_handoff_queue(Some(&operation_id));
-    assert!(app.activate_update_continuation());
+    assert!(app.activate_update_continuation().await);
     while app.running() {
         app.on_turn_msg(rx.recv().await.unwrap());
     }
@@ -1108,7 +1108,7 @@ async fn a_carried_watch_rearms_under_its_id_after_recovery() {
     let mut rx = app.rx.take().unwrap();
 
     app.adopt_handoff_watches(Some(&operation_id));
-    assert!(app.activate_update_continuation());
+    assert!(app.activate_update_continuation().await);
 
     let armed = app
         .background_tasks
