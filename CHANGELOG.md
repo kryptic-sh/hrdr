@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **A shared `AGENTS.md` is measured by what hrdr injects from it.** The 64 KiB
+  per-file cap now applies to the part above `<!-- hrdr:ignore-below -->` — or
+  to the whole file when it carries no marker — instead of the file's size on
+  disk, so a rules file shared with harnesses that do not ship hrdr's rules
+  loads instead of being skipped whole. A file that overflows the 1 MiB scan
+  window and its two-byte lookahead without a marker line is still skipped,
+  because hrdr stops reading there; that notice now names the window it read
+  instead of claiming an injected size it did not measure. The skip notice also
+  starts with the file's actual name (`CLAUDE.md at …`) and reports the exact
+  number of bytes hrdr would inject (`crates/hrdr-agent`).
+
 ## [0.19.0] - 2026-11-29
 
 ### Changed

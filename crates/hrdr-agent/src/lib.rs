@@ -2282,8 +2282,8 @@ mod tests {
     /// **A jailed agent reads no instruction out of the working tree, and a
     /// `set_cwd` cannot re-seed one.**
     ///
-    /// Every surface off: `AGENTS.md` up the ancestor chain, the project command
-    /// directories (`.hrdr/commands`, `.claude/commands`, `.opencode/command`),
+    /// Every surface off: the working directory's own `AGENTS.md`, the project
+    /// command directories (`.hrdr/commands`, `.claude/commands`, `.opencode/command`),
     /// any project file that shadows a built-in, and the verification gate read
     /// out of the project's CI config. Jail's premise is
     /// that the repository's authors are not trusted, so loading a file they wrote

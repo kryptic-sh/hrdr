@@ -365,10 +365,14 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
 
 Sessions auto-save per working directory and auto-resume on reopen. Project
 instructions are read from `AGENTS.md` (the open [agents.md](https://agents.md)
-standard) walking up from the cwd. A single file over 64 KiB, or one the 1 MiB
-aggregate budget can no longer hold, is skipped — and **said so**: a notice
-names the path and its size, because instructions dropped in silence are worse
-than instructions that were never there.
+standard) in the working directory only — never an ancestor's. A file whose
+injected part — everything above `<!-- hrdr:ignore-below -->`, when it carries
+that marker — is over 64 KiB is skipped. A file that overflows the 1 MiB scan
+window and its two-byte lookahead without a line that is the marker is skipped —
+the lookahead is enough to tell where its last line ends — so a marker below the
+window cannot rescue it. A skip is **said so**: a notice names the path and why,
+because instructions dropped in silence are worse than instructions that were
+never there.
 
 ### Model endpoint
 
