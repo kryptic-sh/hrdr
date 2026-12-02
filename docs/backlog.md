@@ -846,16 +846,17 @@ push each verified slice to `main` before proceeding to the next slice.
     last request time and the provider's cache TTL (Anthropic's 5 minute default
     or the configured `prompt_cache_ttl = "1h"`; providers without an explicit
     TTL have no signal and must default to off rather than a guessed timer), and
-    when an **open** session is idle, the TTL is within a lead window of expiry,
-    and the history is large enough for the summary to save more than it costs,
-    run the compaction path `maybe_self_compact` uses. It must not fire
-    mid-turn, while a manual `/compact` is pending, twice for the same cache
-    window, or when `budget_preflight` refuses; it reports a notice when it
-    fires. Add a config key (default off until the cost model is measured) and
-    decide its interaction with the context-full trigger in `compaction.rs`.
-    Tests: trigger math (inside/outside the window, small history, manual
-    compaction pending, disabled) and a `MockServer` e2e proving a compaction
-    request is issued inside the window and none outside it.
+    when an **open** session is idle and the TTL is within a lead window of
+    expiry, compact as soon as the context is **at least 20% of the context
+    window** (`context_window` versus the current estimate) — the owner's rule,
+    and on by default rather than behind a flag. Below 20% the re-read is cheap
+    enough not to bother. It must not fire mid-turn, while a manual `/compact`
+    is pending, twice for the same cache window, or when `budget_preflight`
+    refuses; it reports a notice when it fires. Decide its interaction with the
+    context-full trigger in `compaction.rs`. Tests: the 20% boundary on both
+    sides, inside/outside the TTL window, manual compaction pending, a provider
+    with no TTL, and a `MockServer` e2e proving a compaction request is issued
+    inside the window and none outside it.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
