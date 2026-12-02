@@ -311,7 +311,23 @@ pub(crate) enum TurnMsg {
     /// An off-thread session save finished: `Ok(path)` once the snapshot is
     /// atomically on disk, or the error. Sent by the save task spawned by
     /// [`App::enqueue_save`]; the coalescer's in-flight flag clears here.
-    SaveDone(Result<String, String>),
+    SaveDone {
+        result: Result<String, String>,
+        /// Message count of the snapshot this save wrote, so a handoff sidecar
+        /// is cleared only by a save that actually contains its opener.
+        messages: usize,
+    },
+    /// The completed turn's state, read once the agent lock could be taken after
+    /// a handoff-pending `Done` (the ordinary [`App::autosave`] would have
+    /// skipped the save while the lock was held).
+    TurnEndSynced {
+        /// The session the turn belonged to when the lock-waiting task was
+        /// spawned. A `/clear` or `/resume` since then must drop the result:
+        /// syncing it into the new session would overwrite that conversation.
+        id: Option<String>,
+        messages: Vec<hrdr_agent::Message>,
+        cwd: String,
+    },
     /// Out-of-band system line (e.g. async `/models` result).
     System(String),
     /// A slash command's data output (`/status`, `/cost`, `/help`, …) from a
@@ -365,6 +381,25 @@ pub(crate) enum TurnMsg {
     FileIndexDirty,
     /// The config file changed on disk (from the shared watcher).
     ConfigChanged,
+}
+
+/// Where the turn-end save a pending handoff is owed stands.
+///
+/// [`App::autosave`] returns without enqueuing when the agent lock is held. For
+/// an ordinary turn a later save catches up; for a handoff the commit persists
+/// `state`, so a skipped save would commit a snapshot without the turn's final
+/// reply (a plain-text answer emits no `History` event to persist it mid-turn).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HandoffTurnSave {
+    /// No handoff is waiting for this turn's save.
+    #[default]
+    None,
+    /// The agent lock was held at `Done`; a task is waiting for it to hand the
+    /// synced state back to the UI thread.
+    WaitingForLock,
+    /// The synced state is in the save coalescer. The handoff gate opens once
+    /// the pipeline has drained.
+    Enqueued,
 }
 
 /// Capacity of the UI event channel ([`App::tx`] → the render loop).
@@ -825,6 +860,20 @@ pub(crate) struct App {
     /// request — i.e. right after a round's tool results — so a queued message
     /// rides in with them. Empty when no turn is running.
     steering: hrdr_agent::SteeringQueue,
+    /// The recovered handoff sidecar's queued messages, waiting for
+    /// [`Self::activate_update_continuation`] to enqueue them as the
+    /// continuation turn's opener.
+    recovery_steering: Vec<hrdr_agent::Steer>,
+    /// The sidecar `recovery_steering` was claimed from, kept until activation
+    /// hands it to `handoff_queue_to_clear`.
+    recovery_queue_claim: Option<std::path::PathBuf>,
+    /// A claimed sidecar whose opener now has a turn, waiting for a successful
+    /// session save that includes the opener (see
+    /// `handoff_queue_opener_base`) to make it durable.
+    handoff_queue_to_clear: Option<std::path::PathBuf>,
+    /// The message count when `handoff_queue_to_clear` was claimed: only a save
+    /// whose snapshot has more messages contains the replayed opener.
+    handoff_queue_opener_base: Option<usize>,
     /// A `/compact` typed while the agent was busy: the pane it was requested
     /// for and the summary-steering message, run once the turn ends. Deliberately
     /// NOT a steer — a steer reaches the model mid-turn; a compaction must wait
@@ -835,6 +884,10 @@ pub(crate) struct App {
     pending_update: Option<Box<dyn DeferredUpdate>>,
     update_preparing: bool,
     admitted_update: Option<AdmittedUpdate>,
+    /// Where the turn-end save a pending handoff is owed stands. `Done` uses
+    /// the non-skippable save path when a handoff is pending, and the handoff
+    /// gate refuses the commit until that save has settled.
+    handoff_turn_save: HandoffTurnSave,
     /// Discovery and peer delivery for this session (`session_messaging`).
     pub(crate) messaging: messaging::MessagingState,
     /// A turn finished and the user has not interacted since: the terminal
@@ -1156,11 +1209,16 @@ impl App {
             todo_completed_at: HashMap::new(),
             todo_ttl,
             steering: hrdr_agent::steering_queue(),
+            recovery_steering: Vec::new(),
+            recovery_queue_claim: None,
+            handoff_queue_to_clear: None,
+            handoff_queue_opener_base: None,
             pending_compaction: None,
             update_requests: None,
             pending_update: None,
             update_preparing: false,
             admitted_update: None,
+            handoff_turn_save: HandoffTurnSave::None,
             messaging,
             turn_unseen: false,
             popup: None,
@@ -1361,6 +1419,21 @@ impl App {
         self.passive_recovery = None;
         self.steering = hrdr_agent::steering_queue();
         self.adopt_recovery_state(state);
+        // The sidecar's messages must be the continuation turn's opener, so they
+        // are enqueued only after adoption has published the main agent and its
+        // fresh queue.
+        for message in std::mem::take(&mut self.recovery_steering) {
+            self.registry.enqueue(hrdr_agent::MAIN_KEY, message);
+        }
+        // The claim keeps the sidecar on disk until a successful save persists
+        // this continuation's opener. Record the pre-opener message count so the
+        // clear can wait for a save that actually contains it: a save that
+        // completes before the opener lands must not remove the only copy.
+        self.handoff_queue_to_clear = self.recovery_queue_claim.take();
+        self.handoff_queue_opener_base = self
+            .handoff_queue_to_clear
+            .as_ref()
+            .map(|_| self.state().messages.len());
         self.launch_turn();
         true
     }
@@ -3366,7 +3439,20 @@ impl App {
             self.admitted_update = None;
             self.release_update_request_slot();
             self.handoff_gate = false;
+            self.handoff_turn_save = HandoffTurnSave::None;
             self.system(format!("update handoff failed: {error:#}"));
+            // `Done` held the queued message for the handoff that will never
+            // commit; run it now, exactly as without an update. With nothing
+            // queued no turn follows to save at its end, so persist the
+            // completed turn here instead (`Done`'s save may have failed).
+            let has_pending = self.steering.lock().map(|q| !q.is_empty()).unwrap_or(false);
+            if !self.running() {
+                if has_pending {
+                    self.launch_turn();
+                } else {
+                    self.autosave();
+                }
+            }
         }
     }
 
@@ -3622,6 +3708,13 @@ impl App {
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 self.turn_unseen = true;
                 self.prepare_deferred_update();
+                // Decide before the turn-end save below: its `SaveDone` is what
+                // triggers the commit, and a queued message must stay queued for
+                // the sidecar instead of being relaunched as an ordinary next
+                // turn.
+                let has_pending = self.steering.lock().map(|q| !q.is_empty()).unwrap_or(false);
+                let update_pending = self.update_in_play();
+                let holding_for_handoff = self.update_handoff_pending();
                 // `refresh_subagent_dir` may have skipped this while the completed
                 // turn held the mutex. Retry now, before saving or launching queued
                 // steering, so every following request carries the durable id.
@@ -3649,10 +3742,25 @@ impl App {
                 // context on every request.
                 // Notify on completion of a non-trivial turn (if enabled).
                 self.maybe_bell();
-                // Persist the completed turn into the active session, if any. An
-                // admitted update persists its own durable evidence at commit; do not
-                // start a normal save or queued turn while its handoff is pending.
-                if !self.update_preparing {
+                // Persist the completed turn into the active session, if any.
+                //
+                // This save is what syncs `state.messages` (and `state.cwd`)
+                // from the agent: a plain-text answer emits no `History` event —
+                // that lands at the end of a tool round — so `persist_mid_turn`
+                // never saw it. The handoff commit persists `self.state()`, and
+                // would therefore commit a snapshot missing this final reply if
+                // the save were skipped. The handoff gate requires the save
+                // pipeline to drain, so the commit waits for this one's
+                // `SaveDone` rather than racing it.
+                //
+                // An update in play takes the non-skippable path even when
+                // something else still blocks the handoff (a draft, a
+                // background task): `autosave` returns without enqueuing when
+                // the agent lock is held, which the gate cannot tell from
+                // "saved". Those blockers hold the commit, not the save.
+                if update_pending {
+                    self.autosave_for_handoff();
+                } else {
                     self.autosave();
                 }
                 // NOTE: an `/init` turn does NOT re-seed the system prompt with the
@@ -3672,8 +3780,12 @@ impl App {
                 // anything is still queued: `run` drains the head as its opener and
                 // emits `Steered`, which the frontend folds into the user entry. Any
                 // further queued messages steer that new turn, exactly as before.
-                let has_pending = self.steering.lock().map(|q| !q.is_empty()).unwrap_or(false);
-                if has_pending && !self.update_preparing {
+                //
+                // An update that will commit owns that queue instead: the handoff
+                // sidecar carries it and recovery replays it as the continuation's
+                // opener. Preparing/committing orders that; the preparation-failure
+                // arm below relaunches the message when no handoff can commit.
+                if has_pending && !holding_for_handoff {
                     self.launch_turn();
                 }
                 // A `/compact` queued while the turn ran waits for a quiet moment:
@@ -3698,7 +3810,23 @@ impl App {
                     Err(error) => {
                         self.release_update_request_slot();
                         self.handoff_gate = false;
+                        self.handoff_turn_save = HandoffTurnSave::None;
                         self.system(format!("update preparation failed: {error}"));
+                        // `Done` already enqueued the completed turn's save, but
+                        // held a queued message for the handoff that will never
+                        // happen; run it now, exactly as without an update. With
+                        // nothing queued no later turn follows to save at its
+                        // end, so retry the turn-end save here (`Done`'s could
+                        // have failed).
+                        let has_pending =
+                            self.steering.lock().map(|q| !q.is_empty()).unwrap_or(false);
+                        if !self.running() {
+                            if has_pending {
+                                self.launch_turn();
+                            } else {
+                                self.autosave();
+                            }
+                        }
                     }
                 }
                 self.commit_pending_update_now();
@@ -3718,10 +3846,45 @@ impl App {
                 }
             }
             TurnMsg::FileIndexDirty => self.on_file_index_dirty(),
-            TurnMsg::SaveDone(result) => {
+            TurnMsg::SaveDone { result, messages } => {
+                let succeeded = result.is_ok();
                 self.on_save_done(result);
+                // The pipeline is idle again: a handoff waiting on this turn's
+                // save may now commit.
+                if self.handoff_turn_save == HandoffTurnSave::Enqueued
+                    && !self.save_in_flight
+                    && self.pending_save.is_none()
+                {
+                    self.handoff_turn_save = HandoffTurnSave::None;
+                }
+                // The continuation's opener is durable now, so the claimed
+                // sidecar has nothing left to protect (the clear itself checks
+                // that the snapshot the save wrote actually contains it).
+                if succeeded {
+                    self.clear_adopted_handoff_queue(messages);
+                }
                 self.prepare_deferred_update();
                 self.commit_pending_update_now();
+            }
+            TurnMsg::TurnEndSynced { id, messages, cwd } => {
+                // The lock-waiting task read the turn of the session it was
+                // spawned for. A `/clear` or `/resume` since then leaves a
+                // different id here, and syncing the old conversation would
+                // overwrite the new session's state (and a full save would write
+                // it over the new session's file). Drop the result instead.
+                if self.state().id == id {
+                    // The completed turn must be persisted even when the
+                    // handoff was abandoned while this task waited (a failed
+                    // prepare or commit sets the marker back to `None`): the
+                    // reply belongs to the session either way. Only a marker
+                    // still waiting means a handoff is owed this save.
+                    let waiting = self.handoff_turn_save == HandoffTurnSave::WaitingForLock;
+                    if self.sync_and_enqueue_turn_save(messages, cwd) && waiting {
+                        self.handoff_turn_save = HandoffTurnSave::Enqueued;
+                    } else {
+                        self.handoff_turn_save = HandoffTurnSave::None;
+                    }
+                }
             }
             TurnMsg::Identity(id, reference, base_url, window, report) => {
                 // The agent has taken it; the chrome may now say so.

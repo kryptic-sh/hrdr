@@ -344,6 +344,18 @@ pub(crate) async fn run_loop(
             // `await_saves` waits for the in-flight save (and any newer
             // snapshot coalesced behind it) to reach disk.
             app.await_saves().await;
+            // The final save reports only as `SaveDone`, which this loop stopped
+            // selecting on. Apply those results through the quit-specific
+            // handler: it clears a replayed handoff sidecar once its opener is
+            // durable, and deliberately does not prepare or commit a deferred
+            // update after the user asked to quit (that could launch a
+            // coordinator). A failed save leaves the sidecar for the next
+            // handoff commit's cleanup.
+            while let Ok(msg) = rx.try_recv() {
+                if let crate::app::TurnMsg::SaveDone { result, messages } = msg {
+                    app.on_save_done_at_quit(result, messages);
+                }
+            }
             // `session_end` hooks run after the final save, awaited (each
             // hook's timeout bounds the wait) — a spawned task would be
             // killed when the process exits right after.

@@ -412,22 +412,7 @@ impl super::App {
         else {
             return;
         };
-        let todos = self.todos_snapshot();
-        let goals = self.goals_snapshot();
-        let crons = self.crons_snapshot();
-        self.state_mut().sync_from(msgs, todos, goals, crons, cwd);
-
-        if self.state().id.is_some() {
-            // The mint happened synchronously (at turn start, or on the very
-            // first save); only the write goes off-thread. Hand the notice the
-            // mint deferred over at the same point as always — here, turn end —
-            // so it lands once the first save of the session succeeds.
-            if std::mem::take(&mut self.session_notice_pending) {
-                let notice =
-                    hrdr_app::session_saved_notice(self.state().id.as_deref().unwrap_or_default());
-                self.system(notice);
-            }
-            self.enqueue_save();
+        if self.sync_and_enqueue_turn_save(msgs, cwd) {
             return;
         }
         // No id yet: mint + write synchronously, unchanged.
@@ -446,6 +431,110 @@ impl super::App {
             self.state_mut().id = Some(o.id);
             self.refresh_subagent_dir();
             self.note_full_save();
+        }
+    }
+
+    /// Sync the turn's agent-owned state into `state` and enqueue the full save
+    /// that persists it, handing over the "session saved" notice the mint
+    /// deferred.
+    ///
+    /// Returns whether a save was enqueued. Without a session id there is
+    /// nothing to write yet: the caller's synchronous mint path handles it, and
+    /// the notice stays pending for that path.
+    pub(super) fn sync_and_enqueue_turn_save(
+        &mut self,
+        messages: Vec<hrdr_agent::Message>,
+        cwd: String,
+    ) -> bool {
+        let todos = self.todos_snapshot();
+        let goals = self.goals_snapshot();
+        let crons = self.crons_snapshot();
+        self.state_mut()
+            .sync_from(messages, todos, goals, crons, cwd);
+        if self.state().id.is_none() {
+            return false;
+        }
+        // The mint happened synchronously (at turn start, or on the very first
+        // save); only the write goes off-thread. Hand the notice the mint
+        // deferred over at the same point as always — here, turn end — so it
+        // lands once the first save of the session succeeds.
+        if std::mem::take(&mut self.session_notice_pending) {
+            let notice =
+                hrdr_app::session_saved_notice(self.state().id.as_deref().unwrap_or_default());
+            self.system(notice);
+        }
+        self.enqueue_save();
+        true
+    }
+
+    /// Persist a completed turn that a handoff is waiting on, without the
+    /// skippable [`Self::autosave`] path.
+    ///
+    /// `autosave` returns without enqueuing when `agent.try_lock()` fails (a
+    /// running turn, a config reload, `ContextWindow`, `attach_live`). A later
+    /// save catches that up usually — but the handoff commit persists
+    /// `self.state()`, so a skip would commit a snapshot without the turn's
+    /// final reply (a plain-text answer emits no `History` event to persist it
+    /// mid-turn), and a pending update request would wait for a `SaveDone` that
+    /// never comes. This waits for the lock instead: the task hands the synced
+    /// state back to the UI thread, which enqueues it like any other save.
+    pub(crate) fn autosave_for_handoff(&mut self) {
+        let turn = self.agent.try_lock().ok().map(|agent| {
+            let messages = agent.messages_owned();
+            let cwd = agent.cwd().display().to_string();
+            (messages, cwd)
+        });
+        if let Some((messages, cwd)) = turn {
+            self.enqueue_handoff_turn_save(messages, cwd);
+            return;
+        }
+        // The waiting task may outlive this session: a `/clear` or `/resume`
+        // before the lock is released must drop its result, not sync the old
+        // conversation into the new one.
+        let id = self.state().id.clone();
+        self.handoff_turn_save = HandoffTurnSave::WaitingForLock;
+        let agent = self.agent.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let agent = agent.lock().await;
+            let messages = agent.messages_owned();
+            let cwd = agent.cwd().display().to_string();
+            drop(agent);
+            let _ = tx.send(TurnMsg::TurnEndSynced { id, messages, cwd }).await;
+        });
+    }
+
+    /// Sync the handed-back completed turn into `state` under the handoff's
+    /// non-skippable save path, making it the turn-end save a pending handoff
+    /// waits on.
+    ///
+    /// The handoff gate waits for the coalescer to drain, so the commit cannot
+    /// persist `state` before this save has written it. Without a session id
+    /// there is nothing to write, so the marker is cleared rather than left set
+    /// (the handoff is moot).
+    pub(crate) fn enqueue_handoff_turn_save(
+        &mut self,
+        messages: Vec<hrdr_agent::Message>,
+        cwd: String,
+    ) {
+        if self.sync_and_enqueue_turn_save(messages, cwd) {
+            self.handoff_turn_save = HandoffTurnSave::Enqueued;
+        } else {
+            self.handoff_turn_save = HandoffTurnSave::None;
+        }
+    }
+
+    /// The quit path's [`Self::on_save_done`]: apply the save outcome and clear
+    /// a replayed handoff sidecar once its opener is durable.
+    ///
+    /// Deliberately does not prepare or commit a deferred update: the user
+    /// asked to quit, and the full handler could launch a coordinator after the
+    /// final save.
+    pub(crate) fn on_save_done_at_quit(&mut self, result: Result<String, String>, messages: usize) {
+        let succeeded = result.is_ok();
+        self.on_save_done(result);
+        if succeeded {
+            self.clear_adopted_handoff_queue(messages);
         }
     }
 
@@ -521,6 +610,7 @@ impl super::App {
             cwd,
             tail,
         } = plan;
+        let messages = next.written;
         self.round_cursor = Some(next);
         self.save_in_flight = true;
         let tx = self.tx.clone();
@@ -538,9 +628,10 @@ impl super::App {
                 unix_style_paths,
             );
             let _ = tx
-                .send(TurnMsg::SaveDone(
-                    res.map(|()| id).map_err(|e| e.to_string()),
-                ))
+                .send(TurnMsg::SaveDone {
+                    result: res.map(|()| id).map_err(|e| e.to_string()),
+                    messages,
+                })
                 .await;
             save_done.notify_one();
         });
@@ -573,6 +664,7 @@ impl super::App {
         // journal: the next round starts a fresh one on top of it.
         self.round_cursor = Some(RoundCursor::after_full_save(&id, &snapshot.messages));
         self.save_in_flight = true;
+        let messages = snapshot.messages.len();
         let tx = self.tx.clone();
         let save_done = self.save_done.clone();
         let unix_style_paths = self.unix_style_paths();
@@ -583,10 +675,12 @@ impl super::App {
             let _reservation = reservation;
             let res = hrdr_app::Session::new(snapshot.persisted()).save(&id, unix_style_paths);
             let _ = tx
-                .send(TurnMsg::SaveDone(
-                    res.map(|p| p.display().to_string())
+                .send(TurnMsg::SaveDone {
+                    result: res
+                        .map(|p| p.display().to_string())
                         .map_err(|e| e.to_string()),
-                ))
+                    messages,
+                })
                 .await;
             save_done.notify_one();
         });
@@ -752,6 +846,10 @@ impl super::App {
         // stale: `promote_pending_save`'s id guard drops that snapshot, so its
         // `.id.lock` must go too (dropping the reservation removes it).
         self.pending_reservation = None;
+        // A turn-end save a handoff was waiting on belonged to the session
+        // being replaced; cancel the wait so its late `TurnEndSynced` (which
+        // also carries the old id) cannot land in this session.
+        self.handoff_turn_save = HandoffTurnSave::None;
         let state = self.state_mut();
         state.id = id;
         state.base_url = base_url;

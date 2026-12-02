@@ -108,6 +108,10 @@ impl super::App {
         // the pending snapshot), so the `.id.lock` must go too or it lingers
         // until it ages out as stale.
         self.pending_reservation = None;
+        // A turn-end save a handoff was waiting on belonged to the session we
+        // are leaving; cancel the wait so its late `TurnEndSynced` cannot land
+        // in the next session.
+        self.handoff_turn_save = HandoffTurnSave::None;
         // Drop any armed fork offer — it referred to the session we're leaving.
         self.pending_fork = None;
         // Detach the sub-agent transcript dir with it — otherwise a `task`

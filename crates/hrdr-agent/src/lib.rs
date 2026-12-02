@@ -74,6 +74,8 @@ pub use attachment_store::{
 };
 mod handoff_journal;
 pub use handoff_journal::*;
+mod handoff_queue;
+pub use handoff_queue::*;
 mod session;
 pub use session::*;
 mod pane;

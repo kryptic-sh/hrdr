@@ -270,6 +270,10 @@ pub async fn run_handoff_recovery(
     let mut terminal: Tui = Terminal::new(backend)?;
     let mut app = App::new_recovery(config, ui, logo, recovery.intent)?;
     app.adopt_handoff_recovery(id.to_string(), recovery.session, recovery.lock);
+    let operation_id = hrdr_agent::HandoffPayload::parse_typed(&recovery.record.payload)
+        .ok()
+        .and_then(|(_, operation_id)| operation_id);
+    app.adopt_handoff_queue(operation_id.as_ref());
     if let Some(update_failure) = update_failure {
         app.update_recovery_failure(update_failure);
     }

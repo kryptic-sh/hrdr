@@ -1,5 +1,7 @@
 //! Internal checkpoint coordination for a quiescent saved TUI session.
 
+use anyhow::Context as _;
+
 use super::*;
 
 const IDLE_HANDOFF_PAYLOAD: &[u8] = br#"{"version":1,"intent":"idle","operation_id":null,"runtime_queue":false,"runtime_tasks":false,"runtime_tools":false,"runtime_turn":false,"runtime_compaction":false,"runtime_watch":false}"#;
@@ -129,13 +131,13 @@ impl App {
     /// freezes input after commit. It does not install, restart, launch recovery,
     /// or expose a user command.
     pub(crate) async fn commit_handoff_checkpoint(&mut self) -> anyhow::Result<bool> {
-        if !self.handoff_quiescent() {
+        if !self.handoff_quiescent_without_steering() {
             return Ok(false);
         }
 
         self.autosave();
         self.await_saves().await;
-        if !self.handoff_quiescent() {
+        if !self.handoff_quiescent_without_steering() {
             return Ok(false);
         }
 
@@ -221,18 +223,59 @@ impl App {
 
         let operation_id = admitted.operation_id.clone();
         let payload = update_handoff_payload(&operation_id)?;
+        let queued = self.main_steering_messages();
+        let queue_bytes = if queued.is_empty() {
+            None
+        } else {
+            Some(hrdr_agent::encode_handoff_queue(
+                &id,
+                operation_id.as_str(),
+                &queued,
+            )?)
+        };
+        // The sidecar lives beside the session file, which `Session::save` and
+        // recovery locate by `state.cwd` — not the live agent cwd, which may
+        // have moved since the snapshot was filed.
+        let queue_path = hrdr_agent::handoff_queue_path(&self.state().cwd, &id);
         let epoch = hrdr_tools::unix_now();
+
+        // A sidecar left by an earlier, failed handoff cannot belong to this one.
+        // Clear it before writing the new queue (or before committing without
+        // one) so a later recovery never adopts an orphan. A failure here is a
+        // notice, not a commit abort: `write_atomic` overwrites a non-empty
+        // queue, and a stale file is caught as a session/operation mismatch at
+        // adoption.
+        //
+        // Not when it is the very file a recovered continuation still claims:
+        // that copy is the only durable record of an opener no save has
+        // persisted yet, and removing it here would drop it before this commit
+        // can fail.
+        if self.handoff_queue_to_clear.as_deref() != Some(queue_path.as_path()) {
+            self.discard_handoff_queue(&queue_path);
+        }
 
         // The tool execution has already appended the assistant call and deferred
         // result. Persist that exact exchange before binding it to the handoff.
         hrdr_app::Session::new(self.state().clone().persisted())
             .save(&id, self.unix_style_paths())?;
-        self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Prepare, &payload)?;
+        if let Some(bytes) = &queue_bytes
+            && let Err(error) = hrdr_agent::write_atomic(&queue_path, bytes)
+        {
+            self.discard_handoff_queue(&queue_path);
+            return Err(error).with_context(|| format!("writing {}", queue_path.display()));
+        }
+        if let Err(error) =
+            self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Prepare, &payload)
+        {
+            self.discard_handoff_queue(&queue_path);
+            return Err(error);
+        }
         if let Err(error) =
             self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Commit, &payload)
         {
             let _ =
                 self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Abort, &payload);
+            self.discard_handoff_queue(&queue_path);
             return Err(error);
         }
         self.handoff_gate = true;
@@ -247,13 +290,21 @@ impl App {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error),
             };
+            let clear_queue = hrdr_agent::remove_handoff_queue(&queue_path);
             self.handoff_gate = false;
-            return match clear {
-                Ok(()) => {
+            return match (clear, clear_queue) {
+                (Ok(()), Ok(())) => {
                     Err(launch_error.context("prepared update launch failed; handoff aborted"))
                 }
-                Err(clear) => Err(launch_error.context(format!(
+                (Err(clear), Ok(())) => Err(launch_error.context(format!(
                     "prepared update launch failed; clearing the handoff journal: {clear:?}"
+                ))),
+                (Ok(()), Err(clear)) => Err(launch_error.context(format!(
+                    "prepared update launch failed; clearing the handoff steering queue: {clear:?}"
+                ))),
+                (Err(clear), Err(clear_queue)) => Err(launch_error.context(format!(
+                    "prepared update launch failed; clearing the handoff journal: {clear:?}; \
+                     clearing the handoff steering queue: {clear_queue:?}"
                 ))),
             };
         }
@@ -270,7 +321,43 @@ impl App {
     /// The TUI half of the handoff gate. This runs entirely on the UI task; the
     /// registry supplies its own locked snapshot for agent-owned runtime state.
     pub(crate) fn handoff_quiescent(&self) -> bool {
-        self.registry.is_handoff_quiescent()
+        self.handoff_quiescent_inner(true)
+    }
+
+    /// Whether an update request is in play and will commit a handoff once the
+    /// gate opens.
+    ///
+    /// The turn-end save decision depends on this alone. Quiescence can be
+    /// blocked by things that hold the handoff commit (a draft, a background
+    /// task, pending peer messages), but those must not make the save
+    /// skippable: [`Self::autosave`] returns without enqueuing while the agent
+    /// lock is held, and the handoff gate cannot tell that skip from "saved".
+    pub(crate) fn update_in_play(&self) -> bool {
+        self.update_preparing || self.pending_update.is_some() || self.admitted_update.is_some()
+    }
+
+    /// Whether an update is in play and the handoff can commit now that any
+    /// save in flight has settled.
+    ///
+    /// `Done` reads this before the turn-end save: a queued message must stay
+    /// queued for the sidecar rather than be relaunched as an ordinary next
+    /// turn.
+    pub(crate) fn update_handoff_pending(&self) -> bool {
+        self.update_in_play() && self.handoff_quiescent_inner(false)
+    }
+
+    /// [`Self::handoff_quiescent`] with an empty main steering queue too.
+    ///
+    /// Only the update handoff carries a queue in its sidecar
+    /// ([`Self::handoff_steering_carriable`]); the idle checkpoint below does
+    /// not, so a queued message would be dropped by it.
+    fn handoff_quiescent_without_steering(&self) -> bool {
+        self.handoff_quiescent() && self.registry.is_handoff_quiescent()
+    }
+
+    fn handoff_quiescent_inner(&self, require_saves_settled: bool) -> bool {
+        self.registry
+            .is_handoff_quiescent_tolerating_steering(Some(hrdr_agent::MAIN_KEY))
             && self
                 .background_tasks
                 .lock()
@@ -281,13 +368,11 @@ impl App {
             && self.user_shell.is_none()
             && self.browser_login_task.is_none()
             && self.pending_compaction.is_none()
-            && self
-                .steering
-                .lock()
-                .map(|queue| queue.is_empty())
-                .unwrap_or(false)
-            && self.pending_save.is_none()
-            && !self.save_in_flight
+            && self.handoff_steering_carriable()
+            && (!require_saves_settled
+                || (self.handoff_turn_save != HandoffTurnSave::WaitingForLock
+                    && self.pending_save.is_none()
+                    && !self.save_in_flight))
             && self.pending_reservation.is_none()
             && self
                 .active_lock
@@ -298,6 +383,119 @@ impl App {
             && self.stash.is_empty()
             && self.pending_attachments.is_empty()
             && self.messaging.pending() == 0
+    }
+
+    /// The main steering queue, as a snapshot.
+    fn main_steering_messages(&self) -> Vec<hrdr_agent::Steer> {
+        self.steering
+            .lock()
+            .map(|queue| queue.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether a non-empty main steering queue can ride the handoff sidecar.
+    ///
+    /// The registry half of the gate already tolerates this queue; this is the
+    /// TUI half: text-only messages that fit the sidecar's bounds. The
+    /// operation id is not known yet on the prepare path, so the bound is
+    /// re-checked at commit with the real one.
+    fn handoff_steering_carriable(&self) -> bool {
+        let Ok(queue) = self.steering.lock() else {
+            return false;
+        };
+        if queue.is_empty() {
+            return true;
+        }
+        let Some(id) = self.state().id.clone() else {
+            return false;
+        };
+        let messages: Vec<hrdr_agent::Steer> = queue.iter().cloned().collect();
+        drop(queue);
+        let operation_id = self
+            .admitted_update
+            .as_ref()
+            .map(|update| update.operation_id.as_str())
+            .unwrap_or("");
+        hrdr_agent::encode_handoff_queue(&id, operation_id, &messages).is_ok()
+    }
+
+    fn discard_handoff_queue(&mut self, path: &std::path::Path) {
+        if let Err(error) = hrdr_agent::remove_handoff_queue(path) {
+            self.toasts
+                .info(format!("clearing {}: {error}", path.display()));
+        }
+    }
+
+    /// Read the sidecar carried by a recovered update continuation and hold its
+    /// messages until activation makes them the continuation turn's opener.
+    ///
+    /// A missing sidecar is the ordinary case; an invalid or mismatched one is
+    /// reported and removed, because it cannot belong to the in-flight claim.
+    /// A valid one stays on disk until a successful save persists the replayed
+    /// opener ([`Self::clear_adopted_handoff_queue`]).
+    pub(crate) fn adopt_handoff_queue(
+        &mut self,
+        operation_id: Option<&hrdr_agent::UpdateOperationId>,
+    ) {
+        if self.passive_recovery != Some(hrdr_agent::HandoffIntent::UpdateContinuation) {
+            return;
+        }
+        let Some(operation_id) = operation_id else {
+            return;
+        };
+        let Some(state) = self.recovery_state.as_ref() else {
+            return;
+        };
+        let Some(id) = state.id.clone() else {
+            return;
+        };
+        let path = hrdr_agent::handoff_queue_path(&state.cwd, &id);
+        match hrdr_agent::read_handoff_queue(&path, &id, operation_id.as_str()) {
+            Ok(Some(messages)) => {
+                self.recovery_steering = messages
+                    .into_iter()
+                    .map(hrdr_agent::HandoffQueueMessage::into_steer)
+                    .collect();
+                self.recovery_queue_claim = Some(path);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let display = hrdr_tools::display_path(&path, self.unix_style_paths());
+                self.system(format!(
+                    "ignoring handoff steering queue {display}: {error:#}"
+                ));
+                self.discard_handoff_queue(&path);
+            }
+        }
+    }
+
+    /// Remove the claimed sidecar once a successful save whose snapshot
+    /// contains the replayed opener has persisted it.
+    ///
+    /// The completed save's snapshot must hold more messages than the session
+    /// had when the opener was claimed (`handoff_queue_opener_base`): a save
+    /// that completed before the opener landed wrote a snapshot without it, and
+    /// the sidecar is the only copy — a crash then must still replay it. The
+    /// count comes from the completed save itself, never the live mirror: the
+    /// mirror can already hold the opener while the file on disk does not, and
+    /// a later `/clear` or compaction can shrink it below the base even though
+    /// an earlier save did persist the opener. The claim deliberately leaves
+    /// the file in place: the messages live only in memory until that save, and
+    /// the journal's `Claim` frame already stops a second claim. A removal
+    /// failure is a notice, not an error — the file is now an orphan, not a
+    /// second copy of anything in flight.
+    pub(crate) fn clear_adopted_handoff_queue(&mut self, saved_messages: usize) {
+        let Some(base) = self.handoff_queue_opener_base else {
+            return;
+        };
+        if saved_messages <= base {
+            return;
+        }
+        let Some(path) = self.handoff_queue_to_clear.take() else {
+            return;
+        };
+        self.handoff_queue_opener_base = None;
+        self.discard_handoff_queue(&path);
     }
 }
 
@@ -320,6 +518,21 @@ mod tests {
             )
             .unwrap(),
             HandoffIntent::UpdateContinuation
+        );
+    }
+
+    #[test]
+    fn v1_handoff_payload_still_parses_with_the_queue_out_of_band() {
+        let payload = br#"{"version":1,"intent":"update_continuation","operation_id":"op-1","runtime_queue":false,"runtime_tasks":false,"runtime_tools":false,"runtime_turn":false,"runtime_compaction":false,"runtime_watch":false}"#;
+        let (intent, operation_id) = HandoffPayload::parse_typed(payload).unwrap();
+        assert_eq!(intent, HandoffIntent::UpdateContinuation);
+        assert_eq!(operation_id.unwrap().as_str(), "op-1");
+        assert!(
+            HandoffPayload::parse(
+                br#"{"version":1,"intent":"update_continuation","operation_id":"op-1","runtime_queue":false,"runtime_tasks":false,"runtime_tools":false,"runtime_turn":false,"runtime_compaction":false,"runtime_watch":false,"handoff_queue":[]}"#
+            )
+            .is_err(),
+            "the carried queue must stay outside the frozen v1 payload"
         );
     }
 
