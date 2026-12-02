@@ -2216,6 +2216,33 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
   category→skills grouping, which only pays off past a few dozen entries; and a
   body still arrives as one tool result, so a procedure over
   `COMMAND_OUTPUT_MAX_BYTES` spills to a file the model must read.
+- **The `models` drill-down does not say what it is not showing (noted
+  2026-12-02).** Four observable defects, found from a session on
+  `deepseek://deepseek-flash` that concluded "opencode models are not available
+  for sub-agents" when `zen://` and `go://` were reachable all along:
+  1. `mode: providers` lists only the providers this machine is set up for
+     (`configured_providers` → `provider_auth_state` in
+     `hrdr-agent/src/models.rs`), and the payload has no field saying so. A
+     single row reads as "the only provider that exists", not "the only one this
+     session can reach" — `hrdr models` and the picker's catalogues are wider.
+  2. A `query` that matches nothing returns `{"models": []}` with no distinction
+     between "no match among this session's reachable rows" and "no such model
+     in any catalogue" (`ModelsTool::execute` → `scope_models`).
+  3. The alias map lives only in `ProviderName::new`
+     (`hrdr-agent/src/model_ref.rs`: `opencode`/`opencode-zen` → `zen`,
+     `opencode-go` → `go`, `anthropic` → `claude`, `codex`/`chatgpt` → `openai`,
+     `infr` → `local`); `mode: providers` shows canonical names only, so nothing
+     tells a caller that `opencode/…` must be written `zen://…`.
+  4. `ModelSpec::from_str` reads any string without `://` as `ModelOnly`, so a
+     single-slash `opencode/deepseek-v4.1-flash-free` is silently a model id on
+     the current provider rather than an error naming the `provider://model`
+     spelling.
+
+  Wanted: the payload states its scope; an empty `query` result distinguishes
+  the two cases above; the alias map is discoverable from the same tool (in
+  `mode: providers` or in the error a near-miss produces); and a single-slash
+  spec is rejected with the `provider://model` hint instead of being taken as a
+  model id.
 
 ---
 
