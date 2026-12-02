@@ -145,9 +145,8 @@ only the list. Delete a line when its question is answered.
   (_Sandbox follow-ups_); what memory drift detection should flag (_Tooling /
   agent capability_); the `enqueue_save_as` snapshot (_Performance review
   2026-08-14_); the per-round base64 re-encode (_Performance review
-  2026-08-28_); deleting the two unmerged `wip/windows-paste-transport*`
-  branches (_queue item 9_); a second OS account and a second machine for the
-  foreign-user and remote-client IPC rejection tests (_Session coordination →
+  2026-08-28_); a second OS account and a second machine for the foreign-user
+  and remote-client IPC rejection tests (_Session coordination →
   "Resume/verification gaps"_); running the `xvfb-run`/headless-Sway guidance in
   CI (_Session coordination → "GUI-testing prompt guidance"_); a live image
   smoke per dialect (_Deferred 2026-08-11 — media attachments_).
@@ -584,14 +583,17 @@ push each verified slice to `main` before proceeding to the next slice.
    jobs pin Microsoft's ConPTY host (`scripts/pin-conpty.ps1`), so crossterm's
    Windows reader — still used under the inbox `conhost.exe` — no longer has pty
    coverage there. `wip/windows-paste-vt-input`, the merged work, was deleted
-   2026-10-16. Two branches remain on origin, neither merged:
-   `wip/windows-paste-transport` (the original probes, also local) and
-   `wip/windows-paste-transport-rebased` (the same probe commit rebased — its
-   tip is not in `main`, despite having been called merged here). Both only on
-   the owner's word. **[Deferred — question for the owner; see the index at the
-   top]** **Questions:** may the two `wip/windows-paste-transport*` branches be
-   deleted; and the hand check in Windows Terminal and a classic console needs
-   your machine's terminals.
+   2026-10-16. The two probe branches were deleted on 2026-12-02
+   (`wip/windows-paste-transport` locally and on origin,
+   `wip/windows-paste-transport-rebased` on origin) after checking their one
+   commit against `main`: every piece of it is already there — the
+   `console_record_child`/`console_stream_child` children and their
+   `console_{records,stream}_preserve_framed_paste` parents in
+   `apps/hrdr/tests/tui_pty.rs`, the `crossterm_winapi` Windows dev-dependency,
+   and the `CONFIG_LOCK` take in
+   `every_registered_command_is_recognized_by_dispatch`. What is still open is
+   only the hand check: pasting and typing in a real Windows Terminal and in a
+   classic console window, which needs your machine's terminals.
 10. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
     **[Deferred — question for the owner; see the index at the top]** Deferred
     until the earlier queued work is finished. Compare hrdr's
