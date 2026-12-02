@@ -565,6 +565,19 @@ push each verified slice to `main` before proceeding to the next slice.
    top]** **Question:** broaden the handoff to carry queued messages, child
    tasks and watches (needs queue persistence and a recovery test per kind), or
    keep the quiescent-only contract?
+
+   **Planned 2026-12-02 —
+   [docs/plan/02-self-update-handoff.md](plan/02-self-update-handoff.md).** The
+   owner asked for the broadening. The plan keeps the v1 payload byte-compatible
+   (a failed Windows install recovers on the retained old binary) and carries
+   new state in a sibling file; the first slice is one queued text message. Two
+   facts verified while mapping: the journal opens `<id>.handoff` with
+   `create(true)` and follows a final-component symlink, so the anti-symlink
+   primitive this entry requires is still missing; and production Windows
+   promotion is `cargo install --path apps/hrdr --locked --force` from a staged
+   copy, not `ReplaceFileW` (that helper is `#[cfg(all(windows, test))]` only).
+   The `AGENTS.md` note was corrected.
+
 9. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
    verified by hand: pasting and typing in a real Windows Terminal and in a
    classic console window (the pty tests run under ConPTY only). CI's Windows

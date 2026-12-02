@@ -21,10 +21,14 @@ CI's `select jobs` / `CI result` jobs reports every later commit as ineligible;
 update once by hand (`cargo install --path apps/hrdr`) to get past it.
 
 **What happens next depends on the OS.** On Windows a coordinator outlives the
-process, installs into the default Cargo location and replaces the executable
-atomically (`ReplaceFileW`, falling back to `MoveFileExW` with write-through); a
-promotion failure recovers the committed session on the retained prior binary.
-On Unix the install happens while the session keeps running, then hrdr gives the
+process as a staged copy of the current binary and runs
+`cargo install --path apps/hrdr --locked --force` into the default Cargo bin, so
+the installed image can be replaced while the coordinator runs from elsewhere; a
+failed install recovers the committed session on the retained prior binary. The
+`ReplaceFileW` / write-through `MoveFileExW` promotion helper in
+`update_coordinator.rs` is `#[cfg(all(windows, test))]` only — the production
+path is `cargo install --force`, not an atomic executable replacement. On Unix
+the install happens while the session keeps running, then hrdr gives the
 terminal back and `exec`s the installed binary, which claims the checkpoint as
 its own successor and continues the interrupted turn.
 
