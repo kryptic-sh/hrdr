@@ -812,6 +812,33 @@ push each verified slice to `main` before proceeding to the next slice.
     `goal_rows_render_above_todo_rows_in_the_todo_panel` test (`app/e2e.rs`)
     needs updating for the compact form.
 
+    **Subcommands (owner, 2026-12-02):** `/goal <text>` keeps asking the model
+    to set one, and the command grows `/goal read` and `/goal clear`. `read`
+    opens the same popup as clicking the panel marker (one implementation, two
+    entry points). `clear` cancels the active goals from the frontend directly —
+    no model round trip — reports how many it cleared, and is a no-op with a
+    notice when there are none. `dispatch.rs`'s `"goal"` arm currently answers
+    an empty arg with `usage: /goal <goal description>`; parse `read`/`clear` as
+    subcommands before treating the text as a description, and keep the existing
+    busy guard for the model-driven form only. Tests: `read` opens the popup and
+    sends no prompt, `clear` empties the active list and leaves cancelled goals
+    cancelled, both are idempotent, and `/goal clear` never blocks on a busy
+    agent.
+
+21. **`/goal pause` (and resume) — requested 2026-12-02.** Pausing a goal keeps
+    it in the list but stops it counting as active — it must not drive the
+    turn-end nudge, and the compact marker should say `○ /goal paused` (or show
+    both when the list is mixed). `GoalItem.status` (`hrdr-tools::lib`)
+    documents only `pending | cancelled`, so this adds a third state that has to
+    be understood everywhere a goal is filtered or counted: the `goal` tool, the
+    turn-end nudge that lists active goals, the session snapshot round-trip
+    (`SessionState::goals`), and the TUI panel. Add the counterpart
+    `/goal resume` — a pause with no resume is a one-way cancel with extra steps
+    — and keep both frontend-local like `clear` (no model round trip). Decide
+    whether `pause` with several active goals pauses all of them, and whether
+    `resume` without an argument resumes all paused ones; record the answer here
+    when it is made.
+
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
 with `WLR_BACKENDS=headless`. Neither was run: this machine's WSL has neither
