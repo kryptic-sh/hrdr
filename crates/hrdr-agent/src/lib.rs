@@ -52,7 +52,7 @@ mod resolve;
 pub use resolve::{AuthContext, ResolvedModel, oauth_derived, resolve, resolve_in};
 mod validate;
 pub use validate::{
-    Entitlements, Identity, PLACEHOLDER_MODEL, Unconfirmed, confirm_identity,
+    Entitlements, Identity, NotEntitled, PLACEHOLDER_MODEL, Unconfirmed, confirm_identity,
     confirm_identity_with, validate_identity, validate_placeholder_model,
 };
 mod models;

@@ -107,6 +107,22 @@ impl Drop for TerminalGuard {
 
 type Tui = Terminal<cursor_backend::CursorBackend<CrosstermBackend<Stdout>>>;
 
+/// A startup identity that was refused for access, and what the TUI should do
+/// about it: explain, then open the model picker on its provider's usable models.
+///
+/// `main` builds this when the launch identity cannot run. The TUI never
+/// substitutes a model itself — a person is at the keyboard, so the picker is
+/// the answer. Until they choose, the session stays on the refused identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedDefault {
+    /// The identity this launch settled on and the account refused. Also the
+    /// check the TUI makes before acting: an auto-resumed session adopts its own
+    /// model, and a refused LAUNCH identity says nothing about what that runs.
+    pub refused: hrdr_agent::ModelRef,
+    /// The line explaining the refusal, naming the identity that failed.
+    pub notice: String,
+}
+
 /// Leave the TUI screen so an external program (e.g. `$EDITOR`) can use the
 /// terminal: drop raw mode, the alt screen, and the keyboard enhancements.
 pub(crate) fn suspend_terminal(terminal: &mut Tui) -> Result<()> {
@@ -138,13 +154,23 @@ pub(crate) fn resume_terminal(terminal: &mut Tui) -> Result<()> {
 /// `command` is a line of input to run as soon as the session is up, exactly as if
 /// it had been typed into the input box and submitted: `hrdr /new` starts fresh,
 /// `hrdr /model` opens the picker, `hrdr '!git status'` runs the shell escape,
-/// `hrdr ':review src/lib.rs'` invokes a command, and anything else is a first
-/// message to the model.
+/// `hrdr ':review src/lib.rs'` expands into a prompt command, and anything else is
+/// a first message to the model. A launch message waits while `refused`'s picker is
+/// open — it is sent when a model is picked, and returned to the input box on
+/// cancel — so that message is never sent on the identity the account just refused.
+/// A local command that starts its own turn (`!cmd`, `/init`, `/goal`, `/compact`)
+/// still does.
+///
+/// `refused` is a launch identity the account may not run: the session still
+/// starts, its transcript says why, and the model picker opens on that provider's
+/// usable models so the user chooses. It is ignored when the session is not on that
+/// identity (an auto-resumed session brings its own).
 pub async fn run(
     config: AgentConfig,
     ui: hrdr_app::UiConfig,
     logo: &'static str,
     command: Option<String>,
+    refused: Option<RefusedDefault>,
 ) -> Result<()> {
     // Install a panic hook that restores the terminal to its normal state
     // *before* the panic message and backtrace are printed.  Without this the
@@ -187,12 +213,28 @@ pub async fn run(
     }
 
     let mut app = App::new(config, ui, logo)?;
+    // A refused launch identity is the one thing to answer before the first frame:
+    // say why, then put the user in front of the picker. The startup line runs after,
+    // because the picker it may be waiting on is already up.
+    apply_refused_default(&mut app, refused);
     app.connect_mcp().await;
     tui::run_loop(&mut app, &mut terminal, command, true).await?;
     drop(terminal);
     drop(_guard);
     report_undelivered_peer_messages(&app);
     Ok(())
+}
+
+/// Act on the launch identity's recovery: `Some(refused)` explains it and opens the
+/// picker before the first frame; `None` — the ordinary launch — does nothing.
+///
+/// A free function so a test can drive the exact wiring production takes. The e2e
+/// helpers call [`App::recover_refused_default`] directly, which would stay green if
+/// `run` stopped calling it.
+pub(crate) fn apply_refused_default(app: &mut App, refused: Option<RefusedDefault>) {
+    if let Some(refused) = refused {
+        app.recover_refused_default(refused);
+    }
 }
 
 /// Say, on the restored terminal, how many peer messages the exiting session

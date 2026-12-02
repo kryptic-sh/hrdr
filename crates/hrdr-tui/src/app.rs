@@ -676,6 +676,10 @@ pub(crate) struct App {
     /// Provenance of the rows currently shown (fresh / stale / built-in
     /// fallback), rendered separately from the startup guidance.
     pub(crate) model_source: Option<hrdr_agent::CatalogSource>,
+    /// A launch message held while the refused-default picker is open. Sending it
+    /// first would put the turn on the identity the account just refused; it goes
+    /// out when a model switch lands, or back to the input box on cancel.
+    pub(crate) held_startup_input: Option<String>,
     /// The open `/resume` session picker modal; while `Some`, it captures every key.
     pub(crate) session_selector: Option<SessionSelector>,
     /// Memoized rendered rows for the open `/resume` picker, keyed by its
@@ -1069,6 +1073,7 @@ impl App {
             model_gen: 0,
             model_loading: false,
             model_source: None,
+            held_startup_input: None,
             session_selector: None,
             session_rows: None,
             theme_selector: None,
@@ -1585,6 +1590,14 @@ impl App {
     /// command handed to hrdr on the command line (`hrdr /new`) is another, and it
     /// gets exactly the behaviour typing it would.
     pub(crate) fn submit_input(&mut self, input: String) -> Action {
+        self.submit_input_routed(input, false)
+    }
+
+    /// The routing [`Self::submit_input`] performs, plus the one caller-specific
+    /// rule: a line handed to hrdr on the command line (`hold_while_picker`) waits
+    /// when a refused-default picker is open, but only if it would otherwise become
+    /// a model turn. A command is never held — it has no model to wait for.
+    fn submit_input_routed(&mut self, input: String, hold_while_picker: bool) -> Action {
         {
             if input.trim().is_empty() {
                 return Action::None;
@@ -1646,6 +1659,14 @@ impl App {
                 ));
                 return Action::None;
             }
+            // A launch line that would become a model turn waits for the pick: the
+            // picker that is open exists to replace the identity the account just
+            // refused. Everything above already ran, so `/commands`, `!cmd` and
+            // `:!cmd` keep doing their work immediately — as do quit words.
+            if hold_while_picker && self.model_selector.is_some() {
+                self.held_startup_input = Some(input);
+                return Action::None;
+            }
             self.editor.set_content("");
             self.scroll_offset = 0; // auto-follow on new submission
             // The input box talks to whichever agent you are looking at. On a
@@ -1669,6 +1690,21 @@ impl App {
             }
             Action::None
         }
+    }
+
+    /// Act on the line hrdr was launched with, holding it when the session's first
+    /// act is the refused-default picker.
+    ///
+    /// A plain message would otherwise be sent, before the first frame, on the very
+    /// identity the account just refused — while the picker that exists to replace
+    /// it sits on screen. It waits for that choice instead: [`Self::submit_input`]
+    /// runs when the switch lands ([`Self::on_turn_msg`]), or the words go back to
+    /// the input box if the picker is cancelled. A local command (`/new`, `!cmd`, a
+    /// quit word) is not a prompt and runs immediately, as always; a `:name` prompt
+    /// command IS one — it expands into a normal prompt — so it waits like any
+    /// other message.
+    pub(crate) fn submit_startup_input(&mut self, input: String) -> Action {
+        self.submit_input_routed(input, true)
     }
 
     /// Run a user-typed `!command`: spawn the shell in the agent's cwd,
@@ -3388,6 +3424,20 @@ impl App {
                     && (completion.usage_emitted || completion.history_changed)
                 {
                     self.autosave();
+                }
+                // A launch message held behind the startup model picker was waiting
+                // for exactly this: the switch it picked has landed (the agent is
+                // no longer locked, so the turn queues behind nothing), or the pick
+                // was refused — and then the words go back to the input box, never
+                // out on the identity that was refused.
+                if pane == hrdr_app::PaneId::MAIN && self.held_startup_input.is_some() {
+                    if completion.succeeded {
+                        if let Some(input) = self.held_startup_input.take() {
+                            self.submit_input(input);
+                        }
+                    } else {
+                        self.restore_held_startup_input();
+                    }
                 }
             }
             TurnMsg::UserShell(ev, note) => {

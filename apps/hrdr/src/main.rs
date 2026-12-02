@@ -428,12 +428,16 @@ fn settle_identity(
 ///    so no other run pays for it. A failed probe FAILS OPEN: refusing a session over
 ///    a network blip would be hostile, and the unreachable-endpoint warning covers it.
 ///
-/// `Err` exits non-zero; warnings go to stderr, as the missing-key notice already does.
+/// `Err` is classified ([`StartupFailure`]): the ChatGPT entitlement refusal may be
+/// recovered from by launch — ask interactively, or pick deterministically when
+/// headless, and `hrdr models` only warns — while everything else exits non-zero.
+/// Warnings go to stderr, as the missing-key notice already does.
 ///
 /// `listing` is `hrdr models` — the command whose entire job is to answer "what may I
 /// name?". Refusing it for not having named one would be a closed loop, so it is
-/// exempt from (2) alone; the identity checks still run.
-async fn startup_checks(config: &AgentConfig, listing: bool) -> Result<()> {
+/// exempt from (2) alone; the identity checks still run, and a refusal among them is
+/// a warning here rather than an exit (see [`plan_startup_failure`]).
+async fn startup_checks(config: &AgentConfig, listing: bool) -> Result<(), StartupFailure> {
     // Apply the auth-derived endpoint switch (reads the OAuth store) so a
     // keyless built-in `openai` with a stored OAuth credential validates and
     // probes against the Codex endpoint — not `api.openai.com`, which would
@@ -449,7 +453,10 @@ async fn startup_checks(config: &AgentConfig, listing: bool) -> Result<()> {
         hrdr_agent::Identity::Known(w) => w.clone(),
         hrdr_agent::Identity::Unconfirmed(_) => Vec::new(),
     };
-    for w in hrdr_agent::confirm_identity(verdict).await? {
+    for w in hrdr_agent::confirm_identity(verdict)
+        .await
+        .map_err(StartupFailure::classify)?
+    {
         if !already_known.contains(&w) {
             eprintln!("{w}");
         }
@@ -466,9 +473,187 @@ async fn startup_checks(config: &AgentConfig, listing: bool) -> Result<()> {
             .await
             .ok()
             .and_then(Result::ok);
-        hrdr_agent::validate_placeholder_model(resolved.reference(), advertised.as_deref())?;
+        hrdr_agent::validate_placeholder_model(resolved.reference(), advertised.as_deref())
+            .map_err(StartupFailure::Other)?;
     }
     Ok(())
+}
+
+/// Why [`startup_checks`] refused to start, split by what launch may do next.
+enum StartupFailure {
+    /// The ChatGPT entitlement refusal ([`hrdr_agent::NotEntitled`]) — the one
+    /// failure [`hrdr_agent::confirm_identity`] produces today, and the one a stale
+    /// launch identity produces. Carried typed, so recovery never has to match
+    /// message text. A revoked key or a model-level `403` on any other provider is
+    /// NOT detected here (see `docs/backlog.md`).
+    Access(hrdr_agent::NotEntitled),
+    /// A transient, placeholder, or unknown failure — keep today's fatal exit.
+    Other(anyhow::Error),
+}
+
+impl StartupFailure {
+    /// Classify a confirmation error: the entitlement refusal is the typed
+    /// [`hrdr_agent::NotEntitled`]; everything else stays fatal.
+    fn classify(error: anyhow::Error) -> Self {
+        match error.downcast::<hrdr_agent::NotEntitled>() {
+            Ok(denied) => Self::Access(denied),
+            Err(other) => Self::Other(other),
+        }
+    }
+}
+
+/// What launch does after [`startup_checks`] fails.
+#[derive(Debug)]
+enum StartupPlan {
+    /// `hrdr models`: say what is wrong and keep going. The listing exists to help
+    /// someone PICK a model, so refusing it for having named a stale one is the
+    /// closed loop it was already exempted from; it substitutes nothing, so the
+    /// list it prints is exactly the one it would have printed.
+    Warn(String),
+    /// Someone is at the keyboard: explain, then open the picker on the refused
+    /// provider. `refused` is the identity that was refused, so the TUI can tell
+    /// whether the session still runs it.
+    Ask {
+        refused: hrdr_agent::ModelRef,
+        notice: String,
+    },
+    /// Nobody can answer: continue deterministically on `reference`, and say so.
+    Headless {
+        reference: hrdr_agent::ModelRef,
+        notice: String,
+    },
+    /// Nothing safe to do: print it and exit non-zero.
+    Exit(anyhow::Error),
+}
+
+/// The decision [`startup_checks`]' failure leads to — pure, so the table is
+/// testable without a terminal, a network, or process exit.
+fn plan_startup_failure(
+    failure: StartupFailure,
+    listing: bool,
+    interactive: bool,
+    deliberate: bool,
+) -> StartupPlan {
+    let denied = match failure {
+        StartupFailure::Access(denied) => denied,
+        // A transient or placeholder failure is not "you picked a model you cannot
+        // run", and recovery has nothing to offer: keep today's fatal exit.
+        StartupFailure::Other(e) => return StartupPlan::Exit(e),
+    };
+    if listing {
+        // A CLI listing has no `/model` command: name what was refused and how to
+        // change it from here (`hrdr models` itself is the picker).
+        return StartupPlan::Warn(format!(
+            "model '{}://{}' is not entitled on this account — pass --model, or set `model` in the config file",
+            denied.provider, denied.model
+        ));
+    }
+    match hrdr_app::recover_refused(&denied, interactive, deliberate) {
+        Some(hrdr_app::Recovery::Ask { refused, notice }) => StartupPlan::Ask { refused, notice },
+        Some(hrdr_app::Recovery::Headless { reference, notice }) => {
+            StartupPlan::Headless { reference, notice }
+        }
+        None => StartupPlan::Exit(denied.into()),
+    }
+}
+
+#[cfg(test)]
+mod refused_model_tests {
+    use super::*;
+
+    fn denied() -> hrdr_agent::NotEntitled {
+        hrdr_agent::NotEntitled {
+            provider: "openai".to_string(),
+            model: "gpt-4o".to_string(),
+            entitled: vec!["gpt-5.5".to_string(), "gpt-5.5-codex".to_string()],
+        }
+    }
+
+    /// The typed split: a fresh entitlement refusal is the access failure launch
+    /// may recover from; anything else (a transient fetch failure never reaches
+    /// here — it warns and carries on) stays fatal.
+    #[test]
+    fn classification_splits_access_from_other() {
+        assert!(matches!(
+            StartupFailure::classify(denied().into()),
+            StartupFailure::Access(d) if d.model == "gpt-4o"
+        ));
+        assert!(matches!(
+            StartupFailure::classify(anyhow::anyhow!("connection reset")),
+            StartupFailure::Other(_)
+        ));
+    }
+
+    /// `hrdr models` warns instead of refusing: it exists to answer "what may I
+    /// name?", and exiting for having named a model it can tell you about is the
+    /// closed loop this exemption exists to break. Nothing is substituted, so the
+    /// printed list is untouched.
+    #[test]
+    fn the_models_listing_warns_instead_of_refusing() {
+        match plan_startup_failure(StartupFailure::Access(denied()), true, false, false) {
+            StartupPlan::Warn(notice) => {
+                assert!(notice.contains("gpt-4o"), "names it: {notice}");
+                assert!(notice.contains("openai://gpt-4o"), "names them: {notice}");
+                assert!(notice.contains("not entitled"), "and why: {notice}");
+                assert!(notice.contains("--model"), "and how to fix it: {notice}");
+                assert!(
+                    !notice.contains("/model"),
+                    "a CLI listing must not point at a TUI command: {notice}"
+                );
+            }
+            other => panic!("a listing must warn, not choose or exit: {other:?}"),
+        }
+        // A failure a listing cannot describe is still fatal, as before.
+        assert!(matches!(
+            plan_startup_failure(
+                StartupFailure::Other(anyhow::anyhow!("boom")),
+                true,
+                false,
+                false
+            ),
+            StartupPlan::Exit(_)
+        ));
+    }
+
+    /// With a person at the keyboard the plan is a question, not a choice, and it
+    /// carries the identity that failed so nothing later acts on a launch default
+    /// the session has since left.
+    #[test]
+    fn an_interactive_refusal_asks_on_the_identity_that_failed() {
+        match plan_startup_failure(StartupFailure::Access(denied()), false, true, false) {
+            StartupPlan::Ask { refused, notice } => {
+                assert_eq!(refused.to_string(), "openai://gpt-4o");
+                assert!(notice.contains("openai://gpt-4o"), "{notice}");
+                assert!(notice.contains("pick a model"), "{notice}");
+            }
+            other => panic!("expected the picker: {other:?}"),
+        }
+    }
+
+    /// Headless launch recovers deterministically, and only a deliberate identity
+    /// or an empty entitlement list keeps the fatal error.
+    #[test]
+    fn a_headless_refusal_continues_on_the_first_entitled_model() {
+        match plan_startup_failure(StartupFailure::Access(denied()), false, false, false) {
+            StartupPlan::Headless { reference, notice } => {
+                assert_eq!(reference.to_string(), "openai://gpt-5.5");
+                assert!(notice.contains("openai://gpt-5.5"), "{notice}");
+            }
+            other => panic!("expected a deterministic pick: {other:?}"),
+        }
+        assert!(matches!(
+            plan_startup_failure(StartupFailure::Access(denied()), false, false, true),
+            StartupPlan::Exit(_)
+        ));
+        let only_refused = hrdr_agent::NotEntitled {
+            entitled: vec!["gpt-4o".to_string()],
+            ..denied()
+        };
+        assert!(matches!(
+            plan_startup_failure(StartupFailure::Access(only_refused), false, false, false),
+            StartupPlan::Exit(_)
+        ));
+    }
 }
 
 /// The Windows sandbox wrapper: `hrdr __sandbox-exec -- <program> <args…>`.
@@ -697,6 +882,9 @@ async fn main() -> Result<()> {
     // scope, model/provider, and knobs. Resolved from the same set as the `task`
     // tool (built-ins + discovered files + config), applied onto the main config
     // (delegation + MCP are kept, unlike a delegated sub-agent).
+    // An `--agent` profile that carries its own model pins the identity just as
+    // `--model` does: a deliberate choice, never recovered from.
+    let mut agent_pins_model = false;
     if let Some(name) = cli.agent.as_deref() {
         let profiles = hrdr_agent::resolve_agent_profiles(&config)?;
         let profile = profiles
@@ -706,6 +894,7 @@ async fn main() -> Result<()> {
                 let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
                 anyhow::anyhow!("unknown --agent '{name}' (available: {})", names.join(", "))
             })?;
+        agent_pins_model = profile.model.is_some();
         config = hrdr_agent::config_for_agent_profile(&config, profile)?;
     }
     if let Some(b) = cli.auto_compact.as_deref() {
@@ -790,9 +979,32 @@ async fn main() -> Result<()> {
     // consults the interactive last-used store: validation is store-free, so a
     // `hrdr run` in CI validates exactly what it will send.
     let listing = matches!(cli.command, Some(Command::Models));
+    // Only a bare `hrdr` has someone at the keyboard to answer a picker; every
+    // subcommand is headless and must choose deterministically (or keep the
+    // fatal error).
+    let interactive = cli.command.is_none();
+    let mut refused_startup = None;
     if let Err(e) = startup_checks(&config, listing).await {
-        eprintln!("hrdr: {e:#}");
-        std::process::exit(2);
+        let deliberate = cli.model.is_some() || agent_pins_model;
+        match plan_startup_failure(e, listing, interactive, deliberate) {
+            // `hrdr models` keeps listing on the model it was asked about.
+            StartupPlan::Warn(notice) => eprintln!("hrdr: {notice}"),
+            // A person is at the keyboard: say why, then let them choose. Until
+            // they pick, the session stays on the refused identity — hrdr never
+            // substitutes a model silently.
+            StartupPlan::Ask { refused, notice } => {
+                refused_startup = Some(hrdr_tui::RefusedDefault { refused, notice });
+            }
+            // Nobody can answer: name the model and why, and run on it.
+            StartupPlan::Headless { reference, notice } => {
+                eprintln!("hrdr: {notice}");
+                config.model = reference;
+            }
+            StartupPlan::Exit(e) => {
+                eprintln!("hrdr: {e:#}");
+                std::process::exit(2);
+            }
+        }
     }
 
     // Resolve the context window (drives the status bar's "X of Y" + the
@@ -885,7 +1097,7 @@ async fn main() -> Result<()> {
         // `hrdr "/model gpt-5"` mean the same thing.
         None => {
             let command = (!cli.input.is_empty()).then(|| cli.input.join(" "));
-            hrdr_tui::run(config, ui, LOGO_ART, command).await
+            hrdr_tui::run(config, ui, LOGO_ART, command, refused_startup).await
         }
     }
 }

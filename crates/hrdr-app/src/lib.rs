@@ -24,6 +24,7 @@ mod history;
 mod login;
 mod palette;
 mod pane;
+mod recovery;
 mod sessions;
 mod status;
 mod subagents;
@@ -40,6 +41,7 @@ pub use history::*;
 pub use login::*;
 pub use palette::*;
 pub use pane::{PaneRow, pane_row_marker, pane_rows};
+pub use recovery::{Recovery, recover_refused};
 // Session persistence and the pane conversation-management core moved into
 // hrdr-agent (the core crate). Re-export every moved public item so downstream
 // `hrdr_app::…` uses keep compiling.

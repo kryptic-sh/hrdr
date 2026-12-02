@@ -85,6 +85,7 @@ pub enum Identity {
 /// and a `gpt-5.7` shipped this morning must not be refused by an hour-old cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unconfirmed {
+    provider: String,
     model: String,
     kind: ResolvedProviderKind,
     base_url: String,
@@ -96,6 +97,42 @@ impl Unconfirmed {
         &self.model
     }
 }
+
+/// A model the account is **not entitled** to run — the one refusal
+/// [`confirm_identity`] can produce, and so the only access failure startup treats as
+/// recoverable.
+///
+/// It is not a general `401`/`403` detector: the only producer is the ChatGPT
+/// entitlement refusal, so a revoked key or a model-level `403` on any other provider
+/// still reaches hrdr as an ordinary request error, not as this. Startup does not
+/// detect those (see `docs/backlog.md`).
+///
+/// Typed rather than a string so a caller can tell "you may not run this" from
+/// "I could not check" without reading the message. The latter is a `⚠` warning,
+/// never an `Err`, and must keep failing open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotEntitled {
+    /// Provider the identity belongs to (canonical: `openai` for ChatGPT).
+    pub provider: String,
+    /// The slug the fresh entitlement list did not carry.
+    pub model: String,
+    /// The slugs that list DID carry, in its own order.
+    pub entitled: Vec<String>,
+}
+
+impl std::fmt::Display for NotEntitled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let listed = sample(self.entitled.iter().cloned(), self.entitled.len());
+        write!(
+            f,
+            "model '{}' is not entitled on this ChatGPT account — \
+             entitled: {listed} (run `/model` to pick one)",
+            self.model
+        )
+    }
+}
+
+impl std::error::Error for NotEntitled {}
 
 /// A ChatGPT entitlement list, and how much it is worth.
 ///
@@ -173,6 +210,7 @@ fn validate_identity_with(
             return Identity::Known(Vec::new());
         }
         return Identity::Unconfirmed(Unconfirmed {
+            provider: reference.provider().as_str().to_string(),
             model: model.to_string(),
             kind: m.kind(),
             base_url: m.base_url().to_string(),
@@ -229,7 +267,8 @@ where
         Identity::Known(warnings) => Ok(warnings),
         Identity::Unconfirmed(u) => {
             let model = u.model.clone();
-            confirm(&model, fetch(u).await)
+            let provider = u.provider.clone();
+            confirm(&model, &provider, fetch(u).await)
         }
     }
 }
@@ -240,17 +279,18 @@ where
 /// An empty "fresh" list is treated as unavailable rather than as "nothing is
 /// entitled": an account with zero entitled models is not a thing, so an empty
 /// answer means the catalog failed to say anything, and hrdr must not refuse on it.
-fn confirm(model: &str, entitlements: Entitlements) -> Result<Vec<String>> {
+fn confirm(model: &str, provider: &str, entitlements: Entitlements) -> Result<Vec<String>> {
     let why = match entitlements {
         Entitlements::Fresh(slugs) if !slugs.is_empty() => {
             if slugs.iter().any(|s| s == model) {
                 return Ok(Vec::new());
             }
-            let listed = sample(slugs.iter().cloned(), slugs.len());
-            bail!(
-                "model '{model}' is not entitled on this ChatGPT account — \
-                 entitled: {listed} (run `/model` to pick one)"
-            );
+            return Err(NotEntitled {
+                provider: provider.to_string(),
+                model: model.to_string(),
+                entitled: slugs,
+            }
+            .into());
         }
         Entitlements::Fresh(_) => "the account catalog came back empty".to_string(),
         Entitlements::Unavailable(why) => why,
@@ -481,6 +521,40 @@ mod tests {
         assert!(err.contains("'gpt-4o' is not entitled"), "{err}");
         assert!(err.contains("gpt-5.5"), "it names what IS entitled: {err}");
         assert!(err.contains("/model"), "and how to fix it: {err}");
+    }
+
+    /// The refusal is TYPED, so a launch that recovers from a stale default can
+    /// tell an access failure it may act on from a transient one it must not —
+    /// without matching message text. A transient failure never refuses at all.
+    #[tokio::test]
+    async fn a_fresh_absence_is_a_typed_access_refusal_and_a_transient_one_is_not() {
+        let cfg = cfg();
+        let m = resolved("chatgpt://gpt-4o", &cfg);
+        let rows = entitlements(&["gpt-5.5"]);
+        let v = validate_identity_with(&cfg.providers, &m, Some(&rows), Some(&catalog()));
+
+        let (out, _) = settle(
+            v.clone(),
+            Entitlements::Fresh(vec!["gpt-5.5".to_string(), "gpt-5.5-codex".to_string()]),
+        )
+        .await;
+        let err = out.expect_err("a CONFIRMED absence refuses");
+        let denied = err
+            .downcast_ref::<NotEntitled>()
+            .expect("the access refusal is typed, not a message");
+        assert_eq!(denied.provider, "openai", "the refusal names its provider");
+        assert_eq!(denied.model, "gpt-4o");
+        assert_eq!(
+            denied.entitled,
+            vec!["gpt-5.5".to_string(), "gpt-5.5-codex".to_string()],
+            "it carries the fresh list the decision was made from"
+        );
+
+        // Unavailable is not a refusal: it warns, carries on, and so there is
+        // nothing typed for launch to recover from.
+        let (out, _) = settle(v, Entitlements::Unavailable("endpoint unreachable".into())).await;
+        let warnings = out.expect("a transient failure must never refuse a launch");
+        assert!(warnings.iter().any(|w| w.contains("couldn't confirm")));
     }
 
     /// A COLD cache (or one written for another account — `cached_entitlements`

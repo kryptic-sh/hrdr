@@ -171,6 +171,18 @@ fn input_events()
     Box::pin(EventStream::new())
 }
 
+/// Run the line hrdr was launched with through the same routing `Enter` takes.
+/// `None` — the ordinary launch, with no command line — does nothing.
+///
+/// A free function so a test can drive the call `run_loop` makes; the e2e helpers
+/// otherwise bypass it by calling [`App::submit_startup_input`] themselves.
+pub(crate) fn dispatch_launch_command(app: &mut App, command: Option<String>) -> Action {
+    match command {
+        Some(input) => app.submit_startup_input(input),
+        None => Action::None,
+    }
+}
+
 /// Drive `app` against the terminal until it quits: draw, then await terminal
 /// input, agent messages, config-file changes, or a spinner tick.
 pub(crate) async fn run_loop(
@@ -212,14 +224,17 @@ pub(crate) async fn run_loop(
     //
     // It goes through `submit_input`, the same path `Enter` takes: the command line
     // gets whatever the input box gets, and neither has to know what the other
-    // supports.
-    if let Some(input) = command {
-        match app.submit_input(input) {
-            Action::OpenEditor => open_in_editor(app, terminal)?,
-            Action::OpenFile(path) => open_file_in_editor(app, terminal, &path)?,
-            Action::Redraw => terminal.clear()?,
-            Action::None => {}
-        }
+    // supports. A launch MESSAGE is the exception when a refused-default picker is
+    // open: `submit_startup_input` holds it there, so that message is not sent on
+    // the identity the account just refused. A local command that starts its own
+    // turn still does — `!cmd` output ends in `finish_user_shell` → `launch_turn`,
+    // and `/init`, `/goal` and `/compact` open one — so the promise here covers the
+    // held message, not every first turn.
+    match dispatch_launch_command(app, command) {
+        Action::OpenEditor => open_in_editor(app, terminal)?,
+        Action::OpenFile(path) => open_file_in_editor(app, terminal, &path)?,
+        Action::Redraw => terminal.clear()?,
+        Action::None => {}
     }
 
     loop {

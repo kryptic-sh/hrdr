@@ -27,6 +27,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   chat cannot unblock the guard. The write-mode prompt says the same
   (`crates/hrdr-tools`, `crates/hrdr-agent`).
 
+### Fixed
+
+- **A refused launch model no longer stops hrdr from starting.** When
+  `startup_checks` gets an entitlement refusal for the identity the launch
+  settled on, `main` classifies it (`NotEntitled`, now exported from
+  `hrdr-agent`) instead of exiting: a bare `hrdr` says why and opens the model
+  picker on that provider's usable models, a headless subcommand picks the first
+  entitled model deterministically and names it, and `hrdr models` warns and
+  lists as before. Nothing is substituted silently — a refused `--model` (or an
+  `--agent` profile carrying its own model) still exits, and so does a refusal
+  with nothing entitled to fall back to. A launch message (`hrdr "…"`, including
+  a `:name` prompt command and a path-like `/etc/hosts looks wrong`, both of
+  which expand into prompts) is held until the pick lands and returned to the
+  composer on cancel or a failed switch, so the first turn is never sent on the
+  identity the account just refused. The choice lives in `hrdr_app::recovery`,
+  and `hrdr models` points at `--model` rather than a TUI command.
+
 ### Removed
 
 - **Self-update is gone.** The `update` tool, its CI-gated admission

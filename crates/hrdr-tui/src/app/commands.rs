@@ -297,7 +297,21 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         let tx = self.app.tx.clone();
         let id = self.app.panes.active();
         Box::new(move |completion| {
-            let _ = tx.try_send(TurnMsg::SwitchComplete(id, completion));
+            let msg = TurnMsg::SwitchComplete(id, completion);
+            // Fast path: the queue usually has room. A full queue must DELAY the
+            // completion, never lose it — `SwitchComplete` is the only thing that
+            // releases a launch message held behind the picker, so dropping it
+            // leaves the user's words waiting behind a switch that already landed.
+            let msg = match tx.try_send(msg) {
+                Ok(()) => return,
+                Err(err) => err.into_inner(),
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let tx = tx.clone();
+                handle.spawn(async move {
+                    let _ = tx.send(msg).await;
+                });
+            }
         })
     }
     fn agent(&self) -> std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>> {
@@ -579,6 +593,53 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
 }
 
 impl super::App {
+    /// A refused startup default: say why in the transcript, then open the model
+    /// picker on that provider's usable models. `hrdr_tui::run` calls this once,
+    /// before the first frame, when `main` recovered an access refusal instead
+    /// of exiting. It never picks a model — a person is at the keyboard.
+    ///
+    /// Only the identity that was actually refused is answered: `App::new` may
+    /// have auto-resumed a session, and that session's own model (and provider) is
+    /// what the launch default no longer describes — nothing is shown or opened for
+    /// a model this session is not on.
+    pub(crate) fn recover_refused_default(&mut self, refusal: crate::RefusedDefault) {
+        if self.state().model != refusal.refused {
+            return;
+        }
+        {
+            let mut host = TuiHost { app: self };
+            host.begin_model_selector_for(refusal.refused.provider().as_str());
+        }
+        if self.model_selector.is_some() {
+            self.push_entry(Entry::notice(refusal.notice));
+        } else {
+            // The picker could not open (no choices for the provider yet), so do
+            // not promise one: say what to run instead, and hold no launch line
+            // behind a selector that is not on screen.
+            self.push_entry(Entry::notice(format!(
+                "{}\nrun /model to pick one, or edit `model` in the config file",
+                refusal.notice
+            )));
+        }
+    }
+
+    /// Put a launch message held behind the refused-default picker back in the
+    /// input box: the pick was cancelled (or refused), so the words are the user's
+    /// again — unsent, and never on an identity the account rejected.
+    pub(super) fn restore_held_startup_input(&mut self) {
+        if let Some(input) = self.held_startup_input.take() {
+            let typed = self.editor.content();
+            if typed.trim().is_empty() {
+                self.editor.set_content(&input);
+            } else {
+                // The user has typed while the picker was open: put the held line
+                // above it instead of over it. One undoable edit, so undo brings
+                // the typed text back.
+                self.editor.replace_content(&format!("{input}\n{typed}"));
+            }
+        }
+    }
+
     /// Route one key to the open `/model` selector: Esc/Ctrl+C closes it,
     /// Up/Down move the highlight, Enter applies the highlighted model (switching
     /// provider + model), and any other character edits the fuzzy filter. Caller
@@ -586,7 +647,12 @@ impl super::App {
     pub(super) fn model_selector_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
         match selector_key(&mut self.model_selector, key) {
-            SelectorKey::Close => self.close_model_selector(),
+            SelectorKey::Close => {
+                self.close_model_selector();
+                // Esc/Ctrl+C is the user declining to pick: a launch message held
+                // for that pick belongs back in the input box, unsent.
+                self.restore_held_startup_input();
+            }
             SelectorKey::Handled => {}
             SelectorKey::Other(key) => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -611,7 +677,10 @@ impl super::App {
             .and_then(|s| s.current())
             .cloned()
         else {
+            // Nothing under the filter: no switch will come, so a held launch
+            // message must not keep waiting for one.
             self.close_model_selector();
+            self.restore_held_startup_input();
             return;
         };
         self.close_model_selector();
@@ -624,7 +693,7 @@ impl super::App {
             );
         }
         // Scope the host borrow so the confirmation line can be pushed after.
-        let line = {
+        let (line, switching) = {
             let mut host = TuiHost { app: self };
             match hrdr_app::apply_choice(&mut host, &c.provider, c.model.clone(), c.context_window)
             {
@@ -636,19 +705,28 @@ impl super::App {
                     } else {
                         "model →"
                     };
-                    format!("{what} {} · {}", c.model_label, c.provider_label)
+                    (
+                        format!("{what} {} · {}", c.model_label, c.provider_label),
+                        true,
+                    )
                 }
                 // A turn is running: the live switch is rejected, but a default
                 // written to config still took effect for next launch.
-                Err(e) if set_default => {
+                Err(e) if set_default => (
                     format!(
                         "default set: {} · {} — {e}",
                         c.model_label, c.provider_label
-                    )
-                }
-                Err(e) => e,
+                    ),
+                    false,
+                ),
+                Err(e) => (e, false),
             }
         };
+        if !switching {
+            // Nothing was switched, so no completion will arrive to release a
+            // launch message the picker was holding.
+            self.restore_held_startup_input();
+        }
         self.system(line);
     }
 
