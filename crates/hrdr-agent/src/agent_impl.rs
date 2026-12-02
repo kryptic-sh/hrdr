@@ -594,6 +594,8 @@ impl Agent {
             max_steps: config.max_steps,
             retry_policy: config.retry,
             auto_compact: config.auto_compact,
+            auto_compact_size: config.auto_compact_size,
+            auto_compact_size_noted: None,
             compaction_reserved: config.compaction_reserved,
             context_window,
             // Answered already, unless the identity had nothing to say — in which

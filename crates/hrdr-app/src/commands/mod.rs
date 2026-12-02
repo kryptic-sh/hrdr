@@ -56,16 +56,41 @@ mod tests {
     fn auto_compact_threshold_and_messages() {
         // Reserved 200 → fires at window − reserved = 800. Below/at/over,
         // disabled, and missing inputs.
-        assert!(should_auto_compact(Some(800), Some(1000), 200, true));
-        assert!(should_auto_compact(Some(950), Some(1000), 200, true));
-        assert!(!should_auto_compact(Some(799), Some(1000), 200, true));
-        assert!(!should_auto_compact(Some(999), Some(1000), 200, false)); // disabled
-        assert!(!should_auto_compact(None, Some(1000), 200, true));
-        assert!(!should_auto_compact(Some(999), None, 200, true));
+        let policy = |enabled, window, reserved| CompactionPolicy {
+            enabled,
+            size: None,
+            window,
+            reserved,
+            floor: auto_compact_floor(0),
+        };
+        assert!(should_auto_compact(
+            Some(800),
+            &policy(true, Some(1000), 200)
+        ));
+        assert!(should_auto_compact(
+            Some(950),
+            &policy(true, Some(1000), 200)
+        ));
+        assert!(!should_auto_compact(
+            Some(799),
+            &policy(true, Some(1000), 200)
+        ));
+        assert!(!should_auto_compact(
+            Some(999),
+            &policy(false, Some(1000), 200)
+        )); // disabled
+        assert!(!should_auto_compact(None, &policy(true, Some(1000), 200)));
+        assert!(!should_auto_compact(Some(999), &policy(true, None, 200)));
         // Reserved larger than a quarter-window is clamped, so the trigger
         // never collapses to 0: with window 1000 it fires at 75% (750), not 0.
-        assert!(should_auto_compact(Some(750), Some(1000), 5000, true));
-        assert!(!should_auto_compact(Some(749), Some(1000), 5000, true));
+        assert!(should_auto_compact(
+            Some(750),
+            &policy(true, Some(1000), 5000)
+        ));
+        assert!(!should_auto_compact(
+            Some(749),
+            &policy(true, Some(1000), 5000)
+        ));
         // Message formatting covers the three outcomes.
         let report = |before, after| hrdr_agent::CompactionReport {
             reason: hrdr_agent::CompactionReason::UserRequested,

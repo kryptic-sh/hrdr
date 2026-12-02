@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`auto_compact_size` moves proactive compaction below the context-full
+  trigger.** The new config key (and `HRDR_AUTO_COMPACT_SIZE`) accepts a share
+  of the model's context window (`"50%"`) or an absolute token count, and
+  compaction fires when the estimated context reaches it — at the next round
+  boundary, not mid-round. A share waits until the window is known rather than
+  guessing; a value above the context-full trigger is clamped to it with a
+  notice; one below the floor (16 384 tokens, or `preserve_recent_tokens` when
+  that is larger) is ignored with a notice, and compaction keeps the
+  context-full trigger instead of switching off. Unset keeps the previous
+  behaviour exactly. Sub-agents inherit the setting at launch and resolve a
+  share against their own window (`crates/hrdr-agent`).
+
 - **The TODO panel shows goals as one compact row, and `/goal` can read or clear
   them.** A long-standing goal used to take a row of the panel per goal, pushing
   the tasks off it; the panel now shows `○ /goal active` (with `×N` when several

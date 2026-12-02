@@ -261,8 +261,16 @@ mod tests {
     /// contribute nothing to that number at all.
     #[tokio::test]
     async fn attachments_push_a_history_over_the_compaction_trigger() {
+        use crate::{CompactionPolicy, auto_compact_floor};
         const WINDOW: u32 = 131_072;
         const RESERVED: u32 = 8_192;
+        let policy = CompactionPolicy {
+            enabled: true,
+            size: None,
+            window: Some(WINDOW),
+            reserved: RESERVED,
+            floor: auto_compact_floor(0),
+        };
         let trigger = crate::compaction::compaction_trigger(WINDOW, RESERVED);
         let acc = Accumulator::new();
 
@@ -282,7 +290,7 @@ mod tests {
         Arc::make_mut(&mut agent.messages).push(msg.clone());
         let text_only = agent.account_usage(&acc, 0).await.prompt_tokens;
         assert!(
-            !crate::compaction::should_auto_compact(Some(text_only), Some(WINDOW), RESERVED, true),
+            !crate::compaction::should_auto_compact(Some(text_only), &policy),
             "the text alone must be under the trigger, or this test proves nothing \
              ({text_only} vs {trigger})"
         );
@@ -306,7 +314,7 @@ mod tests {
         let with_image = agent.account_usage(&acc, 0).await.prompt_tokens;
 
         assert!(
-            crate::compaction::should_auto_compact(Some(with_image), Some(WINDOW), RESERVED, true),
+            crate::compaction::should_auto_compact(Some(with_image), &policy),
             "the image is what takes this history over the trigger \
              ({with_image} vs {trigger})"
         );

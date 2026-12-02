@@ -748,8 +748,8 @@ push each verified slice to `main` before proceeding to the next slice.
     percentage of the model's context window (`"50%"`) or an absolute token
     count, and compacts at the next round boundary once the estimated context
     reaches it. Resolution: a percentage needs the window (from config or the
-    catalog); until it is known, defer rather than guess; an absolute count
-    above the window is clamped with a notice, and a value below a floor is
+    catalog); until it is known, defer rather than guess; a value above
+    the context-full trigger is clamped with a notice, and a value below a floor is
     refused rather than thrashing compaction every round. Unset keeps today's
     behaviour (`maybe_self_compact`'s context-full trigger) unchanged. It
     composes with the cache-expiry trigger in item 21 — whichever fires first,

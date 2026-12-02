@@ -97,7 +97,10 @@ mod peer;
 pub use peer::{PeerIdentity, PeerMessage};
 mod compaction;
 mod turn_state;
-pub use compaction::{CompactionReport, ShrinkStage, compaction_trigger, should_auto_compact};
+pub use compaction::{
+    AutoCompactThreshold, CompactionPolicy, CompactionReport, ShrinkStage, auto_compact_threshold,
+    compaction_trigger, should_auto_compact,
+};
 #[cfg(test)]
 pub(crate) use compaction::{
     ELIDE_TOOL_RESULT_BYTES, compaction_tail_start, elide_tool_results, mega_turn_tail_start,
@@ -124,6 +127,7 @@ mod usage;
 pub use config::{
     // Config types
     AgentConfig,
+    AutoCompactSize,
     BUILTIN_PROVIDERS,
     CHATGPT_CODEX_BASE_URL,
     CHATGPT_DEFAULT_CONTEXT_WINDOW,
@@ -132,6 +136,7 @@ pub use config::{
     ConfigDiagnostics,
     ConfigValue,
     DEFAULT_AUTO_COMPACT,
+    DEFAULT_AUTO_COMPACT_SIZE_FLOOR,
     DEFAULT_BASE_URL,
     DEFAULT_COMPACTION_RESERVED,
     // Constants
@@ -153,6 +158,7 @@ pub use config::{
     ResolvedProviderKind,
     SubagentProfile,
     api_key_env_source,
+    auto_compact_floor,
     builtin_provider,
     canonical_providers,
     check_config_compat,
@@ -959,6 +965,16 @@ pub struct Agent {
     retry_policy: RetryPolicy,
     /// Compact proactively when the context fills ([`AgentConfig::auto_compact`]).
     auto_compact: bool,
+    /// Configured proactive-compaction size ([`AgentConfig::auto_compact_size`]):
+    /// a share of the window or an absolute count. `None` keeps the
+    /// context-full trigger.
+    auto_compact_size: Option<AutoCompactSize>,
+    /// The decision an unusable or clamped `auto_compact_size` notice was last
+    /// reported for — window, reserve and floor — so a model switch or a
+    /// `/reload` that changes the answer reports once again rather than every
+    /// round. The outer `Option` distinguishes "never reported" from "reported
+    /// while the window was unknown".
+    auto_compact_size_noted: Option<(Option<u32>, u32, u32)>,
     /// Headroom left below the window when deciding to compact
     /// ([`AgentConfig::compaction_reserved`]).
     compaction_reserved: u32,
@@ -3170,10 +3186,11 @@ mod tests {
     /// would be the more dangerous leak.
     #[test]
     fn session_scoped_features_do_not_leak_into_a_sub_agent() {
-        use super::subagent_base_config;
+        use super::{AutoCompactSize, subagent_base_config};
         let parent = AgentConfig {
             memory: true,
             auto_compact: true,
+            auto_compact_size: Some(AutoCompactSize::Percent(50)),
             max_cost: Some(5.0),
             ..Default::default()
         };
@@ -3196,6 +3213,11 @@ mod tests {
             sub.auto_compact,
             "a sub-agent still compacts when it fills up"
         );
+        assert_eq!(
+            sub.auto_compact_size,
+            Some(AutoCompactSize::Percent(50)),
+            "and at the size the user configured, not the context-full default"
+        );
     }
 
     /// A provider preset that declares no window must not erase one the agent
@@ -3209,7 +3231,10 @@ mod tests {
     /// model. Now guarded by `apply_model_ref`, which this exercises.
     #[test]
     fn switching_identity_does_not_erase_a_known_context_window() {
-        use super::{apply_model_ref, builtin_provider, should_auto_compact};
+        use super::{
+            CompactionPolicy, apply_model_ref, auto_compact_floor, builtin_provider,
+            should_auto_compact,
+        };
         let mut cfg = AgentConfig {
             base_url: "http://localhost:8080/v1".to_string(),
             model: r("local://local-64k"),
@@ -3226,8 +3251,15 @@ mod tests {
             Some(64_000),
             "a preset with no opinion must not blind the agent to its own window"
         );
+        let policy = CompactionPolicy {
+            enabled: true,
+            size: None,
+            window: cfg.context_window,
+            reserved: 16_384,
+            floor: auto_compact_floor(cfg.preserve_recent_tokens),
+        };
         assert!(
-            should_auto_compact(Some(60_000), cfg.context_window, 16_384, true),
+            should_auto_compact(Some(60_000), &policy),
             "so it can still tell that it is nearly full"
         );
 
@@ -3394,18 +3426,23 @@ mod tests {
     /// a second notice, for nothing.
     #[tokio::test]
     async fn compacting_clears_the_stale_prompt_reading() {
-        use super::should_auto_compact;
+        use super::{CompactionPolicy, auto_compact_floor, should_auto_compact};
         let mut agent = Agent::new(AgentConfig {
             context_window: Some(64_000),
             ..Default::default()
         })
         .unwrap();
+        let policy = |agent: &Agent| CompactionPolicy {
+            enabled: true,
+            size: None,
+            window: agent.context_window,
+            reserved: agent.compaction_reserved,
+            floor: auto_compact_floor(agent.preserve_recent_tokens),
+        };
         agent.last_prompt_tokens = Some(60_000);
         assert!(should_auto_compact(
             agent.last_prompt_tokens,
-            agent.context_window,
-            agent.compaction_reserved,
-            true
+            &policy(&agent)
         ));
 
         // Nothing to summarise (system prompt only), so this is a no-op compaction
@@ -3418,12 +3455,7 @@ mod tests {
             "the reading described a history that no longer exists"
         );
         assert!(
-            !should_auto_compact(
-                agent.last_prompt_tokens,
-                agent.context_window,
-                agent.compaction_reserved,
-                true
-            ),
+            !should_auto_compact(agent.last_prompt_tokens, &policy(&agent)),
             "so the agent does not immediately re-compact"
         );
     }

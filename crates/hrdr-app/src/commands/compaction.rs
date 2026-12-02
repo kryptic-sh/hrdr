@@ -46,4 +46,7 @@ pub fn compaction_message(res: &Result<CompactionReport, String>) -> String {
 /// The context-usage token count at which auto-compaction fires. Re-exported from
 /// `hrdr-agent`, which owns the math — the agent compacts itself on the same
 /// threshold, and two copies would drift.
-pub use hrdr_agent::{compaction_trigger, should_auto_compact};
+pub use hrdr_agent::{
+    AutoCompactSize, AutoCompactThreshold, CompactionPolicy, auto_compact_floor,
+    auto_compact_threshold, compaction_trigger, should_auto_compact,
+};

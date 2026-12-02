@@ -96,6 +96,19 @@ pub const DEFAULT_AUTO_COMPACT: bool = true;
 /// leaving room for the next turn's output. Matches pi's `reserveTokens` default.
 pub const DEFAULT_COMPACTION_RESERVED: u32 = 16_384;
 
+/// The smallest proactive-compaction threshold hrdr will accept
+/// (`auto_compact_size`). Below this a proactive pass has too little room to
+/// produce a worthwhile summary — and, on a small window, would fire almost
+/// every round.
+pub const DEFAULT_AUTO_COMPACT_SIZE_FLOOR: u32 = 16_384;
+
+/// The floor for a configured proactive-compaction size: at least
+/// [`DEFAULT_AUTO_COMPACT_SIZE_FLOOR`], and never below the verbatim tail the
+/// compaction would have to keep (`preserve_recent_tokens`).
+pub fn auto_compact_floor(preserve_recent_tokens: u32) -> u32 {
+    DEFAULT_AUTO_COMPACT_SIZE_FLOOR.max(preserve_recent_tokens)
+}
+
 /// The identity a config with nothing set runs on: an OpenAI-compatible server
 /// the user runs themselves (`http://localhost:8080/v1`), serving whatever model
 /// it was started with (`default` — let the endpoint pick).
@@ -209,6 +222,122 @@ impl ConfigDiagnostics {
 
 // ── Config structs ──────────────────────────────────────────────────────────
 
+/// A proactive-compaction size (`auto_compact_size`): a share of the model's
+/// context window (`"50%"`) or an absolute token count (`100000`).
+///
+/// Not persisted in a session and not part of [`SessionState`] — it is config,
+/// re-parsed on every load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoCompactSize {
+    /// A percentage of the context window, `1..=100`.
+    Percent(u8),
+    /// An absolute token count, at least 1.
+    Tokens(u32),
+}
+
+/// The one error text for a malformed [`AutoCompactSize`], in either accepted
+/// form — used by the parser and the config-file deserializer.
+const AUTO_COMPACT_SIZE_EXPECTED: &str =
+    "auto_compact_size must be a percentage like \"50%\" or a token count like 100000";
+
+impl AutoCompactSize {
+    /// Parse the config/env spelling: an integer percentage (`"50%"`) or a
+    /// whole token count (`"100000"`), surrounding whitespace trimmed. Floats,
+    /// booleans, arrays and the empty string are refused.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let value = value.trim();
+        if let Some(percent) = value.strip_suffix('%') {
+            let percent: u8 = percent
+                .parse()
+                .map_err(|_| AUTO_COMPACT_SIZE_EXPECTED.to_string())?;
+            if !(1..=100).contains(&percent) {
+                return Err(AUTO_COMPACT_SIZE_EXPECTED.to_string());
+            }
+            return Ok(Self::Percent(percent));
+        }
+        let tokens: u32 = value
+            .parse()
+            .map_err(|_| AUTO_COMPACT_SIZE_EXPECTED.to_string())?;
+        if tokens == 0 {
+            return Err(AUTO_COMPACT_SIZE_EXPECTED.to_string());
+        }
+        Ok(Self::Tokens(tokens))
+    }
+
+    /// The token count this setting means, when it can be resolved: an absolute
+    /// count always can; a share needs the model's context window.
+    pub fn tokens(self, window: Option<u32>) -> Option<u32> {
+        match self {
+            Self::Percent(percent) => {
+                window.map(|w| ((u64::from(w) * u64::from(percent)) / 100) as u32)
+            }
+            Self::Tokens(tokens) => Some(tokens),
+        }
+    }
+
+    /// The config spelling, round-tripping [`parse`](Self::parse).
+    pub fn as_str(self) -> String {
+        match self {
+            Self::Percent(percent) => format!("{percent}%"),
+            Self::Tokens(tokens) => tokens.to_string(),
+        }
+    }
+}
+
+/// Deserialize `auto_compact_size` from the file: a string (`"50%"`) or an
+/// unsigned integer (`100000`), routed through [`AutoCompactSize::parse`] so a
+/// bad value reports the parser's one message. Every other TOML type is refused
+/// with that same text.
+pub(crate) fn de_auto_compact_size<'de, D>(d: D) -> Result<Option<AutoCompactSize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{Error as _, Visitor};
+
+    struct SizeVisitor;
+
+    impl<'de> Visitor<'de> for SizeVisitor {
+        type Value = AutoCompactSize;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(AUTO_COMPACT_SIZE_EXPECTED)
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            AutoCompactSize::parse(v).map_err(E::custom)
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            AutoCompactSize::parse(&v.to_string()).map_err(E::custom)
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            AutoCompactSize::parse(&v.to_string()).map_err(E::custom)
+        }
+
+        // `16384.0` stringifies to "16384", so routing it through the parser
+        // would accept a TOML float as a token count. The docs promise floats
+        // are refused; refuse them here.
+        fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+            Err(E::custom(AUTO_COMPACT_SIZE_EXPECTED))
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            AutoCompactSize::parse(&v.to_string()).map_err(E::custom)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _seq: A) -> Result<Self::Value, A::Error> {
+            Err(A::Error::custom(AUTO_COMPACT_SIZE_EXPECTED))
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, _map: A) -> Result<Self::Value, A::Error> {
+            Err(A::Error::custom(AUTO_COMPACT_SIZE_EXPECTED))
+        }
+    }
+
+    d.deserialize_any(SizeVisitor).map(Some)
+}
+
 /// The model identity — WHICH model at WHICH provider — is the single
 /// [`model`](Self::model) field. `base_url` / `api_key` / `api_version` /
 /// `headers` are **derived** from it: they are the cached output of
@@ -301,8 +430,10 @@ pub struct AgentConfig {
     pub effort: Option<String>,
     /// Whether auto-compaction is enabled. Default [`DEFAULT_AUTO_COMPACT`].
     /// The *trigger point* is set by
-    /// [`compaction_reserved`](Self::compaction_reserved), not here — this is a
-    /// plain on/off toggle. For backward compatibility the config parser still
+    /// [`auto_compact_size`](Self::auto_compact_size) (a configured share or
+    /// token count) or, when that is `None`, by
+    /// [`compaction_reserved`](Self::compaction_reserved) — this is a plain
+    /// on/off toggle. For backward compatibility the config parser still
     /// accepts the old fractional spelling (`auto_compact = 0.85`): any number
     /// `> 0` reads as `true`, `0` as `false`.
     pub auto_compact: bool,
@@ -310,6 +441,13 @@ pub struct AgentConfig {
     /// usage reaches `context_window − compaction_reserved` (opencode's reserved
     /// model). Default [`DEFAULT_COMPACTION_RESERVED`].
     pub compaction_reserved: u32,
+    /// Where proactive compaction fires: a share of the context window (`"50%"`)
+    /// or an absolute token count (`100000`). `None` — the default — keeps the
+    /// context-full trigger from
+    /// [`compaction_reserved`](Self::compaction_reserved). A configured size is
+    /// clamped to that trigger, and any value below [`auto_compact_floor`] is
+    /// ignored with a notice (compaction then keeps the context-full trigger).
+    pub auto_compact_size: Option<AutoCompactSize>,
     /// Most read-only sub-agents that may run at once (`max_readonly_subagents`,
     /// `HRDR_MAX_READONLY_SUBAGENTS`, `--max-readonly-subagents`). A `task` beyond
     /// the cap is refused with a message telling the model to wait.
@@ -819,6 +957,8 @@ pub(crate) struct FileConfig {
     #[serde(default, deserialize_with = "de_bool_or_num")]
     pub(crate) auto_compact: Option<bool>,
     pub(crate) compaction_reserved: Option<u32>,
+    #[serde(default, deserialize_with = "de_auto_compact_size")]
+    pub(crate) auto_compact_size: Option<AutoCompactSize>,
     pub(crate) max_readonly_subagents: Option<usize>,
     pub(crate) max_write_subagents: Option<usize>,
     /// Per-attachment ceiling in base64-encoded bytes; see
@@ -965,6 +1105,24 @@ impl FileConfig {
         if let Some(lsp) = &self.lsp {
             errors.extend(ms_gone(lsp.wait_ms, "lsp.wait_ms", "wait_secs"));
         }
+        // An absolute proactive-compaction size below the floor would fire
+        // almost every round (and leave less room than the verbatim tail keeps).
+        // A share has no floor until a window is known, so it is not checked
+        // here — it is resolved against the window at run time.
+        if let Some(AutoCompactSize::Tokens(tokens)) = self.auto_compact_size {
+            let floor = auto_compact_floor(
+                self.preserve_recent_tokens
+                    .unwrap_or(DEFAULT_PRESERVE_RECENT_TOKENS),
+            );
+            if tokens < floor {
+                errors.push(format!(
+                    "auto_compact_size = {tokens} is below the {floor}-token minimum \
+                     (preserve_recent_tokens = {}); it must be at least {floor} tokens",
+                    self.preserve_recent_tokens
+                        .unwrap_or(DEFAULT_PRESERVE_RECENT_TOKENS),
+                ));
+            }
+        }
         errors
     }
 }
@@ -1045,6 +1203,7 @@ impl Default for AgentConfig {
             effort: None,
             auto_compact: DEFAULT_AUTO_COMPACT,
             compaction_reserved: DEFAULT_COMPACTION_RESERVED,
+            auto_compact_size: None,
             max_readonly_subagents: DEFAULT_MAX_READONLY_SUBAGENTS,
             max_write_subagents: DEFAULT_MAX_WRITE_SUBAGENTS,
             max_attachment_bytes: None,
@@ -1742,6 +1901,9 @@ impl AgentConfig {
         if let Some(v) = fc.compaction_reserved {
             self.compaction_reserved = v;
         }
+        if let Some(v) = fc.auto_compact_size {
+            self.auto_compact_size = Some(v);
+        }
         if let Some(v) = fc.max_readonly_subagents {
             self.max_readonly_subagents = v;
         }
@@ -1961,6 +2123,23 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
     ("HRDR_AUTO_COMPACT", |c, v| {
         c.auto_compact = parse_toggle_or_num(v)
             .ok_or_else(|| "expected a boolean (or a number, > 0 = on)".to_string())?;
+        Ok(())
+    }),
+    ("HRDR_AUTO_COMPACT_SIZE", |c, v| {
+        let size = AutoCompactSize::parse(v)?;
+        // A share has no floor until the model's window is known; an absolute
+        // count can be checked here, against the verbatim tail it must clear.
+        if let AutoCompactSize::Tokens(tokens) = size {
+            let floor = auto_compact_floor(c.preserve_recent_tokens);
+            if tokens < floor {
+                return Err(format!(
+                    "resolves to {tokens} tokens, below the {floor}-token minimum \
+                     (preserve_recent_tokens = {}); must be at least {floor}",
+                    c.preserve_recent_tokens
+                ));
+            }
+        }
+        c.auto_compact_size = Some(size);
         Ok(())
     }),
     ("HRDR_MAX_READONLY_SUBAGENTS", |c, v| {
@@ -3091,5 +3270,189 @@ mod sandbox_tests {
             effective_sandbox(revived.sandbox, revived.read_only),
             SandboxMode::Write
         );
+    }
+}
+
+#[cfg(test)]
+mod auto_compact_size_tests {
+    use super::*;
+
+    #[test]
+    fn auto_compact_size_parses_a_share_and_a_token_count() {
+        assert_eq!(
+            AutoCompactSize::parse("50%"),
+            Ok(AutoCompactSize::Percent(50))
+        );
+        assert_eq!(
+            AutoCompactSize::parse(" 100% "),
+            Ok(AutoCompactSize::Percent(100))
+        );
+        assert_eq!(
+            AutoCompactSize::parse("100000"),
+            Ok(AutoCompactSize::Tokens(100_000))
+        );
+        assert_eq!(
+            AutoCompactSize::parse(&u32::MAX.to_string()),
+            Ok(AutoCompactSize::Tokens(u32::MAX))
+        );
+
+        // Both spellings round-trip through the renderer the notices use.
+        assert_eq!(AutoCompactSize::Percent(50).as_str(), "50%");
+        assert_eq!(AutoCompactSize::Tokens(100_000).as_str(), "100000");
+
+        // A share needs the window; an absolute count does not.
+        assert_eq!(
+            AutoCompactSize::Percent(50).tokens(Some(200_000)),
+            Some(100_000)
+        );
+        assert_eq!(AutoCompactSize::Percent(50).tokens(None), None);
+        assert_eq!(AutoCompactSize::Tokens(120_000).tokens(None), Some(120_000));
+        assert_eq!(
+            AutoCompactSize::Tokens(120_000).tokens(Some(200_000)),
+            Some(120_000)
+        );
+
+        // Both file spellings route through the same parser.
+        let fc: FileConfig = toml::from_str("auto_compact_size = \"50%\"").unwrap();
+        assert_eq!(fc.auto_compact_size, Some(AutoCompactSize::Percent(50)));
+        let fc: FileConfig = toml::from_str("auto_compact_size = 100000").unwrap();
+        assert_eq!(fc.auto_compact_size, Some(AutoCompactSize::Tokens(100_000)));
+    }
+
+    #[test]
+    fn auto_compact_size_rejects_anything_else() {
+        for value in ["", "0", "0%", "101%", "-1", "50.5%", "1.5", "true", "lots"] {
+            let err = AutoCompactSize::parse(value).expect_err(value);
+            assert!(
+                err.contains("auto_compact_size")
+                    && err.contains("\"50%\"")
+                    && err.contains("100000"),
+                "{value:?}: {err}"
+            );
+        }
+
+        // The file deserializer refuses the other TOML types with the same text
+        // rather than a bare serde "did not match any variant".
+        for text in [
+            "auto_compact_size = true",
+            "auto_compact_size = 1.5",
+            // Integral floats stringify to an integer; the deserializer must
+            // still refuse the TOML type, not accept 16384.0 as a count.
+            "auto_compact_size = 16384.0",
+            "auto_compact_size = []",
+        ] {
+            let err = match toml::from_str::<FileConfig>(text) {
+                Ok(_) => panic!("{text} must be refused"),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                err.contains("must be a percentage"),
+                "{text}: the parser's own message, not a bare serde variant error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_compact_size_below_the_floor_is_a_config_error() {
+        // Default floor: 16_384.
+        let fc: FileConfig = toml::from_str("auto_compact_size = 10000").unwrap();
+        let errors = fc.validate(true);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("auto_compact_size"), "{}", errors[0]);
+        assert!(errors[0].contains("10000"), "{}", errors[0]);
+        assert!(errors[0].contains("16384"), "{}", errors[0]);
+
+        // At the floor is legal.
+        let fc: FileConfig = toml::from_str("auto_compact_size = 16384").unwrap();
+        assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+
+        // The floor rises with the verbatim tail the summary must keep.
+        let fc: FileConfig =
+            toml::from_str("preserve_recent_tokens = 20000\nauto_compact_size = 18000").unwrap();
+        let errors = fc.validate(true);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("18000"), "{}", errors[0]);
+        assert!(errors[0].contains("20000"), "{}", errors[0]);
+        assert!(
+            errors[0].contains("minimum"),
+            "the error names the floor: {}",
+            errors[0]
+        );
+
+        let fc: FileConfig =
+            toml::from_str("preserve_recent_tokens = 20000\nauto_compact_size = 20000").unwrap();
+        assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+    }
+
+    #[test]
+    fn env_setter_auto_compact_size_sets_and_reports_bad_values() {
+        let setter = ENV_SETTERS
+            .iter()
+            .find(|(name, _)| *name == "HRDR_AUTO_COMPACT_SIZE")
+            .map(|(_, set)| *set)
+            .expect("HRDR_AUTO_COMPACT_SIZE is wired into ENV_SETTERS");
+        let mut cfg = AgentConfig::default();
+
+        setter(&mut cfg, "50%").unwrap();
+        assert_eq!(cfg.auto_compact_size, Some(AutoCompactSize::Percent(50)));
+
+        setter(&mut cfg, "100000").unwrap();
+        assert_eq!(
+            cfg.auto_compact_size,
+            Some(AutoCompactSize::Tokens(100_000))
+        );
+
+        // Bad spellings warn (an Err the caller turns into a warning) and keep
+        // the value already set.
+        let err = setter(&mut cfg, "lots").expect_err("bad text warns");
+        assert!(err.contains("auto_compact_size"), "{err}");
+        assert!(err.contains("\"50%\""), "{err}");
+        assert_eq!(
+            cfg.auto_compact_size,
+            Some(AutoCompactSize::Tokens(100_000))
+        );
+
+        // Below the floor is refused the same way, naming the floor.
+        let err = setter(&mut cfg, "10000").expect_err("below the floor warns");
+        assert!(err.contains("10000") && err.contains("16384"), "{err}");
+        assert_eq!(
+            cfg.auto_compact_size,
+            Some(AutoCompactSize::Tokens(100_000))
+        );
+
+        // And the floor follows preserve_recent_tokens.
+        cfg.preserve_recent_tokens = 20_000;
+        let err = setter(&mut cfg, "18000").expect_err("below the tail warns");
+        assert!(err.contains("18000") && err.contains("20000"), "{err}");
+        assert_eq!(
+            cfg.auto_compact_size,
+            Some(AutoCompactSize::Tokens(100_000))
+        );
+    }
+
+    #[test]
+    fn auto_compact_size_layers_onto_the_config() {
+        // Default: unset, so compaction keeps the context-full trigger.
+        let mut cfg = AgentConfig::default();
+        assert_eq!(cfg.auto_compact_size, None);
+
+        // Config file: either spelling.
+        cfg.apply_file(toml::from_str("auto_compact_size = \"50%\"").unwrap());
+        assert_eq!(cfg.auto_compact_size, Some(AutoCompactSize::Percent(50)));
+
+        cfg.apply_file(toml::from_str("auto_compact_size = 120000").unwrap());
+        assert_eq!(
+            cfg.auto_compact_size,
+            Some(AutoCompactSize::Tokens(120_000))
+        );
+
+        // Environment over the file.
+        let setter = ENV_SETTERS
+            .iter()
+            .find(|(name, _)| *name == "HRDR_AUTO_COMPACT_SIZE")
+            .map(|(_, set)| *set)
+            .unwrap();
+        setter(&mut cfg, "90000").unwrap();
+        assert_eq!(cfg.auto_compact_size, Some(AutoCompactSize::Tokens(90_000)));
     }
 }

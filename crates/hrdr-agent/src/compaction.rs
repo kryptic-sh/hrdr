@@ -16,6 +16,7 @@ use hrdr_llm::{CompactionReason, TokenTarget, ToolDef};
 
 use std::sync::Arc;
 
+use crate::config::{AutoCompactSize, auto_compact_floor};
 use crate::{
     Agent, AgentEvent, AgentRegistry, ChatMessage, MessageOrigin, RetryBudget, Role, drain_stream,
     is_context_overflow,
@@ -32,22 +33,163 @@ pub fn compaction_trigger(window: u32, reserved: u32) -> u32 {
     window.saturating_sub(reserved.min(window / 4))
 }
 
-/// Whether context usage warrants compacting before the next request.
-/// `enabled` is the `auto_compact` toggle; `last_prompt_tokens` is the latest
-/// model call's prompt size.
-pub fn should_auto_compact(
-    last_prompt_tokens: Option<u32>,
-    context_window: Option<u32>,
+/// Where proactive compaction fires for a configured
+/// [`AutoCompactSize`], resolved against the model's own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoCompactThreshold {
+    /// Fire at this token count.
+    At(u32),
+    /// Requested above the context-full trigger; this is what it fires at.
+    Clamped { at: u32, requested: u32 },
+    /// Requested below the floor; ignored.
+    BelowFloor { resolved: u32, floor: u32 },
+    /// The window leaves no safe threshold above the floor.
+    NoRoom { trigger: u32, floor: u32 },
+    /// A share was requested but the window is not known yet.
+    Defer,
+}
+
+impl AutoCompactThreshold {
+    /// The token count at which a proactive compaction fires, when there is one.
+    pub fn at(self) -> Option<u32> {
+        match self {
+            Self::At(at) | Self::Clamped { at, .. } => Some(at),
+            Self::BelowFloor { .. } | Self::NoRoom { .. } | Self::Defer => None,
+        }
+    }
+
+    /// The one-line explanation for a configured size that cannot be used as
+    /// written, or `None` when it is used exactly as written (or deferred until
+    /// a window is known). The agent latches it per decision — window, reserve
+    /// and floor — so a model switch or a reload that changes the answer reports
+    /// once more.
+    pub fn notice(self, size: AutoCompactSize, window: Option<u32>) -> Option<String> {
+        match self {
+            Self::At(_) | Self::Defer => None,
+            Self::Clamped { at, .. } => Some(format!(
+                "auto_compact_size = {} is above this model's context-full trigger — \
+                 compacting at {at} of {} tokens instead",
+                size.as_str(),
+                window.unwrap_or_default(),
+            )),
+            Self::BelowFloor { resolved, floor } => Some(format!(
+                "auto_compact_size = {} resolves to {resolved} tokens, below the {floor}-token \
+                 minimum — ignored; compaction keeps the context-full trigger{}",
+                size.as_str(),
+                if window.is_some() {
+                    ""
+                } else {
+                    " once the window is known"
+                },
+            )),
+            Self::NoRoom { trigger, .. } => Some(format!(
+                "auto_compact_size cannot apply to this {}-token window: no safe threshold \
+                 exists below its context-full trigger ({trigger} tokens) — leaving compaction \
+                 at the context-full trigger",
+                window.unwrap_or_default(),
+            )),
+        }
+    }
+}
+
+/// Everything the single auto-compaction decision reads: the toggle, the
+/// configured size, the model's window, the reserve and the floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionPolicy {
+    pub enabled: bool,
+    pub size: Option<AutoCompactSize>,
+    pub window: Option<u32>,
+    pub reserved: u32,
+    pub floor: u32,
+}
+
+impl CompactionPolicy {
+    /// Where this policy would compact, or `None` when it cannot decide yet (an
+    /// unset size and an unknown window) — the same "unknown means don't" rule
+    /// the context-full trigger has always had.
+    pub fn threshold(&self) -> Option<AutoCompactThreshold> {
+        match self.size {
+            None => self
+                .window
+                .filter(|window| *window > 0)
+                .map(|window| AutoCompactThreshold::At(compaction_trigger(window, self.reserved))),
+            Some(size) => Some(auto_compact_threshold(
+                size,
+                self.window,
+                self.reserved,
+                self.floor,
+            )),
+        }
+    }
+}
+
+/// Resolve a configured size against a window: an absolute count works without
+/// one, a share waits for it. Anything below the floor is refused, anything
+/// above the context-full trigger is clamped to it, and a window whose trigger
+/// itself falls below the floor has no room for a threshold at all.
+pub fn auto_compact_threshold(
+    size: AutoCompactSize,
+    window: Option<u32>,
     reserved: u32,
-    enabled: bool,
-) -> bool {
-    if !enabled {
+    floor: u32,
+) -> AutoCompactThreshold {
+    let Some(requested) = size.tokens(window) else {
+        return AutoCompactThreshold::Defer;
+    };
+    if requested < floor {
+        return AutoCompactThreshold::BelowFloor {
+            resolved: requested,
+            floor,
+        };
+    }
+    let Some(window) = window else {
+        return AutoCompactThreshold::At(requested);
+    };
+    let trigger = compaction_trigger(window, reserved);
+    if trigger < floor {
+        return AutoCompactThreshold::NoRoom { trigger, floor };
+    }
+    if requested > trigger {
+        return AutoCompactThreshold::Clamped {
+            at: trigger,
+            requested,
+        };
+    }
+    AutoCompactThreshold::At(requested)
+}
+
+impl CompactionPolicy {
+    /// The token count a proactive pass actually fires at: a configured size
+    /// that cannot be used — below the floor, or in a window with no room above
+    /// it — falls back to the context-full trigger, which is what its notice
+    /// says happens. `None` when there is nothing to decide against (a share
+    /// with no window yet, or no window and no size).
+    pub fn fire_at(&self) -> Option<u32> {
+        match self.threshold() {
+            Some(AutoCompactThreshold::At(at) | AutoCompactThreshold::Clamped { at, .. }) => {
+                Some(at)
+            }
+            Some(AutoCompactThreshold::BelowFloor { .. } | AutoCompactThreshold::NoRoom { .. }) => {
+                self.window
+                    .filter(|window| *window > 0)
+                    .map(|window| compaction_trigger(window, self.reserved))
+            }
+            Some(AutoCompactThreshold::Defer) | None => None,
+        }
+    }
+}
+
+/// Whether context usage warrants compacting before the next request.
+/// `last_prompt_tokens` is the latest model call's prompt size; `policy` owns
+/// the toggle, the configured size and the window it resolves against.
+pub fn should_auto_compact(last_prompt_tokens: Option<u32>, policy: &CompactionPolicy) -> bool {
+    if !policy.enabled {
         return false;
     }
-    let (Some(prompt), Some(window)) = (last_prompt_tokens, context_window) else {
+    let Some(prompt) = last_prompt_tokens else {
         return false;
     };
-    window > 0 && prompt >= compaction_trigger(window, reserved)
+    policy.fire_at().is_some_and(|at| prompt >= at)
 }
 
 /// Marks an agent as compacting for as long as it is, and clears the flag on every
@@ -854,11 +996,12 @@ impl Agent {
         let defs = self.tools.defs();
         // Proactive compaction is optional optimization, so do not spend a model
         // call when the best conservative outcome cannot buy even the same
-        // window/16 headroom required before retrying a failed proactive pass.
+        // retry-growth headroom required before retrying a failed proactive pass
+        // (a sixteenth of the window, or of an absolute configured size).
         // The unknown summary is charged at the session's full output allowance;
         // manual and overflow-triggered compactions still attempt the request so
         // the explicit user action or provider error gets a definitive result.
-        if reason == CompactionReason::ContextFilling && self.context_window.is_some() {
+        if reason == CompactionReason::ContextFilling {
             let target = self.client.token_target();
             let tool_tokens = estimate_tokens_in_tools(&defs);
             let current_prompt_tokens = prior_prompt_tokens.unwrap_or_default().max(
@@ -880,7 +1023,13 @@ impl Agent {
                 .saturating_add(tool_tokens)
                 .saturating_add(self.compact_output_allowance());
             let projected_gain = current_prompt_tokens.saturating_sub(projected_prompt_tokens);
-            if projected_gain < self.self_compact_retry_growth() {
+            // The sentinel means there is no window and no absolute configured
+            // size to derive a growth unit from — the old no-window behaviour,
+            // where this gate could not judge the benefit at all. A proactive
+            // `ContextFilling` pass in that state is unreachable through
+            // `maybe_self_compact`; a direct caller still gets its attempt.
+            let growth = self.self_compact_retry_growth();
+            if growth != u32::MAX && projected_gain < growth {
                 return Ok(CompactionReport::nothing_to_do(reason, before));
             }
         }
@@ -1246,6 +1395,17 @@ impl Agent {
         Ok((acc.into_message(), spend))
     }
 
+    /// Set the configured proactive-compaction size. Clears the notice latch so
+    /// a new value is judged afresh — but only when it changed: a config reload
+    /// hands over the same value on every unrelated edit, and repeating an
+    /// identical notice then would be noise.
+    pub fn set_auto_compact_size(&mut self, size: Option<AutoCompactSize>) {
+        if self.auto_compact_size != size {
+            self.auto_compact_size_noted = None;
+        }
+        self.auto_compact_size = size;
+    }
+
     /// Compact this agent's own history when it is close to filling its context
     /// window — *before* the next request, rather than after one has failed.
     ///
@@ -1284,12 +1444,27 @@ impl Agent {
         // trigger is `None` for most agents and this whole path is dead code —
         // exactly for the small-context models it exists to protect.
         self.ensure_context_window();
-        if !should_auto_compact(
-            effective_prompt_tokens,
-            self.context_window,
-            self.compaction_reserved,
-            self.auto_compact,
-        ) {
+        let policy = CompactionPolicy {
+            enabled: self.auto_compact,
+            size: self.auto_compact_size,
+            window: self.context_window,
+            reserved: self.compaction_reserved,
+            floor: auto_compact_floor(self.preserve_recent_tokens),
+        };
+        let threshold = policy.threshold();
+        // Report a configured size that cannot be used as written — clamped,
+        // below the floor, or with no room — once per decision. The latch covers
+        // every input to that decision (window, reserve, floor), so a model
+        // switch or a reload reports again exactly when the answer changes.
+        let noted = (policy.window, policy.reserved, policy.floor);
+        if let Some(size) = self.auto_compact_size
+            && self.auto_compact_size_noted != Some(noted)
+            && let Some(notice) = threshold.and_then(|t| t.notice(size, policy.window))
+        {
+            self.auto_compact_size_noted = Some(noted);
+            on_event(AgentEvent::Notice(notice));
+        }
+        if !should_auto_compact(effective_prompt_tokens, &policy) {
             return;
         }
         if self.self_compact_suppressed(effective_prompt_tokens) {
@@ -1308,7 +1483,20 @@ impl Agent {
             // the history we just replaced, and leaving it set would re-trigger on
             // the next round against a history that is already small.
             Ok(report) if report.shrank() => {
-                on_event(AgentEvent::Notice(report.notice()));
+                let notice = match (self.auto_compact_size, threshold) {
+                    (Some(size), Some(AutoCompactThreshold::At(at))) => format!(
+                        "auto_compact_size = {} reached ({at} tokens)\n{}",
+                        size.as_str(),
+                        report.notice(),
+                    ),
+                    (Some(size), Some(AutoCompactThreshold::Clamped { at, .. })) => format!(
+                        "auto_compact_size = {} clamped — compacting at {at} tokens\n{}",
+                        size.as_str(),
+                        report.notice(),
+                    ),
+                    _ => report.notice(),
+                };
+                on_event(AgentEvent::Notice(notice));
             }
             Ok(_) => {}
             Err(e) => {
@@ -1354,10 +1542,19 @@ impl Agent {
     /// A sixteenth of the window, against a headroom above the trigger that
     /// [`compaction_trigger`] caps at a quarter of it — so at most four further
     /// attempts before the request overflows and reactive recovery takes the
-    /// wheel. An unknown window suppresses indefinitely, which is unreachable in
-    /// practice: `should_auto_compact` has already required one.
+    /// wheel. Without a window an absolute configured size supplies the same
+    /// unit; only a share that cannot resolve keeps the indefinite sentinel.
     fn self_compact_retry_growth(&self) -> u32 {
-        self.context_window.map_or(u32::MAX, |window| window / 16)
+        match self.context_window {
+            Some(window) => window / 16,
+            // An absolute configured size still gives a meaningful growth unit
+            // without a window; a share cannot resolve one, so it keeps the
+            // old "don't re-probe" sentinel.
+            None => self
+                .auto_compact_size
+                .and_then(|size| size.tokens(None))
+                .map_or(u32::MAX, |tokens| (tokens / 16).max(1)),
+        }
     }
 }
 
@@ -1365,6 +1562,244 @@ impl Agent {
 pub(crate) mod tests {
     use super::*;
     use hrdr_llm::ChatMessage;
+
+    fn policy(
+        size: Option<AutoCompactSize>,
+        window: Option<u32>,
+        reserved: u32,
+        floor: u32,
+    ) -> CompactionPolicy {
+        CompactionPolicy {
+            enabled: true,
+            size,
+            window,
+            reserved,
+            floor,
+        }
+    }
+
+    #[test]
+    fn auto_compact_threshold_resolves_a_share_and_a_count() {
+        const WINDOW: u32 = 200_000;
+        const RESERVED: u32 = 16_384;
+        const FLOOR: u32 = 16_384;
+        // Context-full trigger = 200_000 − 16_384.
+        let threshold = |size| auto_compact_threshold(size, Some(WINDOW), RESERVED, FLOOR);
+
+        assert_eq!(
+            threshold(AutoCompactSize::Percent(50)),
+            AutoCompactThreshold::At(100_000)
+        );
+        assert_eq!(
+            threshold(AutoCompactSize::Tokens(120_000)),
+            AutoCompactThreshold::At(120_000)
+        );
+        assert_eq!(
+            threshold(AutoCompactSize::Percent(100)),
+            AutoCompactThreshold::Clamped {
+                at: 183_616,
+                requested: 200_000,
+            }
+        );
+        assert_eq!(
+            threshold(AutoCompactSize::Tokens(1_000_000)),
+            AutoCompactThreshold::Clamped {
+                at: 183_616,
+                requested: 1_000_000,
+            }
+        );
+
+        // The clamped value says exactly what it did, once.
+        let clamped = threshold(AutoCompactSize::Percent(100));
+        assert_eq!(
+            clamped.notice(AutoCompactSize::Percent(100), Some(WINDOW)),
+            Some(
+                "auto_compact_size = 100% is above this model's context-full trigger — \
+                 compacting at 183616 of 200000 tokens instead"
+                    .to_string()
+            )
+        );
+        assert_eq!(clamped.at(), Some(183_616));
+        // A value used as written says nothing.
+        assert_eq!(
+            threshold(AutoCompactSize::Percent(50))
+                .notice(AutoCompactSize::Percent(50), Some(WINDOW)),
+            None
+        );
+    }
+
+    #[test]
+    fn auto_compact_threshold_defers_a_share_without_a_window() {
+        assert_eq!(
+            auto_compact_threshold(AutoCompactSize::Percent(50), None, 16_384, 16_384),
+            AutoCompactThreshold::Defer
+        );
+        assert_eq!(
+            auto_compact_threshold(AutoCompactSize::Percent(50), None, 16_384, 16_384)
+                .notice(AutoCompactSize::Percent(50), None),
+            None
+        );
+    }
+
+    #[test]
+    fn auto_compact_threshold_refuses_a_threshold_it_cannot_use() {
+        // 1% of a 64k window is below the floor.
+        let below =
+            auto_compact_threshold(AutoCompactSize::Percent(1), Some(64_000), 1_000, 16_384);
+        assert_eq!(
+            below,
+            AutoCompactThreshold::BelowFloor {
+                resolved: 640,
+                floor: 16_384,
+            }
+        );
+        assert_eq!(
+            below.notice(AutoCompactSize::Percent(1), Some(64_000)),
+            Some(
+                "auto_compact_size = 1% resolves to 640 tokens, below the 16384-token \
+                 minimum — ignored; compaction keeps the context-full trigger"
+                    .to_string()
+            )
+        );
+        assert_eq!(below.at(), None);
+
+        // The reserve is clamped to a quarter of this window (5_000), so the
+        // context-full trigger is 15_000 — itself below the floor: there is
+        // nowhere safe to put a threshold.
+        let no_room = auto_compact_threshold(
+            AutoCompactSize::Tokens(18_000),
+            Some(20_000),
+            16_384,
+            16_384,
+        );
+        assert_eq!(
+            no_room,
+            AutoCompactThreshold::NoRoom {
+                trigger: 15_000,
+                floor: 16_384,
+            }
+        );
+        assert_eq!(
+            no_room.notice(AutoCompactSize::Tokens(18_000), Some(20_000)),
+            Some(
+                "auto_compact_size cannot apply to this 20000-token window: no safe threshold \
+                 exists below its context-full trigger (15000 tokens) — leaving compaction at \
+                 the context-full trigger"
+                    .to_string()
+            )
+        );
+        assert_eq!(no_room.at(), None);
+    }
+
+    #[test]
+    fn should_auto_compact_fires_at_the_configured_size_on_both_sides() {
+        let configured = policy(
+            Some(AutoCompactSize::Tokens(100_000)),
+            Some(200_000),
+            16_384,
+            16_384,
+        );
+        assert!(should_auto_compact(Some(100_000), &configured));
+        assert!(!should_auto_compact(Some(99_999), &configured));
+
+        // Unset keeps the context-full trigger.
+        let unset = policy(None, Some(200_000), 16_384, 16_384);
+        assert!(!should_auto_compact(Some(100_000), &unset));
+        assert!(should_auto_compact(Some(183_616), &unset));
+    }
+
+    #[test]
+    fn should_auto_compact_is_unchanged_when_no_size_is_configured() {
+        // Reserved 200 → fires at window − reserved = 800.
+        let p = policy(None, Some(1_000), 200, 16_384);
+        assert!(should_auto_compact(Some(800), &p));
+        assert!(should_auto_compact(Some(950), &p));
+        assert!(!should_auto_compact(Some(799), &p));
+        assert!(!should_auto_compact(None, &p));
+        assert!(!should_auto_compact(
+            Some(999),
+            &policy(None, None, 200, 16_384)
+        ));
+
+        // Reserved larger than a quarter-window is clamped, so the trigger never
+        // collapses to 0: window 1000 fires at 75% (750), not 0.
+        assert!(should_auto_compact(
+            Some(750),
+            &policy(None, Some(1_000), 5_000, 16_384)
+        ));
+        assert!(!should_auto_compact(
+            Some(749),
+            &policy(None, Some(1_000), 5_000, 16_384)
+        ));
+
+        // A zero window still means "don't".
+        assert!(!should_auto_compact(
+            Some(1),
+            &policy(None, Some(0), 0, 16_384)
+        ));
+    }
+
+    #[test]
+    fn should_auto_compact_is_inert_when_auto_compact_is_off() {
+        let mut p = policy(
+            Some(AutoCompactSize::Tokens(1)),
+            Some(200_000),
+            16_384,
+            16_384,
+        );
+        p.enabled = false;
+        assert!(!should_auto_compact(Some(1_000_000), &p));
+
+        let mut p = policy(None, Some(1_000), 200, 16_384);
+        p.enabled = false;
+        assert!(!should_auto_compact(Some(1_000), &p));
+    }
+
+    /// A refused size falls back to the exact context-full trigger — not the
+    /// floor, not zero — and a share with no window has nothing to fire at.
+    #[test]
+    fn a_refused_size_fires_at_the_context_full_trigger() {
+        let policy = |size, window| CompactionPolicy {
+            enabled: true,
+            size,
+            window,
+            reserved: 16_384,
+            floor: 16_384,
+        };
+        assert_eq!(
+            policy(Some(AutoCompactSize::Percent(1)), Some(64_000)).fire_at(),
+            Some(48_000),
+            "1% of 64k is below the floor, so the trigger (64k − 16k) applies"
+        );
+        assert_eq!(
+            policy(Some(AutoCompactSize::Tokens(18_000)), Some(20_000)).fire_at(),
+            Some(15_000),
+            "no room above the floor: the trigger applies, as its notice says"
+        );
+        assert_eq!(
+            policy(Some(AutoCompactSize::Percent(50)), None).fire_at(),
+            None,
+            "a share without a window defers"
+        );
+        assert_eq!(
+            policy(Some(AutoCompactSize::Tokens(1_000)), None).fire_at(),
+            None,
+            "an absolute below the floor with no window has nothing to fall back to"
+        );
+        assert_eq!(
+            policy(None, Some(64_000)).fire_at(),
+            Some(48_000),
+            "unset keeps today's trigger"
+        );
+    }
+
+    #[test]
+    fn should_auto_compact_accepts_an_absolute_size_without_a_window() {
+        let p = policy(Some(AutoCompactSize::Tokens(50_000)), None, 16_384, 16_384);
+        assert_eq!(p.threshold(), Some(AutoCompactThreshold::At(50_000)));
+        assert!(!should_auto_compact(Some(49_999), &p));
+        assert!(should_auto_compact(Some(50_000), &p));
+    }
 
     /// A message of roughly `tokens` estimated size (~4 bytes per token).
     fn sized(role: Role, tokens: usize) -> ChatMessage {

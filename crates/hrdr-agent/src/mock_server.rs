@@ -4960,9 +4960,13 @@ async fn proactive_compaction_skips_a_no_benefit_large_tail() {
     }
     assert!(crate::compaction::should_auto_compact(
         agent.last_prompt_tokens,
-        agent.context_window,
-        agent.compaction_reserved,
-        true,
+        &crate::CompactionPolicy {
+            enabled: true,
+            size: None,
+            window: agent.context_window,
+            reserved: agent.compaction_reserved,
+            floor: crate::auto_compact_floor(agent.preserve_recent_tokens),
+        },
     ));
     let before: Vec<(Role, Option<String>)> = agent
         .messages
@@ -6390,6 +6394,438 @@ async fn newly_appended_history_drives_proactive_compaction() {
 #[tokio::test]
 async fn restored_history_drives_first_request_proactive_compaction() {
     assert_proactive_compaction_precedes_request(None).await;
+}
+
+/// A tool whose result alone pushes the next round's prompt past a configured
+/// `auto_compact_size` — the growth a round boundary has to notice.
+struct GrowTool;
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for GrowTool {
+    fn name(&self) -> &'static str {
+        "grow"
+    }
+    fn description(&self) -> &'static str {
+        "returns a large body"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({"type": "object", "properties": {}})
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        Ok("z".repeat(500_000))
+    }
+}
+
+/// A configured `auto_compact_size` is judged at the round boundary: the round
+/// that is still under it sends an ordinary request, and only the round that
+/// has grown past it summarises first. Three requests therefore say the whole
+/// story — ordinary, summarizer, tail carrying the summary.
+#[tokio::test]
+async fn a_configured_size_compacts_at_the_round_boundary_not_before_it() {
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = bodies.clone();
+    let server = MockServer::start_with_body_hook(
+        vec![
+            // Round 1: an ordinary request, answered with the growing tool.
+            MockResp::Sse(vec![
+                tool_start_chunk("c1", "call_grow", "grow"),
+                tool_args_chunk("c1", "{}"),
+                tool_calls_stop_chunk("c1"),
+                "[DONE]".to_string(),
+            ]),
+            // Round 2: the proactive summarizer.
+            MockResp::Sse(vec![
+                text_chunk("c2", "Summary of the conversation so far."),
+                stop_chunk("c2"),
+                "[DONE]".to_string(),
+            ]),
+            // Round 3: the ordinary tail, carrying the summary.
+            MockResp::Sse(vec![
+                text_chunk("c3", "Continued after the configured compaction."),
+                stop_chunk("c3"),
+                "[DONE]".to_string(),
+            ]),
+        ],
+        move |_, body| {
+            captured
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str::<serde_json::Value>(body).unwrap());
+        },
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent.tools.register(Arc::new(GrowTool));
+    agent.context_window = Some(200_000);
+    agent.context_window_probed = true;
+    agent.compaction_tail_turns = 0;
+    agent.preserve_recent_tokens = 0;
+    agent.set_auto_compact_size(Some(crate::AutoCompactSize::Tokens(100_000)));
+    // The round about to start is just under the configured size.
+    agent.last_prompt_tokens = Some(99_999);
+
+    let mut notices = Vec::new();
+    agent
+        .run_input("go", |ev| {
+            if let AgentEvent::Notice(notice) = ev {
+                notices.push(notice);
+            }
+        })
+        .await
+        .expect("the ordinary round, the summary and the tail all succeed");
+
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(
+        bodies.len(),
+        3,
+        "one ordinary request, one summarizer, one tail: {bodies:#?}"
+    );
+
+    let first = bodies[0]["messages"].as_array().unwrap();
+    assert!(
+        !first.iter().any(|message| message["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("Summarize the conversation so far"))),
+        "the first request is ordinary — the configured size was not reached yet: {}",
+        bodies[0]
+    );
+
+    let second = bodies[1]["messages"].as_array().unwrap();
+    assert!(
+        second
+            .last()
+            .is_some_and(|message| message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("Summarize the conversation so far"))),
+        "the second request is the proactive summarizer: {}",
+        bodies[1]
+    );
+
+    let third = bodies[2]["messages"].as_array().unwrap();
+    assert!(
+        third.iter().any(|message| message["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("Summary of the conversation so far."))),
+        "the tail carries the summary returned by the summarizer: {}",
+        bodies[2]
+    );
+    assert!(
+        !third.iter().any(|message| message["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("Summarize the conversation so far"))),
+        "the transient compaction instruction must not enter ordinary history: {}",
+        bodies[2]
+    );
+
+    assert!(
+        notices.iter().any(
+            |notice| notice.starts_with("auto_compact_size = 100000 reached (100000 tokens)\n")
+        ),
+        "the fired notice names the configured size and threshold: {notices:?}"
+    );
+}
+
+/// A size above the model's context-full trigger is clamped to it, and the one
+/// explanation is reported once per window — a model switch that changes the
+/// window reports again.
+#[tokio::test]
+async fn a_clamped_size_reports_one_notice_per_window() {
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = requests.clone();
+    let server = MockServer::start_with_hook(Vec::new(), move |_| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    })
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent.set_auto_compact_size(Some(crate::AutoCompactSize::Tokens(1_000_000)));
+    agent.context_window = Some(200_000);
+    agent.context_window_probed = true;
+    agent.preserve_recent_tokens = 0;
+    // Below the clamped threshold (200_000 − 16_384), so nothing fires.
+    agent.last_prompt_tokens = Some(100_000);
+
+    let mut notices = Vec::new();
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(
+        notices.len(),
+        1,
+        "the same window reports once, not every round: {notices:?}"
+    );
+    assert!(
+        notices[0].contains("compacting at 183616 of 200000 tokens instead"),
+        "{}",
+        notices[0]
+    );
+
+    // A different window gives a different clamp, so it is worth saying again.
+    agent.context_window = Some(100_000);
+    agent.last_prompt_tokens = Some(50_000);
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(
+        notices[1].contains("compacting at 83616 of 100000 tokens instead"),
+        "{}",
+        notices[1]
+    );
+
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a clamped size still exempts the rounds below the clamp"
+    );
+}
+
+/// A share that resolves below the floor is ignored — one notice, never repeated —
+/// and compaction falls back to the context-full trigger, exactly as the notice
+/// says. Disabling proactive compaction instead would lose the safety net.
+#[tokio::test]
+async fn a_share_below_the_floor_falls_back_to_the_context_full_trigger() {
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = bodies.clone();
+    let server = MockServer::start_with_body_hook(
+        vec![
+            MockResp::Sse(vec![
+                tool_start_chunk("c1", "call_grow", "grow"),
+                tool_args_chunk("c1", "{}"),
+                tool_calls_stop_chunk("c1"),
+                "[DONE]".to_string(),
+            ]),
+            MockResp::Sse(vec![
+                text_chunk("c2", "Summary of the conversation so far."),
+                stop_chunk("c2"),
+                "[DONE]".to_string(),
+            ]),
+            MockResp::Sse(vec![
+                text_chunk("c3", "Continued after the fallback compaction."),
+                stop_chunk("c3"),
+                "[DONE]".to_string(),
+            ]),
+        ],
+        move |_, body| {
+            captured
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str::<serde_json::Value>(body).unwrap());
+        },
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent.tools.register(Arc::new(GrowTool));
+    agent.context_window = Some(64_000);
+    agent.context_window_probed = true;
+    agent.compaction_tail_turns = 0;
+    agent.preserve_recent_tokens = 0;
+    agent.set_auto_compact_size(Some(crate::AutoCompactSize::Percent(1)));
+    // Precondition: 1% of this window is far below the floor, and the usage the
+    // round starts at is below the trigger the fallback would use.
+    let trigger = crate::compaction::compaction_trigger(64_000, agent.compaction_reserved);
+    assert!(
+        trigger > 16_384,
+        "the fallback trigger is above the floor: {trigger}"
+    );
+    agent.last_prompt_tokens = Some(trigger - 1);
+
+    let mut notices = Vec::new();
+    agent
+        .run_input("go", |ev| {
+            if let AgentEvent::Notice(notice) = ev {
+                notices.push(notice);
+            }
+        })
+        .await
+        .expect("the ordinary round, the fallback summary and the tail all succeed");
+
+    let floor_notices = notices
+        .iter()
+        .filter(|notice| notice.contains("below the 16384-token minimum"))
+        .count();
+    assert_eq!(floor_notices, 1, "one notice, never repeated: {notices:?}");
+
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(
+        bodies.len(),
+        3,
+        "one ordinary request, one summarizer, one tail: {bodies:#?}"
+    );
+    let second = bodies[1]["messages"].as_array().unwrap();
+    assert!(
+        second
+            .last()
+            .is_some_and(|message| message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("Summarize the conversation so far"))),
+        "the second request is the summarizer the fallback trigger called for: {}",
+        bodies[1]
+    );
+}
+
+/// An unusable size is reported even when the window is unknown, once per
+/// decision — a new window is a new answer and reports again.
+#[tokio::test]
+async fn an_unusable_size_is_reported_once_per_decision() {
+    let server = MockServer::start(Vec::new()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent.context_window = None;
+    agent.context_window_probed = true;
+    agent.preserve_recent_tokens = 0;
+    agent.set_auto_compact_size(Some(crate::AutoCompactSize::Tokens(1_000)));
+    agent.last_prompt_tokens = Some(2_000);
+
+    let mut notices = Vec::new();
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("below the 16384-token minimum"),
+        "{notices:?}"
+    );
+    assert!(
+        notices[0].ends_with("once the window is known"),
+        "with no window there is no trigger to fall back to yet: {notices:?}"
+    );
+
+    // Same decision: nothing new to say.
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+
+    // A known window is a different decision, even though the size is still
+    // below the floor: report it once more.
+    agent.context_window = Some(64_000);
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(
+        !notices[1].contains("once the window is known"),
+        "the trigger is in force now, so the notice says so plainly: {notices:?}"
+    );
+}
+
+/// The notice latch is the whole decision: re-setting the same size says
+/// nothing new, a different size does, and so does a different reserve or
+/// floor — the clamp's target moved even though the window did not.
+#[tokio::test]
+async fn a_repeated_setting_is_silent_but_a_changed_decision_reports() {
+    let server = MockServer::start(Vec::new()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent.context_window = Some(200_000);
+    agent.context_window_probed = true;
+    agent.preserve_recent_tokens = 0;
+    agent.set_auto_compact_size(Some(crate::AutoCompactSize::Tokens(1_000_000)));
+    agent.last_prompt_tokens = Some(1_000);
+
+    let mut notices = Vec::new();
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+
+    // The same value arriving again (a config reload of an unrelated key).
+    agent.set_auto_compact_size(Some(crate::AutoCompactSize::Tokens(1_000_000)));
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(
+        notices.len(),
+        1,
+        "an unchanged setting says nothing new: {notices:?}"
+    );
+
+    // A different reserve moves the clamp point.
+    agent.set_compaction_reserved(32_768);
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(notices.len(), 2, "the clamp point moved: {notices:?}");
+
+    // A different floor is part of the decision too.
+    agent.preserve_recent_tokens = 32_768;
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(notices.len(), 3, "the floor moved: {notices:?}");
+
+    // A different size re-judges from scratch.
+    agent.set_auto_compact_size(Some(crate::AutoCompactSize::Tokens(500_000)));
+    agent
+        .maybe_self_compact(0, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert_eq!(
+        notices.len(),
+        4,
+        "a new size is a new decision: {notices:?}"
+    );
 }
 
 // ── incomplete stream (truncated without [DONE]) ──────────────────────
