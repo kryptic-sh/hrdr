@@ -65,6 +65,7 @@ async fn handoff_gate_carries_a_text_queue_and_refuses_an_oversized_one() {
 
 #[tokio::test]
 async fn recovered_handoff_replays_the_sidecar_messages_as_the_opener() {
+    let _data_home = isolated_data_home();
     let mock = MockServer::start(vec![MockReply::Text("continued".to_string())]).await;
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().to_string_lossy().into_owned();
@@ -203,6 +204,7 @@ async fn recovered_handoff_replays_the_sidecar_messages_as_the_opener() {
 
 #[tokio::test]
 async fn invalid_handoff_sidecar_is_ignored_but_the_session_recovers() {
+    let _data_home = isolated_data_home();
     let mock = MockServer::start(vec![MockReply::Text("continued".to_string())]).await;
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().to_string_lossy().into_owned();
