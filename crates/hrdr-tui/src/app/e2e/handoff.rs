@@ -1055,6 +1055,7 @@ async fn a_running_watch_rides_the_handoff_sidecar_with_its_remaining_budget() {
 
 #[tokio::test]
 async fn a_carried_watch_rearms_under_its_id_after_recovery() {
+    let _data_home = isolated_data_home();
     let mock = MockServer::start(vec![MockReply::Text("continued".to_string())]).await;
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().to_string_lossy().into_owned();
@@ -1117,7 +1118,22 @@ async fn a_carried_watch_rearms_under_its_id_after_recovery() {
         .iter()
         .find(|task| task.id == 99)
         .cloned()
-        .expect("the carried watch keeps its id");
+        .unwrap_or_else(|| {
+            let ids: Vec<u64> = app
+                .background_tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .map(|task| task.id)
+                .collect();
+            panic!(
+                "the carried watch keeps its id; armed ids {ids:?}; transcript {:?}",
+                app.transcript()
+                    .iter()
+                    .map(|entry| format!("{:?}", entry.kind))
+                    .collect::<Vec<_>>()
+            )
+        });
     assert_eq!(armed.kind, hrdr_tools::BackgroundKind::Watch);
     assert_eq!(
         armed.watch.as_ref().map(|spec| spec.check.as_str()),
@@ -1195,6 +1211,7 @@ async fn a_stash_entry_holding_an_attachment_blocks_the_handoff() {
 
 #[tokio::test]
 async fn a_carried_draft_is_restored_before_the_continuation_turn() {
+    let _data_home = isolated_data_home();
     let mock = MockServer::start(vec![MockReply::Text("continued".to_string())]).await;
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().to_string_lossy().into_owned();
