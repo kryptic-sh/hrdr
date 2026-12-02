@@ -47,7 +47,12 @@ impl super::App {
     /// goals persist so a resume keeps the standing intentions the turn-end
     /// nudge reads back.
     fn goals_snapshot(&self) -> Vec<hrdr_agent::Goal> {
-        self.goals.lock().map(|g| g.clone()).unwrap_or_default()
+        // Recover the data from a poisoned lock, as every other goal reader does:
+        // writing an empty list would delete the rows the panel still shows.
+        self.goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The agent's recurring-reminder list, copied under its lock for a session
