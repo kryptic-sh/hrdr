@@ -653,6 +653,27 @@ push each verified slice to `main` before proceeding to the next slice.
     background, id N" result), and what the frontend shows for the detached
     entry.
 
+    **Surveyed 2026-12-02 — nothing runs a user command detached today.**
+    `ShellTool::execute` awaits `run_streamed_command`, and
+    `VerifyTool::execute` awaits each check in sequence; `watch` returns an ack
+    immediately but its poller awaits each check; `task` is always detached and
+    its schema has no `background` argument (`delegation.rs` states there is no
+    foreground mode); `!command` is spawned by the TUI outside the model's turn.
+    The process tree belongs to the tool future — stdout/stderr readers, the
+    `ProcessGroup` guard and the spool state are its locals — and dropping that
+    future kills it: `ToolBatchGuard::drop` aborts every in-flight tool task
+    when the turn is cancelled. So a detach needs a supervisor task that
+    outlives the call and a way for the batch to skip that abort.
+    `BackgroundTask` (`hrdr-tools::lib`) has no command kind (`BackgroundKind`
+    is only task/watch/cron), no pid or job handle, no exit code and no live
+    output sink. `GroupKill::release` lets a self-daemonising child survive but
+    discards the pid, so nothing can kill it later; on Windows every child is
+    spawned into a kill-on-close Job Object and the release path clears the
+    limit while keeping no handle. The spooled-output plumbing
+    (`run_streamed_command`'s overflow file, `note_spooled_command`) exists, but
+    the live stream is call-scoped. There is no running-tools panel; the only
+    panel renders `BackgroundTask` rows (`hrdr-app::subagents`).
+
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
 with `WLR_BACKENDS=headless`. Neither was run: this machine's WSL has neither
