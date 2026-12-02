@@ -621,6 +621,37 @@ push each verified slice to `main` before proceeding to the next slice.
     attribution, `x-codex-turn-state` sticky routing and `x-openai-subagent` on
     compaction requests may have functional effects (cache locality, request
     classification). Adopt them as Codex-private headers, or leave them?
+11. **Send a queued message now — requested 2026-12-02.** A user message
+    submitted while a turn runs goes to the steering queue and is delivered at
+    the top of the next round (`Agent::run` calls `drain_steering` in
+    `turn_loop.rs` before each model request), i.e. only after the current
+    round's tool calls finish; peer messages queue the same way. Add a binding
+    that delivers the queued message without waiting — Enter submits and
+    Alt/Shift+Enter inserts a newline, so Ctrl+Enter is free, but check it
+    against the vim mode's keymap first. Decide what "now" means: (a) cancel the
+    in-flight model stream, keep the partial assistant text, and re-request with
+    the steer appended; (b) let the running tool finish, then deliver before the
+    next request (today's drain already does this, so it is a no-op unless the
+    round has more tool calls queued); or (c) only reorder within the queue.
+    Also decide whether it flushes one message or the whole queue, whether peer
+    messages waiting behind a busy agent are included, and what happens to the
+    entry-time stamp and the `Steered` event on a forced delivery.
+12. **Detach a foreground task so a message can land — requested 2026-12-02.**
+    `shell` and `verify` run in the foreground of a tool call: the model waits
+    for the result, so a queued message cannot be delivered until the command
+    finishes or the turn is cancelled — and cancelling loses the work.
+    Cancelling is the only way out today. Let a running foreground command be
+    moved to the background, by a binding in the tool panel (candidate Ctrl+B)
+    or as part of the queued-message action, so the process keeps running, its
+    output and exit status arrive later as a background-task result
+    (`Context::background_tasks`, the registry `watch` and a detached `task`
+    already use), and the next round can take the user's message while the work
+    continues. Decide which tools are detachable (`shell` yes; `verify` runs
+    several commands in sequence; an MCP call is request/response on one pipe
+    and should be refused), how the early return is represented to the model
+    (the tool result cannot be retracted, so the call must end with a "moved to
+    background, id N" result), and what the frontend shows for the detached
+    entry.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
@@ -2535,6 +2566,21 @@ re-derives them.
 
 Recorded so the next audit does not re-litigate them — if you disagree, argue
 with the reason, don't re-file the finding.
+
+- **Capping `AGENTS.md` by token count rather than bytes — declined
+  2026-12-02.** The cap now measures the injected part (above
+  `<!-- hrdr:ignore-below -->`) rather than the file on disk; the question was
+  whether to measure tokens instead. No tokenizer gives an accurate count for
+  this: every provider has its own vocabulary (OpenAI's o200k/cl100k,
+  Anthropic's unpublished one, DeepSeek's, Gemini's), so the same bytes are a
+  different count per model, and the model is not known when the cap is applied.
+  The tree has no tokenizer dependency — `tiktoken` or `tokenizers` would be a
+  new one, embedding BPE tables or downloading a model's tokenizer, still
+  accurate for only one vendor — and the billed count also includes message
+  framing and cache overhead that no file-level count sees. Bytes stay
+  deterministic, free and model-independent; a `bytes / 4` figure would be an
+  estimate, not a measurement. Revisit only if a per-model tokenizer arrives for
+  another reason.
 
 - **Making `remove_lock_file_if_owned` atomic — declined 2026-10-16.** It reads
   the lock's pid, then deletes by path, so a reap and reclaim between the two
