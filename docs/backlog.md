@@ -751,6 +751,25 @@ push each verified slice to `main` before proceeding to the next slice.
     this repo's `AGENTS.md`. Items 15–17 are one section of that port: read the
     whole thread, write as the user, post the approved bytes from a file.
 
+18. **A stale default model must not stop hrdr from starting — reported
+    2026-12-02.** When the configured default model is one the user no longer
+    has auth or access to (revoked key, lost entitlement, a model retired from
+    the provider's catalog), startup is fatal: `startup_checks` (`apps/hrdr`)
+    runs `validate_identity`/`confirm_identity` on the resolved identity and
+    `main` prints `hrdr: {e}` and exits 2 before any UI. The user is locked out
+    of the tool until they edit config by hand. **Preferred UX (owner,
+    2026-12-02): ask the user to pick a model.** Open the existing model picker
+    on the provider's usable models (the list `hrdr models` shows), with a line
+    saying why — the configured default failed auth/access — and start on the
+    choice. Do not silently substitute. Only fall back without asking where
+    nothing can answer: headless `hrdr run` picks deterministically from the
+    catalog and says which and why. Leave the config untouched unless the user
+    accepts a persisted change. Scope it to an authentication/access failure
+    (401/403/entitlement), not a transient network error; an explicit `--model`
+    or a session-pinned model is a deliberate choice and should still fail
+    loudly; if nothing on the provider is usable, keep today's fatal error with
+    the reason.
+
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
 with `WLR_BACKENDS=headless`. Neither was run: this machine's WSL has neither
