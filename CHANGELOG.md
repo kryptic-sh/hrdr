@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The `models` drill-down says what it is not showing.** `providers` and
+  `models` payloads carry a `scope` naming the set they cover (the providers
+  this session could reach when it started), a filter that matches nothing now
+  returns an empty list with `result`/`note` instead of an error — so "not
+  reachable here" is not read as "does not exist" — and each provider row lists
+  the `aliases` that fold onto its canonical name, from the same table the
+  folding uses. A spec written with one slash whose prefix is a provider
+  (`opencode/kimi-k2`) is refused with the `provider://model` spelling to use,
+  while agent files inherit opencode's own `provider/model` spelling and vendor
+  ids (`anthropic/claude-sonnet-4`) stay model ids. A `$HRDR_MODEL` hrdr cannot
+  parse is now a warning instead of a silent start on a different identity
+  (`crates/hrdr-agent`).
+
 - **`auto_compact_size` moves proactive compaction below the context-full
   trigger.** The new config key (and `HRDR_AUTO_COMPACT_SIZE`) accepts a share
   of the model's context window (`"50%"`) or an absolute token count, and

@@ -1619,9 +1619,38 @@ pub fn builtin_provider(name: &str) -> Option<ResolvedProvider> {
     })
 }
 
-/// The model spec `$HRDR_MODEL` names, if it names one.
+/// The model spec `$HRDR_MODEL` names, if it parses — the lenient reader, for
+/// callers that only need the value (`named_model_specs`). The warning for a
+/// value that does not parse comes from [`AgentConfig::load_diagnosed`], which
+/// both `main` and the TUI call before this; starting silently on a different
+/// identity than the one the user asked for is the failure this key exists to
+/// avoid.
 pub fn env_model_spec() -> Option<ModelSpec> {
-    std::env::var("HRDR_MODEL").ok()?.parse().ok()
+    env_model_spec_result().ok().flatten()
+}
+
+/// `$HRDR_MODEL`, parsed: `Ok(None)` when unset, `Err` with the warning to show
+/// when it names a spec hrdr cannot read — including a value that is not UTF-8,
+/// which used to read as "unset".
+fn env_model_spec_result() -> Result<Option<ModelSpec>, String> {
+    match std::env::var_os("HRDR_MODEL") {
+        None => Ok(None),
+        Some(raw) => match raw.to_str() {
+            Some(raw) => parse_env_model(Some(raw)),
+            None => Err("HRDR_MODEL is not valid UTF-8 — keeping the configured model".to_string()),
+        },
+    }
+}
+
+/// The parse behind [`env_model_spec_result`], pure so it can be tested without
+/// touching the process environment.
+fn parse_env_model(raw: Option<&str>) -> Result<Option<ModelSpec>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    raw.parse()
+        .map(Some)
+        .map_err(|e| format!("HRDR_MODEL={raw}: {e} — keeping the configured model"))
 }
 
 /// What config.toml and the environment NAMED for the model identity — ONE key
@@ -1806,7 +1835,14 @@ impl AgentConfig {
         // A `provider://model` names the whole identity; a bare id is that model on
         // the provider in effect — which, here, is whatever the layer below settled
         // (the `local` default, until the CLI edge folds in the last-used identity).
-        for spec in [file_spec, env_model_spec()].into_iter().flatten() {
+        let env_spec = match env_model_spec_result() {
+            Ok(spec) => spec,
+            Err(warning) => {
+                diags.warnings.push(warning);
+                None
+            }
+        };
+        for spec in [file_spec, env_spec].into_iter().flatten() {
             // A `provider://` here is the INTERACTIVE chain's business (the model you
             // last used on that provider, else its declared one). The CLI edge settles
             // it against the last-used store; a config that cannot be answered at all
@@ -3382,6 +3418,88 @@ mod auto_compact_size_tests {
         let fc: FileConfig =
             toml::from_str("preserve_recent_tokens = 20000\nauto_compact_size = 20000").unwrap();
         assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+    }
+
+    /// One lock for every test that touches `HRDR_MODEL`: `set_var` is
+    /// process-global, and two tests racing on it would see each other's value.
+    static HRDR_MODEL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The warning actually reaches the load diagnostics, not just the parser:
+    /// `main` prints these and keeps the configured model.
+    #[test]
+    fn a_bad_hrdr_model_env_spec_reaches_the_load_warnings() {
+        const VAR: &str = "HRDR_MODEL";
+        let _lock = HRDR_MODEL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let previous = std::env::var_os(VAR);
+        // SAFETY: the lock makes this the only thread touching VAR, and nothing
+        // else in the process reads it while the lock is held.
+        unsafe { std::env::set_var(VAR, "opencode/x") };
+        let (_, diags) = AgentConfig::load_diagnosed();
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var(VAR, value),
+                None => std::env::remove_var(VAR),
+            }
+        }
+        assert!(
+            diags
+                .warnings
+                .iter()
+                .any(|w| w.contains("HRDR_MODEL=opencode/x")),
+            "the load reports it: {:?}",
+            diags.warnings
+        );
+    }
+
+    /// A `$HRDR_MODEL` that is not UTF-8 is reported, not read as "unset" — the
+    /// difference between starting on the configured model and silently ignoring
+    /// the variable the user set.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_hrdr_model_is_reported_not_read_as_unset() {
+        use std::os::unix::ffi::OsStringExt;
+
+        const VAR: &str = "HRDR_MODEL";
+        let _lock = HRDR_MODEL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let previous = std::env::var_os(VAR);
+        // SAFETY: the shared lock makes this the only thread touching VAR.
+        unsafe { std::env::set_var(VAR, std::ffi::OsString::from_vec(vec![0xff, b'x'])) };
+        let (_, diags) = AgentConfig::load_diagnosed();
+        let ignored = super::env_model_spec();
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var(VAR, value),
+                None => std::env::remove_var(VAR),
+            }
+        }
+        assert!(ignored.is_none(), "there is no spec to read");
+        assert!(
+            diags.warnings.iter().any(|w| w.contains("not valid UTF-8")),
+            "the load says why it was ignored: {:?}",
+            diags.warnings
+        );
+    }
+
+    /// A `$HRDR_MODEL` hrdr cannot read is a warning that keeps the configured
+    /// model — never a silent start on a different identity.
+    #[test]
+    fn a_bad_hrdr_model_env_spec_is_reported_not_swallowed() {
+        use super::parse_env_model;
+        assert_eq!(parse_env_model(None).unwrap(), None);
+        assert_eq!(parse_env_model(Some("   ")).unwrap(), None);
+        assert!(parse_env_model(Some("zen://x")).is_ok());
+        assert!(parse_env_model(Some("kimi-k2")).is_ok());
+        let err = parse_env_model(Some("opencode/x")).unwrap_err();
+        assert!(err.contains("HRDR_MODEL=opencode/x"), "{err}");
+        assert!(
+            err.contains("opencode://x"),
+            "it says how to write it: {err}"
+        );
+        assert!(err.contains("keeping the configured model"), "{err}");
     }
 
     #[test]

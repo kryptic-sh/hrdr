@@ -265,14 +265,17 @@ impl hrdr_tools::Tool for ModelsTool {
          `current` (default, free): the active provider, model, reasoning effort, and the model \
          delegated `task` calls use by default. \
          `providers`: one row per provider this session can reach — its name, how many models it \
-         offers, and `current: true` on the one you are on. Cheap; start here. \
+         offers, the aliases that fold onto it, and `current: true` on the one you are on. \
+         Cheap; start here. `providers` and `models` carry `scope`, naming what the list covers. \
          `models`: the rows themselves, but only for something you name — `provider: \"openai\"` \
          for one provider's models, `query: \"sonnet\"` to search provider/id/label across all of \
          them (case-insensitive substring; pass both to do both). One of the two is REQUIRED: the \
          full list is deliberately not dumpable, because a wall of ids is how a half-remembered \
-         name gets matched onto the wrong model. \
+         name gets matched onto the wrong model. In `models` mode a filter that matches \
+         nothing carries `result` (`no_match` or `no_reachable_models`) and a `note`. \
          Rows come back as {id, provider, model, label, current}; the `id` is the coupled \
-         `provider://model`, and it is what `task` accepts. \
+         `provider://model`, and it is what `task` accepts. A spec is written `canonical://model`; \
+         an alias folds onto its canonical name. \
          Call it when the user names a model to delegate to (\"@explore with big pickle\"): \
          `providers` to see who is reachable, then `models` with a `query` of what they said. \
          Read-only, and it changes nothing — it cannot switch your model."
@@ -326,7 +329,10 @@ impl hrdr_tools::Tool for ModelsTool {
                 .map(str::to_string)
         };
         let provider_arg = str_arg("provider");
-        let query = str_arg("query").map(|q| q.to_lowercase());
+        // Lowercased for matching; the original spelling is kept for the note that
+        // explains a miss, so it quotes what the caller actually asked for.
+        let query_raw = str_arg("query");
+        let query = query_raw.as_deref().map(str::to_lowercase);
         let runtime = self
             .runtime
             .lock()
@@ -377,6 +383,7 @@ impl hrdr_tools::Tool for ModelsTool {
             "warnings": warnings
         });
         if mode == "providers" {
+            value["scope"] = MODELS_SCOPE.into();
             value["providers"] = provider_rows(&reachable, &active_provider);
         }
         // Held outside the branch so the truncation pass below can re-fit the rows
@@ -389,12 +396,27 @@ impl hrdr_tools::Tool for ModelsTool {
             let scoped = scope_models(&reachable, provider_arg.as_deref(), query.as_deref())?;
             shown = take_fair(&scoped, MODELS_ROW_CAP);
             dropped = scoped.len() - shown.len();
+            value["scope"] = MODELS_SCOPE.into();
             value["models"] = serde_json::Value::Array(
                 shown
                     .iter()
                     .map(|m| model_row(m, &active_provider, &active_model))
                     .collect(),
             );
+            // An empty row list answers two different questions, and saying which
+            // one is the difference between "I could not find it" and "there is
+            // nothing here to find". Rows present carry neither field.
+            if scoped.is_empty() {
+                if reachable.is_empty() {
+                    value["result"] = "no_reachable_models".into();
+                    value["note"] = "This session has no reachable models to search at all.".into();
+                } else {
+                    value["result"] = "no_match".into();
+                    value["note"] =
+                        no_match_note(provider_arg.as_deref(), query_raw.as_deref(), &reachable)
+                            .into();
+                }
+            }
         }
         if dropped > 0 {
             value["warnings"]
@@ -537,6 +559,14 @@ impl ModelsTool {
 /// exactly what makes a half-remembered name get matched onto the wrong model.
 const MODELS_ROW_CAP: usize = 50;
 
+/// What `providers` and `models` list: the providers this session can reach, not
+/// every provider hrdr knows. Stated in the payload because one row otherwise
+/// reads as "the only provider that exists".
+const MODELS_SCOPE: &str = "The providers this session could reach when it started, from its \
+                            config, credentials and presets — `hrdr models` and the `/model` \
+                            picker recompute the same set, and models.dev knows providers this \
+                            session is not set up for.";
+
 /// One `models` row: the coupled id `task` takes, the pair it decomposes to, the
 /// friendly label, where it came from — and whether it is the row the agent is
 /// *itself* running on.
@@ -575,6 +605,7 @@ fn provider_rows(rows: &[AvailableModel], active_provider: &str) -> serde_json::
             .map(|(provider, models)| {
                 serde_json::json!({
                     "provider": provider,
+                    "aliases": model_ref::aliases_of(provider),
                     "models": models,
                     "current": provider == active_provider
                 })
@@ -591,6 +622,10 @@ fn provider_rows(rows: &[AvailableModel], active_provider: &str) -> serde_json::
 /// hallucination easy: given a wall of ids, a half-remembered name gets
 /// pattern-matched onto whichever one looks closest. Naming a provider or a query
 /// makes the caller commit to what it is actually looking for.
+///
+/// A filter that matches nothing — an unknown provider included — is an EMPTY
+/// result, not an error: the caller explains it with `result`/`note` so "not
+/// reachable here" is not read as "does not exist".
 fn scope_models(
     rows: &[AvailableModel],
     provider: Option<&str>,
@@ -607,18 +642,6 @@ fn scope_models(
         // Canonical, so an alias reaches the rows it folds onto: `anthropic` finds
         // `claude`'s, rather than reading as a provider that does not exist.
         let canonical = ProviderName::new(p).as_str().to_string();
-        if !out.iter().any(|m| m.provider == canonical) {
-            // One message for "no such provider" and for "a provider with nothing to
-            // list" (a `local` endpoint whose only model is the placeholder): both are
-            // answered by the same thing — the names this session actually lists.
-            let mut known: Vec<&str> = rows.iter().map(|m| m.provider.as_str()).collect();
-            known.dedup();
-            bail!(
-                "provider '{p}' is not one this session lists models for — \
-                 pick one of: {} (see mode: providers)",
-                known.join(", ")
-            );
-        }
         out.retain(|m| m.provider == canonical);
     }
     if let Some(q) = query {
@@ -655,6 +678,33 @@ fn truncation_warning(dropped: usize) -> serde_json::Value {
              the rows shown are a fair sample across providers, not the full list."
         )
     })
+}
+
+/// The `models` `note` for an empty, filtered result: which filter was applied,
+/// and why "nothing matched here" is not "nothing exists". The reachable
+/// providers are named so an unknown or empty `provider` argument has somewhere
+/// to go next.
+fn no_match_note(
+    provider: Option<&str>,
+    query: Option<&str>,
+    reachable: &[AvailableModel],
+) -> String {
+    let mut filters = Vec::new();
+    if let Some(p) = provider {
+        filters.push(format!("provider '{p}'"));
+    }
+    if let Some(q) = query {
+        filters.push(format!("query '{q}'"));
+    }
+    let mut known: Vec<&str> = reachable.iter().map(|m| m.provider.as_str()).collect();
+    known.dedup();
+    format!(
+        "No reachable model matches {}. This does not mean no such model exists: this \
+         session lists only the providers it can reach, and models.dev carries others. \
+         Providers this session lists: {}.",
+        filters.join(" and "),
+        known.join(", ")
+    )
 }
 
 /// Row indices grouped by provider, preserving each provider's order. `rows` must be
@@ -1978,7 +2028,9 @@ mod tests {
         assert!(current.contains('\n'), "pretty JSON must be multiline");
         serde_json::from_str::<serde_json::Value>(&current).unwrap();
 
-        agent.ctx.max_output = 512;
+        // The envelope carries `scope` now, so the smallest honest budget is a
+        // little larger than it was; the bound is still what this asserts.
+        agent.ctx.max_output = 900;
         let listed = agent
             .tools
             .execute(
@@ -2090,16 +2142,21 @@ mod tests {
             "every row matches the query: {value}"
         );
 
-        // A provider this session doesn't list is refused with the ones it does.
-        let err = call(serde_json::json!({"mode": "models", "provider": "ghost"}))
+        // A provider this session doesn't list is an empty result with an
+        // explanation — not an error, and not silence: it names the filter and the
+        // providers it does list, so "not reachable here" is not read as "nonexistent".
+        let value = call(serde_json::json!({"mode": "models", "provider": "ghost"}))
             .await
-            .unwrap_err()
-            .to_string();
+            .unwrap();
+        assert_eq!(value["models"].as_array().unwrap().len(), 0, "{value}");
+        assert_eq!(value["result"], "no_match", "{value}");
+        let note = value["note"].as_str().expect("a note explains the miss");
+        assert!(note.contains("provider 'ghost'"), "{note}");
+        assert!(note.contains("no such model exists"), "{note}");
         assert!(
-            err.contains("provider 'ghost' is not one this session lists models for"),
-            "{err}"
+            note.contains("openai"),
+            "it names what IS reachable: {note}"
         );
-        assert!(err.contains("openai"), "it names what IS reachable: {err}");
 
         // And an unknown mode names the three that exist.
         let err = call(serde_json::json!({"mode": "available"}))
@@ -2108,6 +2165,200 @@ mod tests {
             .to_string();
         assert!(err.contains("unknown models mode 'available'"), "{err}");
         assert!(err.contains("current, providers, models"), "{err}");
+    }
+
+    /// `providers` says what its list is: the providers this session can reach,
+    /// not every provider hrdr knows. `current` is free and carries no scope.
+    #[tokio::test]
+    async fn the_providers_payload_states_its_scope() {
+        let agent = Agent::new(AgentConfig {
+            model: r("openai://gpt-5"),
+            api_key: Some("k".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(
+            &agent
+                .tools
+                .execute(
+                    "models",
+                    serde_json::json!({"mode": "providers"}),
+                    &agent.ctx,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let scope = value["scope"]
+            .as_str()
+            .expect("the providers list states its scope");
+        assert!(scope.contains("could reach"), "{scope}");
+        assert!(scope.contains("hrdr models"), "{scope}");
+        assert!(
+            scope.contains("not set up for"),
+            "and where the wider list lives: {scope}"
+        );
+
+        let current: serde_json::Value = serde_json::from_str(
+            &agent
+                .tools
+                .execute("models", serde_json::json!({}), &agent.ctx)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            current.get("scope").is_none(),
+            "`current` is free and unchanged: {current}"
+        );
+    }
+
+    /// An empty `models` result explains which question it answered: a filter that
+    /// matched nothing is not "no such model exists". A normal match carries
+    /// neither `result` nor `note`.
+    #[tokio::test]
+    async fn an_empty_model_query_says_why_it_matched_nothing() {
+        let agent = Agent::new(AgentConfig {
+            model: r("openai://gpt-5"),
+            api_key: Some("k".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let call = async |args: serde_json::Value| {
+            agent
+                .tools
+                .execute("models", args, &agent.ctx)
+                .await
+                .map(|out| serde_json::from_str::<serde_json::Value>(&out).expect("valid JSON"))
+        };
+
+        let miss = call(serde_json::json!({
+            "mode": "models",
+            "query": "definitely-not-a-model"
+        }))
+        .await
+        .unwrap();
+        assert!(miss["models"].as_array().unwrap().is_empty(), "{miss}");
+        assert_eq!(miss["result"], "no_match", "{miss}");
+        let note = miss["note"].as_str().expect("a note explains the miss");
+        assert!(note.contains("definitely-not-a-model"), "{note}");
+        assert!(note.contains("no such model exists"), "{note}");
+        assert!(
+            note.contains("models.dev carries others"),
+            "it says where the wider list is: {note}"
+        );
+        assert!(miss["scope"].is_string(), "the scope still rides along");
+
+        let hit = call(serde_json::json!({
+            "mode": "models",
+            "query": "gpt-5"
+        }))
+        .await
+        .unwrap();
+        assert!(!hit["models"].as_array().unwrap().is_empty(), "{hit}");
+        assert!(
+            hit.get("result").is_none() && hit.get("note").is_none(),
+            "a normal match needs no explanation: {hit}"
+        );
+    }
+
+    /// A session with no reachable rows says so, rather than leaving an empty list
+    /// to be read as "no match".
+    #[tokio::test]
+    async fn an_empty_reachable_set_says_so() {
+        let agent = Agent::new(AgentConfig {
+            // The placeholder model is dropped from the reachable set, and the tool
+            // below is given no rows at all — a session with nothing to search.
+            model: r("local://default"),
+            ..Default::default()
+        })
+        .unwrap();
+        let tool = super::ModelsTool {
+            runtime: Arc::clone(&agent.delegation_runtime),
+            available: Vec::new(),
+        };
+        let out = tool
+            .execute(
+                serde_json::json!({"mode": "models", "query": "anything"}),
+                &agent.ctx,
+            )
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(value["models"].as_array().unwrap().is_empty(), "{value}");
+        assert_eq!(value["result"], "no_reachable_models", "{value}");
+        let note = value["note"]
+            .as_str()
+            .expect("a note explains the emptiness");
+        assert!(note.contains("no reachable models"), "{note}");
+    }
+
+    /// Each `providers` row lists the other spellings that fold onto it, so a
+    /// caller learns `opencode/…` must be written `zen://…`.
+    #[tokio::test]
+    async fn provider_rows_list_their_aliases() {
+        let mut cfg = AgentConfig {
+            model: r("zen://kimi-k2"),
+            ..Default::default()
+        };
+        cfg.providers.insert(
+            "anthropic".to_string(),
+            ProviderConfig {
+                base_url: "https://api.anthropic.com/v1".to_string(),
+                key_env: None,
+                api_key: Some("k".to_string()),
+                model: Some("claude-opus-4-8".to_string()),
+                remote: Some(true),
+                context_window: None,
+                headers: HashMap::new(),
+                api_version: None,
+            },
+        );
+        cfg.providers.insert(
+            "plainbox".to_string(),
+            ProviderConfig {
+                base_url: "http://127.0.0.1:9/v1".to_string(),
+                key_env: None,
+                api_key: Some("k".to_string()),
+                model: Some("plain-model".to_string()),
+                remote: Some(true),
+                context_window: None,
+                headers: HashMap::new(),
+                api_version: None,
+            },
+        );
+        let agent = Agent::new(cfg).unwrap();
+        let value: serde_json::Value = serde_json::from_str(
+            &agent
+                .tools
+                .execute(
+                    "models",
+                    serde_json::json!({"mode": "providers"}),
+                    &agent.ctx,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let rows = value["providers"].as_array().expect("provider rows");
+
+        let row = |name: &str| {
+            rows.iter()
+                .find(|r| r["provider"] == name)
+                .unwrap_or_else(|| panic!("no `{name}` row: {value}"))
+        };
+        let zen = row("zen")["aliases"].as_array().expect("an aliases array");
+        assert!(zen.iter().any(|a| a == "opencode"), "{zen:?}");
+        assert!(zen.iter().any(|a| a == "opencode-zen"), "{zen:?}");
+        let claude = row("claude")["aliases"]
+            .as_array()
+            .expect("an aliases array");
+        assert!(claude.iter().any(|a| a == "anthropic"), "{claude:?}");
+        // A provider with no aliases carries an empty array, never a missing field.
+        let plain = row("plainbox")["aliases"]
+            .as_array()
+            .expect("an aliases array");
+        assert!(plain.is_empty(), "{plain:?}");
     }
 
     /// The row cap: `models` answers with at most [`MODELS_ROW_CAP`] rows and says how
@@ -2622,6 +2873,16 @@ mod tests {
             .await
             .unwrap();
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        // Whatever else is reachable here, the placeholder-only `local` provider is
+        // never one of the rows offered.
+        assert!(
+            !value["providers"]
+                .as_array()
+                .expect("provider rows")
+                .iter()
+                .any(|row| row["provider"] == "local"),
+            "the placeholder-only provider is not offered: {out}"
+        );
         for row in value["providers"].as_array().expect("provider rows") {
             let provider = row["provider"].as_str().unwrap();
             let out = agent
@@ -2644,8 +2905,8 @@ mod tests {
             );
         }
         // …and `local`, whose only "model" here IS the placeholder, lists nothing at
-        // all rather than offering it.
-        let err = agent
+        // all rather than offering it — and says why the result is empty.
+        let out = agent
             .tools
             .execute(
                 "models",
@@ -2653,9 +2914,28 @@ mod tests {
                 &agent.ctx,
             )
             .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("provider 'local' is not one"), "{err}");
+            .unwrap();
+        let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(listed["models"].as_array().unwrap().len(), 0, "{out}");
+        // The empty result is explained rather than silent. Which explanation
+        // applies depends on how much this session can reach — an empty
+        // `HRDR_MODELS_PATH`-free sandbox has nothing at all, a pinned catalogue
+        // may have rows elsewhere — so this asserts the contract (a `result` and
+        // a `note`), and `an_empty_reachable_set_says_so` pins the empty branch.
+        assert!(
+            matches!(
+                listed["result"].as_str(),
+                Some("no_reachable_models" | "no_match")
+            ),
+            "{out}"
+        );
+        let note = listed["note"]
+            .as_str()
+            .expect("a note explains the emptiness");
+        assert!(
+            note.contains("no reachable models") || note.contains("No reachable model matches"),
+            "{note}"
+        );
     }
 
     /// Truncation must not delete whole providers off the end of the sorted list

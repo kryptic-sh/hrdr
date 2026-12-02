@@ -234,7 +234,7 @@ pub fn parse_agent_file(text: &str, filename_stem: &str) -> Result<Option<Subage
         .get("model")
         .map(|v| v.scalar())
         .filter(|s| !s.is_empty() && s != "inherit")
-        .map(|s| s.parse::<crate::ModelSpec>())
+        .map(|s| agent_model_spec(&s))
         .transpose()
         .map_err(|e| anyhow::anyhow!("agent '{name}': model: {e}"))?;
 
@@ -318,6 +318,27 @@ impl FmValue {
                 .filter(|p| !p.is_empty())
                 .collect(),
         }
+    }
+}
+
+/// The `model:` field of an agent file. opencode writes `provider/model` in its
+/// own agent files; hrdr writes `provider://model`. A single-slash spec whose
+/// prefix is a provider hrdr has aliases for is that foreign spelling, so it is
+/// folded here rather than refused — the refusal (and its hint) is for hrdr's
+/// own surfaces, where the slash is a mistake, and a file shared with opencode
+/// must keep working.
+///
+/// `anthropic/…` and `openai/…` are the exception: they are real vendor/model
+/// namespaces (`anthropic/claude-sonnet-4` is an OpenRouter id), so they load as
+/// model ids. An opencode file meaning the provider switch must spell it
+/// `claude://…` / `openai://…` in that case.
+fn agent_model_spec(raw: &str) -> Result<crate::ModelSpec, crate::ModelRefError> {
+    match raw.parse() {
+        Err(crate::ModelRefError::LooksLikeProviderSpec { .. }) => {
+            let (provider, model) = raw.split_once('/').expect("the variant implies a slash");
+            format!("{}://{}", provider.trim(), model).parse()
+        }
+        other => other,
     }
 }
 
@@ -465,6 +486,44 @@ mod tests {
         parse_agent_file(text, stem)
             .expect("parses")
             .expect("a profile")
+    }
+
+    /// An opencode agent file spells its model `provider/model`. That is a valid
+    /// opencode file, so it must load here too — folding it to hrdr's
+    /// `provider://model` rather than refusing the whole directory, while a plain
+    /// `vendor/model` id stays a model id.
+    #[test]
+    fn parses_an_opencode_style_model_spelling() {
+        let text = "---\n\
+            name: helper\n\
+            description: Helps\n\
+            model: opencode/grok-code\n\
+            ---\n\
+            Body.\n";
+        let p = parse(text, "helper");
+        assert_eq!(p.model, Some("zen://grok-code".parse().unwrap()));
+
+        // A vendor namespace is still a model id — the documented exception.
+        let namespaced =
+            "---\nname: helper\ndescription: Helps\nmodel: anthropic/claude-sonnet-4\n---\nBody.\n";
+        let p = parse(namespaced, "helper");
+        assert_eq!(
+            p.model,
+            Some(crate::ModelSpec::ModelOnly(
+                "anthropic/claude-sonnet-4".to_string()
+            )),
+            "an OpenRouter-style id is not folded into a provider switch"
+        );
+
+        let vendored =
+            "---\nname: helper\ndescription: Helps\nmodel: deepseek/deepseek-chat\n---\nBody.\n";
+        let p = parse(vendored, "helper");
+        assert_eq!(
+            p.model,
+            Some(crate::ModelSpec::ModelOnly(
+                "deepseek/deepseek-chat".to_string()
+            ))
+        );
     }
 
     #[test]

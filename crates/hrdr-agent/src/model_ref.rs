@@ -26,7 +26,7 @@ const SEP: &str = "://";
 
 /// Why a `provider://model` string (or a [`ModelRef`]'s parts) is not a valid
 /// model reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelRefError {
     /// No `://` in the input — it names a model but not a provider.
     MissingSeparator,
@@ -34,16 +34,26 @@ pub enum ModelRefError {
     EmptyProvider,
     /// The model side is empty or whitespace.
     EmptyModel,
+    /// A single `/` whose left half is a provider name — almost certainly a
+    /// `provider://model` written with the wrong separator. Carries the input and
+    /// the spelling to use instead, so the error can say what to do.
+    LooksLikeProviderSpec { spec: String, write_as: String },
 }
 
 impl fmt::Display for ModelRefError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let msg = match self {
-            Self::MissingSeparator => "expected `provider://model`",
-            Self::EmptyProvider => "the provider is empty in `provider://model`",
-            Self::EmptyModel => "the model is empty in `provider://model`",
-        };
-        f.write_str(msg)
+        match self {
+            Self::MissingSeparator => f.write_str("expected `provider://model`"),
+            Self::EmptyProvider => f.write_str("the provider is empty in `provider://model`"),
+            Self::EmptyModel => f.write_str("the model is empty in `provider://model`"),
+            Self::LooksLikeProviderSpec { spec, write_as } => {
+                write!(
+                    f,
+                    "'{spec}' looks like a `provider://model` written with one slash — \
+                     write it as '{write_as}'"
+                )
+            }
+        }
     }
 }
 
@@ -62,24 +72,67 @@ impl std::error::Error for ModelRefError {}
 #[serde(from = "String", into = "String")]
 pub struct ProviderName(String);
 
+/// The alias table: canonical provider name → the other spellings that fold onto
+/// it. ONE source of truth — [`ProviderName::new`] folds through it, and
+/// [`aliases_of`]/[`has_provider_aliases`] read it, so the three cannot drift.
+///
+/// Plain presets with no aliases (`deepseek`, `openrouter`) are absent because
+/// they fold to themselves; keeping them out means [`has_provider_aliases`] does
+/// not report them, so a `deepseek/deepseek-chat` spec stays a model id.
+const PROVIDER_ALIASES: &[(&str, &[&str])] = &[
+    ("zen", &["opencode", "opencode-zen"]),
+    ("go", &["opencode-go"]),
+    ("claude", &["anthropic"]),
+    ("openai", &["chatgpt", "codex", "openai-oauth"]),
+    ("local", &["infr"]),
+];
+
+/// The canonical name `name` folds onto, when the alias table knows it.
+fn canonical_provider(name: &str) -> Option<&'static str> {
+    PROVIDER_ALIASES.iter().find_map(|(canonical, aliases)| {
+        (*canonical == name || aliases.contains(&name)).then_some(*canonical)
+    })
+}
+
+/// The other spellings [`ProviderName::new`] folds onto `canonical` — empty for a
+/// provider with no aliases and for a custom name. `canonical` must be the
+/// canonical name (`"zen"`, not `"opencode"`).
+pub fn aliases_of(canonical: &str) -> &'static [&'static str] {
+    PROVIDER_ALIASES
+        .iter()
+        .find(|(name, _)| *name == canonical)
+        .map_or(&[], |(_, aliases)| *aliases)
+}
+
+/// Whether `name` is an entry in the alias table — a canonical name with aliases,
+/// or one of its aliases. Trimmed and lowercased like [`ProviderName::new`].
+///
+/// A provider with no aliases (`deepseek`, `openrouter`) answers `false`: the
+/// table exists to fold names, and a name that folds to itself needs no entry.
+pub fn has_provider_aliases(name: &str) -> bool {
+    canonical_provider(&name.trim().to_ascii_lowercase()).is_some()
+}
+
+/// Provider names that are ALSO model-id namespaces in the wild: OpenRouter and
+/// OpenCode ids are written `anthropic/claude-sonnet-4`, `openai/gpt-5`, so a
+/// single-slash spec starting with one of these must stay a model id.
+const MODEL_ID_NAMESPACES: &[&str] = &["anthropic", "openai"];
+
+/// Whether a single-slash spec's left half is a provider name to refuse, rather
+/// than a model-id namespace to keep. Built on [`has_provider_aliases`] so it cannot
+/// disagree with the folding, and excluding [`MODEL_ID_NAMESPACES`] so real
+/// `vendor/model` ids are not mistaken for a separator mistake.
+fn looks_like_provider_prefix(prefix: &str) -> bool {
+    let folded = prefix.trim().to_ascii_lowercase();
+    has_provider_aliases(&folded) && !MODEL_ID_NAMESPACES.contains(&folded.as_str())
+}
+
 impl ProviderName {
     /// Canonicalize `name`: trim, lowercase, fold the built-in aliases. Any
     /// other name is kept as-is (a custom `[providers.<name>]`).
     pub fn new(name: &str) -> Self {
         let folded = name.trim().to_ascii_lowercase();
-        let canonical = match folded.as_str() {
-            "zen" | "opencode" | "opencode-zen" => "zen",
-            "go" | "opencode-go" => "go",
-            "claude" | "anthropic" => "claude",
-            // OpenAI is one provider: the API-key spellings and the OAuth/Codex
-            // spellings all fold onto `openai`. Which endpoint (`api.openai.com`
-            // vs. the Codex backend) is derived from which credential is present,
-            // not from the name.
-            "openai" | "chatgpt" | "codex" | "openai-oauth" => "openai",
-            "local" | "infr" => "local",
-            "openrouter" => "openrouter",
-            _ => return Self(folded),
-        };
+        let canonical = canonical_provider(&folded).unwrap_or(&folded);
         Self(canonical.to_string())
     }
 
@@ -272,8 +325,11 @@ impl From<ModelRef> for String {
 /// * `openrouter://` — a PROVIDER, with the model left to be chosen
 ///   ([`ProviderOnly`](Self::ProviderOnly)).
 ///
-/// The distinction is purely syntactic — where the `://` is, if anywhere — which is
-/// why the parse never has to guess whether `moonshotai/kimi-k2` names a provider.
+/// The three shapes are decided by `://` alone, so the parse never has to guess
+/// whether `moonshotai/kimi-k2` names a provider. One table-driven refusal sits in
+/// front of the bare-id form: `<name in the alias table>/<model>` is reported as a
+/// `provider://model` written with one slash, because that is what it almost
+/// always is. Vendor namespaces (`anthropic/…`, `openai/…`) stay model ids.
 ///
 /// This is the **input** type of every model-naming surface: `--model`,
 /// `$HRDR_MODEL`, `--subagent-model`, `model = …` in config.toml, an agent
@@ -353,6 +409,20 @@ impl FromStr for ModelSpec {
         }
         if s.is_empty() {
             return Err(ModelRefError::EmptyModel);
+        }
+        // A single `/` whose left half is a provider name is a `provider://model`
+        // written with the wrong separator: `opencode/x` silently became a model id
+        // on the CURRENT provider. Refuse it with the spelling to use instead. Only
+        // a name in the alias table triggers this — model ids legitimately contain
+        // `/` (`deepseek/deepseek-chat` and `anthropic/claude-sonnet-4` are vendor
+        // ids), and a bare id must keep working.
+        if let Some((prefix, rest)) = s.split_once('/')
+            && looks_like_provider_prefix(prefix)
+        {
+            return Err(ModelRefError::LooksLikeProviderSpec {
+                spec: s.to_string(),
+                write_as: format!("{}{SEP}{rest}", prefix.trim()),
+            });
         }
         Ok(Self::ModelOnly(s.to_string()))
     }
@@ -653,6 +723,73 @@ mod tests {
                 s.parse::<ModelSpec>()
             );
         }
+    }
+
+    /// `aliases_of` and `has_provider_aliases` read the same table `ProviderName::new`
+    /// folds through, so a payload can list exactly what will fold.
+    #[test]
+    fn aliases_are_listed_from_the_same_table_the_folding_uses() {
+        assert_eq!(aliases_of("zen"), &["opencode", "opencode-zen"]);
+        assert_eq!(aliases_of("claude"), &["anthropic"]);
+        assert_eq!(aliases_of("go"), &["opencode-go"]);
+        assert_eq!(aliases_of("openai"), &["chatgpt", "codex", "openai-oauth"]);
+        assert_eq!(aliases_of("local"), &["infr"]);
+        // Every listed alias folds onto the canonical it was listed under.
+        for canonical in ["zen", "go", "claude", "openai", "local"] {
+            for alias in aliases_of(canonical) {
+                assert_eq!(ProviderName::new(alias).as_str(), canonical, "{alias}");
+            }
+        }
+        // No aliases: a plain preset or a custom name.
+        assert!(aliases_of("deepseek").is_empty());
+        assert!(aliases_of("mycustom").is_empty());
+        assert!(has_provider_aliases("opencode"));
+        assert!(has_provider_aliases("  ANTHROPIC "));
+        assert!(has_provider_aliases("zen"));
+        // Names that are also model-id namespaces stay model ids.
+        assert!(!has_provider_aliases("deepseek"));
+        assert!(!has_provider_aliases("moonshotai"));
+        assert!(!has_provider_aliases("mycustom"));
+    }
+
+    /// A single `/` after a provider name is the separator mistake the spec type
+    /// exists to catch: it used to parse as a model id on the CURRENT provider.
+    #[test]
+    fn a_single_slash_spec_named_like_a_provider_is_refused() {
+        let err = "opencode/x".parse::<ModelSpec>().unwrap_err().to_string();
+        assert!(
+            err.contains("'opencode/x' looks like a `provider://model`"),
+            "{err}"
+        );
+        assert!(err.contains("opencode://x"), "it names the fix: {err}");
+
+        // A model id legitimately containing `/` still parses as model-only — its
+        // prefix is not a provider name.
+        assert_eq!(
+            "deepseek/deepseek-chat".parse::<ModelSpec>().unwrap(),
+            ModelSpec::ModelOnly("deepseek/deepseek-chat".to_string())
+        );
+        assert_eq!(
+            "moonshotai/kimi-k2".parse::<ModelSpec>().unwrap(),
+            ModelSpec::ModelOnly("moonshotai/kimi-k2".to_string())
+        );
+        // A provider alias that is ALSO a model-id namespace keeps parsing as a
+        // model id: OpenCode configs write `anthropic/claude-sonnet-4`, and
+        // OpenRouter ids are written `openai/gpt-5`.
+        assert_eq!(
+            "anthropic/claude-sonnet-4".parse::<ModelSpec>().unwrap(),
+            ModelSpec::ModelOnly("anthropic/claude-sonnet-4".to_string())
+        );
+        assert_eq!(
+            "openai/gpt-5".parse::<ModelSpec>().unwrap(),
+            ModelSpec::ModelOnly("openai/gpt-5".to_string()),
+            "both namespaces in the exception list, not just one"
+        );
+        // The real separator still parses as before.
+        assert_eq!(
+            "zen://x".parse::<ModelSpec>().unwrap(),
+            ModelSpec::Full("zen://x".parse().unwrap())
+        );
     }
 
     /// `apply` is deliberately PARTIAL. A `provider://` has no answer without a
