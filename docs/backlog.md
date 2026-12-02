@@ -857,6 +857,22 @@ push each verified slice to `main` before proceeding to the next slice.
     sides, inside/outside the TTL window, manual compaction pending, a provider
     with no TTL, and a `MockServer` e2e proving a compaction request is issued
     inside the window and none outside it.
+23. **`auto_compact_size`: compact when the context passes a configured share or
+    token count — requested 2026-12-02.** New config key that accepts either a
+    percentage of the model's context window (`"50%"`) or an absolute token
+    count, and compacts at the next round boundary once the estimated context
+    reaches it. Resolution: a percentage needs the window (from config or the
+    catalog); until it is known, defer rather than guess; an absolute count
+    above the window is clamped with a notice, and a value below a floor is
+    refused rather than thrashing compaction every round. Unset keeps today's
+    behaviour (`maybe_self_compact`'s context-full trigger) unchanged. It
+    composes with the cache-expiry trigger in item 22 — whichever fires first,
+    never both for the same window — and both go through the same compaction
+    path. Config parsing accepts the string and integer forms with a clear error
+    for anything else; tests cover `"50%"` and a token count, resolution with
+    and without a window, the boundary on both sides, clamping, and a
+    `MockServer` e2e that the threshold crossing compacts at the next round
+    boundary and not mid-round.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
