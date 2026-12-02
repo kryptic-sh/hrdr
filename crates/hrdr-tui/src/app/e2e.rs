@@ -13259,8 +13259,9 @@ async fn deferred_update_keeps_preexisting_drafts_editable_until_quiescent() {
     h.type_str("a draft remains editable");
     assert_eq!(h.app.editor.content(), "a draft remains editable");
 
-    // The prepared update stays owned by the app while the draft keeps the
-    // session nonquiescent, then commits after the draft is cleared.
+    // The prepared update stays owned by the app and commits while the draft is
+    // still in the box: the draft is carriable, so it rides the handoff sidecar
+    // instead of holding the update back.
     h.wait_for("deferred update preparation", |msg| {
         matches!(msg, TurnMsg::UpdatePrepared(_))
     })
@@ -13273,13 +13274,27 @@ async fn deferred_update_keeps_preexisting_drafts_editable_until_quiescent() {
         Some(std::path::PathBuf::from(&session_cwd)),
         "the coordinator receives the exact saved-session cwd"
     );
-    assert_eq!(launches.load(Ordering::SeqCst), 0);
-    assert!(h.app.admitted_update.is_some());
-
-    h.app.editor.set_content("");
-    h.app.commit_pending_update().await;
+    let session_id = h.app.state().id.clone().expect("the session is reserved");
+    // The commit follows preparation without waiting for the box to empty: a
+    // draft is carriable, so it rides the handoff sidecar.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while launches.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert_eq!(launches.load(Ordering::SeqCst), 1);
     assert!(h.app.should_quit);
+    let drafts = hrdr_agent::read_handoff_drafts(
+        &hrdr_agent::handoff_drafts_path(&session_cwd, &session_id),
+        &session_id,
+        "deferred-update",
+    )
+    .expect("read the draft sidecar")
+    .expect("the draft rode the handoff");
+    assert_eq!(
+        drafts.composer.as_deref(),
+        Some("a draft remains editable"),
+        "the box the user was typing in is carried, not dropped"
+    );
 }
 
 #[tokio::test]
@@ -13361,8 +13376,18 @@ async fn update_prepared_for_one_cwd_does_not_commit_after_the_session_moves() {
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     h.app.turn_handle = Some(tokio::spawn(std::future::pending()));
     h.app.on_turn_msg(TurnMsg::Done(None));
-    // A draft keeps the session nonquiescent, so the prepared update waits.
-    h.type_str("hold");
+    // A running sub-agent keeps the session nonquiescent, so the prepared update
+    // waits (a draft no longer does: it rides the handoff sidecar).
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(hrdr_tools::BackgroundTask {
+            id: 7,
+            kind: hrdr_tools::BackgroundKind::Task,
+            label: "busy agent".to_string(),
+            ..Default::default()
+        });
     h.wait_for("update preparation", |msg| {
         matches!(msg, TurnMsg::UpdatePrepared(Ok(_)))
     })
@@ -13374,7 +13399,11 @@ async fn update_prepared_for_one_cwd_does_not_commit_after_the_session_moves() {
     h.app.apply_cwd(elsewhere.path().to_path_buf());
     h.app.autosave();
     h.app.await_saves().await;
-    h.app.editor.set_content("");
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
     h.app.commit_pending_update().await;
 
     assert_eq!(

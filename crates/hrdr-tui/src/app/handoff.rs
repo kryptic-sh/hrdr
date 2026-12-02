@@ -243,11 +243,22 @@ impl App {
                 &watches,
             )?)
         };
+        let drafts = self.current_drafts();
+        let drafts_bytes = if drafts.is_empty() {
+            None
+        } else {
+            Some(hrdr_agent::encode_handoff_drafts(
+                &id,
+                operation_id.as_str(),
+                &drafts,
+            )?)
+        };
         // The sidecars live beside the session file, which `Session::save` and
         // recovery locate by `state.cwd` — not the live agent cwd, which may
         // have moved since the snapshot was filed.
         let queue_path = hrdr_agent::handoff_queue_path(&self.state().cwd, &id);
         let watches_path = hrdr_agent::handoff_watches_path(&self.state().cwd, &id);
+        let drafts_path = hrdr_agent::handoff_drafts_path(&self.state().cwd, &id);
         let epoch = hrdr_tools::unix_now();
 
         // A sidecar left by an earlier, failed handoff cannot belong to this one.
@@ -265,6 +276,7 @@ impl App {
             self.discard_handoff_queue(&queue_path);
         }
         self.discard_handoff_watches(&watches_path);
+        self.discard_handoff_drafts(&drafts_path);
 
         // The tool execution has already appended the assistant call and deferred
         // result. Persist that exact exchange before binding it to the handoff.
@@ -283,9 +295,18 @@ impl App {
             self.discard_handoff_queue(&queue_path);
             return Err(error).with_context(|| format!("writing {}", watches_path.display()));
         }
+        if let Some(bytes) = &drafts_bytes
+            && let Err(error) = hrdr_agent::write_atomic(&drafts_path, bytes)
+        {
+            self.discard_handoff_drafts(&drafts_path);
+            self.discard_handoff_watches(&watches_path);
+            self.discard_handoff_queue(&queue_path);
+            return Err(error).with_context(|| format!("writing {}", drafts_path.display()));
+        }
         if let Err(error) =
             self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Prepare, &payload)
         {
+            self.discard_handoff_drafts(&drafts_path);
             self.discard_handoff_watches(&watches_path);
             self.discard_handoff_queue(&queue_path);
             return Err(error);
@@ -295,6 +316,7 @@ impl App {
         {
             let _ =
                 self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Abort, &payload);
+            self.discard_handoff_drafts(&drafts_path);
             self.discard_handoff_watches(&watches_path);
             self.discard_handoff_queue(&queue_path);
             return Err(error);
@@ -313,6 +335,7 @@ impl App {
             };
             let clear_queue = hrdr_agent::remove_handoff_queue(&queue_path);
             let clear_watches = hrdr_agent::remove_handoff_watches(&watches_path);
+            let clear_drafts = hrdr_agent::remove_handoff_drafts(&drafts_path);
             self.handoff_gate = false;
             let mut context = "prepared update launch failed; handoff aborted".to_string();
             if let Err(error) = &clear {
@@ -323,6 +346,9 @@ impl App {
             }
             if let Err(error) = &clear_watches {
                 context.push_str(&format!("; clearing the handoff watch sidecar: {error:?}"));
+            }
+            if let Err(error) = &clear_drafts {
+                context.push_str(&format!("; clearing the handoff draft sidecar: {error:?}"));
             }
             return Err(launch_error.context(context));
         }
@@ -339,7 +365,7 @@ impl App {
     /// The TUI half of the handoff gate. This runs entirely on the UI task; the
     /// registry supplies its own locked snapshot for agent-owned runtime state.
     pub(crate) fn handoff_quiescent(&self) -> bool {
-        self.handoff_quiescent_inner(true)
+        self.handoff_quiescent_inner(true, true)
     }
 
     /// Whether an update request is in play and will commit a handoff once the
@@ -361,19 +387,20 @@ impl App {
     /// queued for the sidecar rather than be relaunched as an ordinary next
     /// turn.
     pub(crate) fn update_handoff_pending(&self) -> bool {
-        self.update_in_play() && self.handoff_quiescent_inner(false)
+        self.update_in_play() && self.handoff_quiescent_inner(false, true)
     }
 
     /// [`Self::handoff_quiescent`] with an empty main steering queue too.
     ///
     /// Only the update handoff carries a queue in its sidecar
     /// ([`Self::handoff_steering_carriable`]); the idle checkpoint below does
-    /// not, so a queued message would be dropped by it.
+    /// not, so a queued message would be dropped by it. The same holds for the
+    /// drafts: the idle checkpoint carries nothing.
     fn handoff_quiescent_without_steering(&self) -> bool {
-        self.handoff_quiescent() && self.registry.is_handoff_quiescent()
+        self.handoff_quiescent_inner(true, false) && self.registry.is_handoff_quiescent()
     }
 
-    fn handoff_quiescent_inner(&self, require_saves_settled: bool) -> bool {
+    fn handoff_quiescent_inner(&self, require_saves_settled: bool, carry_drafts: bool) -> bool {
         self.registry
             .is_handoff_quiescent_tolerating_steering(Some(hrdr_agent::MAIN_KEY))
             && self.background_is_handoff_carriable()
@@ -393,10 +420,51 @@ impl App {
                 .as_ref()
                 .is_some_and(|lock| lock.is_backed())
             && self.state().id.is_some()
-            && self.composer_is_empty()
-            && self.stash.is_empty()
-            && self.pending_attachments.is_empty()
+            && self.drafts_carriable(carry_drafts)
             && self.messaging.pending() == 0
+    }
+
+    /// The unsent draft and stash, as the sidecar would carry them.
+    fn current_drafts(&self) -> hrdr_agent::HandoffDrafts {
+        let composer = self.editor.content().to_string();
+        hrdr_agent::HandoffDrafts {
+            composer: (!composer.trim().is_empty()).then_some(composer),
+            stash: self
+                .stash
+                .iter()
+                .map(|draft| hrdr_agent::HandoffStashDraft {
+                    text: draft.text.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether the draft and stash can ride a handoff: text only, within the
+    /// sidecar's bounds. `carry` is false for the idle checkpoint, which carries
+    /// nothing and so needs both empty.
+    fn drafts_carriable(&self, carry: bool) -> bool {
+        if !self.pending_attachments.is_empty() {
+            return false;
+        }
+        if !carry {
+            return self.composer_is_empty() && self.stash.is_empty();
+        }
+        if self.stash.iter().any(|draft| !draft.attachments.is_empty()) {
+            return false;
+        }
+        let drafts = self.current_drafts();
+        if drafts.is_empty() {
+            return true;
+        }
+        let Some(id) = self.state().id.clone() else {
+            return false;
+        };
+        let operation_id = self
+            .admitted_update
+            .as_ref()
+            .map(|update| update.operation_id.as_str())
+            .unwrap_or("");
+        hrdr_agent::encode_handoff_drafts(&id, operation_id, &drafts).is_ok()
     }
 
     /// The main steering queue, as a snapshot.
@@ -532,6 +600,54 @@ impl App {
         if let Err(error) = hrdr_agent::remove_handoff_watches(path) {
             self.toasts
                 .info(format!("clearing {}: {error}", path.display()));
+        }
+    }
+
+    pub(crate) fn discard_handoff_drafts(&mut self, path: &std::path::Path) {
+        if let Err(error) = hrdr_agent::remove_handoff_drafts(path) {
+            self.toasts
+                .info(format!("clearing {}: {error}", path.display()));
+        }
+    }
+
+    /// Read the unsent draft and stash a recovered continuation carries, to be
+    /// restored into the composer once activation adopts the session.
+    pub(crate) fn adopt_handoff_drafts(
+        &mut self,
+        operation_id: Option<&hrdr_agent::UpdateOperationId>,
+    ) {
+        if self.passive_recovery != Some(hrdr_agent::HandoffIntent::UpdateContinuation) {
+            return;
+        }
+        let Some(operation_id) = operation_id else {
+            return;
+        };
+        let Some(state) = self.recovery_state.as_ref() else {
+            return;
+        };
+        let Some(id) = state.id.clone() else {
+            return;
+        };
+        let path = hrdr_agent::handoff_drafts_path(&state.cwd, &id);
+        match hrdr_agent::read_handoff_drafts(&path, &id, operation_id.as_str()) {
+            Ok(Some(drafts)) => {
+                self.recovery_drafts = Some(drafts);
+                self.recovery_drafts_claim = Some(path);
+            }
+            Ok(None) => {}
+            Err(error @ hrdr_agent::HandoffQueueReadError::Invalid(_)) => {
+                let display = hrdr_tools::display_path(&path, self.unix_style_paths());
+                self.system(format!(
+                    "ignoring handoff draft sidecar {display}: {error:#}"
+                ));
+                self.discard_handoff_drafts(&path);
+            }
+            Err(error @ hrdr_agent::HandoffQueueReadError::Io(_)) => {
+                let display = hrdr_tools::display_path(&path, self.unix_style_paths());
+                self.system(format!(
+                    "could not read handoff draft sidecar {display}: {error:#}"
+                ));
+            }
         }
     }
 

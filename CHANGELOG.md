@@ -25,6 +25,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   result still blocks the handoff rather than being lost (`crates/hrdr-agent`,
   `crates/hrdr-tools`, `crates/hrdr-tui`).
 
+- **An unsent draft and the stash survive a self-update.** The composer text and
+  the stash ride `<id>.handoff-drafts` (text only, 32 entries / 64 KiB) and are
+  restored after the continuation turn starts, so the box shows exactly what was
+  left in it. A draft or stash entry holding an attachment still holds the
+  handoff back rather than being silently emptied (`crates/hrdr-agent`,
+  `crates/hrdr-tui`).
+
 ### Changed
 
 - **The handoff journal and its steering sidecar are opened without following a

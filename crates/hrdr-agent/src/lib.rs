@@ -78,6 +78,8 @@ mod handoff_queue;
 pub use handoff_queue::*;
 mod handoff_watches;
 pub use handoff_watches::*;
+mod handoff_drafts;
+pub use handoff_drafts::*;
 mod session;
 pub use session::*;
 mod pane;

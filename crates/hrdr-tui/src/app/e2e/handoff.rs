@@ -1138,6 +1138,131 @@ async fn a_carried_watch_rearms_under_its_id_after_recovery() {
 }
 
 #[tokio::test]
+async fn a_draft_and_stash_ride_the_handoff_sidecar() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.app.reserve_session_id("carry a draft");
+    h.app.await_saves().await;
+    let id = h.app.state().id.clone().unwrap();
+    h.type_str("half a thought");
+    h.app.stash.push(crate::app::StashedDraft {
+        text: "earlier thought".to_string(),
+        attachments: Vec::new(),
+    });
+
+    let launches = Arc::new(AtomicUsize::new(0));
+    let update = AdmittedUpdate::new(
+        hrdr_agent::UpdateOperationId::new("draft-op").unwrap(),
+        TestPreparedUpdate {
+            launches: launches.clone(),
+            fail: false,
+        },
+    );
+    assert!(h.app.commit_admitted_update(update).await.unwrap());
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+
+    let path = hrdr_agent::handoff_drafts_path(&h.app.current_cwd(), &id);
+    let drafts = hrdr_agent::read_handoff_drafts(&path, &id, "draft-op")
+        .expect("read the sidecar")
+        .expect("the draft was carried");
+    assert_eq!(drafts.composer.as_deref(), Some("half a thought"));
+    assert_eq!(drafts.stash.len(), 1);
+    assert_eq!(drafts.stash[0].text, "earlier thought");
+}
+
+#[tokio::test]
+async fn a_stash_entry_holding_an_attachment_blocks_the_handoff() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.app.reserve_session_id("attachment in the stash");
+    h.app.await_saves().await;
+    let image = hrdr_tools::Attachment::new(
+        vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+        hrdr_tools::MediaType::Png,
+        "shot.png",
+    )
+    .unwrap();
+    h.app.stash.push(crate::app::StashedDraft {
+        text: "look".to_string(),
+        attachments: vec![image],
+    });
+
+    assert!(
+        !h.app.handoff_quiescent(),
+        "an attachment has no durable form in the draft sidecar"
+    );
+}
+
+#[tokio::test]
+async fn a_carried_draft_is_restored_before_the_continuation_turn() {
+    let mock = MockServer::start(vec![MockReply::Text("continued".to_string())]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().into_owned();
+    let id = "carried-draft";
+    let operation_id = hrdr_agent::UpdateOperationId::new("carried-draft-op").unwrap();
+    let path = hrdr_agent::handoff_drafts_path(&cwd, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = hrdr_agent::encode_handoff_drafts(
+        id,
+        operation_id.as_str(),
+        &hrdr_agent::HandoffDrafts {
+            composer: Some("half a thought".to_string()),
+            stash: vec![hrdr_agent::HandoffStashDraft {
+                text: "earlier thought".to_string(),
+            }],
+        },
+    )
+    .unwrap();
+    hrdr_agent::write_atomic(&path, &bytes).unwrap();
+
+    let config = AgentConfig {
+        base_url: mock.base_url.clone(),
+        model: "local://test-model".parse().unwrap(),
+        cwd: tmp.path().to_path_buf(),
+        context_window: Some(1000),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        ..Default::default()
+    };
+    let mut app = App::new_recovery(
+        config,
+        ui,
+        TEST_LOGO,
+        hrdr_agent::HandoffIntent::UpdateContinuation,
+    )
+    .unwrap();
+    app.recovery_state = Some(hrdr_app::SessionState {
+        id: Some(id.to_string()),
+        cwd: cwd.clone(),
+        model: "local://test-model".parse().unwrap(),
+        messages: vec![
+            hrdr_agent::Message::user("run update"),
+            hrdr_agent::Message::tool_result("call_0", "saved update result"),
+        ],
+        ..Default::default()
+    });
+    let mut rx = app.rx.take().unwrap();
+
+    app.adopt_handoff_drafts(Some(&operation_id));
+    assert!(app.activate_update_continuation().await);
+
+    assert_eq!(app.editor.content(), "half a thought");
+    assert_eq!(app.stash.len(), 1);
+    assert_eq!(app.stash[0].text, "earlier thought");
+    assert!(!path.exists(), "the sidecar is removed once restored");
+
+    while app.running() {
+        app.on_turn_msg(rx.recv().await.unwrap());
+    }
+    while let Ok(msg) = rx.try_recv() {
+        app.on_turn_msg(msg);
+    }
+}
+
+#[tokio::test]
 async fn sidecar_clear_uses_the_completed_saves_snapshot_count() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;

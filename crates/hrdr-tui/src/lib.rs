@@ -275,6 +275,7 @@ pub async fn run_handoff_recovery(
         .and_then(|(_, operation_id)| operation_id);
     app.adopt_handoff_queue(operation_id.as_ref());
     app.adopt_handoff_watches(operation_id.as_ref());
+    app.adopt_handoff_drafts(operation_id.as_ref());
     if let Some(update_failure) = update_failure {
         app.update_recovery_failure(update_failure);
     }

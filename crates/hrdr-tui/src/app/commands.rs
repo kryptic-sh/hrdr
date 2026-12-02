@@ -118,6 +118,12 @@ impl super::App {
         self.handoff_queue_to_clear = None;
         self.handoff_queue_session = None;
         self.handoff_queue_opener_base = None;
+        // A recovered continuation's carried work belongs to the session we are
+        // leaving too.
+        self.recovery_watches.clear();
+        self.recovery_watches_claim = None;
+        self.recovery_drafts = None;
+        self.recovery_drafts_claim = None;
         // Drop any armed fork offer — it referred to the session we're leaving.
         self.pending_fork = None;
         // Detach the sub-agent transcript dir with it — otherwise a `task`

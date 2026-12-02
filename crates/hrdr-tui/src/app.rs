@@ -872,6 +872,10 @@ pub(crate) struct App {
     recovery_watches: Vec<hrdr_agent::HandoffWatch>,
     /// The watch sidecar those were read from, removed once they are armed.
     recovery_watches_claim: Option<std::path::PathBuf>,
+    /// The unsent draft and stash the recovered handoff carried.
+    recovery_drafts: Option<hrdr_agent::HandoffDrafts>,
+    /// The draft sidecar those were read from, removed once restored.
+    recovery_drafts_claim: Option<std::path::PathBuf>,
     /// A claimed sidecar whose opener now has a turn, waiting for a successful
     /// session save that includes the opener (see
     /// `handoff_queue_opener_base`) to make it durable. `None` once the user
@@ -1225,6 +1229,8 @@ impl App {
             recovery_queue_claim: None,
             recovery_watches: Vec::new(),
             recovery_watches_claim: None,
+            recovery_drafts: None,
+            recovery_drafts_claim: None,
             handoff_queue_to_clear: None,
             handoff_queue_session: None,
             handoff_queue_opener_base: None,
@@ -1472,6 +1478,25 @@ impl App {
             .as_ref()
             .map(|_| self.state().messages.len());
         self.launch_turn();
+        // Restore the user's unsent words AFTER the continuation turn launches:
+        // `launch_turn` takes the composer as the turn's opener, and the draft is
+        // not an opener — it is what the user had not sent yet.
+        if let Some(drafts) = self.recovery_drafts.take() {
+            if let Some(text) = drafts.composer {
+                self.editor.set_content(&text);
+            }
+            self.stash = drafts
+                .stash
+                .into_iter()
+                .map(|draft| StashedDraft {
+                    text: draft.text,
+                    attachments: Vec::new(),
+                })
+                .collect();
+        }
+        if let Some(path) = self.recovery_drafts_claim.take() {
+            self.discard_handoff_drafts(&path);
+        }
         true
     }
 
