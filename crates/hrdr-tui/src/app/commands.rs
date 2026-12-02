@@ -112,6 +112,12 @@ impl super::App {
         // are leaving; cancel the wait so its late `TurnEndSynced` cannot land
         // in the next session.
         self.handoff_turn_save = HandoffTurnSave::None;
+        // The claimed sidecar belonged to the session we are leaving. Keep the
+        // file — it may be the only copy of that session's opener — but stop
+        // treating it as this session's to clear.
+        self.handoff_queue_to_clear = None;
+        self.handoff_queue_session = None;
+        self.handoff_queue_opener_base = None;
         // Drop any armed fork offer — it referred to the session we're leaving.
         self.pending_fork = None;
         // Detach the sub-agent transcript dir with it — otherwise a `task`

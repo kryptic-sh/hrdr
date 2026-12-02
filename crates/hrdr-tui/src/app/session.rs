@@ -538,6 +538,30 @@ impl super::App {
         }
     }
 
+    /// The quit path's `TurnEndSynced`: a completed turn whose handoff save was
+    /// still waiting for the agent lock when the user quit.
+    ///
+    /// The quit path reaped the cancelled turn, so the lock is free and this
+    /// sync can land — but only for the session it was read from, and only when
+    /// there is one. Waits for the save it queues, so the process cannot exit
+    /// with the final reply unwritten.
+    pub(crate) async fn on_turn_end_synced_at_quit(
+        &mut self,
+        id: Option<String>,
+        messages: Vec<hrdr_agent::Message>,
+        cwd: String,
+    ) {
+        if id.is_none() || self.state().id != id {
+            return;
+        }
+        if self.sync_and_enqueue_turn_save(messages, cwd) {
+            self.handoff_turn_save = HandoffTurnSave::Enqueued;
+            self.await_saves().await;
+        } else {
+            self.handoff_turn_save = HandoffTurnSave::None;
+        }
+    }
+
     /// Queue a save of the current session state. Called only once the session
     /// has an id — the mint stays synchronous, only the write is off-thread.
     ///
@@ -850,6 +874,11 @@ impl super::App {
         // being replaced; cancel the wait so its late `TurnEndSynced` (which
         // also carries the old id) cannot land in this session.
         self.handoff_turn_save = HandoffTurnSave::None;
+        // A claimed sidecar belonged to the session being replaced: keep the
+        // file, but a save of the incoming session must never clear it.
+        self.handoff_queue_to_clear = None;
+        self.handoff_queue_session = None;
+        self.handoff_queue_opener_base = None;
         let state = self.state_mut();
         state.id = id;
         state.base_url = base_url;

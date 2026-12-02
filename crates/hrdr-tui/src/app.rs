@@ -869,8 +869,15 @@ pub(crate) struct App {
     recovery_queue_claim: Option<std::path::PathBuf>,
     /// A claimed sidecar whose opener now has a turn, waiting for a successful
     /// session save that includes the opener (see
-    /// `handoff_queue_opener_base`) to make it durable.
+    /// `handoff_queue_opener_base`) to make it durable. `None` once the user
+    /// `/clear`s or resumes away: the sidecar then belongs to a session this
+    /// process no longer holds, and the next update commit for that session
+    /// removes it.
     handoff_queue_to_clear: Option<std::path::PathBuf>,
+    /// The session `handoff_queue_to_clear` was claimed for. A save of a
+    /// different session must never clear it: after a `/clear` the file is the
+    /// only copy of an opener that session never persisted.
+    handoff_queue_session: Option<String>,
     /// The message count when `handoff_queue_to_clear` was claimed: only a save
     /// whose snapshot has more messages contains the replayed opener.
     handoff_queue_opener_base: Option<usize>,
@@ -1212,6 +1219,7 @@ impl App {
             recovery_steering: Vec::new(),
             recovery_queue_claim: None,
             handoff_queue_to_clear: None,
+            handoff_queue_session: None,
             handoff_queue_opener_base: None,
             pending_compaction: None,
             update_requests: None,
@@ -1430,6 +1438,10 @@ impl App {
         // clear can wait for a save that actually contains it: a save that
         // completes before the opener lands must not remove the only copy.
         self.handoff_queue_to_clear = self.recovery_queue_claim.take();
+        self.handoff_queue_session = self
+            .handoff_queue_to_clear
+            .as_ref()
+            .and(self.state().id.clone());
         self.handoff_queue_opener_base = self
             .handoff_queue_to_clear
             .as_ref()
@@ -3872,7 +3884,9 @@ impl App {
                 // different id here, and syncing the old conversation would
                 // overwrite the new session's state (and a full save would write
                 // it over the new session's file). Drop the result instead.
-                if self.state().id == id {
+                // Both sides must name a session: `None == None` is a session
+                // that was cleared, not one that matches.
+                if id.is_some() && self.state().id == id {
                     // The completed turn must be persisted even when the
                     // handoff was abandoned while this task waited (a failed
                     // prepare or commit sets the marker back to `None`): the

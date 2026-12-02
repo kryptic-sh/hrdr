@@ -491,9 +491,21 @@ impl App {
         if saved_messages <= base {
             return;
         }
+        // Only the session the sidecar was claimed for may clear it. After a
+        // `/clear` or `/resume` the live session is a different one (or none),
+        // and its saves say nothing about whether this opener reached disk.
+        if self
+            .handoff_queue_session
+            .as_deref()
+            .filter(|claimed| Some(*claimed) == self.state().id.as_deref())
+            .is_none()
+        {
+            return;
+        }
         let Some(path) = self.handoff_queue_to_clear.take() else {
             return;
         };
+        self.handoff_queue_session = None;
         self.handoff_queue_opener_base = None;
         self.discard_handoff_queue(&path);
     }

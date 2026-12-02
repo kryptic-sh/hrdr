@@ -351,9 +351,20 @@ pub(crate) async fn run_loop(
             // update after the user asked to quit (that could launch a
             // coordinator). A failed save leaves the sidecar for the next
             // handoff commit's cleanup.
+            //
+            // A `TurnEndSynced` can still arrive here: it is posted by the task
+            // that waited for the agent lock, which the reap above released. Its
+            // turn-end save is queued then, and awaited before the loop drains
+            // again, so the reply reaches disk too.
             while let Ok(msg) = rx.try_recv() {
-                if let crate::app::TurnMsg::SaveDone { result, messages } = msg {
-                    app.on_save_done_at_quit(result, messages);
+                match msg {
+                    crate::app::TurnMsg::SaveDone { result, messages } => {
+                        app.on_save_done_at_quit(result, messages);
+                    }
+                    crate::app::TurnMsg::TurnEndSynced { id, messages, cwd } => {
+                        app.on_turn_end_synced_at_quit(id, messages, cwd).await;
+                    }
+                    _ => {}
                 }
             }
             // `session_end` hooks run after the final save, awaited (each
