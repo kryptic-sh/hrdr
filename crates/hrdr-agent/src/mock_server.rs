@@ -1509,6 +1509,7 @@ async fn agent_run_a_fired_cron_delivers_its_reminder_with_the_cancel_hint() {
             ),
             delivered: false,
             cancelled: false,
+            watch: None,
         });
 
     let mut events: Vec<AgentEvent> = Vec::new();

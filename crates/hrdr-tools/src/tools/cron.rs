@@ -545,6 +545,7 @@ fn deliver(ctx: &ToolContext, cron_id: u64) -> bool {
         result: Some(result),
         delivered: false,
         cancelled: false,
+        watch: None,
     });
     true
 }

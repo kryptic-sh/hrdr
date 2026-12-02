@@ -536,6 +536,7 @@ async fn spawn_background(
             result: None,
             delivered: false,
             cancelled: false,
+            watch: None,
         },
     );
     let ts_inner = transcript.clone();
@@ -2535,6 +2536,7 @@ mod background_publication_tests {
                 result: None,
                 delivered: false,
                 cancelled: false,
+                watch: None,
             },
         );
         assert!(
