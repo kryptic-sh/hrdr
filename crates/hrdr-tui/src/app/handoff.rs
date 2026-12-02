@@ -253,12 +253,23 @@ impl App {
                 &drafts,
             )?)
         };
+        let subagents = self.running_handoff_subagents();
+        let subagents_bytes = if subagents.is_empty() {
+            None
+        } else {
+            Some(hrdr_agent::encode_handoff_subagents(
+                &id,
+                operation_id.as_str(),
+                &subagents,
+            )?)
+        };
         // The sidecars live beside the session file, which `Session::save` and
         // recovery locate by `state.cwd` — not the live agent cwd, which may
         // have moved since the snapshot was filed.
         let queue_path = hrdr_agent::handoff_queue_path(&self.state().cwd, &id);
         let watches_path = hrdr_agent::handoff_watches_path(&self.state().cwd, &id);
         let drafts_path = hrdr_agent::handoff_drafts_path(&self.state().cwd, &id);
+        let subagents_path = hrdr_agent::handoff_subagents_path(&self.state().cwd, &id);
         let epoch = hrdr_tools::unix_now();
 
         // A sidecar left by an earlier, failed handoff cannot belong to this one.
@@ -277,6 +288,7 @@ impl App {
         }
         self.discard_handoff_watches(&watches_path);
         self.discard_handoff_drafts(&drafts_path);
+        self.discard_handoff_subagents(&subagents_path);
 
         // The tool execution has already appended the assistant call and deferred
         // result. Persist that exact exchange before binding it to the handoff.
@@ -303,9 +315,19 @@ impl App {
             self.discard_handoff_queue(&queue_path);
             return Err(error).with_context(|| format!("writing {}", drafts_path.display()));
         }
+        if let Some(bytes) = &subagents_bytes
+            && let Err(error) = hrdr_agent::write_atomic(&subagents_path, bytes)
+        {
+            self.discard_handoff_subagents(&subagents_path);
+            self.discard_handoff_drafts(&drafts_path);
+            self.discard_handoff_watches(&watches_path);
+            self.discard_handoff_queue(&queue_path);
+            return Err(error).with_context(|| format!("writing {}", subagents_path.display()));
+        }
         if let Err(error) =
             self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Prepare, &payload)
         {
+            self.discard_handoff_subagents(&subagents_path);
             self.discard_handoff_drafts(&drafts_path);
             self.discard_handoff_watches(&watches_path);
             self.discard_handoff_queue(&queue_path);
@@ -316,6 +338,7 @@ impl App {
         {
             let _ =
                 self.append_handoff_record(&id, epoch, hrdr_agent::HandoffState::Abort, &payload);
+            self.discard_handoff_subagents(&subagents_path);
             self.discard_handoff_drafts(&drafts_path);
             self.discard_handoff_watches(&watches_path);
             self.discard_handoff_queue(&queue_path);
@@ -336,6 +359,7 @@ impl App {
             let clear_queue = hrdr_agent::remove_handoff_queue(&queue_path);
             let clear_watches = hrdr_agent::remove_handoff_watches(&watches_path);
             let clear_drafts = hrdr_agent::remove_handoff_drafts(&drafts_path);
+            let clear_subagents = hrdr_agent::remove_handoff_subagents(&subagents_path);
             self.handoff_gate = false;
             let mut context = "prepared update launch failed; handoff aborted".to_string();
             if let Err(error) = &clear {
@@ -349,6 +373,11 @@ impl App {
             }
             if let Err(error) = &clear_drafts {
                 context.push_str(&format!("; clearing the handoff draft sidecar: {error:?}"));
+            }
+            if let Err(error) = &clear_subagents {
+                context.push_str(&format!(
+                    "; clearing the handoff sub-agent sidecar: {error:?}"
+                ));
             }
             return Err(launch_error.context(context));
         }
@@ -572,13 +601,44 @@ impl App {
             .lock()
             .map(|tasks| {
                 tasks.iter().all(|task| {
-                    task.kind == hrdr_tools::BackgroundKind::Watch
-                        && !task.done
-                        && !task.cancelled
-                        && task.watch.is_some()
+                    if task.done || task.cancelled {
+                        // A finished, undelivered result cannot survive: the next
+                        // process has nowhere to deliver it.
+                        return false;
+                    }
+                    match task.kind {
+                        hrdr_tools::BackgroundKind::Watch => task.watch.is_some(),
+                        // A sub-agent cannot resume, but its brief can be
+                        // re-issued; one spawned without a brief is not carriable.
+                        hrdr_tools::BackgroundKind::Task => task.brief.is_some(),
+                        hrdr_tools::BackgroundKind::Cron => false,
+                    }
                 })
             })
             .unwrap_or(false)
+    }
+
+    /// The running sub-agents a handoff must record as interrupted.
+    fn running_handoff_subagents(&self) -> Vec<hrdr_agent::HandoffSubagent> {
+        let Ok(tasks) = self.background_tasks.lock() else {
+            return Vec::new();
+        };
+        tasks
+            .iter()
+            .filter(|task| {
+                task.kind == hrdr_tools::BackgroundKind::Task && !task.done && !task.cancelled
+            })
+            .filter_map(|task| {
+                let brief = task.brief.as_ref()?;
+                Some(hrdr_agent::HandoffSubagent {
+                    id: task.id,
+                    label: task.label.clone(),
+                    prompt: brief.prompt.clone(),
+                    model: brief.model.clone(),
+                    cwd: brief.cwd.clone(),
+                })
+            })
+            .collect()
     }
 
     /// The running watches a handoff must carry, each with what is left of its
@@ -625,6 +685,13 @@ impl App {
         }
     }
 
+    pub(crate) fn discard_handoff_subagents(&mut self, path: &std::path::Path) {
+        if let Err(error) = hrdr_agent::remove_handoff_subagents(path) {
+            self.toasts
+                .info(format!("clearing {}: {error}", path.display()));
+        }
+    }
+
     /// Read the unsent draft and stash a recovered continuation carries, to be
     /// restored into the composer once activation adopts the session.
     pub(crate) fn adopt_handoff_drafts(
@@ -661,6 +728,48 @@ impl App {
                 let display = hrdr_tools::display_path(&path, self.unix_style_paths());
                 self.system(format!(
                     "could not read handoff draft sidecar {display}: {error:#}"
+                ));
+            }
+        }
+    }
+
+    /// Read the sub-agents a recovered continuation's handoff interrupted. They
+    /// cannot resume; activation reports each one with the material needed to
+    /// re-brief it.
+    pub(crate) fn adopt_handoff_subagents(
+        &mut self,
+        operation_id: Option<&hrdr_agent::UpdateOperationId>,
+    ) {
+        if self.passive_recovery != Some(hrdr_agent::HandoffIntent::UpdateContinuation) {
+            return;
+        }
+        let Some(operation_id) = operation_id else {
+            return;
+        };
+        let Some(state) = self.recovery_state.as_ref() else {
+            return;
+        };
+        let Some(id) = state.id.clone() else {
+            return;
+        };
+        let path = hrdr_agent::handoff_subagents_path(&state.cwd, &id);
+        match hrdr_agent::read_handoff_subagents(&path, &id, operation_id.as_str()) {
+            Ok(Some(subagents)) => {
+                self.recovery_subagents = subagents;
+                self.recovery_subagents_claim = Some(path);
+            }
+            Ok(None) => {}
+            Err(error @ hrdr_agent::HandoffQueueReadError::Invalid(_)) => {
+                let display = hrdr_tools::display_path(&path, self.unix_style_paths());
+                self.system(format!(
+                    "ignoring handoff sub-agent sidecar {display}: {error:#}"
+                ));
+                self.discard_handoff_subagents(&path);
+            }
+            Err(error @ hrdr_agent::HandoffQueueReadError::Io(_)) => {
+                let display = hrdr_tools::display_path(&path, self.unix_style_paths());
+                self.system(format!(
+                    "could not read handoff sub-agent sidecar {display}: {error:#}"
                 ));
             }
         }

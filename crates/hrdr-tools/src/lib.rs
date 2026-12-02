@@ -235,6 +235,19 @@ pub struct BackgroundTask {
     /// When the poller started, so a handoff can carry what is left of the
     /// watch's ceiling instead of restarting it.
     pub started: Option<std::time::Instant>,
+    /// What a recovered session needs to re-brief a sub-agent a handoff
+    /// interrupted: the brief it was given, the model it ran on, and where.
+    /// `None` for every other kind and once the task finishes.
+    pub brief: Option<SubagentBrief>,
+}
+
+/// The re-brief material for a sub-agent: its work cannot survive a process
+/// handoff, so what survives is everything needed to ask for it again.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SubagentBrief {
+    pub prompt: String,
+    pub model: String,
+    pub cwd: String,
 }
 
 /// A background task's coarse state, derived from its flags for reporting by the

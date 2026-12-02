@@ -876,6 +876,11 @@ pub(crate) struct App {
     recovery_drafts: Option<hrdr_agent::HandoffDrafts>,
     /// The draft sidecar those were read from, removed once restored.
     recovery_drafts_claim: Option<std::path::PathBuf>,
+    /// The sub-agents the handoff interrupted, reported once the continuation
+    /// activates.
+    recovery_subagents: Vec<hrdr_agent::HandoffSubagent>,
+    /// The sub-agent sidecar those were read from.
+    recovery_subagents_claim: Option<std::path::PathBuf>,
     /// A claimed sidecar whose opener now has a turn, waiting for a successful
     /// session save that includes the opener (see
     /// `handoff_queue_opener_base`) to make it durable. `None` once the user
@@ -1231,6 +1236,8 @@ impl App {
             recovery_watches_claim: None,
             recovery_drafts: None,
             recovery_drafts_claim: None,
+            recovery_subagents: Vec::new(),
+            recovery_subagents_claim: None,
             handoff_queue_to_clear: None,
             handoff_queue_session: None,
             handoff_queue_opener_base: None,
@@ -1496,6 +1503,18 @@ impl App {
         }
         if let Some(path) = self.recovery_drafts_claim.take() {
             self.discard_handoff_drafts(&path);
+        }
+        // A sub-agent's run died with the previous process. Say so, with what is
+        // needed to ask for the work again — never pretend it continued.
+        for subagent in std::mem::take(&mut self.recovery_subagents) {
+            let brief = hrdr_tools::truncate(&subagent.prompt, 1200);
+            self.system(format!(
+                "sub-agent #{} ({}) was interrupted by the update and did not continue.                  Re-brief it with `task` if you still need it.\nModel: {}\nCwd: {}\nBrief: {}",
+                subagent.id, subagent.label, subagent.model, subagent.cwd, brief
+            ));
+        }
+        if let Some(path) = self.recovery_subagents_claim.take() {
+            self.discard_handoff_subagents(&path);
         }
         true
     }

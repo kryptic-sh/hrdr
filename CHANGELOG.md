@@ -39,6 +39,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   duplicate, which is the trade for never dropping an accepted message
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
+- **An interrupted sub-agent is reported, not silently lost.** A running `task`
+  no longer blocks the handoff; its brief, model and working directory are
+  recorded in `<id>.handoff-subagents` and recovery reports each run as
+  interrupted — with the material needed to re-brief it. A sub-agent's reasoning
+  never survives, and a run spawned without a brief, or one finished but not yet
+  delivered, still holds the handoff back (`crates/hrdr-agent`,
+  `crates/hrdr-tools`, `crates/hrdr-tui`).
+
 ### Changed
 
 - **The handoff journal and its steering sidecar are opened without following a

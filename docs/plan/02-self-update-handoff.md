@@ -104,9 +104,13 @@ sender that retries can duplicate). Tests:
 `a_stash_entry_holding_an_attachment_blocks_the_handoff`,
 `a_pending_peer_message_rides_the_handoff_sidecar`.
 
-**Slice 4 — sub-agents.** Capture the brief, model, cwd and background row at
-spawn; on recovery, offer to re-brief rather than pretend the run continues.
-Never claim a sub-agent's reasoning survives.
+**Slice 4 — sub-agents, shipped 2026-12-02.** `SubagentBrief` (prompt, model,
+cwd) is captured on the background entry at spawn; `<id>.handoff-subagents`
+records each running one, and recovery reports it as interrupted with the
+re-brief material instead of pretending the run continued. A finished-but-
+undelivered result and a run with no brief still block the handoff. Tests:
+`an_interrupted_subagent_rides_the_handoff_sidecar`,
+`recovery_reports_an_interrupted_subagent_instead_of_pretending`.
 
 **Prerequisite — anti-symlink journal and sidecar opens, shipped 2026-12-02.**
 `open_journal` and `read_handoff_queue` refuse a final-component symlink

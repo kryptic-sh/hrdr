@@ -231,6 +231,7 @@ impl Tool for WatchTool {
                     timeout_secs: timeout,
                 }),
                 started: Some(std::time::Instant::now()),
+                brief: None,
             });
         }
         // The poller's own context, with the stream nulled: `run_streamed_command`
@@ -293,6 +294,7 @@ pub fn arm_watch(
             cancelled: false,
             watch: Some(spec.clone()),
             started: Some(std::time::Instant::now()),
+            brief: None,
         });
     }
     let mut poller_ctx = ctx.clone();

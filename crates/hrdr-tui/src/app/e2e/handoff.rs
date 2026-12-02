@@ -1613,3 +1613,148 @@ async fn commit_does_not_delete_a_sidecar_the_recovered_continuation_claims() {
         "the commit must not delete the only durable copy of a claimed opener"
     );
 }
+/// A sub-agent cannot resume, but the handoff records what it was asked to do
+/// so recovery can say it was interrupted and offer the re-brief.
+#[tokio::test]
+async fn an_interrupted_subagent_rides_the_handoff_sidecar() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.app.reserve_session_id("carry a sub-agent");
+    h.app.await_saves().await;
+    let id = h.app.state().id.clone().unwrap();
+    let busy = hrdr_tools::BackgroundTask {
+        id: 55,
+        kind: hrdr_tools::BackgroundKind::Task,
+        label: "explore".to_string(),
+        brief: Some(hrdr_tools::SubagentBrief {
+            prompt: "trace the retry path".to_string(),
+            model: "zen://deepseek-v4.1-flash-free".to_string(),
+            cwd: "/repo".to_string(),
+        }),
+        ..Default::default()
+    };
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(busy.clone());
+    assert!(
+        h.app.handoff_quiescent(),
+        "a running sub-agent with a brief rides the sidecar"
+    );
+
+    // A sub-agent spawned without a brief cannot be re-issued, so it blocks.
+    let mut anonymous = busy.clone();
+    anonymous.id = 56;
+    anonymous.brief = None;
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(anonymous);
+    assert!(
+        !h.app.handoff_quiescent(),
+        "a sub-agent with no brief is not carriable"
+    );
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|task| task.id != 56);
+
+    let launches = Arc::new(AtomicUsize::new(0));
+    let update = AdmittedUpdate::new(
+        hrdr_agent::UpdateOperationId::new("subagent-op").unwrap(),
+        TestPreparedUpdate {
+            launches: launches.clone(),
+            fail: false,
+        },
+    );
+    assert!(h.app.commit_admitted_update(update).await.unwrap());
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+
+    let path = hrdr_agent::handoff_subagents_path(&h.app.current_cwd(), &id);
+    let carried = hrdr_agent::read_handoff_subagents(&path, &id, "subagent-op")
+        .expect("read the sidecar")
+        .expect("the interrupted sub-agent was recorded");
+    assert_eq!(carried.len(), 1);
+    assert_eq!(carried[0].id, 55);
+    assert_eq!(carried[0].prompt, "trace the retry path");
+}
+
+#[tokio::test]
+async fn recovery_reports_an_interrupted_subagent_instead_of_pretending() {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![MockReply::Text("continued".to_string())]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().into_owned();
+    let id = "interrupted-subagent";
+    let operation_id = hrdr_agent::UpdateOperationId::new("interrupted-op").unwrap();
+    let path = hrdr_agent::handoff_subagents_path(&cwd, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = hrdr_agent::encode_handoff_subagents(
+        id,
+        operation_id.as_str(),
+        &[hrdr_agent::HandoffSubagent {
+            id: 55,
+            label: "explore".to_string(),
+            prompt: "trace the retry path".to_string(),
+            model: "zen://deepseek-v4.1-flash-free".to_string(),
+            cwd: "/repo".to_string(),
+        }],
+    )
+    .unwrap();
+    hrdr_agent::write_atomic(&path, &bytes).unwrap();
+
+    let config = AgentConfig {
+        base_url: mock.base_url.clone(),
+        model: "local://test-model".parse().unwrap(),
+        cwd: tmp.path().to_path_buf(),
+        context_window: Some(1000),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        ..Default::default()
+    };
+    let mut app = App::new_recovery(
+        config,
+        ui,
+        TEST_LOGO,
+        hrdr_agent::HandoffIntent::UpdateContinuation,
+    )
+    .unwrap();
+    app.recovery_state = Some(hrdr_app::SessionState {
+        id: Some(id.to_string()),
+        cwd: cwd.clone(),
+        model: "local://test-model".parse().unwrap(),
+        messages: vec![
+            hrdr_agent::Message::user("run update"),
+            hrdr_agent::Message::tool_result("call_0", "saved update result"),
+        ],
+        ..Default::default()
+    });
+    let mut rx = app.rx.take().unwrap();
+
+    app.adopt_handoff_subagents(Some(&operation_id));
+    assert!(app.activate_update_continuation().await);
+
+    let notice = app
+        .toasts
+        .history()
+        .map(|holler| holler.display_body())
+        .find(|text| text.contains("was interrupted"))
+        .expect("recovery says the sub-agent did not continue");
+    assert!(notice.contains("#55"), "{notice}");
+    assert!(notice.contains("explore"), "{notice}");
+    assert!(notice.contains("trace the retry path"), "{notice}");
+    assert!(!path.exists(), "the sidecar is removed once reported");
+
+    while app.running() {
+        app.on_turn_msg(rx.recv().await.unwrap());
+    }
+    while let Ok(msg) = rx.try_recv() {
+        app.on_turn_msg(msg);
+    }
+}

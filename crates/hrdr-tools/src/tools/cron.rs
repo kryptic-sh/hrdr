@@ -547,6 +547,7 @@ fn deliver(ctx: &ToolContext, cron_id: u64) -> bool {
         cancelled: false,
         watch: None,
         started: None,
+        brief: None,
     });
     true
 }

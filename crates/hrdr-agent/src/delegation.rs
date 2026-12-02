@@ -403,6 +403,8 @@ async fn spawn_background(
     let tool_id_for_live = tool_id.clone();
     let label_for_live = label.clone();
     let model_for_live = cfg.model.model().to_string();
+    // Captured before `cfg` moves into the blocking constructor below.
+    let brief_cwd = cfg.cwd.display().to_string();
     let provider_for_live = Some(cfg.model.provider().to_string());
     let base_url_for_live = cfg.base_url.clone();
     // A task starts from zero. The context window is NOT seeded here — the agent
@@ -538,6 +540,11 @@ async fn spawn_background(
             cancelled: false,
             watch: None,
             started: None,
+            brief: Some(hrdr_tools::SubagentBrief {
+                prompt: opening.sent.clone(),
+                model: model_for_live.clone(),
+                cwd: brief_cwd,
+            }),
         },
     );
     let ts_inner = transcript.clone();
@@ -2539,6 +2546,7 @@ mod background_publication_tests {
                 cancelled: false,
                 watch: None,
                 started: None,
+                brief: None,
             },
         );
         assert!(
