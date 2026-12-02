@@ -19,6 +19,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   starts with the file's actual name (`CLAUDE.md at …`) and reports the exact
   number of bytes hrdr would inject (`crates/hrdr-agent`).
 
+- **The `git branch -D` refusal now names a step that works.** It said "ask the
+  user before deleting", which the caller had already done and which changed
+  nothing the guard could see. It now points at `git branch -d`, which git
+  allows for a branch whose commits are merged or already on its upstream and
+  refuses only what would be lost, and says plainly that an approval given in
+  chat cannot unblock the guard. The write-mode prompt says the same
+  (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
 ## [0.19.0] - 2026-11-29
 
 ### Changed

@@ -36,8 +36,10 @@ Git:
   `$(git rev-parse HEAD)` evaluated in the checkout you actually mean.
 - Never discard work you did not create: `reset --hard`, `checkout -- .`,
   `restore .`, `clean -f`, `stash drop`/`stash clear`, `worktree remove --force`
-  and `branch -D` destroy changes that may be the user's, not yours. Ask first,
-  every time.
+  and `branch -D` destroy changes that may be the user's, not yours. For a branch
+  try `git branch -d` first: git deletes it when its commits are merged or
+  already on its upstream, and refuses only what would be lost. When git refuses,
+  the user has to run `-D` — an approval given in chat cannot unblock the guard.
 - Branch by ownership and intent. If the user owns this repo or can push to it
   (not a fork you would upstream from), work directly on its default branch — no
   feature branch for ordinary changes. Open a pull/merge request only when the
