@@ -19,6 +19,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The handoff journal and its steering sidecar are opened without following a
+  final-component symlink.** Both live beside the session snapshot, and the
+  journal decides whether — and how — a session recovers, so a link planted in
+  that directory could have redirected a read or an append through
+  attacker-chosen content. Opens now refuse a final-component symlink
+  (`O_NOFOLLOW` on unix; on Windows the reparse point itself is opened and the
+  handle must be a regular file), the journal is created owner-only, and the
+  sidecar read is bounded to its maximum size even if the file grows during the
+  read (`crates/hrdr-agent`).
+
 - **A shared `AGENTS.md` is measured by what hrdr injects from it.** The 64 KiB
   per-file cap now applies to the part above `<!-- hrdr:ignore-below -->` — or
   to the whole file when it carries no marker — instead of the file's size on

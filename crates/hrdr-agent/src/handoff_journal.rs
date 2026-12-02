@@ -6,7 +6,7 @@
 //! ambiguously preserve the newest frame.
 
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -23,6 +23,29 @@ const CHECKSUM_BYTES: usize = 32;
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_JOURNAL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_RECORDS: usize = 1024;
+
+/// Open `<id>.handoff` without following a final-component symlink, creating it
+/// owner-only when `write` asks for creation.
+///
+/// The journal decides whether, and how, a session recovers, so a link planted
+/// in the session directory must not redirect a read or an append. On unix
+/// `O_NOFOLLOW` refuses the link outright; the Windows reparse-point open lands
+/// on the link itself, so the opened handle is required to be a regular file.
+fn open_journal(path: &Path, write: bool) -> std::io::Result<File> {
+    let mut options = hrdr_llm::fs::owner_only_options_no_follow();
+    options.read(true).write(write).truncate(false);
+    if write {
+        options.create(true);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("handoff journal {} is not a regular file", path.display()),
+        ));
+    }
+    Ok(file)
+}
 
 /// A snapshot open or read failure encountered while attesting a handoff journal.
 ///
@@ -501,12 +524,7 @@ impl<'a> HandoffJournal<'a> {
             .map_err(|_| anyhow::anyhow!("handoff journal append lock is poisoned"))?;
         let frame = self.frame(epoch, state, source, payload)?;
         let scan = self.scan()?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .read(true)
-            .open(&self.path)
+        let mut file = open_journal(&self.path, true)
             .with_context(|| format!("opening {}", self.path.display()))?;
         if let Some(prefix) = scan.truncate_to {
             file.set_len(prefix)
@@ -569,12 +587,7 @@ impl<'a> HandoffJournal<'a> {
 
     fn append_frame_locked(&self, frame: &[u8]) -> Result<()> {
         let scan = self.scan()?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .read(true)
-            .open(&self.path)
+        let mut file = open_journal(&self.path, true)
             .with_context(|| format!("opening {}", self.path.display()))?;
         if let Some(prefix) = scan.truncate_to {
             file.set_len(prefix)
@@ -639,7 +652,7 @@ impl<'a> HandoffJournal<'a> {
     }
 
     fn scan(&self) -> Result<JournalScan> {
-        let mut file = match File::open(&self.path) {
+        let mut file = match open_journal(&self.path, false) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(JournalScan {
@@ -648,7 +661,9 @@ impl<'a> HandoffJournal<'a> {
                     truncate_to: None,
                 });
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(error).with_context(|| format!("opening {}", self.path.display()));
+            }
         };
         let total = file.metadata()?.len();
         if total > MAX_JOURNAL_BYTES {
@@ -924,6 +939,7 @@ pub(crate) fn snapshot_io_error(error: anyhow::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
 
     fn journal(dir: &tempfile::TempDir) -> HandoffJournal<'static> {
         let path = dir.path().join("session.handoff");
@@ -940,6 +956,35 @@ mod tests {
             pid: 1234,
             created: 5,
         }
+    }
+
+    /// A link planted at `<id>.handoff` must not be read or appended through:
+    /// the journal decides whether a session recovers, so its target is
+    /// attacker-chosen content. `O_NOFOLLOW` refuses the open, and the target is
+    /// left exactly as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_journal_is_refused() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let journal = journal(&dir);
+        let target = dir.path().join("confederate-snapshot");
+        std::fs::write(&target, b"not a journal").unwrap();
+        symlink(&target, &journal.path).unwrap();
+
+        let error = journal
+            .append_for_source(7, HandoffState::Prepare, lease(), b"payload")
+            .expect_err("a symlinked journal is refused");
+        assert!(
+            format!("{error:#}").contains("opening"),
+            "the refusal names the journal: {error:#}"
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"not a journal",
+            "nothing was appended through the link"
+        );
     }
 
     #[test]

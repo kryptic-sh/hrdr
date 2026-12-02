@@ -20,6 +20,7 @@
 //! `/clear` or a resume of a different session the orphan lingers, because no
 //! later commit names it.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
@@ -175,15 +176,39 @@ pub fn read_handoff_queue(
     session_id: &str,
     operation_id: &str,
 ) -> Result<Option<Vec<HandoffQueueMessage>>, HandoffQueueReadError> {
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
+    // No final-component symlink: a link planted beside the snapshot must not
+    // redirect the read. On Windows the reparse-point open lands on the link
+    // itself, so the handle is required to be a regular file.
+    let mut file = match hrdr_llm::fs::owner_only_options_no_follow()
+        .read(true)
+        .open(path)
+    {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // The path is a link: that is a shape problem, and removing it removes
+        // the link, never its target.
+        Err(error)
+            if std::fs::symlink_metadata(path)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink()) =>
+        {
+            return Err(HandoffQueueReadError::Invalid(
+                anyhow::Error::new(error).context(format!(
+                    "handoff steering queue {} is a symbolic link",
+                    path.display()
+                )),
+            ));
+        }
         Err(error) => {
             return Err(HandoffQueueReadError::Io(
                 anyhow::Error::new(error).context(format!("reading {}", path.display())),
             ));
         }
     };
+    let metadata = file.metadata().map_err(|error| {
+        HandoffQueueReadError::Io(
+            anyhow::Error::new(error).context(format!("reading {}", path.display())),
+        )
+    })?;
     if !metadata.is_file() {
         return Err(HandoffQueueReadError::Invalid(anyhow::anyhow!(
             "handoff steering queue is not a file: {}",
@@ -196,11 +221,19 @@ pub fn read_handoff_queue(
             metadata.len()
         )));
     }
-    let bytes = std::fs::read(path).map_err(|error| {
-        HandoffQueueReadError::Io(
-            anyhow::Error::new(error).context(format!("reading {}", path.display())),
-        )
-    })?;
+    let mut bytes = Vec::new();
+    std::io::Read::take(&mut file, MAX_HANDOFF_QUEUE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            HandoffQueueReadError::Io(
+                anyhow::Error::new(error).context(format!("reading {}", path.display())),
+            )
+        })?;
+    if bytes.len() > MAX_HANDOFF_QUEUE_BYTES {
+        return Err(HandoffQueueReadError::Invalid(anyhow::anyhow!(
+            "handoff steering queue grew past {MAX_HANDOFF_QUEUE_BYTES} bytes while reading"
+        )));
+    }
     decode_handoff_queue(&bytes, session_id, operation_id)
         .map(Some)
         .map_err(HandoffQueueReadError::Invalid)
@@ -323,6 +356,34 @@ mod tests {
         remove_handoff_queue(&path).unwrap();
         assert!(!path.exists());
         remove_handoff_queue(&path).unwrap();
+    }
+
+    /// A link at the sidecar path must not be read through, even when its target
+    /// holds a perfectly valid queue: the link is the shape problem, and removing
+    /// it removes the link rather than the target.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_sidecar_is_refused_and_never_read_through() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere");
+        let path = dir.path().join("session.handoff-queue");
+        let bytes = encode_handoff_queue("session-1", "op-1", &[Steer::plain("carry me")]).unwrap();
+        std::fs::write(&target, &bytes).unwrap();
+        symlink(&target, &path).unwrap();
+
+        let error = read_handoff_queue(&path, "session-1", "op-1")
+            .expect_err("a symlinked sidecar is refused");
+        assert!(
+            matches!(error, HandoffQueueReadError::Invalid(_)),
+            "a link is a shape error, so recovery removes the link: {error:?}"
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            bytes,
+            "nothing was read from or written to the link's target"
+        );
     }
 
     #[test]

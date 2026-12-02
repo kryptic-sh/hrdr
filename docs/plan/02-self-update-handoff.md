@@ -93,8 +93,11 @@ told were accepted.
 spawn; on recovery, offer to re-brief rather than pretend the run continues.
 Never claim a sub-agent's reasoning survives.
 
-**Prerequisite, own slice — anti-symlink journal and sidecar opens** (no-follow,
-owner-only), and a test that a symlinked `<id>.handoff` is refused.
+**Prerequisite — anti-symlink journal and sidecar opens, shipped 2026-12-02.**
+`open_journal` and `read_handoff_queue` refuse a final-component symlink
+(`O_NOFOLLOW` on unix, the reparse point itself on Windows) and the journal is
+created owner-only; tests `a_symlinked_journal_is_refused` and
+`a_symlinked_sidecar_is_refused_and_never_read_through`.
 
 ## Tests the broadening needs
 
