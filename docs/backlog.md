@@ -2306,6 +2306,18 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
 
 ## Test coverage gaps
 
+- **macOS CI jobs are being cancelled by the runner (noted 2026-12-02).** Three
+  consecutive `main` runs ended red with macOS jobs `cancelled` rather than
+  failed: `Build aarch64-apple-darwin` (runs `46863385241`, `46878169171`) and
+  `no test writes real user state macos-latest` (`46878169171`) — the latter
+  after 15 minutes, with no failing sibling that could explain it. Every check
+  that actually ran was green, including both leak guards on ubuntu and windows.
+  Consequence: the leak guard has not run on macOS for `6c7ffee`, and the
+  `CI result` gate reports failure purely on the cancellations. Watch whether it
+  recurs; if it does, the macOS concurrency in `ci.yml` (or a runner-capacity
+  timeout) is the place to look, and the gap should be closed by a re-run rather
+  than by treating a cancelled job as a pass.
+
 - **The global `AGENTS.md` branch has no test (noted 2026-12-02).** Every
   `gather_agent_docs` test builds a project file; nothing exercises
   `AgentDocs.global` (`config_dir()/AGENTS.md`, then `agents/`, `opencode/`,
