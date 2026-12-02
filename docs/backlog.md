@@ -782,6 +782,22 @@ push each verified slice to `main` before proceeding to the next slice.
     or a session-pinned model is a deliberate choice and should still fail
     loudly; if nothing on the provider is usable, keep today's fatal error with
     the reason.
+19. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
+    system needs one authenticated messaging layer that agents use to talk to
+    each other, not authentication bolted onto whichever transport carries the
+    bytes. Every install holds a device key (Ed25519); every message is an
+    envelope signed by it naming the sender — session id, **agent id** (main or
+    sub-agent), machine and key fingerprint. The receiver verifies the signature
+    before the message enters any queue, dedupes by request id, and shows the
+    verified identity as provenance rather than the claimed `SessionRef`. The
+    same envelope and check cover a sub-agent in the same process, a session on
+    the same machine, and a session on another machine; transports (in-process,
+    `local_ipc`, SSH, TCP) only move bytes. Order: after the one-seam work
+    ([plan 01](plan/01-messaging-seam.md)); the remote transports are
+    [plan 03](plan/03-remote-messaging.md). Open questions: whether signing
+    starts on the local pipe before any remote transport exists (recommended, so
+    the guarantee is uniform), and whether an agent's identity is its key plus a
+    session-scoped id or a per-agent key.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started

@@ -38,6 +38,29 @@ an addressable endpoint and a transport behind it. Remote is a third transport:
 the transport — the inbox, the steering queue, `Steer`, wake, provenance —
 changes.
 
+## Authentication is a layer, not a transport
+
+The extension this plan exists for is an **authenticated agent-to-agent
+messaging layer**, and authentication must not be delegated to whichever
+transport happens to carry the bytes:
+
+- every install holds a device key (Ed25519); every message is an envelope
+  signed by it that names the sender — session id, **agent id** (main or a
+  sub-agent), machine name and key fingerprint;
+- the receiver verifies the signature before the message enters any queue, and
+  dedupes by request id; an unverified or replayed message is refused, not
+  retried over a weaker path;
+- the transport only moves bytes. Local IPC, SSH and TCP are equally untrusted
+  to assert identity, so the same envelope and the same check cover a sub-agent
+  in the same process, a session on the same machine, and a session on another
+  machine;
+- provenance shown to the model is the verified identity, not the claimed
+  `SessionRef`.
+
+That is what makes "agents talking to each other" safe: a reply is authenticated
+as that agent whether it crosses a pipe or the internet, so phase 2 below is the
+layer, not an optional hardening step.
+
 ## Options
 
 **A. SSH exec transport — recommended for phase 1.** No listener and no daemon:
@@ -89,14 +112,18 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 
 ## Phased plan
 
-1. **Transport trait + SSH transport.** Split `Messaging` from `local_ipc`
-   behind the plan-01 seam; add `[[peers]]` config (`host`, `name`, optional
-   port); `ssh` discovery merged into `sessions`; delivery via stdin; remote
-   provenance in the peer block. Tests use a fake `ssh` script (the E2E fixtures
-   already stub `gh` this way), so CI needs no network.
-2. **Device keys and signed envelopes.** Per-install Ed25519 identity, pairing
-   with fingerprint confirmation, signed `Message`, dedupe by request id.
-3. **Tailnet TCP.** Same envelope over a direct connection; no per-message
+0. **The seam** ([01](01-messaging-seam.md)) — in-process and local transports
+   behind one channel. Prerequisite; nothing here starts before it.
+1. **Device keys and signed envelopes, on every transport.** Per-install Ed25519
+   identity, pairing with fingerprint confirmation, a signed envelope naming
+   session and agent, receiver-side verification before queueing, dedupe by
+   request id. This is the authenticated messaging layer: it covers the local
+   pipe first, so the guarantee is uniform before any byte leaves the machine.
+2. **SSH transport.** `[[peers]]` config (`host`, `name`, optional port); `ssh`
+   discovery merged into `sessions`; delivery via stdin; remote provenance in
+   the peer block. Tests use a fake `ssh` script (the E2E fixtures already stub
+   `gh` this way), so CI needs no network.
+3. **Tailnet TCP.** The same envelope over a direct connection; no per-message
    process.
 4. **Relay / offline queue** only if asked for.
 

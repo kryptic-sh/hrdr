@@ -44,9 +44,13 @@ transport, not the layer that owns messaging.
    endpoint (`send`, `receive`/dequeue, wake), plus two transports: an
    in-process one keyed by a task/session handle and the existing IPC one. Which
    layer owns the queue — the channel, or the agent run loop as today?
-2. **Identity.** A sub-agent needs an address and a provenance marker the parent
-   (and, if policy allows, other sessions) can see. Is a child addressable only
-   by its parent (private channel) or also by discovery?
+2. **Identity and authentication.** A sub-agent needs an address and a
+   provenance marker the parent (and, if policy allows, other sessions) can see.
+   Is a child addressable only by its parent (private channel) or also by
+   discovery? Every addressable endpoint also needs an authenticated identity —
+   a device key signing an envelope that names the agent — so the same check
+   covers in-process, same-machine and remote senders
+   ([03](03-remote-messaging.md)).
 3. **Replies.** The child must be able to ask the parent a question mid-work and
    wait for an answer without ending its turn, and the parent must be able to
    answer a question without cancelling the child's work. What delivery points
