@@ -13,6 +13,7 @@ mod common;
 use common::MockServer;
 use common::update::{
     ci_responses, clone_working_tree, copy_tree, persisted_session_state, update_conversation,
+    update_conversation_with_carried_steer,
 };
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::ffi::OsString;
@@ -309,6 +310,69 @@ fn update_installs_and_execs_a_successor_that_continues_the_turn() {
             .iter()
             .any(|todo| todo["content"] == "preserve update state")),
         "the successor kept the session's TODOs: {state}"
+    );
+
+    session.send("\x11");
+    let start = Instant::now();
+    while session.child.try_wait().expect("poll hrdr").is_none() {
+        assert!(start.elapsed() < WAIT, "the successor did not quit");
+        std::thread::sleep(POLL);
+    }
+}
+
+#[test]
+#[ignore = "runs a release cargo install; run by the unix smoke jobs"]
+fn a_queued_steer_rides_into_the_recovered_continuation_as_its_opener() {
+    let (chats, release) = update_conversation_with_carried_steer();
+    let server = MockServer::start(chats);
+    let fixture = Fixture::new();
+    let mut session = fixture.start(&server);
+    session.wait_until("the first frame", WAIT, |screen| {
+        screen.contains("mock-model")
+    });
+    session.send("/cwd apps/hrdr\r");
+    session.wait_until("the cwd change", WAIT, |screen| screen.contains("cwd → "));
+    session.send("install update\r");
+
+    // The mock holds the update turn's final reply until released, so the
+    // message below is queued while that turn is provably in flight: no later
+    // round drains it into the turn, so `Done` leaves it for the handoff
+    // sidecar and recovery replays it as the continuation's opener.
+    session.wait_until("the held final request", WAIT, |_| {
+        server.chat_bodies().len() == 5
+    });
+    session.send("carry me across the update\r");
+    std::thread::sleep(Duration::from_millis(200));
+    release.send(()).expect("release the held reply");
+
+    let raw = Arc::clone(&session.screen);
+    session.wait_until("the successor's continuation", INSTALL_WAIT, |screen| {
+        let raw = raw.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = raw
+            .find("update preparation failed")
+            .or_else(|| raw.find("update handoff failed"))
+        {
+            let report: String = raw[at..].chars().take(1500).collect();
+            panic!("the update failed: {report:?}");
+        }
+        server.chat_bodies().len() == 7 && screen.contains("continued-after-update")
+    });
+
+    let bodies = server.chat_bodies();
+    let opener = bodies[5]["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        opener["role"], "user",
+        "the continuation opens with a user turn: {opener}"
+    );
+    assert!(
+        opener["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("carry me across the update")),
+        "the recovered opener is the carried message: {opener}"
     );
 
     session.send("\x11");

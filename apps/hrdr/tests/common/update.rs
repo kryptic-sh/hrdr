@@ -86,6 +86,23 @@ pub fn update_conversation() -> Vec<Chat> {
     ]
 }
 
+/// [`update_conversation`] with the update turn's final request held open, so a
+/// test can queue a steering message while that turn is provably in flight.
+///
+/// The held reply is the pre-update turn's last text (`turn-after-update`); a
+/// message queued during it is not drained by another round, so `Done` leaves it
+/// in the queue for the handoff sidecar and recovery replays it as the
+/// continuation turn's opener. The returned sender releases the held reply.
+pub fn update_conversation_with_carried_steer() -> (Vec<Chat>, std::sync::mpsc::Sender<()>) {
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut chats = update_conversation();
+    let Chat::Sse(lines) = chats.swap_remove(4) else {
+        panic!("the update turn's final reply is an SSE stream");
+    };
+    chats.insert(4, Chat::Gated(gate, lines));
+    (chats, release)
+}
+
 pub fn copy_tree(source: &Path, destination: &Path) {
     fs::create_dir_all(destination).expect("create Cargo cache directory");
     for entry in fs::read_dir(source).expect("read Cargo cache") {

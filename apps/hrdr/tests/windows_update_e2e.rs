@@ -8,7 +8,10 @@ extern crate hrdr_test_support;
 mod common;
 
 use common::MockServer;
-use common::update::{clone_working_tree, copy_tree, persisted_session_state, update_conversation};
+use common::update::{
+    clone_working_tree, copy_tree, persisted_session_state, update_conversation,
+    update_conversation_with_carried_steer,
+};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::ffi::OsString;
 use std::fs;
@@ -531,6 +534,49 @@ fn update_installs_default_cargo_binary_and_recovers_once() {
             .is_some_and(|messages| !messages.is_empty())
     );
     fixture.assert_checkout_clean("recovered continuation");
+}
+
+#[test]
+#[ignore = "replaces an executable; run only in Windows release CI"]
+fn a_queued_steer_rides_into_the_recovered_continuation_as_its_opener() {
+    let (chats, release) = update_conversation_with_carried_steer();
+    let server = MockServer::start(chats);
+    let fixture = Fixture::new(false);
+    let mut session = fixture.start(&server);
+    session.wait_for("mock-model");
+    session.send("/cwd apps/hrdr\r");
+    session.wait_for("cwd → ");
+    session.send("install update\r");
+    // The mock holds the update turn's final reply until released, so the
+    // message below is queued while that turn is provably in flight: no later
+    // round drains it into the turn, so `Done` leaves it for the handoff
+    // sidecar and recovery replays it as the continuation's opener.
+    wait_until("the held final request", || {
+        (server.chat_bodies().len() == 5).then_some(())
+    });
+    session.send("carry me across the update\r");
+    std::thread::sleep(Duration::from_millis(200));
+    release.send(()).expect("release the held reply");
+    let _ = session.wait_for_exit(&fixture);
+
+    wait_for_recovery(&fixture, &server, &session);
+
+    let bodies = server.chat_bodies();
+    let opener = bodies[5]["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        opener["role"], "user",
+        "the continuation opens with a user turn: {opener}"
+    );
+    assert!(
+        opener["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("carry me across the update")),
+        "the recovered opener is the carried message: {opener}"
+    );
 }
 
 #[test]
