@@ -712,6 +712,21 @@ push each verified slice to `main` before proceeding to the next slice.
     already given, before drafting anything — do not review from the diff alone.
     `gh pr view <n> --json body,comments,reviews,commits,files` (and
     `--comments`) is the surface, not only `gh pr diff`.
+16. **Post approved review text from a file, not from memory — reported
+    2026-12-02 by the `infr` session.** An hrdr agent drafts a PR review in
+    chat; when the user approves, it re-types the text into
+    `gh pr review --body "…"`. That re-emission is the model reproducing its own
+    text from context, so it can drift, truncate or drop formatting — the posted
+    review is then not the draft the user approved. The templates give no
+    guidance: `write_main.md` shows `gh pr create` with an inline body and never
+    a body-file. Add a rule for anything the user approves before it is
+    published (PR/MR reviews, inline review comments, issue and PR comments, PR
+    bodies): write the draft to a file named for the PR, show it, and post the
+    approved bytes straight from that file with the host CLI's body-file option
+    — `gh pr review <n> --body-file <file>`,
+    `gh pr comment <n> --body-file <file>`, `gh pr create --body-file <file>`.
+    One file per draft, deleted after the post. Pairs with item 15: read the
+    whole thread first, then post the exact approved draft.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
