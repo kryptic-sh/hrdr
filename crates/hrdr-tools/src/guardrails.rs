@@ -237,8 +237,10 @@ pub fn default_guardrails() -> Vec<Guardrail> {
                 git_rule(r"branch\b[^&|;]*\s--delete\b[^&|;]*\s--force\b"),
                 git_rule(r"branch\b[^&|;]*\s--force\b[^&|;]*\s--delete\b"),
             ),
-            "force-deleting a branch destroys any unmerged commits on it — ask the user before \
-             deleting",
+            "force-deleting a branch destroys any unmerged commits on it — try `git branch -d` \
+             first: git deletes the branch itself when its commits are merged or already on its \
+             upstream, and refuses only what would be lost. When it refuses, the user has to run \
+             `-D` — an approval given in chat cannot unblock this guard",
         ),
         (
             // `--force`/`-f` anywhere on a `git worktree remove` line (before or
@@ -854,6 +856,20 @@ mod tests {
         assert!(!blocked("git branch --delete task-x"));
         assert!(!blocked("git branch"));
         assert!(!blocked("git branch -a"));
+    }
+
+    /// The refusal has to name the step that actually unblocks the caller: git's
+    /// own `-d` (which deletes a merged or fully-pushed branch and refuses only
+    /// what would be lost), and the fact that an approval in chat cannot reach
+    /// this guard. The old message said only "ask the user", which the caller had
+    /// already done — a dead end.
+    #[test]
+    fn branch_force_delete_message_names_the_safe_form() {
+        let rails = default_guardrails();
+        let msg =
+            check_guardrails("git branch -D task-x", &rails).expect("force-delete is blocked");
+        assert!(msg.contains("git branch -d"), "{msg}");
+        assert!(msg.contains("cannot unblock"), "{msg}");
     }
 
     #[test]

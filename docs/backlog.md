@@ -145,9 +145,8 @@ only the list. Delete a line when its question is answered.
   (_Sandbox follow-ups_); what memory drift detection should flag (_Tooling /
   agent capability_); the `enqueue_save_as` snapshot (_Performance review
   2026-08-14_); the per-round base64 re-encode (_Performance review
-  2026-08-28_); deleting the two unmerged `wip/windows-paste-transport*`
-  branches (_queue item 9_); a second OS account and a second machine for the
-  foreign-user and remote-client IPC rejection tests (_Session coordination →
+  2026-08-28_); a second OS account and a second machine for the foreign-user
+  and remote-client IPC rejection tests (_Session coordination →
   "Resume/verification gaps"_); running the `xvfb-run`/headless-Sway guidance in
   CI (_Session coordination → "GUI-testing prompt guidance"_); a live image
   smoke per dialect (_Deferred 2026-08-11 — media attachments_).
@@ -584,14 +583,17 @@ push each verified slice to `main` before proceeding to the next slice.
    jobs pin Microsoft's ConPTY host (`scripts/pin-conpty.ps1`), so crossterm's
    Windows reader — still used under the inbox `conhost.exe` — no longer has pty
    coverage there. `wip/windows-paste-vt-input`, the merged work, was deleted
-   2026-10-16. Two branches remain on origin, neither merged:
-   `wip/windows-paste-transport` (the original probes, also local) and
-   `wip/windows-paste-transport-rebased` (the same probe commit rebased — its
-   tip is not in `main`, despite having been called merged here). Both only on
-   the owner's word. **[Deferred — question for the owner; see the index at the
-   top]** **Questions:** may the two `wip/windows-paste-transport*` branches be
-   deleted; and the hand check in Windows Terminal and a classic console needs
-   your machine's terminals.
+   2026-10-16. The two probe branches were deleted on 2026-12-02
+   (`wip/windows-paste-transport` locally and on origin,
+   `wip/windows-paste-transport-rebased` on origin) after checking their one
+   commit against `main`: every piece of it is already there — the
+   `console_record_child`/`console_stream_child` children and their
+   `console_{records,stream}_preserve_framed_paste` parents in
+   `apps/hrdr/tests/tui_pty.rs`, the `crossterm_winapi` Windows dev-dependency,
+   and the `CONFIG_LOCK` take in
+   `every_registered_command_is_recognized_by_dispatch`. What is still open is
+   only the hand check: pasting and typing in a real Windows Terminal and in a
+   classic console window, which needs your machine's terminals.
 10. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
     **[Deferred — question for the owner; see the index at the top]** Deferred
     until the earlier queued work is finished. Compare hrdr's
@@ -873,6 +875,62 @@ push each verified slice to `main` before proceeding to the next slice.
     and without a window, the boundary on both sides, clamping, and a
     `MockServer` e2e that the threshold crossing compacts at the next round
     boundary and not mid-round.
+24. **Self-update handoff, slice 1 — parked 2026-12-02 on
+    `wip/self-update-queued-steer`.** Branch pushed (not merged): text-only
+    steering messages survive an update in a sibling `<id>.handoff-queue`, the
+    v1 `HandoffPayload` stays byte-compatible so a failed Windows install
+    recovers on the retained old binary, the gate tolerates a text-only main
+    queue, `Done` holds the message, and recovery replays it as the opener with
+    peer provenance. Six review rounds; rounds 1–5 are applied and the tree
+    compiles, but round 6's fixes are **partial** — the session wrapped up and
+    the coder was cancelled mid-edit. Remaining round-6 findings: scope the
+    claimed sidecar to its session, reject `None == None` in the `TurnEndSynced`
+    guard, apply `TurnEndSynced` on the quit drain, remove a claimed sidecar
+    once the commit's save succeeds, make the `/clear` test drive `/clear`, and
+    split the ~1.1k new e2e lines into `crates/hrdr-tui/src/app/e2e/handoff.rs`.
+    Then: a seventh review, the full gate, the CHANGELOG entry, and the
+    cross-process E2E still missing
+    (`apps/hrdr/tests/{windows,unix}_update_e2e.rs` must prove a recovered
+    continuation whose opener is the carried message) before the feature counts
+    as ready (goal #5). The two notes from that review also stand: one cwd
+    source for the journal (`current_cwd()` vs `state().cwd`), and `/clear` not
+    dropping an admitted update. CI verdicts owed at wrap-up: `ee836b2`'s run
+    was queued; the earlier docs pushes were superseded (cancelled) by
+    successive pushes, and the last green on this cumulative tree is `49fb58b`.
+25. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+    — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
+    (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
+    rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After
+    the owner twice said to delete a branch, the command was still refused, so
+    the agent had to hand the one-line command back. Reproduced on
+    `wip/windows-paste-transport`, which was fully pushed, had no PR, was not in
+    `main`, and was duplicated on origin by
+    `wip/windows-paste-transport-rebased`; the equivalent remote delete
+    (`git push origin --delete …`) went through.
+
+    **Verified 2026-12-02, in a scratch repo:** `git branch -d` deletes a branch
+    whose tip is already on its upstream ("merged to `refs/remotes/origin/…`,
+    but not yet merged to HEAD") and refuses only a branch with unpushed
+    commits. So the common "fully pushed, no longer needed" case needs no `-D`
+    at all — the guard's old "ask the user before deleting" was a dead end for a
+    request that git would have honoured itself. Both the refusal message and
+    `templates/write_main.md` now say to try `-d` first and that a chat approval
+    cannot unblock the guard (test
+    `branch_force_delete_message_names_the_safe_form`, red on the old message).
+
+    Two structural facts found while investigating: `hrdr_tools::ToolContext`
+    carries only cwd and the rail list, `check_guardrails` is pure text, and the
+    shell tool errors before running — so nothing can carry an approval into the
+    guard today; and `git push origin --delete` is unguarded (only the `--force`
+    and `--no-verify` push rules match), so the more consequential half has no
+    protection at all.
+
+    **Needs a decision:** build a per-call approval channel (a confirmation the
+    tool layer can see, the "per-call escalation" product item), or accept "the
+    user runs `-D` themselves" — which is now what the refusal says. If the
+    channel is built, decide whether `git push origin --delete` gets the same
+    gate. Keep `git branch -d` allowed, and do not open a hole that makes an
+    unapproved delete one flag away.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
@@ -2173,6 +2231,33 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
   category→skills grouping, which only pays off past a few dozen entries; and a
   body still arrives as one tool result, so a procedure over
   `COMMAND_OUTPUT_MAX_BYTES` spills to a file the model must read.
+- **The `models` drill-down does not say what it is not showing (noted
+  2026-12-02).** Four observable defects, found from a session on
+  `deepseek://deepseek-flash` that concluded "opencode models are not available
+  for sub-agents" when `zen://` and `go://` were reachable all along:
+  1. `mode: providers` lists only the providers this machine is set up for
+     (`configured_providers` → `provider_auth_state` in
+     `hrdr-agent/src/models.rs`), and the payload has no field saying so. A
+     single row reads as "the only provider that exists", not "the only one this
+     session can reach" — `hrdr models` and the picker's catalogues are wider.
+  2. A `query` that matches nothing returns `{"models": []}` with no distinction
+     between "no match among this session's reachable rows" and "no such model
+     in any catalogue" (`ModelsTool::execute` → `scope_models`).
+  3. The alias map lives only in `ProviderName::new`
+     (`hrdr-agent/src/model_ref.rs`: `opencode`/`opencode-zen` → `zen`,
+     `opencode-go` → `go`, `anthropic` → `claude`, `codex`/`chatgpt` → `openai`,
+     `infr` → `local`); `mode: providers` shows canonical names only, so nothing
+     tells a caller that `opencode/…` must be written `zen://…`.
+  4. `ModelSpec::from_str` reads any string without `://` as `ModelOnly`, so a
+     single-slash `opencode/deepseek-v4.1-flash-free` is silently a model id on
+     the current provider rather than an error naming the `provider://model`
+     spelling.
+
+  Wanted: the payload states its scope; an empty `query` result distinguishes
+  the two cases above; the alias map is discoverable from the same tool (in
+  `mode: providers` or in the error a near-miss produces); and a single-slash
+  spec is rejected with the `provider://model` hint instead of being taken as a
+  model id.
 
 ---
 
