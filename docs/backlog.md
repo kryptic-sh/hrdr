@@ -737,10 +737,12 @@ push each verified slice to `main` before proceeding to the next slice.
     notes, and messages the user will send — is written in the user's voice,
     first person ("I'd like…", "I think…", "I'm not going to merge this
     until…"), never third person about the user ("the author should", "the
-    maintainer wants"), impersonal imperatives, or agent self-reference. Commit
-    messages are the user's too, but keep their Conventional Commits form rather
-    than a conversational voice. Nothing in the templates covers this. Applies
-    to future drafts only; reviews already posted (`infr` #125, #126) are not
+    maintainer wants"), impersonal imperatives, or agent self-reference. Keep it
+    **terse but polite**: short and direct, no filler, no flattery, no hedging,
+    no restating the diff — the user's own register. Commit messages are the
+    user's too, but keep their Conventional Commits form rather than a
+    conversational voice. Nothing in the templates covers this. Applies to
+    future drafts only; reviews already posted (`infr` #125, #126) are not
     edited.
 
     **This belongs in hrdr's system prompt, not a project file.** It is a
