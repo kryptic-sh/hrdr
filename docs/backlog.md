@@ -668,24 +668,6 @@ push each verified slice to `main` before proceeding to the next slice.
     this repo's `AGENTS.md`. Items 14–16 are one section of that port: read the
     whole thread, write as the user, post the approved bytes from a file.
 
-17. **A stale default model must not stop hrdr from starting — reported
-    2026-12-02.** When the configured default model is one the user no longer
-    has auth or access to (revoked key, lost entitlement, a model retired from
-    the provider's catalog), startup is fatal: `startup_checks` (`apps/hrdr`)
-    runs `validate_identity`/`confirm_identity` on the resolved identity and
-    `main` prints `hrdr: {e}` and exits 2 before any UI. The user is locked out
-    of the tool until they edit config by hand. **Preferred UX (owner,
-    2026-12-02): ask the user to pick a model.** Open the existing model picker
-    on the provider's usable models (the list `hrdr models` shows), with a line
-    saying why — the configured default failed auth/access — and start on the
-    choice. Do not silently substitute. Only fall back without asking where
-    nothing can answer: headless `hrdr run` picks deterministically from the
-    catalog and says which and why. Leave the config untouched unless the user
-    accepts a persisted change. Scope it to an authentication/access failure
-    (401/403/entitlement), not a transient network error; an explicit `--model`
-    or a session-pinned model is a deliberate choice and should still fail
-    loudly; if nothing on the provider is usable, keep today's fatal error with
-    the reason.
 18. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
     system needs one authenticated messaging layer that agents use to talk to
     each other, not authentication bolted onto whichever transport carries the
@@ -2206,6 +2188,20 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
 
 ## Test coverage gaps
 
+- **No fuzz testing for the parsers that read untrusted input (requested
+  2026-12-02).** A crash is a panic, and nothing in the suite searches for one:
+  every parser is tested with inputs someone thought of. The inputs that arrive
+  from outside are the ones nobody wrote a case for — the SSE/streaming decoder
+  in `hrdr-llm/src/sse.rs`, provider JSON (tool calls, usage, error bodies),
+  config and memory-file parsing, saved-session replay from the `.jsonl`
+  transcript in `hrdr-agent/src/session.rs`, `ModelSpec`/`ProviderName` in
+  `hrdr-agent/src/model_ref.rs`, guardrail patterns, and terminal input/ANSI
+  handling in `hrdr-tui`. The work is `cargo-fuzz` targets (a seed corpus built
+  from the existing test fixtures, a bounded run per target, artifacts kept on
+  failure) plus a CI job that runs them with a fixed time budget, so a
+  regression is a red run rather than a crash report from the owner. Property
+  tests over the same seams are the cheap half and can land first.
+
 - **macOS CI jobs are being cancelled by the runner (noted 2026-12-02).** Three
   consecutive `main` runs ended red with macOS jobs `cancelled` rather than
   failed: `Build aarch64-apple-darwin` (runs `46863385241`, `46878169171`) and
@@ -2408,6 +2404,18 @@ Windows arm compiles locally now.
 ## Known behaviour to revisit
 
 Not bugs; things whose surprise is worth having written down.
+
+- **A refused launch identity is only detected for ChatGPT entitlements.** Added
+  2026-12-02. `startup_checks` (`apps/hrdr/src/main.rs`) recovers from exactly one
+  refusal: `hrdr_agent::NotEntitled`, whose only producer is the ChatGPT account
+  catalog (`confirm_identity`). A revoked API key, or a model-level `403` on
+  OpenAI/OpenRouter/Anthropic or a `[providers.*]` of your own, is not detected at
+  startup — nothing probes the endpoint for access before the first turn — so it
+  surfaces as a failed turn instead of the picker. Detection would mean a
+  pre-flight request per launch, which is exactly the cost the network-free
+  startup checks were built to avoid; the owner's call which is worse. A resumed
+  session sitting on the same model is also asked rather than failed loudly; that
+  is deliberate — asking never substitutes a model.
 
 - **A blocking hook that cannot run lets the action through.** **[Deferred —
   question for the owner; see the index at the top]** `run_event_hooks`
