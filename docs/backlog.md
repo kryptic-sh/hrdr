@@ -873,6 +873,28 @@ push each verified slice to `main` before proceeding to the next slice.
     and without a window, the boundary on both sides, clamping, and a
     `MockServer` e2e that the threshold crossing compacts at the next round
     boundary and not mid-round.
+24. **Self-update handoff, slice 1 — parked 2026-12-02 on
+    `wip/self-update-queued-steer`.** Branch pushed (not merged): text-only
+    steering messages survive an update in a sibling `<id>.handoff-queue`, the
+    v1 `HandoffPayload` stays byte-compatible so a failed Windows install
+    recovers on the retained old binary, the gate tolerates a text-only main
+    queue, `Done` holds the message, and recovery replays it as the opener with
+    peer provenance. Six review rounds; rounds 1–5 are applied and the tree
+    compiles, but round 6's fixes are **partial** — the session wrapped up and
+    the coder was cancelled mid-edit. Remaining round-6 findings: scope the
+    claimed sidecar to its session, reject `None == None` in the `TurnEndSynced`
+    guard, apply `TurnEndSynced` on the quit drain, remove a claimed sidecar
+    once the commit's save succeeds, make the `/clear` test drive `/clear`, and
+    split the ~1.1k new e2e lines into `crates/hrdr-tui/src/app/e2e/handoff.rs`.
+    Then: a seventh review, the full gate, the CHANGELOG entry, and the
+    cross-process E2E still missing
+    (`apps/hrdr/tests/{windows,unix}_update_e2e.rs` must prove a recovered
+    continuation whose opener is the carried message) before the feature counts
+    as ready (goal #5). The two notes from that review also stand: one cwd
+    source for the journal (`current_cwd()` vs `state().cwd`), and `/clear` not
+    dropping an admitted update. CI verdicts owed at wrap-up: `ee836b2`'s run
+    was queued; the earlier docs pushes were superseded (cancelled) by
+    successive pushes, and the last green on this cumulative tree is `49fb58b`.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
