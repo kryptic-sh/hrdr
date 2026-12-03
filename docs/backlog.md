@@ -841,6 +841,21 @@ push each verified slice to `main` before proceeding to the next slice.
         moment the agent itself did something (a save, an event), never a
         filesystem event. Any sweep that finds no timestamp on an old file must
         skip it rather than delete on an mtime guess.
+    - **The sweep waits for uptime and idleness — requested 2026-12-04.** The
+      worker starts its first pass 30 s after launch and repeats hourly, with no
+      idle gate (`hrdr-tui/src/lib.rs`), so it can land in the middle of a turn.
+      It must not: run only once the process has been up at least **10 minutes**
+      and the session is idle. "Idle" needs a definition and an observable the
+      worker can read — propose: no turn in flight (no streaming reply, no tool
+      call running, no sub-agent or background command started by this instance
+      still running) and no user input for a short grace window; a turn starting
+      while the sweep runs must not be blocked by it, so keep the sweep on a
+      blocking thread and let it skip a session that is busy rather than wait.
+      Decide whether the same gate applies to the hourly repeat (proposal: yes —
+      an idle hrdr re-checks hourly, a busy one runs the pass later) and whether
+      the 10 minutes is a constant or a config key. The per-session open-lock
+      already prevents the sweep from touching a session another instance has
+      open; this gate is about not competing with _this_ instance's own work.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
