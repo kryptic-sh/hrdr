@@ -574,6 +574,9 @@ push each verified slice to `main` before proceeding to the next slice.
     entry.
 
     **Surveyed 2026-12-02 — nothing runs a user command detached today.**
+    **Direction 2026-12-03:** this is the same mechanism as queue item 16's
+    shell background work, so settle the design once and share it rather than
+    building a detach for `watch` and a background mode for `shell` separately.
     `ShellTool::execute` awaits `run_streamed_command`, and
     `VerifyTool::execute` awaits each check in sequence; `watch` returns an ack
     immediately but its poller awaits each check; `task` is always detached and
@@ -713,13 +716,14 @@ push each verified slice to `main` before proceeding to the next slice.
     failure the tool exists to prevent — and the prompt and hook surfaces refer
     to it. `watch` returns an ack immediately, polls in the background and wakes
     the turn when the condition flips; a `shell` command cannot wait outside the
-    turn, and a TODO's `waits_on` names a watch id. So the honest split is:
-    `watch` carries a capability `shell` does not have, while `verify` is a
-    consistency wrapper that could be replaced by a shell loop over the CI
-    commands if the discovery problem is solved. Decide per tool; removal is a
-    breaking change to the toolset, the prompt sections that name them,
-    `waits_on` (watch), and the shell-choice question in queue item 6. No code
-    changes until the decision.
+    turn, and a TODO's `waits_on` names a watch id. **Direction (2026-12-03):**
+    extend `shell` so a long-running command can run in the background —
+    detached from the turn, tracked, with its output and exit status arriving
+    later — instead of keeping a separate wait mechanism. That gives `shell` the
+    capability `watch` was standing in for, and `verify` can then be re-examined
+    as a convenience over it. Nothing is removed until the shell has the
+    capability and the prompt, hooks and `waits_on` are moved with it. Decide
+    per tool.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
