@@ -750,6 +750,17 @@ push each verified slice to `main` before proceeding to the next slice.
     is the running ones. Open: the expiry window (proposal: 10 minutes), whether
     the output view tails live (the shell tool already streams) or shows the
     buffered result, and the keys for open/select/close.
+16. **The agent cannot pause a goal — requested 2026-12-04.** The `goal` tool's
+    ops are `add`, `cancel` and `list`, and the user has `/goal pause` and
+    `/goal resume`; the model has no way to park one. Its only choices are
+    cancel (losing the intent) or leave it pending and be nudged about it every
+    turn. Add `pause` and `resume` ops so a goal can be set aside and picked up
+    when work on it starts again — including in a later session. The state half
+    is already shipped: `GoalItem::is_paused`, the `⏸` row, the nudge filtering
+    (`is_active` means pending) and persistence in `SessionState` across resume.
+    Needs: the ops, an unknown-id refusal, idempotence, the rendered result and
+    tool tests. Decide whether a paused goal can be cancelled or resumed by the
+    same id, and whether `add` may replace one (it replaces active goals today).
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
