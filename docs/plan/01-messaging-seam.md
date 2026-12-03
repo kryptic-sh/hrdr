@@ -53,10 +53,14 @@ transport, not the layer that owns messaging.
    every addressable endpoint needs an authenticated identity — a device key
    signing an envelope that names the agent — so the same check covers
    in-process, same-machine and remote senders ([03](03-remote-messaging.md)).
-3. **Replies.** The child must be able to ask the parent a question mid-work and
-   wait for an answer without ending its turn, and the parent must be able to
-   answer a question without cancelling the child's work. What delivery points
-   exist for that (the turn loop's steering drain is the only one today)?
+3. **Replies.** **Decided 2026-12-03:** messages are SMS/email-shaped, not RPC.
+   A send reports that it was sent (`accepted` today) and nothing more — no read
+   receipt, no blocking ask, no wait for an answer. A reply is just another
+   message, delivered at the receiver's next round through the same steering
+   drain; the child keeps working after sending, and the parent answers without
+   cancelling the child's work. Open: what a send that cannot be delivered says
+   synchronously, and how an undelivered message is reported on exit/rotation
+   (the session layer already reports those).
 4. **Capabilities.** **Decided 2026-12-03:** every agent gets the same peer chat
    interface as a main session (`sessions` / `message_session`); a sub-agent's
    access is off by default and the main agent (or an orchestrator) grants it

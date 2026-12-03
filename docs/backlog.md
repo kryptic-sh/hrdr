@@ -257,7 +257,9 @@ push each verified slice to `main` before proceeding to the next slice.
    to the session, while a granted child messages another sub-agent directly (a
    DM, not routed through the main agent) — and, once network comms exist, a
    peer in another session or on another machine. The main agent reads every
-   such DM and can intervene or send guidance from it. That makes each sub-agent
+   such DM and can intervene or send guidance from it. A send is
+   SMS/email-shaped: the sender is told it was sent, a reply arrives as just
+   another message (no read receipt, no blocking ask). That makes each sub-agent
    an addressable endpoint (`PeerIdentity.agent` is always `"main"` today); the
    one-seam work and the authenticated envelope (queue items 12 and 13) carry
    the identity. How the grant is represented and revoked, how the main agent
