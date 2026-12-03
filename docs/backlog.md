@@ -799,6 +799,22 @@ push each verified slice to `main` before proceeding to the next slice.
       whether the sweep runs at startup, on a background task, or both, and
       record the run's end time in the file rather than relying on mtime alone
       (a long tail of appends would keep pushing the expiry out).
+    - **The main-session half already ships — requested 2026-12-04.** The hourly
+      retention worker (`hrdr-tui/src/lib.rs`) calls
+      `sweep_sessions(config.session_compress_after, config.session_purge_after)`
+      — first pass 30 s after start, then hourly. The defaults
+      (`hrdr-agent/src/config.rs`) are compress after 7 days and purge after 30
+      days idle; both are configurable (`session_purge_after` in seconds, 0
+      disables the phase). A purge deletes the session's `.json`/`.json.zst`,
+      its `.jsonl`, the journal and `subagents/<id>/`, under that session's
+      open-lock, so a session another instance has open is skipped. **The gap is
+      the exemption:** only sessions with `named_by_user == false` are purged —
+      a session the user named is kept forever. Decide whether a named session
+      should also expire after 30 idle days (the request says "just like the
+      sub-agents"), and if so whether naming extends the window or is meant to
+      keep it for good. Note also that the sub-agent 7-day rule is shorter than
+      its parent session's 30, so a live session keeps a transcript directory
+      whose files inside it have already expired.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
