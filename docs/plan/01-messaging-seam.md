@@ -59,12 +59,15 @@ transport, not the layer that owns messaging.
    exist for that (the turn loop's steering drain is the only one today)?
 4. **Capabilities.** Which tools does a child get — the same `sessions` /
    `message_session`, or a narrower pair? **Decided 2026-12-03:** the session is
-   a group chat. A child may message another sub-agent directly, and the main
-   agent reads those sub-agent DMs and can intervene or send guidance. Still
-   open: whether a child may address a peer session, how the main agent's copy
-   of a child-to-child exchange is surfaced (message, notice or transcript
-   entry), whether a child sees another's DM to the main agent, and what all of
-   that does to the per-repo sub-agent caps and to provenance.
+   a group chat. A sub-agent has no peer access by default; the main agent may
+   grant it, and then the child may DM another sub-agent directly (and, once
+   remote messaging exists, a peer in another session or on another machine).
+   The main agent reads those DMs and can intervene or send guidance. Still
+   open: how the grant is represented and revoked, which tools a granted child
+   gets, how the main agent's copy of a child-to-child exchange is surfaced
+   (message, notice or transcript entry), whether a child sees another's DM to
+   the main agent, and what all of that does to the per-repo sub-agent caps and
+   to provenance.
 5. **Delivery guarantees.** Ordering, one message at a time on a busy agent,
    undelivered messages on rotation/exit, wake of an idle runtime — the session
    layer's rules, and whether the in-process transport inherits them unchanged.

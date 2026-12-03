@@ -252,37 +252,39 @@ push each verified slice to `main` before proceeding to the next slice.
    `START_RETRY_DELAY` (`a_failed_start_is_retried_and_announced_once`). Only
    the main agent gets the tools — sub-agents cannot message peers, so no child
    identity is issued yet. **Decided 2026-12-03:** the session is effectively a
-   group chat. Main ↔ sub-agent traffic is visible to the session, while a
-   sub-agent may message another sub-agent directly (a DM, so two working on the
-   same problem coordinate without routing everything through the main agent),
-   and the main agent reads every such DM and can intervene or send guidance
-   from it. That makes each sub-agent an addressable endpoint
-   (`PeerIdentity.agent` is always `"main"` today) and puts every sub-agent
-   exchange in front of the main agent; the one-seam work and the authenticated
-   envelope (queue items 12 and 13) carry the identity. How the main agent sees
-   a DM — a message, a notice or a transcript entry — whether a sub-agent sees
-   another's DM to the main agent, and whether a child may address a peer in
-   another session are open in [plan 01](plan/01-messaging-seam.md). Headless
-   `hrdr run` (`apps/hrdr`'s `headless_messaging`) registers as `run-<pid>`
-   during its prompt's turn, closes admission when that turn ends, and runs the
-   accepted messages as further turns; `tests/headless_messaging.rs` covers it
-   across real processes. One full-suite run saw the peer's `Messaging::start`
-   fail with `WouldBlock`: the directory mutation lock is held across an fsync
-   in `MutationGuard`, and the retry budget was the 2s wire deadline. Directory
-   operations now retry for `DIRECTORY_DEADLINE`; one later full run passed,
-   which does not prove the flake is gone. That fix left both ends of a message
-   exchange on the 2s wire deadline while the receiver's sender check could wait
-   out the full directory budget, so on Windows CI a send failed twice with
-   `BrokenPipe` (`headless_messaging`, then the pty session-switch test, never
-   locally): the receiver's worker timed out and dropped the pipe. Message
-   exchanges now run to `MESSAGE_DEADLINE` on both ends, and a test holds the
-   directory lock past the wire deadline. **Not the whole story:** the pty send
-   failed with `BrokenPipe` once more on Windows CI afterwards (leak-guard job,
-   run for `dc022eca`). The next suspect, hardened but unproven: `serve` ended
-   the whole server on any accept error outside `unavailable`, and a Windows
-   accept authenticates each client (`OpenProcess` on a client already exiting
-   can fail access-denied), so one vanishing discovery probe could stop a
-   session serving. Per-client authentication failures now surface as
+   group chat. Main ↔ sub-agent traffic is visible to the session. A sub-agent's
+   peer access is off by default; the main agent may grant a child direct access
+   to peers when the work needs it, and then the child messages another
+   sub-agent directly (a DM, not routed through the main agent) — and, once
+   network comms exist, a peer in another session or on another machine. The
+   main agent reads every such DM and can intervene or send guidance from it.
+   That makes each sub-agent an addressable endpoint (`PeerIdentity.agent` is
+   always `"main"` today) and puts every sub-agent exchange in front of the main
+   agent; the one-seam work and the authenticated envelope (queue items 12
+   and 13) carry the identity. How the grant is represented and revoked, how the
+   main agent sees a DM — a message, a notice or a transcript entry — and
+   whether a sub-agent sees another's DM to the main agent are open in
+   [plan 01](plan/01-messaging-seam.md). Headless `hrdr run` (`apps/hrdr`'s
+   `headless_messaging`) registers as `run-<pid>` during its prompt's turn,
+   closes admission when that turn ends, and runs the accepted messages as
+   further turns; `tests/headless_messaging.rs` covers it across real processes.
+   One full-suite run saw the peer's `Messaging::start` fail with `WouldBlock`:
+   the directory mutation lock is held across an fsync in `MutationGuard`, and
+   the retry budget was the 2s wire deadline. Directory operations now retry for
+   `DIRECTORY_DEADLINE`; one later full run passed, which does not prove the
+   flake is gone. That fix left both ends of a message exchange on the 2s wire
+   deadline while the receiver's sender check could wait out the full directory
+   budget, so on Windows CI a send failed twice with `BrokenPipe`
+   (`headless_messaging`, then the pty session-switch test, never locally): the
+   receiver's worker timed out and dropped the pipe. Message exchanges now run
+   to `MESSAGE_DEADLINE` on both ends, and a test holds the directory lock past
+   the wire deadline. **Not the whole story:** the pty send failed with
+   `BrokenPipe` once more on Windows CI afterwards (leak-guard job, run for
+   `dc022eca`). The next suspect, hardened but unproven: `serve` ended the whole
+   server on any accept error outside `unavailable`, and a Windows accept
+   authenticates each client (`OpenProcess` on a client already exiting can fail
+   access-denied), so one vanishing discovery probe could stop a session
+   serving. Per-client authentication failures now surface as
    `ConnectionAborted` (`local_ipc::transport::rejected_peer`), which `serve`
    skips. No test can provoke that failure deterministically; the pty test now
    reports, on a failed send, whether the target was still published, so a

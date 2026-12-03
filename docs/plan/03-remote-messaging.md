@@ -149,6 +149,9 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 - **Provenance in the prompt** already marks peer text as peer input, not a
   human instruction; remote must add the machine name so the model can tell
   "user's other session" from "user's other machine".
+- **Sub-agent access follows the local rule (decided 2026-12-03).** A sub-agent
+  reaches a remote peer only when the main agent grants it, the same permission
+  as a local DM; the default is no peer access.
 
 ## Security requirements
 
