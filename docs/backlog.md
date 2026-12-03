@@ -642,12 +642,13 @@ push each verified slice to `main` before proceeding to the next slice.
     on no specific provider or discovery service. Peers come from a configured
     candidate list that hrdr probes, plus a presence broadcast on every local
     network it is attached to (LAN, VLAN, or a VPN/tailnet that forwards it).
-    Discovery never implies trust: the user asks the current session to
-    authenticate with a discovered peer, and that fingerprint confirmation is
-    what pairs it. Pairing writes the peer into the `[[peers]]` config (name,
-    host/port, public key), which is the trust store. A send goes to a durable
-    outbox first and the caller waits up to 10 s: delivered → sent; not
-    delivered → the result names the offline peer and says the message is
+    hrdr listens for the broadcast and adds what it hears for the run; only
+    pairing persists a peer. Discovery never implies trust: the user asks the
+    current session to authenticate with a discovered peer, and that fingerprint
+    confirmation is what pairs it. Pairing writes the peer into the `[[peers]]`
+    config (name, host/port, public key), which is the trust store. A send goes
+    to a durable outbox first and the caller waits up to 10 s: delivered → sent;
+    not delivered → the result names the offline peer and says the message is
     queued, and it is retried when the peer returns. Undelivered entries expire
     30 days after they were queued; there is no relay. The first remote slice is
     text only — any text format, `text/markdown` by default — and attachments

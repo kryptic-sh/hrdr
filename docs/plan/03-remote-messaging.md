@@ -208,8 +208,10 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    routed network and in CI on loopback. On top, a gaming-style presence
    broadcast: each hrdr announces itself on every local network it is attached
    to — the LAN, a VLAN, or a VPN/tailnet that forwards broadcast/multicast —
-   and listens for the same. Where a network does not forward it (Tailscale does
-   not), the configured list is the fallback. Pairing is the only trust step.
+   and listens for the same. An announcement adds that peer to the candidate
+   list for this run; only pairing persists it. Where a network does not forward
+   it (Tailscale does not), the configured list is the fallback. Pairing is the
+   only trust step.
 4. **SSH exec fallback — later, not in the first slice** (the owner's machines
    reach each other over the tailnet). `[[peers]]` config (`host`, `name`,
    optional port); `ssh` discovery merged into `sessions`; delivery via stdin;
