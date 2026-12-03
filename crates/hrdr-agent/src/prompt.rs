@@ -1260,6 +1260,47 @@ fn apply_doc(
 /// measured — while one whose prefix above the marker trims to nothing is
 /// dropped in silence, because there is nothing to inject.
 pub fn gather_agent_docs(cwd: &Path, project: ProjectInstructions) -> AgentDocs {
+    gather_agent_docs_with(cwd, project, &global_agent_doc_candidates())
+}
+
+/// The candidate global instruction files, in priority order
+/// (`hrdr → agents → opencode → claude`). Split from
+/// [`gather_agent_docs`] so the order and the first-match routing are testable
+/// without mutating the process-wide `HOME`/XDG environment.
+fn global_agent_doc_candidates() -> Vec<std::path::PathBuf> {
+    candidate_global_docs(
+        crate::config_dir(),
+        hjkl_xdg::config_dir("agents").ok(),
+        hjkl_xdg::config_dir("opencode").ok(),
+        crate::agents_dir::home_dir(),
+    )
+}
+
+/// The candidate list built from explicit config roots — [`global_agent_doc_candidates`]
+/// with its environment reads removed, so the order is testable.
+fn candidate_global_docs(
+    hrdr: Option<std::path::PathBuf>,
+    agents: Option<std::path::PathBuf>,
+    opencode: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    for dir in [hrdr, agents, opencode].into_iter().flatten() {
+        paths.push(dir.join(AGENTS_FILE));
+    }
+    if let Some(home) = home {
+        paths.push(home.join(".claude/CLAUDE.md"));
+    }
+    paths
+}
+
+/// [`gather_agent_docs`] with the global candidates supplied, so a test can
+/// point them at temp dirs. The first candidate that exists as a file wins.
+fn gather_agent_docs_with(
+    cwd: &Path,
+    project: ProjectInstructions,
+    global_paths: &[std::path::PathBuf],
+) -> AgentDocs {
     let mut docs: Vec<String> = Vec::new();
     let mut global: Option<String> = None;
     let mut skipped: Vec<SkippedAgentDoc> = Vec::new();
@@ -1278,19 +1319,6 @@ pub fn gather_agent_docs(cwd: &Path, project: ProjectInstructions) -> AgentDocs 
     }
 
     // A single global instruction file, if any — first match wins.
-    // Priority: hrdr → agents → opencode → claude.
-    let mut global_paths: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(dir) = crate::config_dir() {
-        global_paths.push(dir.join(AGENTS_FILE));
-    }
-    for app in &["agents", "opencode"] {
-        if let Ok(d) = hjkl_xdg::config_dir(app) {
-            global_paths.push(d.join(AGENTS_FILE));
-        }
-    }
-    if let Some(home) = crate::agents_dir::home_dir() {
-        global_paths.push(home.join(".claude/CLAUDE.md"));
-    }
     if let Some(path) = global_paths.iter().find(|p| p.is_file()) {
         apply_doc(read_agent_doc(path), path, &mut skipped, |text| {
             global = Some(text);
@@ -3770,6 +3798,83 @@ mod tests {
             .project
             .unwrap();
         assert!(says(&docs, "Project-level"));
+    }
+
+    /// The global branch's candidate order is hrdr → agents → opencode →
+    /// `.claude/CLAUDE.md`, and only the roots supplied produce a candidate.
+    #[test]
+    fn global_doc_candidates_are_in_priority_order() {
+        let root = std::path::Path::new("/tmp/roots");
+        let paths = candidate_global_docs(
+            Some(root.join("hrdr")),
+            Some(root.join("agents")),
+            Some(root.join("opencode")),
+            Some(root.join("home")),
+        );
+        assert_eq!(
+            paths,
+            vec![
+                root.join("hrdr").join(AGENTS_FILE),
+                root.join("agents").join(AGENTS_FILE),
+                root.join("opencode").join(AGENTS_FILE),
+                root.join("home").join(".claude/CLAUDE.md"),
+            ]
+        );
+        // An unresolvable root contributes no candidate, without shifting the
+        // order of the ones that do.
+        assert_eq!(
+            candidate_global_docs(None, Some(root.join("agents")), None, None),
+            vec![root.join("agents").join(AGENTS_FILE)]
+        );
+    }
+
+    /// The first *existing* global candidate wins, and an oversized one is
+    /// reported and not injected — the same cap the project path enforces.
+    /// Driven through the explicit-candidates seam so no process-wide env is
+    /// mutated.
+    #[test]
+    fn the_global_doc_branch_takes_the_first_existing_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let candidates = candidate_global_docs(
+            Some(root.join("hrdr")),
+            Some(root.join("agents")),
+            Some(root.join("opencode")),
+            Some(root.join("home")),
+        );
+        for path in &candidates {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+
+        // Only the later candidates exist at first.
+        std::fs::write(&candidates[2], "opencode global").unwrap();
+        std::fs::write(&candidates[3], "claude global").unwrap();
+        let docs = gather_agent_docs_with(root, ProjectInstructions::Skip, &candidates);
+        let global = docs.global.as_deref().expect("a global doc is loaded");
+        assert!(says(global, "opencode global"), "{global}");
+        assert!(!says(global, "claude global"), "{global}");
+        assert!(docs.skipped.is_empty(), "{:?}", docs.skipped);
+        assert!(docs.project.is_none());
+
+        // Now the highest-priority candidate exists too, and wins.
+        std::fs::write(&candidates[0], "hrdr global").unwrap();
+        let docs = gather_agent_docs_with(root, ProjectInstructions::Skip, &candidates);
+        let global = docs.global.as_deref().expect("a global doc is loaded");
+        assert!(says(global, "hrdr global"), "{global}");
+        assert!(!says(global, "opencode global"), "{global}");
+
+        // An oversized winner is skipped (and reported) rather than injected,
+        // which is the case the >64 KiB fix exists for.
+        std::fs::write(&candidates[0], "x".repeat(70 * 1024)).unwrap();
+        let docs = gather_agent_docs_with(root, ProjectInstructions::Skip, &candidates);
+        assert!(docs.global.is_none(), "{:?}", docs.global);
+        assert!(
+            docs.skipped
+                .iter()
+                .any(|s| s.path == candidates[0] && s.reason == AgentDocSkip::TooLarge),
+            "{:?}",
+            docs.skipped
+        );
     }
 
     /// An `AGENTS.md` over the per-file cap is skipped — and **says so**.

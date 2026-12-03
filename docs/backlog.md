@@ -2044,15 +2044,6 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
   timeout) is the place to look, and the gap should be closed by a re-run rather
   than by treating a cancelled job as a pass.
 
-- **The global `AGENTS.md` branch has no test (noted 2026-12-02).** Every
-  `gather_agent_docs` test builds a project file; nothing exercises
-  `AgentDocs.global` (`config_dir()/AGENTS.md`, then `agents/`, `opencode/`,
-  `.claude/CLAUDE.md`). The branch shares `read_agent_doc`/`apply_doc` with the
-  project path, so the untested part is the candidate order and the
-  `global = Some` routing — which is exactly the path the >64 KiB fix exists
-  for. A test needs a config-dir seam that does not mutate process-wide env (the
-  suite deliberately avoids `set_var`); none exists today.
-
 - **`a_config_save_reaches_the_loop_through_the_watcher` flaked once under load
   (2026-11-29, local Windows, full workspace run, its binary taking four times
   its usual time).** It asserted the save was applied and found the old value;
