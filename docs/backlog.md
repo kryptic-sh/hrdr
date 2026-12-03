@@ -647,7 +647,9 @@ push each verified slice to `main` before proceeding to the next slice.
     to a durable outbox first and the caller waits up to 10 s: delivered → sent;
     not delivered → the result names the offline peer and says the message is
     queued, and it is retried when the peer returns. Undelivered entries expire
-    30 days after they were queued; there is no relay.
+    30 days after they were queued; there is no relay. The first remote slice is
+    text only — any text format, `text/markdown` by default — and attachments
+    come after it.
 14. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`

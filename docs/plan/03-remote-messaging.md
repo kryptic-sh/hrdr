@@ -188,9 +188,10 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    behind one channel. Prerequisite; nothing here starts before it.
 1. **Session keys and signed envelopes, on every transport.** Per-session
    Ed25519 identity, pairing with fingerprint confirmation, a signed envelope
-   naming session and agent, receiver-side verification before queueing, dedupe
-   by request id. Signing starts on the local pipe too (decided 2026-12-03), so
-   one envelope covers every transport from the first slice.
+   naming session and agent with a body content type (default `text/markdown`),
+   receiver-side verification before queueing, dedupe by request id. Signing
+   starts on the local pipe too (decided 2026-12-03), so one envelope covers
+   every transport from the first slice.
 2. **TCP + Noise IK for both transports.** Length-prefixed frames over TCP,
    Noise IK with pinned static keys: loopback for same-machine peers (plus the
    token handshake where the OS-user guarantee matters), any routed network
@@ -211,11 +212,15 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    queued, and the outbox keeps retrying when the peer returns. An entry that is
    never delivered is discarded 30 days after it was queued. No relay is
    involved.
+5. **Attachments — later.** The first slice is text only. The body carries a
+   content type, default `text/markdown` (agents read markdown best) and any
+   text format allowed; attachments follow once text works, over the same
+   channel (chunked) or a separate one — shape still open.
 
 ## Open questions for the owner
 
-- Which discovery mechanism: mDNS/DNS-SD, or a small hrdr-specific broadcast?
-- Do attachments travel, and if so over the same channel or a separate one?
+- Which discovery mechanism: mDNS/DNS-SD (link-local, so it does not cross a
+  VLAN or VPN), a small hrdr-specific broadcast, or probing a configured seed?
 - Should a remote session appear in `sessions` by default once its host is
   configured, or only after a probe succeeding in this session?
 
