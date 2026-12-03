@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The hjkl stack moves to 0.46.** `hjkl-engine-tui` now takes a ttyr key
+  event, so `hrdr-editor` converts crossterm's keys into ttyr's before handing
+  them to the engine; the clipboard backend also carries upstream's 0.44
+  fixes (an `OpenClipboard` retry, DIB mask handling, a 256 MiB read cap).
+  (`Cargo.toml`, `crates/hrdr-editor`).
+
 - **The prompt now carries the rules the shared `AGENTS.md` assumes hrdr
   ships.** Added: the attribution ban and its pre-push grep, push the finished
   slice and watch `git rev-parse @{u}` instead of a pre-push HEAD, the wrap-up

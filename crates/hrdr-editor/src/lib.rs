@@ -45,7 +45,63 @@ pub fn key_from_crossterm(key: &crossterm::event::KeyEvent) -> Option<EditorKey>
     if key.kind == crossterm::event::KeyEventKind::Release {
         return None;
     }
-    Some(hjkl_engine_tui::crossterm_to_input(*key))
+    Some(hjkl_engine_tui::ttyr_to_input(&to_ttyr_event(key)))
+}
+
+/// Adapt crossterm's key event to the ttyr event the engine's TUI adapter takes.
+/// Both model the same terminal keys, so the mapping is one-to-one for every key
+/// the editor binds; media and bare modifier keys have no engine binding and map
+/// to [`ttyr::event::KeyCode::Null`], which the adapter discards.
+fn to_ttyr_event(key: &crossterm::event::KeyEvent) -> ttyr::event::KeyEvent {
+    use crossterm::event as ct;
+    use ttyr::event as tt;
+    let code = match key.code {
+        ct::KeyCode::Backspace => tt::KeyCode::Backspace,
+        ct::KeyCode::Enter => tt::KeyCode::Enter,
+        ct::KeyCode::Left => tt::KeyCode::Left,
+        ct::KeyCode::Right => tt::KeyCode::Right,
+        ct::KeyCode::Up => tt::KeyCode::Up,
+        ct::KeyCode::Down => tt::KeyCode::Down,
+        ct::KeyCode::Home => tt::KeyCode::Home,
+        ct::KeyCode::End => tt::KeyCode::End,
+        ct::KeyCode::PageUp => tt::KeyCode::PageUp,
+        ct::KeyCode::PageDown => tt::KeyCode::PageDown,
+        ct::KeyCode::Tab => tt::KeyCode::Tab,
+        ct::KeyCode::BackTab => tt::KeyCode::BackTab,
+        ct::KeyCode::Delete => tt::KeyCode::Delete,
+        ct::KeyCode::Insert => tt::KeyCode::Insert,
+        ct::KeyCode::F(n) => tt::KeyCode::F(n),
+        ct::KeyCode::Char(c) => tt::KeyCode::Char(c),
+        ct::KeyCode::Null => tt::KeyCode::Null,
+        ct::KeyCode::Esc => tt::KeyCode::Esc,
+        ct::KeyCode::CapsLock => tt::KeyCode::CapsLock,
+        ct::KeyCode::ScrollLock => tt::KeyCode::ScrollLock,
+        ct::KeyCode::NumLock => tt::KeyCode::NumLock,
+        ct::KeyCode::PrintScreen => tt::KeyCode::PrintScreen,
+        ct::KeyCode::Pause => tt::KeyCode::Pause,
+        ct::KeyCode::Menu => tt::KeyCode::Menu,
+        ct::KeyCode::KeypadBegin => tt::KeyCode::KeypadBegin,
+        ct::KeyCode::Media(_) | ct::KeyCode::Modifier(_) => tt::KeyCode::Null,
+    };
+    let mut modifiers = tt::KeyModifiers::NONE;
+    for (from, to) in [
+        (ct::KeyModifiers::SHIFT, tt::KeyModifiers::SHIFT),
+        (ct::KeyModifiers::CONTROL, tt::KeyModifiers::CONTROL),
+        (ct::KeyModifiers::ALT, tt::KeyModifiers::ALT),
+        (ct::KeyModifiers::SUPER, tt::KeyModifiers::SUPER),
+        (ct::KeyModifiers::HYPER, tt::KeyModifiers::HYPER),
+        (ct::KeyModifiers::META, tt::KeyModifiers::META),
+    ] {
+        if key.modifiers.contains(from) {
+            modifiers |= to;
+        }
+    }
+    let kind = match key.kind {
+        ct::KeyEventKind::Press => tt::KeyEventKind::Press,
+        ct::KeyEventKind::Repeat => tt::KeyEventKind::Repeat,
+        ct::KeyEventKind::Release => tt::KeyEventKind::Release,
+    };
+    tt::KeyEvent::new(code, modifiers).with_kind(kind)
 }
 
 /// A pluggable editing discipline — the renderer-agnostic core of the seam.
@@ -1025,5 +1081,52 @@ mod vim_tests {
         e.set_content("fresh");
         type_keys(&mut e, "u");
         assert_eq!(e.content().trim_end_matches('\n'), "fresh");
+    }
+}
+
+#[cfg(test)]
+mod key_adapter_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    /// The crossterm→ttyr adapter keeps every key the editor binds, folds
+    /// Shift into the character meant, and drops releases.
+    #[test]
+    fn crossterm_events_map_to_the_engine_input() {
+        let plain =
+            key_from_crossterm(&KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(plain.key, EditorKeyCode::Char('a'));
+        assert!(!plain.ctrl && !plain.alt && !plain.shift);
+
+        let ctrl_w =
+            key_from_crossterm(&KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)).unwrap();
+        assert_eq!(ctrl_w.key, EditorKeyCode::Char('w'));
+        assert!(ctrl_w.ctrl);
+
+        let shift_a =
+            key_from_crossterm(&KeyEvent::new(KeyCode::Char('a'), KeyModifiers::SHIFT)).unwrap();
+        assert_eq!(
+            shift_a.key,
+            EditorKeyCode::Char('A'),
+            "Shift+a must arrive as the character meant"
+        );
+
+        for (code, expected) in [
+            (KeyCode::Esc, EditorKeyCode::Esc),
+            (KeyCode::Enter, EditorKeyCode::Enter),
+            (KeyCode::Left, EditorKeyCode::Left),
+            (KeyCode::Backspace, EditorKeyCode::Backspace),
+            (KeyCode::Tab, EditorKeyCode::Tab),
+        ] {
+            let got = key_from_crossterm(&KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+            assert_eq!(got.key, expected, "{code:?} must keep its identity");
+        }
+
+        let mut release = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        release.kind = KeyEventKind::Release;
+        assert!(
+            key_from_crossterm(&release).is_none(),
+            "releases must not reach the engine"
+        );
     }
 }

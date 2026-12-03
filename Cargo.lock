@@ -569,7 +569,7 @@ dependencies = [
  "mio",
  "parking_lot",
  "rustix",
- "signal-hook",
+ "signal-hook 0.3.18",
  "signal-hook-mio",
  "winapi",
 ]
@@ -1072,9 +1072,9 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hjkl-bonsai"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12e59529de6f939fc3d595ceb2cbd012d3f64615566f11e48bb048e03e30fd37"
+checksum = "c4f4330a6ee601ad7379658874187940242a95679da60353b83fd9db20a070d6"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1097,9 +1097,9 @@ dependencies = [
 
 [[package]]
 name = "hjkl-buffer"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f95f4aba0ab8764fd08d4b0d9ce86dc8e4ab82675451607bb8196ad2cf886a0"
+checksum = "29161915a8d38952c1d39294cf8df2012b42f2ee80f0467f7c2e93af12a1acf9"
 dependencies = [
  "regex",
  "ropey",
@@ -1109,9 +1109,9 @@ dependencies = [
 
 [[package]]
 name = "hjkl-buffer-tui"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3439afd7477d88451d2c9ea371b990d37a0ba69e2fb160f0e45e43517464689f"
+checksum = "29ef3123909ca9a4ae07e82c1419a7a36808064e627e6d31fbf9744746a96d4a"
 dependencies = [
  "hjkl-buffer",
  "ratatui",
@@ -1121,9 +1121,9 @@ dependencies = [
 
 [[package]]
 name = "hjkl-clipboard"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7193c1e7a8696f26aff0cae4b31cdd71ccb1959a487d229ed9548650ce347c5"
+checksum = "9c1343adb63498f49610b62871d0c88ac0f9da50aefe46294b444f94cbda91ee"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -1133,9 +1133,9 @@ dependencies = [
 
 [[package]]
 name = "hjkl-engine"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07f0a751c94d18b2d4c73bf439cc2f52d58f24d9d11862c2b1b8043be0538e56"
+checksum = "78d953c1584aeba59ac0e76c6be07fc35b35fc2c6a7fc9aa79924acb280652f7"
 dependencies = [
  "bitflags 2.13.2",
  "hjkl-buffer",
@@ -1149,21 +1149,21 @@ dependencies = [
 
 [[package]]
 name = "hjkl-engine-tui"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b978521ce2b902d08482e1b0a767900bac170c4084b76731eb9e7dd67b528931"
+checksum = "e70a7dd860604889a44c0c529068fc63607573f65aa431f68b2262753b5fe6d9"
 dependencies = [
- "crossterm",
  "hjkl-buffer",
  "hjkl-engine",
  "ratatui",
+ "ttyr",
 ]
 
 [[package]]
 name = "hjkl-fs"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae2d31fa8f37f0627facc86c8cdf4d3db43ff8e50180902a0091811e23bb2427"
+checksum = "9ad9fa47ab2e3a10df37203f604d207f40e1956e396fb2bfac132cdcc2dfad1e"
 dependencies = [
  "hjkl-xdg",
  "ignore",
@@ -1173,15 +1173,15 @@ dependencies = [
 
 [[package]]
 name = "hjkl-holler"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "575ac4ec96cd01deaa47656b55a3631711d2705db94929e6cc0acd006d8d32e1"
+checksum = "90357efc93d7cb4b52c787a937080b212d2c0dbad3e4fe230acfb57e110224f6"
 
 [[package]]
 name = "hjkl-holler-tui"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e1902b927aa5253a9ea34c231d2dc81d51813b3ab372718434ca9d8f1b240af"
+checksum = "d5031f168b1d7b664a9dc47c6f0f9c31613d531851e86170542a8acdc036fdbb"
 dependencies = [
  "hjkl-holler",
  "ratatui",
@@ -1189,15 +1189,15 @@ dependencies = [
 
 [[package]]
 name = "hjkl-icons"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00f6578064221e29dc09d95589a998a2ddea903a6b1563fa940d52804bc400ab"
+checksum = "08cb7b6084c5d4ada2cc93267d63e34f1de97b04c2d560c025a96c8af5093176"
 
 [[package]]
 name = "hjkl-keymap"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "515019a5a57aea23df3dad9234f599738e553b484f8c711052a621e4f9360958"
+checksum = "fa8c8c9d8930bc1db14c3990bafda3f55a2d074eafe6a3316c9bbdb36841dadb"
 dependencies = [
  "bitflags 2.13.2",
  "thiserror 2.0.21",
@@ -1205,9 +1205,9 @@ dependencies = [
 
 [[package]]
 name = "hjkl-lang"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ed0e4483bd896615de951f6f47d825749d2277879d9a735df9d219850d54b77"
+checksum = "b1390aa7706ab2ca2eae44993999a542470312924b5abb8079bc8596d60e937c"
 dependencies = [
  "anyhow",
  "hjkl-bonsai",
@@ -1216,18 +1216,18 @@ dependencies = [
 
 [[package]]
 name = "hjkl-markdown"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59d1248b8d4f13b87b357fa0e7d47830c75d5b7d272178339320b085a9e1700e"
+checksum = "0fa63e9e80168c311b16d9e7e6b82ca35c0cd3f2b7c10f923923ecf6235fa601"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "hjkl-markdown-tui"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d0d1c9d1e36623eb60a07f2d12c0463e6aa97441e7aae72426146637f28d1a1"
+checksum = "5f015de21b5ed435b1548b940567d0bb6fd377ffac3320801429277e3a8a73b5"
 dependencies = [
  "hjkl-markdown",
  "ratatui",
@@ -1236,15 +1236,15 @@ dependencies = [
 
 [[package]]
 name = "hjkl-splash"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fe77d8bf57b4d8972b7addf22daf9c4d64b384bd4d2f81230a72f7daf167539"
+checksum = "a201495154bfcf47a007b4437de209614ab4bc57c9e4e13c9f5fa2a90166db4c"
 
 [[package]]
 name = "hjkl-theme"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1e154d532686faf1e14debbc34eb50bea6158e3f025dd20c1991d9d976fdc80"
+checksum = "3d1f7eb9e228efb4812e604c3924bfe554c1d7c3a71bc2feb45ca56662103492"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1253,9 +1253,9 @@ dependencies = [
 
 [[package]]
 name = "hjkl-vim"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b218e189cac8e2b81ba482c481b8b11432bc0a082f990bb7be687af76a36255"
+checksum = "adbe2e9dddf9fa064a92be36d131e2750c8e86d0df26fd0df8daec42d77f62d5"
 dependencies = [
  "hjkl-buffer",
  "hjkl-engine",
@@ -1267,18 +1267,18 @@ dependencies = [
 
 [[package]]
 name = "hjkl-vim-types"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ea4de15517f6a3c375b6477fd9b864bb514d1d6bf40450c1e9439cb947202ac"
+checksum = "5aea1b8b1b8830e484d368583c16cf6de369c3db8204e01f5d36847a6fa1988f"
 dependencies = [
  "ropey",
 ]
 
 [[package]]
 name = "hjkl-xdg"
-version = "0.43.4"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90976463f050ebf73ac5e4d88b9de1d58fe606c76d7ad41a3388e9ef6a1e643a"
+checksum = "b3fef01410e48889fa37ec735d82f4366f32d5f424d1c4cc5c9ee238f6e39e6a"
 dependencies = [
  "dirs",
  "thiserror 2.0.21",
@@ -1375,6 +1375,7 @@ dependencies = [
  "hjkl-vim",
  "hrdr-test-support",
  "ratatui",
+ "ttyr",
  "unicode-width",
 ]
 
@@ -3233,6 +3234,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
 name = "signal-hook-mio"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3240,7 +3251,7 @@ checksum = "b75a19a7a740b25bc7944bdee6172368f988763b744e3d4dfe753f6b4ece40cc"
 dependencies = [
  "libc",
  "mio",
- "signal-hook",
+ "signal-hook 0.3.18",
 ]
 
 [[package]]
@@ -3478,7 +3489,7 @@ dependencies = [
  "bitflags 2.13.2",
  "parking_lot",
  "rustix",
- "signal-hook",
+ "signal-hook 0.3.18",
  "windows-sys 0.101.0",
 ]
 
@@ -3529,7 +3540,7 @@ dependencies = [
  "pest_derive",
  "phf",
  "sha2 0.10.9",
- "signal-hook",
+ "signal-hook 0.3.18",
  "siphasher",
  "terminfo",
  "termios",
@@ -3875,6 +3886,18 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "ttyr"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e05daa0a7ec067418ae8d5b276b7207886f486b3fef54a9a43fc7d5757ae71db"
+dependencies = [
+ "bitflags 2.13.2",
+ "rustix",
+ "signal-hook 0.4.6",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "typenum"
