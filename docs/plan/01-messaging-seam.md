@@ -54,13 +54,17 @@ transport, not the layer that owns messaging.
    level. The envelope metadata names the sender: session id, agent id (`main`
    or the sub-agent's task id), machine and key fingerprint, with the recipient
    signed as well so a message cannot be re-aimed. What the signature
-   authenticates is the session; the agent id is declared within it, so a
-   same-session agent could claim another's id — acceptable while the process is
-   the trust boundary and the main reads everything, and the reason per-agent
-   keys were traded away. Still open: whether a child is also reachable through
-   discovery outside its session, and whether a signature is checked (or
-   skipped) for in-process messages, where it is provenance rather than a
-   boundary.
+   authenticates is the session; the agent id is **stamped by the runtime** from
+   the calling agent's own context, never taken from a model-supplied `from`
+   field, so a model cannot claim to be another agent. That is the enforceable
+   contract: the seam owns the sender, the tool schema has no sender parameter.
+   What it is not is cryptographic against a compromised process — which can
+   read the session key anyway. Per-agent keys, certified by the session key,
+   are the only way to make the agent id survive a compromised process or an
+   untrusted relay; in-process they buy nothing, and they were traded away for
+   simplicity. Still open: whether a child is also reachable through discovery
+   outside its session, and whether a signature is checked (or skipped) for
+   in-process messages, where it is provenance rather than a boundary.
 3. **Replies.** **Decided 2026-12-03:** messages are SMS/email-shaped, not RPC.
    A send reports that it was sent (`accepted` today) and nothing more — no read
    receipt, no blocking ask, no wait for an answer. A reply is just another
