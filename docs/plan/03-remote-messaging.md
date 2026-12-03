@@ -144,7 +144,9 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
   it. **Decided 2026-12-03:** peers are found by network discovery, but
   discovery never implies trust — the user asks the current session to
   authenticate with a discovered peer, and the fingerprint confirmation is what
-  pairs it.
+  pairs it. **Decided 2026-12-03:** a successful pairing appends the peer to the
+  `[[peers]]` config, which is the trust store (name, host/port, public key);
+  the fingerprint is derived from the stored key rather than kept beside it.
 - **What the sender's identity rests on.** Phase 1 can bind a message to "this
   SSH login from this host key" and present it as remote provenance ("peer on
   `box2` via SSH"), without pretending it is the same-user guarantee local has.

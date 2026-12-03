@@ -642,7 +642,8 @@ push each verified slice to `main` before proceeding to the next slice.
     on no specific provider or discovery service. Peers are found by network
     discovery, but discovery never implies trust: the user asks the current
     session to authenticate with a discovered peer, and that fingerprint
-    confirmation is what pairs it.
+    confirmation is what pairs it. Pairing writes the peer into the `[[peers]]`
+    config (name, host/port, public key), which is the trust store.
 14. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
