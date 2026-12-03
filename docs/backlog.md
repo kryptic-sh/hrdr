@@ -251,22 +251,24 @@ push each verified slice to `main` before proceeding to the next slice.
    mints the id (2026-10-29). A failed start is retried, backing off from
    `START_RETRY_DELAY` (`a_failed_start_is_retried_and_announced_once`). Only
    the main agent gets the tools — sub-agents cannot message peers, so no child
-   identity is issued yet. **Decided 2026-12-03:** sub-agents must be able to
-   message each other directly, so two working on the same problem coordinate
-   without routing everything through the main agent; the main agent must see
-   those messages and be able to intervene or send guidance from them. That
-   makes each sub-agent an addressable endpoint (`PeerIdentity.agent` is always
-   `"main"` today) and puts every sub-agent exchange in front of the main agent;
-   the one-seam work and the authenticated envelope (queue items 12 and 13)
-   carry the identity. How the main agent sees an exchange — a message, a notice
-   or a transcript entry — and whether a sub-agent may address a peer in another
-   session are open in [plan 01](plan/01-messaging-seam.md). Headless `hrdr run`
-   (`apps/hrdr`'s `headless_messaging`) registers as `run-<pid>` during its
-   prompt's turn, closes admission when that turn ends, and runs the accepted
-   messages as further turns; `tests/headless_messaging.rs` covers it across
-   real processes. One full-suite run saw the peer's `Messaging::start` fail
-   with `WouldBlock`: the directory mutation lock is held across an fsync in
-   `MutationGuard`, and the retry budget was the 2s wire deadline. Directory
+   identity is issued yet. **Decided 2026-12-03:** the session is effectively a
+   group chat. Main ↔ sub-agent traffic is visible to the session, while a
+   sub-agent may message another sub-agent directly (a DM, so two working on the
+   same problem coordinate without routing everything through the main agent),
+   and the main agent reads every such DM and can intervene or send guidance
+   from it. That makes each sub-agent an addressable endpoint
+   (`PeerIdentity.agent` is always `"main"` today) and puts every sub-agent
+   exchange in front of the main agent; the one-seam work and the authenticated
+   envelope (queue items 12 and 13) carry the identity. How the main agent sees
+   a DM — a message, a notice or a transcript entry — whether a sub-agent sees
+   another's DM to the main agent, and whether a child may address a peer in
+   another session are open in [plan 01](plan/01-messaging-seam.md). Headless
+   `hrdr run` (`apps/hrdr`'s `headless_messaging`) registers as `run-<pid>`
+   during its prompt's turn, closes admission when that turn ends, and runs the
+   accepted messages as further turns; `tests/headless_messaging.rs` covers it
+   across real processes. One full-suite run saw the peer's `Messaging::start`
+   fail with `WouldBlock`: the directory mutation lock is held across an fsync
+   in `MutationGuard`, and the retry budget was the 2s wire deadline. Directory
    operations now retry for `DIRECTORY_DEADLINE`; one later full run passed,
    which does not prove the flake is gone. That fix left both ends of a message
    exchange on the 2s wire deadline while the receiver's sender check could wait
