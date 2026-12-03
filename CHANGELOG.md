@@ -65,6 +65,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   twice for one cache window, or when the budget preflight refuses, and it
   reports a notice when it fires (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
+### Fixed
+
+- **Launch-time CLI overrides survive a config reload.** `--effort`,
+  `--auto-compact`, `--auto-compact-size` and `--compaction-reserved` are
+  re-layered onto the reloaded config, so editing the file no longer replaces a
+  value chosen for this run — and the context gauge's red line no longer moves
+  with it. (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
+
 ## [0.20.0] - 2026-12-03
 
 ### Added

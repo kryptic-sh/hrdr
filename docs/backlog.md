@@ -2222,16 +2222,6 @@ Windows arm compiles locally now.
 
 ## Known behaviour to revisit
 
-- **A config reload drops launch-time CLI overrides (noted 2026-12-03).**
-  `apply_config_reload` re-reads the file and env through
-  `AgentConfig::reload_checked`, which knows nothing about the CLI, so a launch
-  value of `--auto-compact-size`, `--auto-compact`, `--compaction-reserved` or
-  `--effort` is replaced by the file's value on the first reload — and the
-  context gauge's red line moves with it. Inherited, not new: the flag added for
-  `auto_compact_size` joins the same set. Decide whether CLI values should
-  survive a reload (re-layer them after the re-read) or whether the reload is
-  documented as "the file wins".
-
 Not bugs; things whose surprise is worth having written down.
 
 - **A refused launch identity is only detected for ChatGPT entitlements.** Added

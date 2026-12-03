@@ -149,6 +149,7 @@ pub use config::{
     DEFAULT_TODO_TTL_TURNS,
     GuardrailConfig,
     HookConfig,
+    LaunchOverrides,
     LspFileConfig,
     LspServerEntry,
     McpServerConfig,

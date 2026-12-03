@@ -171,6 +171,7 @@ pub async fn run(
     logo: &'static str,
     command: Option<String>,
     refused: Option<RefusedDefault>,
+    launch_overrides: hrdr_agent::LaunchOverrides,
 ) -> Result<()> {
     // Install a panic hook that restores the terminal to its normal state
     // *before* the panic message and backtrace are printed.  Without this the
@@ -213,6 +214,7 @@ pub async fn run(
     }
 
     let mut app = App::new(config, ui, logo)?;
+    app.set_launch_overrides(launch_overrides);
     // A refused launch identity is the one thing to answer before the first frame:
     // say why, then put the user in front of the picker. The startup line runs after,
     // because the picker it may be waiting on is already up.

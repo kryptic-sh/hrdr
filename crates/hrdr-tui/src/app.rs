@@ -615,6 +615,8 @@ pub(crate) struct App {
     pub(crate) icon_mode: hjkl_icons::IconMode,
     /// Config kept for mid-session provider resolution (the `/model` picker).
     cfg: AgentConfig,
+    /// CLI values that outrank a config reload — see [`hrdr_agent::LaunchOverrides`].
+    launch_overrides: hrdr_agent::LaunchOverrides,
     /// Last-seen mtime of the config file, for hot-reload polling.
     config_mtime: Option<SystemTime>,
     /// OS clipboard for `/copy` (None if unavailable).
@@ -1058,6 +1060,7 @@ impl App {
             branch,
             icon_mode,
             cfg,
+            launch_overrides: hrdr_agent::LaunchOverrides::default(),
             config_mtime: current_config_mtime(),
             clipboard: Clipboard::new().ok(),
             pending_attachments: Vec::new(),
@@ -1167,6 +1170,12 @@ impl App {
             app.auto_resume_latest();
         }
         Ok(app)
+    }
+
+    /// Carry the launch command line's explicit overrides into every later
+    /// config reload; a flag the user typed outranks the file's value.
+    pub(crate) fn set_launch_overrides(&mut self, overrides: hrdr_agent::LaunchOverrides) {
+        self.launch_overrides = overrides;
     }
 
     /// Put the session's agent in the registry, and keep its chrome there in step
@@ -3006,7 +3015,10 @@ impl App {
     /// settings and warn instead of resetting.
     fn apply_config_reload(&mut self, manual: bool) {
         match AgentConfig::reload_checked(self.cfg.unix_style_paths) {
-            Ok(cfg) => {
+            Ok(mut cfg) => {
+                // A CLI flag is an explicit choice for this run: a config edit
+                // reloads the file's values but must not replace one.
+                self.launch_overrides.apply(&mut cfg);
                 self.apply_runtime_config(&cfg, &hrdr_app::UiConfig::load());
                 self.cfg = cfg;
                 self.system(if manual {

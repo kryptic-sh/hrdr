@@ -876,8 +876,10 @@ async fn main() -> Result<()> {
     if let Some(t) = cli.theme {
         ui.theme = Some(t);
     }
+    let mut launch_overrides = hrdr_agent::LaunchOverrides::default();
     if let Some(e) = cli.effort {
         config.effort = Some(e);
+        launch_overrides.effort = config.effort.clone();
     }
     if let Some(m) = cli.subagent_model {
         config.subagent_model = Some(
@@ -909,7 +911,10 @@ async fn main() -> Result<()> {
     }
     if let Some(b) = cli.auto_compact.as_deref() {
         match hrdr_agent::parse_toggle_or_num(b) {
-            Some(b) => config.auto_compact = b,
+            Some(b) => {
+                config.auto_compact = b;
+                launch_overrides.auto_compact = Some(b);
+            }
             // A mistyped `--auto-compact` is never dropped silently — the
             // failure mode is compaction left ON for a user who meant to
             // disable it. The `$HRDR_AUTO_COMPACT` env path warns through
@@ -938,7 +943,10 @@ async fn main() -> Result<()> {
                          {floor} — keeping {current}",
                         config.preserve_recent_tokens
                     ),
-                    _ => config.auto_compact_size = Some(size),
+                    _ => {
+                        config.auto_compact_size = Some(size);
+                        launch_overrides.auto_compact_size = Some(size);
+                    }
                 }
             }
             Err(reason) => {
@@ -948,6 +956,7 @@ async fn main() -> Result<()> {
     }
     if let Some(n) = cli.compaction_reserved {
         config.compaction_reserved = n;
+        launch_overrides.compaction_reserved = Some(n);
     }
     if let Some(n) = cli.max_readonly_subagents {
         config.max_readonly_subagents = n;
@@ -1132,7 +1141,15 @@ async fn main() -> Result<()> {
         // `hrdr "/model gpt-5"` mean the same thing.
         None => {
             let command = (!cli.input.is_empty()).then(|| cli.input.join(" "));
-            hrdr_tui::run(config, ui, LOGO_ART, command, refused_startup).await
+            hrdr_tui::run(
+                config,
+                ui,
+                LOGO_ART,
+                command,
+                refused_startup,
+                launch_overrides,
+            )
+            .await
         }
     }
 }

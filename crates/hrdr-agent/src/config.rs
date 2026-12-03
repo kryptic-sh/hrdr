@@ -338,6 +338,35 @@ where
     d.deserialize_any(SizeVisitor).map(Some)
 }
 
+/// Launch-time values that outrank a config reload. A CLI flag is an explicit
+/// choice for this run, so editing the config file must not silently replace it;
+/// only the knobs the runtime config path re-applies are carried here.
+#[derive(Debug, Clone, Default)]
+pub struct LaunchOverrides {
+    pub effort: Option<String>,
+    pub auto_compact: Option<bool>,
+    pub auto_compact_size: Option<AutoCompactSize>,
+    pub compaction_reserved: Option<u32>,
+}
+
+impl LaunchOverrides {
+    /// Re-layer the launch flags onto a freshly reloaded config.
+    pub fn apply(&self, config: &mut AgentConfig) {
+        if let Some(effort) = &self.effort {
+            config.effort = Some(effort.clone());
+        }
+        if let Some(on) = self.auto_compact {
+            config.auto_compact = on;
+        }
+        if let Some(size) = self.auto_compact_size {
+            config.auto_compact_size = Some(size);
+        }
+        if let Some(reserved) = self.compaction_reserved {
+            config.compaction_reserved = reserved;
+        }
+    }
+}
+
 /// The model identity — WHICH model at WHICH provider — is the single
 /// [`model`](Self::model) field. `base_url` / `api_key` / `api_version` /
 /// `headers` are **derived** from it: they are the cached output of
@@ -3576,5 +3605,42 @@ mod auto_compact_size_tests {
             .unwrap();
         setter(&mut cfg, "90000").unwrap();
         assert_eq!(cfg.auto_compact_size, Some(AutoCompactSize::Tokens(90_000)));
+    }
+}
+
+#[cfg(test)]
+mod launch_overrides_tests {
+    use super::*;
+
+    /// A config reload re-reads the file; the launch flags are layered back on
+    /// top, so a value the user typed on the command line survives the edit.
+    #[test]
+    fn launch_flags_outrank_reloaded_file_values() {
+        let mut reloaded = AgentConfig {
+            effort: Some("low".to_string()),
+            auto_compact: false,
+            auto_compact_size: Some(AutoCompactSize::Percent(50)),
+            compaction_reserved: 8_000,
+            ..Default::default()
+        };
+        let overrides = LaunchOverrides {
+            effort: Some("high".to_string()),
+            auto_compact: Some(true),
+            auto_compact_size: Some(AutoCompactSize::Tokens(42_000)),
+            compaction_reserved: Some(16_384),
+        };
+        overrides.apply(&mut reloaded);
+        assert_eq!(reloaded.effort.as_deref(), Some("high"));
+        assert!(reloaded.auto_compact);
+        assert_eq!(
+            reloaded.auto_compact_size,
+            Some(AutoCompactSize::Tokens(42_000))
+        );
+        assert_eq!(reloaded.compaction_reserved, 16_384);
+
+        // A flag the user did not pass leaves the reloaded value alone.
+        LaunchOverrides::default().apply(&mut reloaded);
+        assert_eq!(reloaded.effort.as_deref(), Some("high"));
+        assert!(reloaded.auto_compact);
     }
 }
