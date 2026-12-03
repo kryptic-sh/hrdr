@@ -148,8 +148,9 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
   message is signed by the session key (main) or the child's key with its
   certificate attached, so a receiver verifies the chain and the agent id. The
   SSH channel is only the pipe. **Decided 2026-12-03:** the install key is a
-  0600 file in the config directory (no OS keystore). Open: what a changed
-  fingerprint does.
+  0600 file in the config directory (no OS keystore). **Decided 2026-12-03:** a
+  changed fingerprint refuses by default; an explicit re-pair shows the old and
+  new fingerprints and is the only way through.
 - **Direction.** The receiving side must also be authenticated to the sender;
   the SSH host key does that in phase 1.
 - **Provenance in the prompt** already marks peer text as peer input, not a
@@ -195,7 +196,6 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 
 ## Open questions for the owner
 
-- A changed install-key fingerprint: refuse and require an explicit re-pair?
 - Which machines, and how do they reach each other — SSH, Tailscale, both?
 - Must messages queue while the peer machine's session is offline (needs a
   store-and-forward relay), or is "peer not reachable" acceptable?

@@ -633,7 +633,9 @@ push each verified slice to `main` before proceeding to the next slice.
     session keys, and a session key certifies each sub-agent's short-lived key.
     It lives in a 0600 file in the config directory. **Decided 2026-12-03:**
     signing starts on the local pipe too, so every transport uses the same
-    signed envelope from the first slice. Open: what a changed fingerprint does.
+    signed envelope from the first slice. A changed fingerprint refuses by
+    default, and an explicit re-pair — showing old and new — is the only way
+    through.
 14. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
