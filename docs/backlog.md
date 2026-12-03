@@ -749,12 +749,24 @@ push each verified slice to `main` before proceeding to the next slice.
     Linux run could be handed a command that only exists on macOS. Open details:
     rebuild the section when the CI config changes, and what to say when the
     repo has no CI gate. **Decided 2026-12-03:** `watch` is removed as a tool
-    once `shell background: true` ships. Instead, `shell` takes a `type` field —
-    an enum with `normal` (the default), `watch` and `verify` — so the three
-    behaviours live on one tool rather than on separate ones. `watch` means the
-    command is a check re-run on an interval until it exits 0, waking the agent;
-    `verify` marks a command as gate evidence. `waits_on` then names a
-    background task id, not a watch id.
+    once `shell background: true` ships. `shell` takes a `type` field — `normal`
+    (the default), `watch` and `verify` — which is a **UX label** for rendering
+    background runs, not an enforcement: `normal` for any command, `verify` for
+    one that came from the CI gate, `watch` for something the agent is waiting
+    on. The whole-gate rule stays in the prompt section; there is no ledger.
+    Background shell commands join the background-task list, and a "Background
+    commands" item counts the running ones and opens a panel to inspect them —
+    see queue item 17. `waits_on` then names a background task id, not a watch
+    id.
+17. **Background commands panel — requested 2026-12-03.** A status item shows
+    how many background shell commands are running; activating it opens a popup
+    or panel listing them, and selecting one shows its output. They join the
+    existing background-task registry (`BackgroundTask`; the
+    `hrdr-app::subagents` panel renders sub-agent rows today), so one panel
+    covers sub-agents, watches and commands once `watch` is folded in. Open:
+    whether finished commands stay in the list with their output until
+    dismissed, whether the output view tails live (the shell tool already
+    streams) or shows the buffered result, and the keys for open/select/close.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
