@@ -879,6 +879,8 @@ push each verified slice to `main` before proceeding to the next slice.
       - `retention_session_purge_after` — 30 days idle (main session expiry).
       - `retention_session_compress_after` — 7 days idle (compress the `.json`
         to `.json.zst`).
+      - `retention_subagent_compress_after` — 24 h (sub-agent transcript
+        compressed after one idle day).
       - `retention_subagent_purge_after` — 7 days (sub-agent transcript expiry).
       - `retention_sweep_start_after` — 600 s; the offset after launch before
         the first pass (the requested 10 minutes).
@@ -914,8 +916,13 @@ push each verified slice to `main` before proceeding to the next slice.
       `<id>.jsonl` beside it (main session _and_ each sub-agent run) stays
       plaintext until the purge deletes it, and it is the bigger file — one line
       per event, tool args and results included. Compress it to `<id>.jsonl.zst`
-      on the same `retention_compress_after` clock, at the same zstd level, with
-      the same preserved mtime. Three pieces change with it:
+      at the same zstd level and with the same preserved mtime. Each transcript
+      follows its own clock: the main session's with
+      `retention_session_compress_after` (7 days), a sub-agent's with
+      `retention_subagent_compress_after` (**24 h** — a delegated run's output
+      is what piles up fastest and is the least likely to be re-read a day
+      later, while its 7-day purge window still gives six days of access to the
+      compressed copy). Three pieces change with it:
       - **Read:** `text_lines` (`hrdr-agent/src/transcript_log.rs`) opens the
         path plainly today. It must decode a `.zst` transparently through
         `zstd::stream::read::Decoder` + `BufReader`, still splitting on newlines
