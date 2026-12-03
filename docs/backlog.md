@@ -719,11 +719,14 @@ push each verified slice to `main` before proceeding to the next slice.
     turn, and a TODO's `waits_on` names a watch id. **Direction (2026-12-03):**
     extend `shell` so a long-running command can run in the background —
     detached from the turn, tracked, with its output and exit status arriving
-    later — instead of keeping a separate wait mechanism. That gives `shell` the
-    capability `watch` was standing in for, and `verify` can then be re-examined
-    as a convenience over it. Nothing is removed until the shell has the
-    capability and the prompt, hooks and `waits_on` are moved with it. Decide
-    per tool.
+    later — instead of keeping a separate wait mechanism. `shell` already takes
+    `timeout_secs` (default 300, raised for a cold build or a full suite); what
+    it lacks is running while the turn continues — the call awaits the process —
+    and the wake when it finishes, which is exactly what `watch` provides today.
+    That gives `shell` the capability `watch` was standing in for, and `verify`
+    can then be re-examined as a convenience over it. Nothing is removed until
+    the shell has the capability and the prompt, hooks and `waits_on` are moved
+    with it. Decide per tool.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
