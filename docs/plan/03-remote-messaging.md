@@ -141,7 +141,10 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
   remote slice is direct TCP + Noise IK with explicit `[[peers]]` config, over
   whatever routed network the machines share — LAN, VLAN, tailnet or another VPN
   — with no dependency on a specific provider. The SSH exec fallback is not in
-  it.
+  it. **Decided 2026-12-03:** peers are found by network discovery, but
+  discovery never implies trust — the user asks the current session to
+  authenticate with a discovered peer, and the fingerprint confirmation is what
+  pairs it.
 - **What the sender's identity rests on.** Phase 1 can bind a message to "this
   SSH login from this host key" and present it as remote provenance ("peer on
   `box2` via SSH"), without pretending it is the same-user guarantee local has.
@@ -204,8 +207,7 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 
 ## Open questions for the owner
 
-- Peer discovery: explicit `[[peers]]` entries only, or also discovery of
-  tailnet/LAN hosts?
+- Which discovery mechanism: mDNS/DNS-SD, or a small hrdr-specific broadcast?
 - Must messages queue while the peer machine's session is offline (needs a
   store-and-forward relay), or is "peer not reachable" acceptable?
 - Do attachments travel, and if so over the same channel or a separate one?
