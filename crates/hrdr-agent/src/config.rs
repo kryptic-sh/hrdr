@@ -366,7 +366,11 @@ pub struct AgentConfig {
     /// Windows path-label separators; ignored on Unix. Defaults to `true`.
     pub unix_style_paths: bool,
     pub temperature: Option<f32>,
-    /// Safety bound on tool-call iterations per user turn.
+    /// Safety bound on tool-call iterations per user turn. A long legitimate
+    /// run — a backlog sweep, a large migration — can spend hundreds of calls
+    /// before one user message is answered; the USD budget and the repeat-loop
+    /// nudge are the cost and progress guards, so this default stays high
+    /// enough not to truncate real work.
     pub max_steps: usize,
     /// How hard to retry a failing model call: ten attempts over ~6¼ minutes.
     ///
@@ -1186,7 +1190,7 @@ impl Default for AgentConfig {
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             unix_style_paths: true,
             temperature: None,
-            max_steps: 300,
+            max_steps: 1_000,
             retry: RetryPolicy::default(),
             max_cost: None,
             allow_unpriced: false,

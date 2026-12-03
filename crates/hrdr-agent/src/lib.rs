@@ -4090,8 +4090,8 @@ mod tests {
     // ── Trusted provider identity (Task 1) ───────────────────────────────────
 
     #[test]
-    fn default_tool_round_limit_is_300() {
-        assert_eq!(AgentConfig::default().max_steps, 300);
+    fn default_tool_round_limit_leaves_room_for_long_work() {
+        assert_eq!(AgentConfig::default().max_steps, 1_000);
     }
 
     #[test]

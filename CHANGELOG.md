@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The per-turn tool-round cap defaults to 1,000 rounds** (was 300). A long
+  legitimate run — a backlog sweep, a large migration — can spend the old budget
+  inside a single user message and get forced to wrap up mid-task. The USD
+  budget and the repeat-loop nudge remain the cost and progress guards;
+  `--max-steps`, a profile's `max_steps`, and the session cap still lower it
+  (`crates/hrdr-agent`).
+
 - **The hjkl stack moves to 0.46.** `hjkl-engine-tui` now takes a ttyr key
   event, so `hrdr-editor` converts crossterm's keys into ttyr's before handing
   them to the engine; the clipboard backend also carries upstream's 0.44
