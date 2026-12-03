@@ -869,32 +869,46 @@ push each verified slice to `main` before proceeding to the next slice.
       drop, so a crash mid-sweep leaves a lock the next run can prove stale.
       Note it is one machine's `sessions/` root: instances on other hosts have
       their own, which is correct — nothing is shared across them.
-    - **Every time and schedule is a config value — requested 2026-12-04.**
-      Follow the existing shape (`session_*: Option<u64>` in the config file,
-      `HRDR_SESSION_*` env vars, seconds, `0` disables), so the keys read alike
-      and each phase can be turned off on its own.
-      - **Existing, keep:** `session_purge_after` (default 30 days) and
-        `session_compress_after` (default 7 days).
-      - **Requested, new:** `subagent_purge_after` (default 7 days) — the
-        sub-agent transcript interval; `sweep_idle_after` (default propose 120
-        s) — how long without user input counts as idle; `sweep_start_after`
-        (default 600 s) — the offset after launch before the first pass.
-      - **Also propose:** `sweep_interval` (default 3600 s) — how often the
-        worker re-checks, and the retry gap after a skipped pass, so "idle for 2
-        minutes then wait an hour" is not the only choice;
-        `session_retention_named` (bool, default false) — whether user-named
-        sessions expire too, which is the exemption decision above made settable
-        rather than hard-coded; `session_retention_keep` (default propose 10) —
-        always keep the N most recently updated sessions regardless of age, a
-        floor so a bad clock, a restore from backup or a mistyped `0` cannot
-        wipe every session at once.
+    - **Every time and schedule is a config value, in one `retention_` family —
+      requested 2026-12-04.** Follow the existing shape (`Option<u64>` in the
+      config file, `HRDR_*` env var, CLI flag, seconds, `0` disables), so the
+      keys read alike and each phase can be turned off on its own. Every key
+      carries the same `retention_` prefix, so a user scanning the config file
+      sees one block rather than guessing which of `session_*`, `subagent_*` and
+      `sweep_*` belong together:
+      - `retention_session_purge_after` — 30 days idle (main session expiry).
+      - `retention_session_compress_after` — 7 days idle (compress the `.json`
+        to `.json.zst`).
+      - `retention_subagent_purge_after` — 7 days (sub-agent transcript expiry).
+      - `retention_sweep_start_after` — 600 s; the offset after launch before
+        the first pass (the requested 10 minutes).
+      - `retention_sweep_idle_after` — propose 120 s; how long without user
+        input counts as idle.
+      - `retention_sweep_interval` — 3600 s; how often the worker re-checks, and
+        the retry gap after a skipped pass, so "idle at minute 10" is not stuck
+        waiting an hour.
+      - `retention_purge_named_sessions` (bool, default false) — whether
+        user-named sessions expire too, i.e. the exemption decision above made
+        settable rather than hard-coded.
+      - `retention_keep_recent` (default propose 10) — always keep the N most
+        recently updated sessions regardless of age, a floor so a bad clock, a
+        restore from backup or a mistyped `0` cannot wipe every session at once.
+      - **Renaming the two shipped keys.** `session_purge_after` and
+        `session_compress_after` are already released (0.21.0), so the old names
+        must keep working: accept them as deprecated aliases of
+        `retention_session_purge_after` / `retention_session_compress_after` in
+        the config file, env (`HRDR_SESSION_*`) and CLI (`--session-*-after`),
+        and say so in their help text. Drop the aliases at the next minor. The
+        env var names, not just the file keys, are part of what users already
+        typed.
       - **Deliberately not configurable:** the sweep lock's stale window (a
         value set too low reintroduces concurrent sweeps), the lock file path,
         and the JSONL record shape. A master `enabled` switch is also
         unnecessary — `0` on each interval already disables that phase.
-      - Each key needs its config-file doc, env var, CLI flag (matching
-        `--session-purge-after`), and a parse test; the idle and start offsets
-        are measured in wall-clock seconds, not turn counts.
+      - Each key needs its config-file doc, env var, CLI flag (clap derives
+        `--retention-sweep-interval` from the snake_case field), and a parse
+        test; the idle and start offsets are wall-clock seconds, not turn
+        counts.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
