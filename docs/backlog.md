@@ -909,6 +909,35 @@ push each verified slice to `main` before proceeding to the next slice.
         `--retention-sweep-interval` from the snake_case field), and a parse
         test; the idle and start offsets are wall-clock seconds, not turn
         counts.
+    - **Compress the transcripts too, not just the session file — requested
+      2026-12-04.** `compress_session_file` only touches `<id>.json`; the
+      `<id>.jsonl` beside it (main session _and_ each sub-agent run) stays
+      plaintext until the purge deletes it, and it is the bigger file — one line
+      per event, tool args and results included. Compress it to `<id>.jsonl.zst`
+      on the same `retention_compress_after` clock, at the same zstd level, with
+      the same preserved mtime. Three pieces change with it:
+      - **Read:** `text_lines` (`hrdr-agent/src/transcript_log.rs`) opens the
+        path plainly today. It must decode a `.zst` transparently through
+        `zstd::stream::read::Decoder` + `BufReader`, still splitting on newlines
+        and still applying the output cap to the _decompressed_ bytes (the same
+        rule `Session::load_path` uses). Folding, torn-line salvage and the
+        per-line skip count stay exactly as they are.
+      - **Append:** the JSONL is append-only, so a resumed session must not
+        append onto a compressed file. `TranscriptLog::append` looks for
+        `<path>.zst`, decompresses it to the plaintext atomically, removes the
+        `.zst`, then opens it for appending as today; a decode failure must
+        leave the `.zst` in place and surface as an error rather than start an
+        empty transcript. Decide whether the plaintext is recompressed on the
+        next sweep (it is idle again by then) — proposed yes, no new state
+        needed.
+      - **Who may be compressed:** only a file with no live writer — a session
+        the sweep's open-lock proves closed, and a sub-agent transcript whose
+        run has ended (a `Record::End`, or no live process; a run that was
+        killed mid-stream may have no `End` and must be judged by its timestamp,
+        never by mtime alone). Never compress a file whose agent is still
+        appending.
+      - Keep the same rule as the `.json`: a purge removes whichever of
+        `<id>.jsonl` / `<id>.jsonl.zst` exists.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
