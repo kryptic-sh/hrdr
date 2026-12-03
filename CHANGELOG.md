@@ -17,6 +17,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are named in a separate "Waiting, not unfinished" block, so the model keeps
   the chain in view. (`crates/hrdr-tools`, `crates/hrdr-agent`).
 
+### Removed
+
+- **`hrdr-tools` no longer re-exports `parse_locations` or
+  `parse_workspace_edit`.** Both are used only inside `lsp.rs` and its tests;
+  the re-exports were left from the removed LSP-navigation tools, and the two
+  parsers are now `#[cfg(test)]`. A public-API break for the published crate,
+  taken at the next minor bump (0.22.0). (`crates/hrdr-tools`).
+
 ## [0.21.0] - 2026-12-03
 
 ### Changed

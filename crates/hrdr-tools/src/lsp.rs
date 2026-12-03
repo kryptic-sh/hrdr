@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
+#[cfg(test)]
 use crate::canonicalize_nearest;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -860,6 +861,10 @@ fn utf16_to_byte_col(line: &str, utf16_col: u32) -> usize {
 /// Normalize a definition/references result — `null`, a single `Location`, an
 /// array of `Location`s, or an array of `LocationLink`s — into printable
 /// locations (1-based).
+///
+/// Test-only: the LSP-navigation tools that consumed this were removed, and the
+/// parsing cases stay pinned for whatever replaces them.
+#[cfg(test)]
 pub fn parse_locations(result: &Value) -> Result<Vec<LspLocation>> {
     let one = |v: &Value| -> Result<LspLocation> {
         let (uri, range) = if let Some(target) = v.get("targetUri") {
@@ -915,6 +920,10 @@ pub fn parse_locations(result: &Value) -> Result<Vec<LspLocation>> {
 /// Parse a rename's `WorkspaceEdit` (either the `changes` map or
 /// `documentChanges` array form) into per-file edit lists. Errors on file
 /// create/rename/delete operations — hrdr applies text edits only.
+///
+/// Test-only: the LSP-navigation tools that consumed this were removed, and the
+/// parsing cases stay pinned for whatever replaces them.
+#[cfg(test)]
 pub fn parse_workspace_edit(result: &Value, cwd: &Path) -> Result<Vec<LspFileEdits>> {
     // Compare like with like: either BOTH sides canonical, or BOTH raw. Mixing
     // the two is what breaks, and it breaks differently per platform.

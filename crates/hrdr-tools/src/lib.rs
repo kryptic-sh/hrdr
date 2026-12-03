@@ -50,7 +50,7 @@ pub use hrdr_llm::media::{Attachment, MediaType};
 pub use lsp::{
     DEFAULT_LSP_WAIT_SECS, LspFileEdits, LspLocation, LspRegistry, LspServerConfig,
     LspServerReport, LspServerStatus, LspTextEdit, apply_lsp_edits, default_lsp_servers,
-    parse_locations, parse_workspace_edit, uri_to_path,
+    uri_to_path,
 };
 pub use mcp::McpClient;
 pub use memory::MemoryTool;

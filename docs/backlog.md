@@ -1276,10 +1276,12 @@ live here:
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
 
-- **`parse_workspace_edit` and `parse_locations` are dead re-exports.**
-  `hrdr-tools` still re-exports both, which nothing outside `lsp.rs`'s tests
-  calls, left from the removed rename and LSP-navigation tools. Dropping them is
-  a public-API break of a published crate, so it waits for a minor bump.
+- **`hrdr-tools` re-exports four LSP names nothing calls.** `LspFileEdits`,
+  `LspLocation`, `LspTextEdit` and `apply_lsp_edits` are re-exported next to the
+  dead `parse_*` uses removed in 0.22, but nothing outside `lsp.rs` names them —
+  they were the removed navigation tool's surface. Dropping them is another
+  public-API break; keeping them is a bet on a future navigation tool. Decide at
+  the next cut: delete the four, or document why they stay.
 
 ## Deferred 2026-08-05
 
