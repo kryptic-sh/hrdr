@@ -46,19 +46,24 @@ transport, not the layer that owns messaging.
    layer owns the queue — the channel, or the agent run loop as today?
 2. **Identity and authentication.** A sub-agent needs an address and a
    provenance marker the parent (and, if policy allows, other sessions) can see.
-   Is a child addressable only by its parent (private channel) or also by
-   discovery? Every addressable endpoint also needs an authenticated identity —
-   a device key signing an envelope that names the agent — so the same check
-   covers in-process, same-machine and remote senders
-   ([03](03-remote-messaging.md)).
+   **Decided 2026-12-03:** a child is addressable by the other sub-agents in its
+   own session, so they coordinate directly instead of through the main agent;
+   the main agent sees every such exchange and can intervene. Still open:
+   whether a child is also reachable through discovery outside its session, and
+   every addressable endpoint needs an authenticated identity — a device key
+   signing an envelope that names the agent — so the same check covers
+   in-process, same-machine and remote senders ([03](03-remote-messaging.md)).
 3. **Replies.** The child must be able to ask the parent a question mid-work and
    wait for an answer without ending its turn, and the parent must be able to
    answer a question without cancelling the child's work. What delivery points
    exist for that (the turn loop's steering drain is the only one today)?
 4. **Capabilities.** Which tools does a child get — the same `sessions` /
-   `message_session`, or a narrower pair? Can a child message a peer session, or
-   only its parent? What does that do to the per-repo sub-agent caps and to
-   provenance?
+   `message_session`, or a narrower pair? **Decided 2026-12-03:** sub-agents may
+   message each other directly, and the main agent must see those messages and
+   be able to intervene or send guidance. Still open: whether a child may
+   address a peer session, how the main agent's copy of a child-to-child
+   exchange is surfaced (message, notice or transcript entry), and what that
+   does to the per-repo sub-agent caps and to provenance.
 5. **Delivery guarantees.** Ordering, one message at a time on a busy agent,
    undelivered messages on rotation/exit, wake of an idle runtime — the session
    layer's rules, and whether the in-process transport inherits them unchanged.
