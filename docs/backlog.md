@@ -856,6 +856,19 @@ push each verified slice to `main` before proceeding to the next slice.
       the 10 minutes is a constant or a config key. The per-session open-lock
       already prevents the sweep from touching a session another instance has
       open; this gate is about not competing with _this_ instance's own work.
+    - **Only one instance may sweep at a time — requested 2026-12-04.** The
+      per-session open-lock stops two sweepers acting on the _same_ session, but
+      two instances can still scan the same directory at once (both stat every
+      file, both run the attachment-blob GC, both compress) with nothing
+      arbitrating between them. Take one cross-process lock for the whole pass:
+      an `O_EXCL`-created `sessions/.sweep.lock`, same `PID TIMESTAMP` shape and
+      stale handling as [`acquire_open_lock_mode`] (`session.rs`) — reap a dead
+      owner or one older than `STALE_LOCK_AGE_SECS`, and if the owner is live,
+      **skip this pass** rather than queue; the next hourly tick tries again.
+      Hold it for the entire pass (compress, purge and blob GC) and remove it on
+      drop, so a crash mid-sweep leaves a lock the next run can prove stale.
+      Note it is one machine's `sessions/` root: instances on other hosts have
+      their own, which is correct — nothing is shared across them.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
