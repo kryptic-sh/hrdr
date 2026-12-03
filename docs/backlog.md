@@ -738,10 +738,18 @@ push each verified slice to `main` before proceeding to the next slice.
     prompt section; that enforcement was `verify`'s reason to exist. The parser
     already exists (`gate.rs`); the prompt assembly gains the section; the tool
     and its tool-level tests go, replaced by a prompt test that the commands
-    appear. Open details: rebuild the section when the CI config changes, and
-    what to say when the repo has no CI gate. `watch` is a removal candidate
-    once `shell background: true` ships — its wake is the background completion,
-    and `waits_on` would name a background task id instead of a watch id. Not
+    appear. **Shape (2026-12-03):** the section lists each CI command with the
+    OS it runs on. `GateCheck` today carries only `kind` and `command`, and
+    `Gate::build` collapses to one check per kind per tool, so the OS
+    association is dropped; the parser has to keep the job/matrix→OS
+    association, and the render groups by OS. The environment section already
+    states the harness's OS, so the model runs the matching set and knows the
+    rest are CI's to run — which also fixes the old tool's flattening, where a
+    Linux run could be handed a command that only exists on macOS. Open details:
+    rebuild the section when the CI config changes, and what to say when the
+    repo has no CI gate. `watch` is a removal candidate once
+    `shell background: true` ships — its wake is the background completion, and
+    `waits_on` would name a background task id instead of a watch id. Not
     removed until then.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
