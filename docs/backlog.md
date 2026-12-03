@@ -776,6 +776,29 @@ push each verified slice to `main` before proceeding to the next slice.
     when absent, clear `tool_hits` whenever the transcript is replaced, and add
     a test that a stale hit is ignored rather than panicking. Not reproduced
     locally; the report came from the installed binary.
+18. **Let a sub-agent be restarted from its persisted transcript, and expire
+    those transcripts after 7 days — requested 2026-12-04.** The persistence
+    half already exists: `crates/hrdr-agent/src/transcript_log.rs` writes an
+    append-only JSONL per delegated run at
+    `sessions/<cwd-slug>/subagents/<session-id>/<NNN-label>.jsonl`, and
+    `read_transcript` folds a file back into entries. What is missing is the two
+    halves around it:
+    - **Restart.** Only the main agent resumes (`Session::load_path` →
+      `read_transcript`). A sub-agent's file is never read back: the id counter
+      restarts each process and each delegated run owns its file outright, so a
+      restart of hrdr loses the ability to continue a delegated task or inspect
+      what it had done. Needs a way to re-open a finished or interrupted run's
+      transcript (the background-task registry would carry the path), decide
+      whether "restart" means continue the same agent or start a fresh one
+      seeded with the old entries, and how the resumed run appends to a file
+      whose id counter has restarted.
+    - **Retention.** Nothing sweeps these files. A run's transcript lives until
+      the whole _session_ is deleted (`Session::delete` removes
+      `subagents/<id>/`), so they accumulate for as long as the session is kept.
+      Delete each sub-agent transcript **7 days** after its run ends: decide
+      whether the sweep runs at startup, on a background task, or both, and
+      record the run's end time in the file rather than relying on mtime alone
+      (a long tail of appends would keep pushing the expiry out).
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
