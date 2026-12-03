@@ -179,8 +179,8 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 1. **Session keys and signed envelopes, on every transport.** Per-session
    Ed25519 identity, pairing with fingerprint confirmation, a signed envelope
    naming session and agent, receiver-side verification before queueing, dedupe
-   by request id. This is the authenticated messaging layer: it covers the local
-   pipe first, so the guarantee is uniform before any byte leaves the machine.
+   by request id. Signing starts on the local pipe too (decided 2026-12-03), so
+   one envelope covers every transport from the first slice.
 2. **TCP + Noise IK for both transports.** Length-prefixed frames over TCP,
    Noise IK with pinned static keys: loopback for same-machine peers (plus the
    token handshake where the OS-user guarantee matters), tailnet/LAN for remote
