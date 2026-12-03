@@ -186,7 +186,9 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    Noise IK with pinned static keys: loopback for same-machine peers (plus the
    token handshake where the OS-user guarantee matters), tailnet/LAN for remote
    ones. One framing, one auth check, one failure mode; replacing the local pipe
-   with loopback TCP is the same change.
+   with loopback TCP is the same change. The framing is ours and the transport
+   stays behind the seam, so HTTP can be added later without touching the
+   envelope (decided 2026-12-03).
 3. **SSH exec fallback.** `[[peers]]` config (`host`, `name`, optional port);
    `ssh` discovery merged into `sessions`; delivery via stdin; remote provenance
    in the peer block. For machines with no direct route and for a first remote

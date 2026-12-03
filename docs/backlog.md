@@ -635,7 +635,9 @@ push each verified slice to `main` before proceeding to the next slice.
     signing starts on the local pipe too, so every transport uses the same
     signed envelope from the first slice. A changed fingerprint refuses by
     default, and an explicit re-pair — showing old and new — is the only way
-    through.
+    through. **Decided 2026-12-03:** the first remote transport is a custom
+    framed TCP protocol under Noise IK; transports stay behind the seam, so HTTP
+    can be added later without changing the envelope.
 14. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`

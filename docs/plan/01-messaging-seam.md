@@ -41,8 +41,11 @@ transport, not the layer that owns messaging.
 ## Design questions to settle
 
 1. **The seam's shape.** A channel/envelope abstraction with an addressable
-   endpoint (`send`, `receive`/dequeue, wake), plus two transports: an
-   in-process one keyed by a task/session handle and the existing IPC one. Which
+   endpoint (`send`, `receive`/dequeue, wake), with transports behind it rather
+   than baked in: in-process (keyed by a task/session handle), local IPC, framed
+   TCP under Noise IK, and an SSH-exec path. **Decided 2026-12-03:** the first
+   remote transport is a custom framed TCP protocol; HTTP is a later transport
+   and must fit the same seam without changing the envelope. Still open: which
    layer owns the queue — the channel, or the agent run loop as today?
 2. **Identity and authentication.** A sub-agent needs an address and a
    provenance marker the parent (and, if policy allows, other sessions) can see.
