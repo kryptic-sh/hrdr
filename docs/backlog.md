@@ -87,8 +87,6 @@ only the list. Delete a line when its question is answered.
   the screen by stripping escapes"._
 - **Per-pane compaction cancel; main-scoped system lines.** _Left open by the
   compaction fix._
-- **Queue item 9** — OpenAI usage-dashboard parity. _Session coordination and
-  queued work._
 - **Replacing `serde_yaml_ng`.** _Needs a decision 2026-10-14._
 - **Which built-ins become skills.** _Needs a decision 2026-08-09._
 - **Project-writable instruction surfaces** — a write sub-agent can edit
@@ -501,18 +499,20 @@ push each verified slice to `main` before proceeding to the next slice.
    only the hand check: pasting and typing in a real Windows Terminal and in a
    classic console window, which needs your machine's terminals.
 9. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
-   **[Deferred — question for the owner; see the index at the top]** Deferred
-   until the earlier queued work is finished. Compare hrdr's OAuth-authenticated
-   OpenAI requests with the official `openai/codex` implementation: usage
-   accounting, request categorization, and credit usage as reflected in the GPT
-   usage dashboard. Identify which request metadata, endpoint behavior, and
-   response usage/rate-limit fields Codex actually uses; do not assume dashboard
-   attribution is entirely client-controlled or invent unsupported accounting
-   fields. Trace hrdr's corresponding paths, implement evidenced parity, and
-   test request construction and usage interpretation. Verify dashboard
-   attribution with an authorized real account separately; record any
-   server-side visibility limits. Never log tokens or send private request
-   contents as diagnostics. Reference checkout: `~/Projects/mxaddict/codex` from
+   **Blocked 2026-12-03:** the owner has no OpenAI subscription right now, so
+   the dashboard look this needs cannot happen; revisit when there is one.
+   Nothing has been implemented. The comparison below stands as the starting
+   point. Compare hrdr's OAuth-authenticated OpenAI requests with the official
+   `openai/codex` implementation: usage accounting, request categorization, and
+   credit usage as reflected in the GPT usage dashboard. Identify which request
+   metadata, endpoint behavior, and response usage/rate-limit fields Codex
+   actually uses; do not assume dashboard attribution is entirely
+   client-controlled or invent unsupported accounting fields. Trace hrdr's
+   corresponding paths, implement evidenced parity, and test request
+   construction and usage interpretation. Verify dashboard attribution with an
+   authorized real account separately; record any server-side visibility limits.
+   Never log tokens or send private request contents as diagnostics. Reference
+   checkout: `~/Projects/mxaddict/codex` from
    `https://github.com/openai/codex.git`, cloned at
    `a06545b311fe01e51ce855c7aa5d8da21e9e7aaf`; pin the reference revision used
    for the comparison. **Comparison done 2026-10-14, against `openai/codex` at
