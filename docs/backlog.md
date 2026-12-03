@@ -470,10 +470,9 @@ push each verified slice to `main` before proceeding to the next slice.
    Bash first on Windows (`Shell::resolved`, `git_bash`), every installed shell
    offered through the `shell` tool's `shell` argument, and dialect sections for
    each offered shell. Verified locally on Windows only; macOS/Linux rely on CI.
-   Hooks, `verify`, `watch` and the TUI's `!command` still run the default shell
-   only — no per-call choice there. **[Deferred — question for the owner; see
-   the index at the top]** **Question:** give those a shell choice too (a config
-   key per surface, or one shared default), or keep them on the default shell?
+   Hooks still run the default shell only. **Decided 2026-12-03:** the TUI's
+   `!command` uses the default shell. `verify` and `watch` are not decided — see
+   queue item 16, which asks whether they should exist at all.
 7. **TODO-to-TODO dependencies — decided 2026-12-03.** Some TODOs are chained,
    so `waits_on` may name another item as well as a watch; an item blocked on an
    incomplete one is exempt from the turn-end nudge until that item completes,
@@ -705,6 +704,22 @@ push each verified slice to `main` before proceeding to the next slice.
     and a system or notice entry naming each watch/task that died. Decide
     whether that is one summary line per resume or one per orphaned call, and
     what a resumed idle session with nothing in flight should say.
+16. **Deprecate `verify` and `watch`? — discussion opened 2026-12-03.** Both are
+    actions the model could in principle express through `shell`, but they are
+    not equivalent. `verify` runs the project's own gate commands (parsed from
+    CI config) in order and stops at the first failure, so a run cannot quietly
+    cover a subset; through `shell` the model would have to find and interpret
+    the CI config itself — the exact "ran part of it and called it green"
+    failure the tool exists to prevent — and the prompt and hook surfaces refer
+    to it. `watch` returns an ack immediately, polls in the background and wakes
+    the turn when the condition flips; a `shell` command cannot wait outside the
+    turn, and a TODO's `waits_on` names a watch id. So the honest split is:
+    `watch` carries a capability `shell` does not have, while `verify` is a
+    consistency wrapper that could be replaced by a shell loop over the CI
+    commands if the discovery problem is solved. Decide per tool; removal is a
+    breaking change to the toolset, the prompt sections that name them,
+    `waits_on` (watch), and the shell-choice question in queue item 6. No code
+    changes until the decision.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
