@@ -36,15 +36,31 @@ pub fn goals_popup_text(goals: &[hrdr_agent::Goal]) -> String {
     out
 }
 
-/// Cancel every still-active goal in place (`/goal clear`), returning how many
-/// changed. An already-cancelled goal stays cancelled and is not counted again.
-pub fn cancel_active_goals(goals: &mut [hrdr_agent::Goal]) -> usize {
-    let mut cleared = 0;
-    for goal in goals.iter_mut().filter(|g| g.is_active()) {
-        goal.status = "cancelled".to_string();
-        cleared += 1;
+/// Drop every goal but the current one — the most recently set still-active
+/// goal — in place (`/goal read`'s cleanup). Old and cancelled goals are
+/// removed, so the smallest list that still carries the intention survives.
+/// Returns how many entries were removed.
+pub fn keep_only_current_goal(goals: &mut Vec<hrdr_agent::Goal>) -> usize {
+    let before = goals.len();
+    match goals.iter().rposition(|g| g.is_active()) {
+        Some(index) => {
+            let current = goals.remove(index);
+            goals.clear();
+            goals.push(current);
+        }
+        None => goals.clear(),
     }
-    cleared
+    before - goals.len()
+}
+
+/// Empty the goal list (`/goal clear`), returning how many entries were still
+/// active. Old goals are removed rather than marked cancelled: the frontend
+/// keeps only the current goal, so a tombstone would be cleaned up on the next
+/// popup anyway.
+pub fn clear_all_goals(goals: &mut Vec<hrdr_agent::Goal>) -> usize {
+    let active = goals.iter().filter(|g| g.is_active()).count();
+    goals.clear();
+    active
 }
 
 /// `/verbose` status lines.
@@ -964,7 +980,7 @@ mod clipboard_paste_tests {
 
 #[cfg(test)]
 mod goal_helpers_tests {
-    use super::{cancel_active_goals, goals_popup_text};
+    use super::{clear_all_goals, goals_popup_text, keep_only_current_goal};
 
     fn goal(id: u64, status: &str, content: &str) -> hrdr_agent::Goal {
         hrdr_agent::Goal {
@@ -1008,18 +1024,42 @@ mod goal_helpers_tests {
         assert_eq!(goals_popup_text(&[]), "(no goals)");
     }
 
-    /// Only active goals are cancelled, and a second call finds nothing left to
-    /// do — the count is what changed, not how many goals exist.
+    /// Only the current goal survives the popup's cleanup: the most recently set
+    /// still-active entry, with earlier and cancelled goals dropped. With none
+    /// active the list is emptied rather than left holding tombstones.
     #[test]
-    fn cancel_active_goals_spares_cancelled_and_is_idempotent() {
-        let mut goals = [
+    fn keep_only_current_goal_drops_old_and_cancelled_entries() {
+        let mut goals = vec![
+            goal(1, "cancelled", "old intention"),
+            goal(2, "pending", "keep releases green"),
+            goal(3, "cancelled", "abandoned"),
+            goal(4, "pending", "ship the docs"),
+        ];
+        assert_eq!(keep_only_current_goal(&mut goals), 3);
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0].id, 4);
+        assert!(goals[0].is_active());
+
+        // Idempotent: one current goal has nothing left to remove.
+        assert_eq!(keep_only_current_goal(&mut goals), 0);
+        assert_eq!(goals.len(), 1);
+
+        let mut all_cancelled = vec![goal(5, "cancelled", "done"), goal(6, "cancelled", "too")];
+        assert_eq!(keep_only_current_goal(&mut all_cancelled), 2);
+        assert!(all_cancelled.is_empty());
+    }
+
+    /// Clearing removes every entry and reports how many were still active, so a
+    /// cancelled tombstone is not left behind and a second call reports zero.
+    #[test]
+    fn clear_all_goals_removes_the_list_and_counts_the_active_ones() {
+        let mut goals = vec![
             goal(1, "pending", "keep releases green"),
             goal(2, "cancelled", "old intention"),
             goal(3, "pending", "ship the docs"),
         ];
-        assert_eq!(cancel_active_goals(&mut goals), 2);
-        assert!(goals.iter().all(|g| g.status == "cancelled"));
-        assert_eq!(cancel_active_goals(&mut goals), 0);
-        assert!(goals.iter().all(|g| g.status == "cancelled"));
+        assert_eq!(clear_all_goals(&mut goals), 2);
+        assert!(goals.is_empty());
+        assert_eq!(clear_all_goals(&mut goals), 0);
     }
 }

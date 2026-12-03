@@ -150,14 +150,20 @@ pub trait CommandHost {
     /// mutex. Nothing here blocks on the agent lock, so a command can read it
     /// while a turn runs.
     fn goals(&self) -> Vec<hrdr_agent::Goal>;
+    /// Drop every goal but the current one — the most recently set still-active
+    /// goal — from the frontend, with no model turn. Returns how many entries
+    /// were removed.
+    fn prune_goals(&mut self) -> usize;
     /// Show that agent's goals in the frontend popup. The one implementation
-    /// behind `/goal read` and a click on the TODO panel's `/goal` row.
+    /// behind `/goal read` and a click on the TODO panel's `/goal` row. Old
+    /// goals are cleaned up first, so the popup only ever shows the current one.
     fn show_goals(&mut self) {
+        self.prune_goals();
         let text = goals_popup_text(&self.goals());
         self.popup(text);
     }
-    /// Cancel that agent's still-active goals from the frontend, with no model
-    /// turn. Returns how many it cancelled (0 when none were active).
+    /// Empty that agent's goal list from the frontend, with no model turn.
+    /// Returns how many entries were still active (0 when none were).
     fn clear_goals(&mut self) -> usize;
     /// Replace the input buffer.
     fn set_input(&mut self, text: String);

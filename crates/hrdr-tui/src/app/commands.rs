@@ -233,6 +233,25 @@ pub(super) struct TuiHost<'a> {
     pub(super) app: &'a mut super::App,
 }
 
+impl TuiHost<'_> {
+    /// Mutate the visible pane's goal list under its own mutex, then autosave
+    /// when the main pane's copy changed. Only the main agent's goals are session
+    /// state; the save `try_lock`s the agent and is skipped mid-turn, which is
+    /// fine because the turn-end autosave persists the already-mutated list.
+    fn edit_goals(&mut self, edit: fn(&mut Vec<hrdr_agent::Goal>) -> usize) -> usize {
+        let goals = self.app.panes.active_pane().goals.clone();
+        let mut list = goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = edit(&mut list);
+        drop(list);
+        if changed > 0 && self.app.panes.active() == hrdr_app::PaneId::MAIN {
+            self.autosave();
+        }
+        changed
+    }
+}
+
 impl hrdr_app::CommandHost for TuiHost<'_> {
     fn info(&mut self, line: String) {
         // A command's status line (a setting change, a toggle, a usage hint)
@@ -408,20 +427,11 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         list.clone()
     }
+    fn prune_goals(&mut self) -> usize {
+        self.edit_goals(hrdr_app::keep_only_current_goal)
+    }
     fn clear_goals(&mut self) -> usize {
-        let goals = self.app.panes.active_pane().goals.clone();
-        let mut list = goals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cleared = hrdr_app::cancel_active_goals(&mut list);
-        drop(list);
-        // Only the main agent's goals are session state. The save `try_lock`s
-        // the agent and is skipped mid-turn, which is fine: the turn-end
-        // autosave persists the list that has already been mutated in place.
-        if cleared > 0 && self.app.panes.active() == hrdr_app::PaneId::MAIN {
-            self.autosave();
-        }
-        cleared
+        self.edit_goals(hrdr_app::clear_all_goals)
     }
     fn set_input(&mut self, text: String) {
         self.app.editor.set_content(&text);

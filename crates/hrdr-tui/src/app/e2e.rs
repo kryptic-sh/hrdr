@@ -1032,29 +1032,26 @@ async fn no_goals_means_no_goal_row() {
     assert!(!screen.contains("/goal active"), "{screen}");
 }
 
-/// Several goals are still one row, labelled with how many are active — never
-/// one row each, so a long intention cannot push the tasks off the panel.
+/// Several goals — a shape only a session saved before the one-goal rule can
+/// still hold — are still one row, labelled with how many are active, never one
+/// row each, so a long intention cannot push the tasks off the panel.
 #[tokio::test]
 async fn several_goals_show_their_count_in_the_panel() {
-    let mut h = Harness::new(vec![
-        MockReply::ToolCalls(vec![
-            (
-                "goal".to_string(),
-                r#"{"op":"add","content":"first intention"}"#.to_string(),
-            ),
-            (
-                "goal".to_string(),
-                r#"{"op":"add","content":"second intention"}"#.to_string(),
-            ),
-            (
-                "goal".to_string(),
-                r#"{"op":"add","content":"third intention"}"#.to_string(),
-            ),
-        ]),
-        MockReply::Text("Tracked.".to_string()),
-    ])
-    .await;
-    h.submit("track three goals").await;
+    let mut h = Harness::new(vec![]).await;
+    h.render();
+    {
+        let mut goals = h.app.goals.lock().unwrap();
+        for (id, content) in ["first intention", "second intention", "third intention"]
+            .iter()
+            .enumerate()
+        {
+            goals.push(hrdr_agent::Goal {
+                content: content.to_string(),
+                id: id as u64 + 1,
+                status: "pending".to_string(),
+            });
+        }
+    }
 
     let screen = h.render();
     let row = screen
@@ -1118,10 +1115,10 @@ async fn slash_goal_read_opens_the_popup_and_sends_no_prompt() {
     assert_eq!(h._mock.request_count(), 0);
 }
 
-/// `/goal clear` cancels the active goals from the frontend — no model turn,
-/// and a cancelled goal is spared.
+/// `/goal clear` removes the goals from the frontend — no model turn, and old
+/// goals are cleaned up rather than left as cancelled tombstones.
 #[tokio::test]
-async fn slash_goal_clear_cancels_goals_without_a_turn() {
+async fn slash_goal_clear_removes_goals_without_a_turn() {
     let mut h = Harness::new(vec![]).await;
     h.render();
     {
@@ -1140,8 +1137,7 @@ async fn slash_goal_clear_cancels_goals_without_a_turn() {
 
     h.submit("/goal clear").await;
     let goals = h.app.goals.lock().unwrap().clone();
-    assert_eq!(goals.len(), 2);
-    assert!(goals.iter().all(|g| g.status == "cancelled"), "{goals:?}");
+    assert!(goals.is_empty(), "{goals:?}");
     assert_eq!(h._mock.request_count(), 0);
     assert_eq!(h.app.toasts.last_body(), Some("cleared 1 active goal"));
 
@@ -1173,7 +1169,7 @@ async fn slash_goal_clear_does_not_wait_on_the_agent_lock() {
     drop(guard);
 
     let goals = h.app.goals.lock().unwrap().clone();
-    assert_eq!(goals[0].status, "cancelled", "{goals:?}");
+    assert!(goals.is_empty(), "{goals:?}");
     assert_eq!(h._mock.request_count(), 0);
 }
 

@@ -1398,8 +1398,11 @@ mod tests {
         fn goals(&self) -> Vec<hrdr_agent::Goal> {
             self.goals.clone()
         }
+        fn prune_goals(&mut self) -> usize {
+            crate::commands::keep_only_current_goal(&mut self.goals)
+        }
         fn clear_goals(&mut self) -> usize {
-            crate::commands::cancel_active_goals(&mut self.goals)
+            crate::commands::clear_all_goals(&mut self.goals)
         }
         fn set_input(&mut self, _text: String) {}
         fn prepend_input(&mut self, _text: String) {}

@@ -3633,11 +3633,11 @@ guardrails, gate, mcp/*, the tool implementations), hrdr-tui (render paths,
 `trust_prompt`), `apps/hrdr/src/main.rs`. Skimmed, not line-by-line:
 `chatgpt_models.rs` account-catalog fetch, compaction summarization internals,
 budget.rs, MCP client wiring, the TUI's `app.rs` input-handler detail and
-selectors,
-`apps/hrdr/tests/*`beyond the headless suite. GAP:`hrdr-agent/src/prompt.rs`
-prompt \_text* — read, not audited line-by-line. (`hrdr-app/src/login.rs`, also
-listed here, was reviewed in full 2026-10-20.) `apps/hrdr/src/main.rs` beyond
-the trust gate was not audited by chunk 1 (covered by chunk 2).
+selectors, `apps/hrdr/tests/*`beyond the headless suite.
+GAP:`hrdr-agent/src/prompt.rs` prompt \_text\* — read, not audited line-by-line.
+(`hrdr-app/src/login.rs`, also listed here, was reviewed in full 2026-10-20.)
+`apps/hrdr/src/main.rs` beyond the trust gate was not audited by chunk 1
+(covered by chunk 2).
 
 ## Performance review 2026-08-14
 

@@ -7,11 +7,11 @@ use crate::{GoalItem, Tool, ToolContext};
 // ---- goal ----
 
 /// A longer-horizon objective the model sets for itself and is reminded of at
-/// turn end while it stays pending. Where `todo` is the replace-whole-list
-/// task tracker, `goal` is a small set of standing intentions with three
-/// operations: add one, cancel one (the model cancels a goal it considers
-/// achieved or abandoned — that explicit cancel is what the turn-end nudge
-/// asks for), or list them.
+/// turn end while it stays pending. The list holds **only the current goal**:
+/// `add` replaces whatever was set before, `cancel` removes the goal, and
+/// `list` shows what is left. Where `todo` is the replace-whole-list task
+/// tracker, a goal is the one standing intention the harness nags about at
+/// turn end.
 pub struct GoalTool;
 
 #[async_trait]
@@ -20,11 +20,11 @@ impl Tool for GoalTool {
         "goal"
     }
     fn description(&self) -> &'static str {
-        "Track long-horizon goals the model set for itself. Unlike `todo` (the current task \
-         list), a goal is a standing intention: the harness reminds you of pending goals when \
-         you try to end a turn without having resolved them. Use `goal` with `op: add` (a \
-         `content` string), `op: cancel` (the `id` of a goal that is already achieved or \
-         abandoned — say why), or `op: list`."
+        "Track the one long-horizon goal the model set for itself. Unlike `todo` (the current \
+         task list), a goal is a standing intention the harness reminds you of when you try to \
+         end a turn without having resolved it. `op: add` sets the current goal and replaces any \
+         earlier one, `op: cancel` removes the goal with `id` (say why), and `op: list` shows \
+         the current goal."
     }
     fn parameters(&self) -> serde_json::Value {
         json!({
@@ -33,9 +33,9 @@ impl Tool for GoalTool {
                 "op": {
                     "type": "string",
                     "enum": ["add", "cancel", "list"],
-                    "description": "add: create a goal with `content`. cancel: mark the goal \
-                                    with `id` cancelled (achieved or abandoned — say why). \
-                                    list: show all goals."
+                    "description": "add: set the current goal with `content`, replacing any \
+                                    earlier one. cancel: remove the goal with `id` (achieved \
+                                    or abandoned — say why). list: show the current goal."
                 },
                 "content": {
                     "type": "string",
@@ -80,14 +80,23 @@ impl Tool for GoalTool {
                     .goals
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // One current goal: a new intention replaces whatever was set
+                // before, so the nudge and the popup never carry a stale one.
+                let replaced = goals.len();
                 let id = crate::next_id(goals.iter().map(|g| g.id));
+                goals.clear();
                 goals.push(GoalItem {
                     content,
                     id,
                     status: "pending".to_string(),
                 });
+                let replaced = if replaced == 0 {
+                    String::new()
+                } else {
+                    format!(" (replaced {replaced} earlier)")
+                };
                 Ok(format!(
-                    "goal #{id} set: {}\n\n{}",
+                    "goal #{id} set{replaced}: {}\n\n{}",
                     goals.last().unwrap().content,
                     render_goals(&goals)
                 ))
@@ -99,16 +108,15 @@ impl Tool for GoalTool {
                     .goals
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(goal) = goals.iter_mut().find(|g| g.id == id) else {
+                let Some(index) = goals.iter().position(|g| g.id == id) else {
                     bail!("no goal #{id}. Ids come from `goal`'s list output or an add result.");
                 };
-                if goal.status == "cancelled" {
-                    bail!("goal #{id} is already cancelled.");
-                }
-                goal.status = "cancelled".to_string();
-                let content = goal.content.clone();
+                let goal = goals.remove(index);
                 let rendered = render_goals(&goals);
-                Ok(format!("goal #{id} cancelled: {content}\n\n{rendered}"))
+                Ok(format!(
+                    "goal #{id} cancelled: {}\n\n{rendered}",
+                    goal.content
+                ))
             }
             "list" => {
                 let goals = ctx
@@ -158,7 +166,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn add_mints_increasing_ids() {
+    async fn add_keeps_only_the_current_goal_and_ids_stay_increasing() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
         let out = tool()
@@ -166,16 +174,18 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains("#1"), "{out}");
+        assert!(!out.contains("replaced"), "{out}");
         let out = tool()
             .execute(json!({"op": "add", "content": "fix the CI"}), &ctx)
             .await
             .unwrap();
         assert!(out.contains("#2"), "{out}");
+        assert!(out.contains("replaced 1 earlier"), "{out}");
         let goals = ctx.goals.lock().unwrap();
-        assert_eq!(goals.len(), 2);
-        assert_eq!(goals[0].id, 1);
-        assert_eq!(goals[1].id, 2);
-        assert!(goals.iter().all(|g| g.status == "pending"));
+        assert_eq!(goals.len(), 1, "only the current goal survives: {goals:?}");
+        assert_eq!(goals[0].id, 2);
+        assert_eq!(goals[0].content, "fix the CI");
+        assert_eq!(goals[0].status, "pending");
     }
 
     #[tokio::test]
@@ -225,7 +235,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancel_marks_the_named_goal() {
+    async fn cancel_removes_the_named_goal() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
         tool()
@@ -237,17 +247,16 @@ mod tests {
             .await
             .unwrap();
         let out = tool()
-            .execute(json!({"op": "cancel", "id": 1}), &ctx)
+            .execute(json!({"op": "cancel", "id": 2}), &ctx)
             .await
             .unwrap();
-        assert!(out.contains("goal #1 cancelled"), "{out}");
-        let goals = ctx.goals.lock().unwrap();
-        assert_eq!(goals[0].status, "cancelled");
-        assert_eq!(goals[1].status, "pending");
+        assert!(out.contains("goal #2 cancelled"), "{out}");
+        assert!(out.contains("(no goals)"), "{out}");
+        assert!(ctx.goals.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn cancel_of_unknown_or_double_cancelled_goal_refuses() {
+    async fn cancel_of_an_unknown_goal_refuses() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
         let err = tool()
@@ -264,12 +273,13 @@ mod tests {
             .execute(json!({"op": "cancel", "id": 1}), &ctx)
             .await
             .unwrap();
+        // A cancelled goal is removed, so a second cancel has nothing to find.
         let err = tool()
             .execute(json!({"op": "cancel", "id": 1}), &ctx)
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("already cancelled"), "{err}");
+        assert!(err.contains("no goal #1"), "{err}");
     }
 
     /// The one active/cancelled rule the panel, the popup and `/goal clear`
@@ -292,7 +302,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_renders_ids_and_marks() {
+    async fn list_renders_the_current_goal_and_legacy_cancelled_marks() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
         let out = tool().execute(json!({"op": "list"}), &ctx).await.unwrap();
@@ -305,12 +315,24 @@ mod tests {
             .execute(json!({"op": "add", "content": "b"}), &ctx)
             .await
             .unwrap();
-        tool()
-            .execute(json!({"op": "cancel", "id": 1}), &ctx)
-            .await
-            .unwrap();
         let out = tool().execute(json!({"op": "list"}), &ctx).await.unwrap();
-        assert!(out.contains("#1 ✗ a"), "{out}");
+        assert!(!out.contains("#1"), "{out}");
         assert!(out.contains("#2 ○ b"), "{out}");
+
+        // Legacy sessions can still carry explicitly cancelled items; the
+        // renderer marks them so a resumed list reads honestly.
+        let legacy = [
+            GoalItem {
+                content: "old".to_string(),
+                id: 3,
+                status: "cancelled".to_string(),
+            },
+            GoalItem {
+                content: "current".to_string(),
+                id: 4,
+                status: "pending".to_string(),
+            },
+        ];
+        assert!(render_goals(&legacy).contains("#3 ✗ old"));
     }
 }

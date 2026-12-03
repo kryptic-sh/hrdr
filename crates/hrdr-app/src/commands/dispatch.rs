@@ -859,8 +859,11 @@ mod tests {
         fn goals(&self) -> Vec<hrdr_agent::Goal> {
             self.goals.clone()
         }
+        fn prune_goals(&mut self) -> usize {
+            crate::commands::keep_only_current_goal(&mut self.goals)
+        }
         fn clear_goals(&mut self) -> usize {
-            crate::commands::cancel_active_goals(&mut self.goals)
+            crate::commands::clear_all_goals(&mut self.goals)
         }
         fn set_input(&mut self, text: String) {
             self.input = text;
@@ -1263,13 +1266,17 @@ mod tests {
         }
     }
 
-    /// `/goal read` is frontend-local: it shows the list in the popup and never
-    /// reaches the model.
+    /// `/goal read` is frontend-local: it shows the current goal in the popup
+    /// and never reaches the model. Old goals are cleaned up on the way in, so
+    /// the popup cannot show more than the one the session is working on.
     #[tokio::test]
     async fn goal_read_opens_the_popup_without_a_model_turn() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = TestHost::new(dir.path().to_path_buf());
-        host.goals.push(goal(1, "pending", "keep releases green"));
+        host.goals = vec![
+            goal(1, "cancelled", "old intention"),
+            goal(2, "pending", "keep releases green"),
+        ];
 
         assert!(dispatch(&mut host, "/goal read"));
 
@@ -1277,25 +1284,34 @@ mod tests {
         assert!(host.info_log.is_empty(), "{:?}", host.info_log);
         let popup = host.popup_log.last().expect("the goals popup is open");
         assert!(
-            popup.contains("goal#1 · pending · keep releases green"),
+            popup.contains("goal#2 · pending · keep releases green"),
             "{popup}"
         );
+        assert!(!popup.contains("old intention"), "{popup}");
+        assert_eq!(
+            host.goals.len(),
+            1,
+            "old goals are pruned: {:?}",
+            host.goals
+        );
+        assert_eq!(host.goals[0].id, 2);
 
         // Idempotent: reading again offers the same list, still with no turn.
         assert!(dispatch(&mut host, "/goal read"));
         assert_eq!(host.popup_log.len(), 2);
         assert!(
-            host.popup_log[1].contains("goal#1 · pending · keep releases green"),
+            host.popup_log[1].contains("goal#2 · pending · keep releases green"),
             "{:?}",
             host.popup_log[1]
         );
         assert!(host.prompts.is_empty(), "{:?}", host.prompts);
     }
 
-    /// `/goal clear` cancels every active goal and reports how many it changed;
-    /// cancelled goals are spared and a second call has nothing left to do.
+    /// `/goal clear` removes every goal and reports how many were still active;
+    /// a cancelled leftover is cleaned up too, and a second call has nothing
+    /// left to do.
     #[tokio::test]
-    async fn goal_clear_cancels_active_goals_and_reports_the_count() {
+    async fn goal_clear_removes_goals_and_reports_the_count() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = TestHost::new(dir.path().to_path_buf());
         host.goals = vec![
@@ -1309,8 +1325,7 @@ mod tests {
             host.info_log.last().map(String::as_str),
             Some("cleared 2 active goals")
         );
-        assert_eq!(host.goals.len(), 3);
-        assert!(host.goals.iter().all(|g| g.status == "cancelled"));
+        assert!(host.goals.is_empty(), "{:?}", host.goals);
         assert!(host.prompts.is_empty(), "{:?}", host.prompts);
 
         host.info_log.clear();

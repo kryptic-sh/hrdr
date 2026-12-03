@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **A session tracks one current goal, not a growing list.** `goal` with
+  `op: add` now replaces the previous goal (saying how many it replaced),
+  `op: cancel` removes the goal instead of leaving a cancelled tombstone, and
+  `/goal read` prunes old entries before opening the popup — the one place goals
+  are shown. `/goal clear` empties the list and still reports how many were
+  active. A session saved by an older build still loads its cancelled items;
+  they are removed the next time the popup is read. (`crates/hrdr-tools`,
+  `crates/hrdr-app`, `crates/hrdr-tui`).
+
 ## [0.20.0] - 2026-12-03
 
 ### Added

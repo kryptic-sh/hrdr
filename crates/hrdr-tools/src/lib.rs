@@ -146,9 +146,9 @@ pub fn normalize_cron_goal_content(content: &str) -> String {
 /// A single goal tracked by `goal` — a longer-horizon objective the model set
 /// for itself and is nudged about when it tries to end a turn without having
 /// resolved it. Distinct from a TODO: a TODO is the current task list
-/// (replace-whole-list, statuses including `in_progress`); a goal is a
-/// standing intention (`pending` until cancelled) the harness reminds it of at
-/// turn end, mirroring the TODO nudge.
+/// (replace-whole-list, statuses including `in_progress`); a goal is the one
+/// standing intention the harness reminds it of at turn end, mirroring the TODO
+/// nudge.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GoalItem {
     pub content: String,
@@ -157,9 +157,11 @@ pub struct GoalItem {
     /// (legacy items saved before this field existed).
     #[serde(default)]
     pub id: u64,
-    /// `pending` | `cancelled`. A goal is never `completed` by the tool — the
-    /// model cancels one it considers achieved or abandoned, and the cancel is
-    /// what the turn-end nudge asks for ("cancel goals already met").
+    /// `pending` | `cancelled`. The current tool removes a cancelled goal
+    /// instead of keeping it, so `pending` is the only status it writes; the
+    /// `cancelled` arm is still honoured so a session saved by an older build
+    /// resumes with its tombstones readable (and they are pruned on the next
+    /// popup read).
     #[serde(default = "default_status")]
     pub status: String,
 }
