@@ -761,6 +761,21 @@ push each verified slice to `main` before proceeding to the next slice.
     Needs: the ops, an unknown-id refusal, idempotence, the rendered result and
     tool tests. Decide whether a paused goal can be cancelled or resumed by the
     same id, and whether `add` may replace one (it replaces active goals today).
+17. **A click on a tool block can panic on a stale hit — reported 2026-12-04.**
+    ```text
+    thread 'main' (882589) panicked at crates/hrdr-tui/src/app.rs:2239:57:
+    index out of bounds: the len is 500 but the index is 501
+    ```
+    On current `main` the only unchecked transcript indexing on that click path
+    is `toggle_tool_at`'s `transcript[hit]` (`app.rs`, just before
+    `tool_group_head`); the reported line refers to the binary that was running.
+    `tool_hits` is built during a draw, but the click is handled later, and an
+    entry can be removed in between — compaction replacing history, entry
+    ageing, a pane/session switch, or the transcript being rebuilt — leaving a
+    hit index one past the new length. Fix: `transcript.get(hit)` and return
+    when absent, clear `tool_hits` whenever the transcript is replaced, and add
+    a test that a stale hit is ignored rather than panicking. Not reproduced
+    locally; the report came from the installed binary.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
