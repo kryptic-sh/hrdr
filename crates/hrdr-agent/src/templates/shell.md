@@ -88,6 +88,13 @@ Shell:
   over: it tells you nothing until it ends, and a check-think-sleep-check loop
   spends a model round-trip per look. Do not shell out a poll loop or
   `gh run watch` — `watch` is the polling tool, and it runs outside your turn.
+- Wait on the process, never on a pattern that names it. An
+  `until ! pgrep -f "<pattern>"` loop never exits: the shell running the loop
+  has the pattern in its own command line, so `pgrep -f` matches the waiter
+  itself — and `pkill -f <pattern>` kills the shell that runs it. Keep the PID
+  you started and wait on it (`tail --pid=<pid> -f /dev/null`), poll the job's
+  own log or result file for a line, or run it in the foreground under
+  `timeout`; stop it with `kill <pid>`.
 - A command gets 5 minutes (`timeout_secs`, default 300) and is killed after
   that. Every time parameter on every tool is in seconds — there is no
   `timeout_ms`. If you _expect_ something to run longer — a cold build, a full

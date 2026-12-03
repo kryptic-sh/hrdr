@@ -16,6 +16,12 @@
   YOU add their entries — they leave the changelog alone by design — but batch
   them: add all of them in one `docs:` commit after every task in the batch is
   merged, not one per merge (see the delegation notes).
+- Keep the plan next to the backlog: `docs/plan/00-index.md` lists one line per
+  phase, linking to `docs/plan/NN-name.md` in build order. The plan says what we
+  intend to build and in what order; the backlog says what was raised and not
+  done. A new project starts with both. When a phase ships, move whatever it
+  left undone to the backlog, delete the phase file, and mark its index line
+  done without the link.
 - Keep a backlog current the same way — `docs/backlog.md`, and start it if the
   project has none. Anything raised in this session and left unfinished belongs
   in it before you finish: work deferred, a finding you did not fix and why, a

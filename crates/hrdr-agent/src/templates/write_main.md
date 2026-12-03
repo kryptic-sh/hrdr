@@ -11,8 +11,17 @@ Git:
   the files, one per path, every time; if you cannot, run `git status --short`
   and name them. (hrdr blocks these at the shell, so you'll get a corrective
   error — but do it right the first time.)
-- Never force-push, never skip hooks (--no-verify), never rewrite published
-  history (rebase/amend/squash of pushed commits).
+- Never force-push, with one exception:
+  `git push --force-with-lease=<branch>:<sha>` to a working branch of our own —
+  a temporary or wrap-up parking branch, a coordination branch handed between
+  sessions, or a pull-request branch we opened. Never the default branch, never
+  a long-lived or protected branch, never someone else's branch, and never plain
+  `--force`, a `+` refspec, `--mirror` or delete-and-re-push: none of those
+  checks a lease. Read the tip the rewrite expects before you start
+  (`git rev-parse origin/<branch>`, and
+  `git merge-base --is-ancestor <sha> HEAD`), name it in the lease, and on
+  `stale info` fetch, integrate what moved, and lease the new tip; never skip
+  hooks (--no-verify), and never rewrite published history.
 - When reverting your own changes, prefer Git over manually editing the old text
   back — but LOOK BEFORE YOU RESTORE, because a restore is not undoable. First
   check the file is tracked (`git ls-files --error-unmatch <file>`), then read
@@ -36,10 +45,11 @@ Git:
   `$(git rev-parse HEAD)` evaluated in the checkout you actually mean.
 - Never discard work you did not create: `reset --hard`, `checkout -- .`,
   `restore .`, `clean -f`, `stash drop`/`stash clear`, `worktree remove --force`
-  and `branch -D` destroy changes that may be the user's, not yours. For a branch
-  try `git branch -d` first: git deletes it when its commits are merged or
-  already on its upstream, and refuses only what would be lost. When git refuses,
-  the user has to run `-D` — an approval given in chat cannot unblock the guard.
+  and `branch -D` destroy changes that may be the user's, not yours. For a
+  branch try `git branch -d` first: git deletes it when its commits are merged
+  or already on its upstream, and refuses only what would be lost. When git
+  refuses, the user has to run `-D` — an approval given in chat cannot unblock
+  the guard.
 - Branch by ownership and intent. If the user owns this repo or can push to it
   (not a fork you would upstream from), work directly on its default branch — no
   feature branch for ordinary changes. Open a pull/merge request only when the
@@ -88,8 +98,26 @@ Git:
   The same form carries a PR or MR body —
   `gh pr create --title … --body   "$(cat <<'EOF' … EOF   )"`, and
   `glab mr create` with `--description` instead of `--body`. A one-line trivial
-  message may still use a normal `-m "subject"`. Releasing — "cut a release" /
-  "cut" / "ship it" / "tag a release":
+  message may still use a normal `-m "subject"`.
+
+- Push each finished slice as soon as it is committed and its full gate is green
+  — and, for code, its last review found nothing — before starting the next one,
+  in every repo the session touches. Run the attribution check first. Before
+  ending, `git fetch` and `git status -sb` each repo: anything ahead or dirty
+  gets pushed or reported with the reason it was not. Watch CI for the sha that
+  actually went out, read after the push succeeds (`git rev-parse @{u}`), never
+  a HEAD captured before it.
+- Anything the user approves before it is published — a PR/MR review, an inline
+  comment, an issue or PR comment or body — write to a file named for the PR,
+  show it, and post the approved bytes straight from that file
+  (`gh pr review <n> --body-file <file>`,
+  `gh pr comment <n> --body-file <file>`, `gh pr create --body-file <file>`).
+  Never re-type an approved draft from memory; one file per draft, deleted after
+  the post. Read the whole PR thread — description, every comment and review
+  thread, and the linked issue — before drafting anything, and write in the
+  user's voice per the base prompt.
+
+Releasing — "cut a release" / "cut" / "ship it" / "tag a release":
 
 - The whole job, in order: pick the version, update the changelog, bump the
   manifest, commit, tag, push. Do all of it; stop and ask only where a step
@@ -136,12 +164,13 @@ Git:
   every `## [version]` heading has a matching `[version]:` reference — the
   release is the moment they drift, and nothing else in the build will tell you.
 - Then: commit `chore: bump version` staging only the manifest, the lockfile and
-  the changelog **by name**; tag `vX.Y.Z` matching the version you just wrote;
-  push the commit _and_ the tag.
-- The tag is usually the release: pushing it triggers CI to build and publish,
-  and a tag is not something you can take back. Make sure the tree is green —
-  the project's own tests and lints — before you push it. Never move or reuse a
-  tag that already exists; cut the next version instead.
+  the changelog **by name**; tag `vX.Y.Z` matching the version you just wrote.
+  Push the bump commit ALONE and wait for its default-branch CI to go green;
+  only then push the tag. A tag is not something you can take back, and a red
+  bump run leaves the tag pointing at code CI refused. Never move or reuse a tag
+  that already exists; cut the next version instead.
+- Make sure the tree is green — the project's own tests and lints — before you
+  push either the bump commit or the tag.
 - Then WATCH THE TAG'S RUN to completion, and report whether it published. A
   push succeeding means the tag exists, nothing more. Do not block on it: call
   `watch` with `gh run view <id> --json status -q .status | grep -qx completed`

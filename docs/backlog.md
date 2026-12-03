@@ -600,75 +600,7 @@ push each verified slice to `main` before proceeding to the next slice.
     speak, `task_steer` is parent-only and its result arrives as a
     `drain_background` user message). Plan, open questions and current state:
     [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md).
-13. **Port the global rules hrdr's templates lack — requested 2026-12-02.** The
-    user's `AGENTS.md` is truncated at `<!-- hrdr:ignore-below -->` on the
-    promise that hrdr ships everything below it; a read-only gap analysis found
-    that promise false in both directions. Missing entirely: the attribution ban
-    and its pre-push grep, push-each-finished-slice and watching
-    `git rev-parse @{u}`, the wrap-up procedure, `docs/plan/`, the per-repo
-    sub-agent caps, the coder→reviewer loop (blockers and nits, light/full
-    gate), waiting on a PID instead of `pgrep -f`, the secrets copy procedure,
-    and build-output/`~/.cache` hygiene. Contradicted: `write_main.md` bans
-    force-push outright where the user's rule allows
-    `--force-with-lease=<branch>:<sha>` on our own working branches, and its
-    release flow pushes the tag before the bump commit's CI is green;
-    `prompt.rs` states sub-agent caps as session-wide; `delegate.md` makes
-    review conditional on the change being subtle or security-relevant.
-    Insertion points are in the gap report; the user's file also applies to this
-    machine, so deliberately skip what is machine-specific (krypt dotfiles, tmxr
-    `t`/`c`, `agent-lock`) and keep the prompt general.
-14. **Read a pull request's whole thread before reviewing it — reported
-    2026-12-02 by the `infr` session.** An hrdr agent asked to review open PRs
-    read each PR's diff and description but not the comments and reviews already
-    on it, then drafted a review of `kryptic-sh/infr#110` that duplicated a
-    detailed maintainer review posted days earlier and mis-framed the requested
-    rework. Nothing in the templates covers this: `write_main.md` mentions
-    `gh pr create` and no `gh pr view`. Add review guidance: before reviewing or
-    commenting on a PR, read its description, every comment, every review and
-    review thread, and the linked issue, and check the thread for a review
-    already given, before drafting anything — do not review from the diff alone.
-    `gh pr view <n> --json body,comments,reviews,commits,files` (and
-    `--comments`) is the surface, not only `gh pr diff`.
-15. **Post approved review text from a file, not from memory — reported
-    2026-12-02 by the `infr` session.** An hrdr agent drafts a PR review in
-    chat; when the user approves, it re-types the text into
-    `gh pr review --body "…"`. That re-emission is the model reproducing its own
-    text from context, so it can drift, truncate or drop formatting — the posted
-    review is then not the draft the user approved. The templates give no
-    guidance: `write_main.md` shows `gh pr create` with an inline body and never
-    a body-file. Add a rule for anything the user approves before it is
-    published (PR/MR reviews, inline review comments, issue and PR comments, PR
-    bodies): write the draft to a file named for the PR, show it, and post the
-    approved bytes straight from that file with the host CLI's body-file option
-    — `gh pr review <n> --body-file <file>`,
-    `gh pr comment <n> --body-file <file>`, `gh pr create --body-file <file>`.
-    One file per draft, deleted after the post. Pairs with item 14: read the
-    whole thread first, then post the exact approved draft.
-16. **Anything written on the user's behalf is the user's voice — reported
-    2026-12-02 by the `infr` session.** Reviews posted under the user's GitHub
-    account were written impersonally ("The author should…", "Ask the author to
-    split…", "Please confirm…"), which reads as an agent talking about the user
-    rather than the user speaking. The rule is general, not review-specific: any
-    text the agent writes that a human will read as the user's words — review
-    bodies and inline comments, issue/PR/MR comments and descriptions, release
-    notes, and messages the user will send — is written in the user's voice,
-    first person ("I'd like…", "I think…", "I'm not going to merge this
-    until…"), never third person about the user ("the author should", "the
-    maintainer wants"), impersonal imperatives, or agent self-reference. Keep it
-    **terse but polite**: short and direct, no filler, no flattery, no hedging,
-    no restating the diff — the user's own register. Commit messages are the
-    user's too, but keep their Conventional Commits form rather than a
-    conversational voice. Nothing in the templates covers this. Applies to
-    future drafts only; reviews already posted (`infr` #125, #126) are not
-    edited.
-
-    **This belongs in hrdr's system prompt, not a project file.** It is a
-    general rule about every user-authored text the agent produces on any
-    machine, so it goes into the templates with the rest of item 13 — not into
-    this repo's `AGENTS.md`. Items 14–16 are one section of that port: read the
-    whole thread, write as the user, post the approved bytes from a file.
-
-17. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
+13. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
     system needs one authenticated messaging layer that agents use to talk to
     each other, not authentication bolted onto whichever transport carries the
     bytes. Every install holds a device key (Ed25519); every message is an
@@ -684,7 +616,7 @@ push each verified slice to `main` before proceeding to the next slice.
     starts on the local pipe before any remote transport exists (recommended, so
     the guarantee is uniform), and whether an agent's identity is its key plus a
     session-scoped id or a per-agent key.
-18. **`/goal pause` (and resume) — requested 2026-12-02.** Pausing a goal keeps
+14. **`/goal pause` (and resume) — requested 2026-12-02.** Pausing a goal keeps
     it in the list but stops it counting as active — it must not drive the
     turn-end nudge, and the compact marker should say `○ /goal paused` (or show
     both when the list is mixed). `GoalItem.status` (`hrdr-tools::lib`)
@@ -697,7 +629,7 @@ push each verified slice to `main` before proceeding to the next slice.
     whether `pause` with several active goals pauses all of them, and whether
     `resume` without an argument resumes all paused ones; record the answer here
     when it is made.
-19. **Compact an idle open session before its prompt cache expires — requested
+15. **Compact an idle open session before its prompt cache expires — requested
     2026-12-02.** After a pause, the next turn re-reads the whole history at
     full price because the provider's cache expired; compacting while the prefix
     is still a cache hit costs a cheap read plus the summary, and the next turn
@@ -716,7 +648,7 @@ push each verified slice to `main` before proceeding to the next slice.
     sides, inside/outside the TTL window, manual compaction pending, a provider
     with no TTL, and a `MockServer` e2e proving a compaction request is issued
     inside the window and none outside it.
-20. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+16. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
     rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After

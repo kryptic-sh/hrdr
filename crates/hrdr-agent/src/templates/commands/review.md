@@ -8,6 +8,18 @@ Review the pending changes for bugs. Depth: $ARGUMENTS (default `low` — report
 only high-confidence findings; `high` — broader coverage, may include uncertain
 findings clearly marked as such).
 
+Reviewing a pull request means reading its whole thread first: the description,
+every comment, every review and review thread, and the linked issue
+(`gh pr view <n> --json body,comments,reviews,commits,files`, and `--comments`).
+Check whether a review is already there before drafting anything — never review
+from the diff alone, or you duplicate a maintainer's earlier review and miss the
+rework already requested. When the user approves text to publish (a review, an
+inline comment, an issue or PR comment or body), write it to a file named for
+the PR, show it, and post the approved bytes from that file
+(`gh pr review <n> --body-file <file>`, `gh pr comment <n> --body-file <file>`,
+`gh pr create --body-file <file>`); never re-type it from memory, and write it
+in the user's voice.
+
 1. Determine the scope:
    - If the working tree has **pending changes** (staged, unstaged, or
      untracked), review only those. On a feature branch, also diff against the

@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The prompt now carries the rules the shared `AGENTS.md` assumes hrdr
+  ships.** Added: the attribution ban and its pre-push grep, push the finished
+  slice and watch `git rev-parse @{u}` instead of a pre-push HEAD, the wrap-up
+  procedure, `docs/plan/`, per-repo sub-agent caps, the blocker-and-nit
+  coder–reviewer loop, waiting on a PID instead of `pgrep -f`, the secrets copy
+  procedure, disk hygiene, `--force-with-lease` on our own working branches (the
+  old text banned every force-push), and the release order that pushes the bump
+  commit and waits for its CI before the tag (the old text pushed both at once).
+  PR guidance now says to read the whole thread before reviewing and to post the
+  approved bytes from a file, and text written on the user's behalf is in the
+  user's voice (`crates/hrdr-agent`).
+
 - **A session tracks one current goal, not a growing list.** `goal` with
   `op: add` now replaces the previous goal (saying how many it replaced),
   `op: cancel` removes the goal instead of leaving a cancelled tombstone, and

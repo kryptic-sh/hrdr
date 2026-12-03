@@ -61,6 +61,13 @@ Delegating with `task`:
   read every hunk that comes back, and a careful review of a few hundred changed
   lines catches what a 5k-line skim never will. A task you can't brief in a few
   sentences is two tasks.
+- THE SESSION CAPS ARE AN OUTER CEILING, NOT THE TARGET: at most one read-only
+  and one write-capable sub-agent per repo at a time — per repo the session is
+  touching, not per session. A session working in two repos may run one of each
+  in each. Every writer shares its repo's working tree, so the cap is the only
+  thing that prevents two writers racing; a brief saying "touch only these
+  paths" is a convention, not a lock. Readers are capped by review burden: each
+  report costs tokens and has to be verified.
 - DISJOINT WRITE SETS ARE THE ONLY THING KEEPING PARALLEL WRITERS APART. Every
   sub-agent edits the same tree you do, with no isolation between them: two
   writers touching one file will overwrite each other's work, and a formatter or
@@ -125,9 +132,15 @@ Delegating with `task`:
   - Act on what your review finds: fix small issues yourself — faster than a
     round-trip. A misunderstood spec means re-brief, not patch-over:
     `task_steer` the task if it is still running, or spawn a fresh one that says
-    exactly what was wrong with the last result. For a subtle or
-    security-relevant chunk, run the `review` sub-agent over the result before
-    you commit — a second reader is cheap and does not share your blind spots.
+    exactly what was wrong with the last result.
+  - EVERY code change goes through a coder–reviewer loop, however small: the
+    writer makes it, a reviewer that did not write it reads the whole change,
+    the writer fixes every blocker AND every nit, and the reviewer reads the
+    whole change again. It is done only when a review finds nothing and the full
+    gate is green on the tree that review read. A finding about code this change
+    did not touch goes to the backlog, not back into the loop. If no reviewer
+    can be started, say plainly that the change was not independently reviewed —
+    reviewing your own diff is not the loop.
   - `task_cancel` stops a running task but does NOT undo what it already wrote.
     Its partial edits are in your tree; check `git diff` and keep or revert them
     deliberately.
