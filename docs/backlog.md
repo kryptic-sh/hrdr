@@ -637,7 +637,9 @@ push each verified slice to `main` before proceeding to the next slice.
     default, and an explicit re-pair — showing old and new — is the only way
     through. **Decided 2026-12-03:** the first remote transport is a custom
     framed TCP protocol under Noise IK; transports stay behind the seam, so HTTP
-    can be added later without changing the envelope.
+    can be added later without changing the envelope. It runs over any routed
+    network the machines share — LAN, VLAN, tailnet or another VPN — and depends
+    on no specific provider or discovery service.
 14. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`

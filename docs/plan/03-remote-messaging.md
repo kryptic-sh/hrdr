@@ -137,7 +137,11 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 ## Identity and trust (the part to decide)
 
 - **Opt-in per peer, off by default.** Remote messaging does not exist until a
-  peer is configured; local stays as it is.
+  peer is configured; local stays as it is. **Decided 2026-12-03:** the first
+  remote slice is direct TCP + Noise IK with explicit `[[peers]]` config, over
+  whatever routed network the machines share — LAN, VLAN, tailnet or another VPN
+  — with no dependency on a specific provider. The SSH exec fallback is not in
+  it.
 - **What the sender's identity rests on.** Phase 1 can bind a message to "this
   SSH login from this host key" and present it as remote provenance ("peer on
   `box2` via SSH"), without pretending it is the same-user guarantee local has.
@@ -184,21 +188,24 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    one envelope covers every transport from the first slice.
 2. **TCP + Noise IK for both transports.** Length-prefixed frames over TCP,
    Noise IK with pinned static keys: loopback for same-machine peers (plus the
-   token handshake where the OS-user guarantee matters), tailnet/LAN for remote
-   ones. One framing, one auth check, one failure mode; replacing the local pipe
-   with loopback TCP is the same change. The framing is ours and the transport
-   stays behind the seam, so HTTP can be added later without touching the
-   envelope (decided 2026-12-03).
-3. **SSH exec fallback.** `[[peers]]` config (`host`, `name`, optional port);
-   `ssh` discovery merged into `sessions`; delivery via stdin; remote provenance
-   in the peer block. For machines with no direct route and for a first remote
-   slice without a listener. Tests use a fake `ssh` script (the E2E fixtures
-   already stub `gh` this way), so CI needs no network.
+   token handshake where the OS-user guarantee matters), any routed network
+   (LAN, VLAN, tailnet or another VPN) for remote ones. One framing, one auth
+   check, one failure mode; replacing the local pipe with loopback TCP is the
+   same change. Nothing in it depends on a specific VPN or discovery service.
+   The framing is ours and the transport stays behind the seam, so HTTP can be
+   added later without touching the envelope (decided 2026-12-03).
+3. **SSH exec fallback — later, not in the first slice** (the owner's machines
+   reach each other over the tailnet). `[[peers]]` config (`host`, `name`,
+   optional port); `ssh` discovery merged into `sessions`; delivery via stdin;
+   remote provenance in the peer block. For machines with no direct route or a
+   peer behind NAT. Tests use a fake `ssh` script (the E2E fixtures already stub
+   `gh` this way), so CI needs no network.
 4. **Relay / offline queue** only if asked for.
 
 ## Open questions for the owner
 
-- Which machines, and how do they reach each other — SSH, Tailscale, both?
+- Peer discovery: explicit `[[peers]]` entries only, or also discovery of
+  tailnet/LAN hosts?
 - Must messages queue while the peer machine's session is offline (needs a
   store-and-forward relay), or is "peer not reachable" acceptable?
 - Do attachments travel, and if so over the same channel or a separate one?
