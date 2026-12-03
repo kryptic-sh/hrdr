@@ -205,13 +205,16 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    remote provenance in the peer block. For machines with no direct route or a
    peer behind NAT. Tests use a fake `ssh` script (the E2E fixtures already stub
    `gh` this way), so CI needs no network.
-4. **Relay / offline queue** only if asked for.
+4. **Outbox (decided 2026-12-03).** Every send goes to a durable outbox first;
+   the caller waits up to 10 s for delivery. Delivered in the window → reported
+   sent. Not delivered → the result says the peer was offline and the message is
+   queued, and the outbox keeps retrying when the peer returns. An entry that is
+   never delivered is discarded 30 days after it was queued. No relay is
+   involved.
 
 ## Open questions for the owner
 
 - Which discovery mechanism: mDNS/DNS-SD, or a small hrdr-specific broadcast?
-- Must messages queue while the peer machine's session is offline (needs a
-  store-and-forward relay), or is "peer not reachable" acceptable?
 - Do attachments travel, and if so over the same channel or a separate one?
 - Should a remote session appear in `sessions` by default once its host is
   configured, or only after a probe succeeding in this session?

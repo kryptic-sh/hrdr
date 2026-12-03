@@ -73,8 +73,9 @@ transport, not the layer that owns messaging.
    message, delivered at the receiver's next round through the same steering
    drain; the child keeps working after sending, and the parent answers without
    cancelling the child's work. Open: what a send that cannot be delivered says
-   synchronously, and how an undelivered message is reported on exit/rotation
-   (the session layer already reports those).
+   synchronously (decided in [03](03-remote-messaging.md): a durable outbox, a
+   10 s wait, then "queued, peer offline"), and how an undelivered message is
+   reported on exit/rotation (the session layer already reports those).
 4. **Capabilities.** **Decided 2026-12-03:** every agent gets the same peer chat
    interface as a main session (`sessions` / `message_session`); a sub-agent's
    access is off by default and the main agent (or an orchestrator) grants it
