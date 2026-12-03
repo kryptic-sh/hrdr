@@ -478,7 +478,8 @@ push each verified slice to `main` before proceeding to the next slice.
    exactly as a watch-blocked item is. Watch-aware nudges already shipped (see
    the changelog). Implement: accept an item id in `waits_on`, settle the cycle
    case (refuse a cycle at creation, or treat it as permanently blocked), and
-   extend the nudge test table.
+   extend the nudge test table. Once `watch` is folded into `shell` (queue item
+   16), the id names a background task instead of a watch.
 8. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
    verified by hand: pasting and typing in a real Windows Terminal and in a
    classic console window (the pty tests run under ConPTY only). CI's Windows
@@ -747,10 +748,13 @@ push each verified slice to `main` before proceeding to the next slice.
     rest are CI's to run — which also fixes the old tool's flattening, where a
     Linux run could be handed a command that only exists on macOS. Open details:
     rebuild the section when the CI config changes, and what to say when the
-    repo has no CI gate. `watch` is a removal candidate once
-    `shell background: true` ships — its wake is the background completion, and
-    `waits_on` would name a background task id instead of a watch id. Not
-    removed until then.
+    repo has no CI gate. **Decided 2026-12-03:** `watch` is removed as a tool
+    once `shell background: true` ships. Instead, `shell` takes a `type` field —
+    an enum with `normal` (the default), `watch` and `verify` — so the three
+    behaviours live on one tool rather than on separate ones. `watch` means the
+    command is a check re-run on an interval until it exits 0, waking the agent;
+    `verify` marks a command as gate evidence. `waits_on` then names a
+    background task id, not a watch id.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
