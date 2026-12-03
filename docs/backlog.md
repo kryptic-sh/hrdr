@@ -160,9 +160,7 @@ only the list. Delete a line when its question is answered.
 - **Added 2026-10-20, third pass:** declined 08-30 perf #16, the running token
   counter (_Performance review 2026-09-04_); macOS end-to-end tests for the
   strict Seatbelt profile and network (_Hardening notes_); CI as the only runner
-  of the unix-only guard tests (_Windows support review → Coverage gaps_); a CI
-  retry for the pty peer-messaging flake until it is explained (_Session
-  coordination, queue item 1_).
+  of the unix-only guard tests (_Windows support review → Coverage gaps_).
 - **Should a blocking hook that cannot run fail closed?** A `pre_tool` or
   `user_prompt` hook that times out, cannot spawn or crashes only adds a note,
   so the call or message it guards goes ahead. _Known behaviour to revisit._
@@ -396,15 +394,20 @@ push each verified slice to `main` before proceeding to the next slice.
    locally — on 2026-10-20 the test passed 15 of 15 runs alone and 36 of 36
    under load (nine rounds of four concurrent copies, each beside a full
    `hrdr-tools` lib run), Windows, pinned ConPTY host. CI's Windows runner is
-   the only place it has failed. **Question:** meanwhile, retry
-   `a_live_tui_messages_a_peer_and_is_woken_by_its_reply` once on CI? The
-   build-and-smoke job runs it under `cargo test`, which has no retry, so that
-   means moving the `tui_pty` suite to nextest there (whose passing retries are
-   still reported as flaky, keeping the evidence) — or keep it failing the run.
-   Not reproduced locally (12 runs of the two messaging tests together, 6 of the
-   full `tui_pty` suite, Windows, pinned host). No test covers `stopped_by`
-   being set: nothing can make a pipe accept fail on demand. Same day, one
-   parallel `local_ipc` run failed
+   the only place it has failed. **Decided 2026-12-03:** fix the test rather
+   than add a CI retry. A nextest retry was considered and rejected — it turns a
+   red run into a `FLAKY` badge, and an unattributed race is exactly the case
+   where the second attempt can hide the bug. The fix has to make the wake
+   deterministic or have the test observe a condition that is not timing; the
+   assertion itself must stay (the receiver's first model request carries the
+   message and its provenance), so weakening it is not the answer. The wake path
+   (`forward_arrivals`, `maybe_deliver_peer`, the run loop that calls it) has
+   already been read without finding an accepted message left unwoken, so the
+   next step is instrumentation that says what the receiver's loop was doing
+   when the wake was due. Not reproduced locally (12 runs of the two messaging
+   tests together, 6 of the full `tui_pty` suite, Windows, pinned host). No test
+   covers `stopped_by` being set: nothing can make a pipe accept fail on demand.
+   Same day, one parallel `local_ipc` run failed
    `native_cross_process_rejects_malformed_truncated_and_stalled_frames` after
    stalling for 43s; four reruns passed in ~5s. Again 2026-10-18, in a full
    Windows workspace run beside other sessions' builds: that test and
