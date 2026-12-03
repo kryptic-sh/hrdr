@@ -1272,6 +1272,16 @@ live here:
   public-API break; keeping them is a bet on a future navigation tool. Decide at
   the next cut: delete the four, or document why they stay.
 
+- **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-03.** Two
+  runs (`47121592609`, `47133988659`) each ended with only the macOS `clippy`
+  and `test` jobs cancelled at exactly 15 minutes while every other job was
+  green; a rerun passed. The next rerun then had `Build aarch64-apple-darwin`
+  cancelled; one more rerun passed. No code failure was ever reported, and
+  `CI result` was green once the cancelled jobs reran. Treat a lone cancelled
+  macOS job as infrastructure first, but check whether the job hangs before the
+  cancellation, and watch for an account spending limit or a runner policy if it
+  recurs.
+
 ## Deferred 2026-08-05
 
 - **Todo panel cut off 1 row at the bottom when following — probed on the resume
