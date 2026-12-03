@@ -1072,6 +1072,27 @@ async fn several_goals_show_their_count_in_the_panel() {
     }
 }
 
+/// A paused goal still gets a panel row — the session is holding it — but the
+/// label says `paused`, not `active`.
+#[tokio::test]
+async fn a_paused_goal_shows_a_paused_row() {
+    let mut h = Harness::new(vec![]).await;
+    h.render();
+    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
+        content: "on hold".to_string(),
+        id: 1,
+        status: "paused".to_string(),
+    });
+
+    let screen = h.render();
+    assert!(screen.contains("○ /goal paused"), "{screen}");
+    assert!(!screen.contains("/goal active"), "{screen}");
+    assert!(
+        !screen.contains("on hold"),
+        "the panel stays compact: {screen}"
+    );
+}
+
 /// `/goal read` shows the list in the popup and reaches no model.
 #[tokio::test]
 async fn slash_goal_read_opens_the_popup_and_sends_no_prompt() {

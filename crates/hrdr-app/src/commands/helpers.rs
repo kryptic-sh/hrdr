@@ -42,7 +42,7 @@ pub fn goals_popup_text(goals: &[hrdr_agent::Goal]) -> String {
 /// Returns how many entries were removed.
 pub fn keep_only_current_goal(goals: &mut Vec<hrdr_agent::Goal>) -> usize {
     let before = goals.len();
-    match goals.iter().rposition(|g| g.is_active()) {
+    match goals.iter().rposition(|g| g.is_live()) {
         Some(index) => {
             let current = goals.remove(index);
             goals.clear();
@@ -51,6 +51,29 @@ pub fn keep_only_current_goal(goals: &mut Vec<hrdr_agent::Goal>) -> usize {
         None => goals.clear(),
     }
     before - goals.len()
+}
+
+/// Pause every pending goal in place (`/goal pause`), returning how many
+/// changed. A paused goal stays in the list but stops driving the turn-end
+/// nudge and stops counting as active.
+pub fn pause_goals(goals: &mut [hrdr_agent::Goal]) -> usize {
+    let mut paused = 0;
+    for goal in goals.iter_mut().filter(|g| g.is_active()) {
+        goal.status = "paused".to_string();
+        paused += 1;
+    }
+    paused
+}
+
+/// Resume every paused goal in place (`/goal resume`), returning how many
+/// changed.
+pub fn resume_goals(goals: &mut [hrdr_agent::Goal]) -> usize {
+    let mut resumed = 0;
+    for goal in goals.iter_mut().filter(|g| g.is_paused()) {
+        goal.status = "pending".to_string();
+        resumed += 1;
+    }
+    resumed
 }
 
 /// Empty the goal list (`/goal clear`), returning how many entries were still
@@ -980,7 +1003,9 @@ mod clipboard_paste_tests {
 
 #[cfg(test)]
 mod goal_helpers_tests {
-    use super::{clear_all_goals, goals_popup_text, keep_only_current_goal};
+    use super::{
+        clear_all_goals, goals_popup_text, keep_only_current_goal, pause_goals, resume_goals,
+    };
 
     fn goal(id: u64, status: &str, content: &str) -> hrdr_agent::Goal {
         hrdr_agent::Goal {
@@ -1025,8 +1050,9 @@ mod goal_helpers_tests {
     }
 
     /// Only the current goal survives the popup's cleanup: the most recently set
-    /// still-active entry, with earlier and cancelled goals dropped. With none
-    /// active the list is emptied rather than left holding tombstones.
+    /// entry that is still live (pending or paused), with earlier and cancelled
+    /// goals dropped. With none live the list is emptied rather than left
+    /// holding tombstones.
     #[test]
     fn keep_only_current_goal_drops_old_and_cancelled_entries() {
         let mut goals = vec![
@@ -1040,13 +1066,44 @@ mod goal_helpers_tests {
         assert_eq!(goals[0].id, 4);
         assert!(goals[0].is_active());
 
+        // Paused is still the current goal; only cancelled is dropped.
+        let mut paused_last = vec![
+            goal(5, "pending", "older"),
+            goal(6, "paused", "the current one"),
+        ];
+        assert_eq!(keep_only_current_goal(&mut paused_last), 1);
+        assert_eq!(paused_last.len(), 1);
+        assert_eq!(paused_last[0].id, 6);
+        assert!(paused_last[0].is_paused());
+
         // Idempotent: one current goal has nothing left to remove.
         assert_eq!(keep_only_current_goal(&mut goals), 0);
         assert_eq!(goals.len(), 1);
 
-        let mut all_cancelled = vec![goal(5, "cancelled", "done"), goal(6, "cancelled", "too")];
+        let mut all_cancelled = vec![goal(7, "cancelled", "done"), goal(8, "cancelled", "too")];
         assert_eq!(keep_only_current_goal(&mut all_cancelled), 2);
         assert!(all_cancelled.is_empty());
+    }
+
+    /// Pausing stops a goal counting as active without removing it; resuming
+    /// puts it back. Both are idempotent and count only what changed.
+    #[test]
+    fn pause_and_resume_move_between_pending_and_paused() {
+        let mut goals = vec![
+            goal(1, "pending", "keep releases green"),
+            goal(2, "paused", "already paused"),
+            goal(3, "cancelled", "legacy tombstone"),
+        ];
+        assert_eq!(pause_goals(&mut goals), 1);
+        assert_eq!(goals[0].status, "paused");
+        assert_eq!(goals[2].status, "cancelled", "cancel is left alone");
+        assert_eq!(pause_goals(&mut goals), 0);
+
+        assert_eq!(resume_goals(&mut goals), 2);
+        assert_eq!(goals[0].status, "pending");
+        assert_eq!(goals[1].status, "pending");
+        assert_eq!(goals[2].status, "cancelled");
+        assert_eq!(resume_goals(&mut goals), 0);
     }
 
     /// Clearing removes every entry and reports how many were still active, so a

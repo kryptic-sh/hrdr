@@ -238,7 +238,7 @@ impl TuiHost<'_> {
     /// when the main pane's copy changed. Only the main agent's goals are session
     /// state; the save `try_lock`s the agent and is skipped mid-turn, which is
     /// fine because the turn-end autosave persists the already-mutated list.
-    fn edit_goals(&mut self, edit: fn(&mut Vec<hrdr_agent::Goal>) -> usize) -> usize {
+    fn edit_goals(&mut self, edit: impl FnOnce(&mut Vec<hrdr_agent::Goal>) -> usize) -> usize {
         let goals = self.app.panes.active_pane().goals.clone();
         let mut list = goals
             .lock()
@@ -432,6 +432,12 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     }
     fn clear_goals(&mut self) -> usize {
         self.edit_goals(hrdr_app::clear_all_goals)
+    }
+    fn pause_goals(&mut self) -> usize {
+        self.edit_goals(|goals| hrdr_app::pause_goals(goals))
+    }
+    fn resume_goals(&mut self) -> usize {
+        self.edit_goals(|goals| hrdr_app::resume_goals(goals))
     }
     fn set_input(&mut self, text: String) {
         self.app.editor.set_content(&text);

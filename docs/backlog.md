@@ -616,20 +616,7 @@ push each verified slice to `main` before proceeding to the next slice.
     starts on the local pipe before any remote transport exists (recommended, so
     the guarantee is uniform), and whether an agent's identity is its key plus a
     session-scoped id or a per-agent key.
-14. **`/goal pause` (and resume) — requested 2026-12-02.** Pausing a goal keeps
-    it in the list but stops it counting as active — it must not drive the
-    turn-end nudge, and the compact marker should say `○ /goal paused` (or show
-    both when the list is mixed). `GoalItem.status` (`hrdr-tools::lib`)
-    documents only `pending | cancelled`, so this adds a third state that has to
-    be understood everywhere a goal is filtered or counted: the `goal` tool, the
-    turn-end nudge that lists active goals, the session snapshot round-trip
-    (`SessionState::goals`), and the TUI panel. Add the counterpart
-    `/goal resume` — a pause with no resume is a one-way cancel with extra steps
-    — and keep both frontend-local like `clear` (no model round trip). Decide
-    whether `pause` with several active goals pauses all of them, and whether
-    `resume` without an argument resumes all paused ones; record the answer here
-    when it is made.
-15. **Compact an idle open session before its prompt cache expires — requested
+14. **Compact an idle open session before its prompt cache expires — requested
     2026-12-02.** After a pause, the next turn re-reads the whole history at
     full price because the provider's cache expired; compacting while the prefix
     is still a cache hit costs a cheap read plus the summary, and the next turn
@@ -648,7 +635,7 @@ push each verified slice to `main` before proceeding to the next slice.
     sides, inside/outside the TTL window, manual compaction pending, a provider
     with no TTL, and a `MockServer` e2e proving a compaction request is issued
     inside the window and none outside it.
-16. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+15. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
     rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After

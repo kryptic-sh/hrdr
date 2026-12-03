@@ -403,12 +403,13 @@ pub(crate) fn render_unfinished_todos(todos: &[TodoItem]) -> String {
         .join("\n")
 }
 
-/// Render the not-yet-`cancelled` goals as `○ content` lines, one per goal —
-/// the goal counterpart of [`render_unfinished_todos`], for the turn-end nudge.
+/// Render the goals that still drive the turn-end nudge (`pending` only) as
+/// `○ content` lines, one per goal — the goal counterpart of
+/// [`render_unfinished_todos`]. A paused goal stays in the list but not here.
 pub(crate) fn render_pending_goals(goals: &[GoalItem]) -> String {
     goals
         .iter()
-        .filter(|g| g.status.as_str() != "cancelled")
+        .filter(|g| g.is_active())
         .map(|g| format!("○ {}", g.content))
         .collect::<Vec<_>>()
         .join("\n")
@@ -1630,6 +1631,27 @@ impl Agent {
 mod tests {
     use super::*;
     use hrdr_llm::{ChatChunk, ChunkChoice, Delta};
+
+    /// The turn-end nudge lists only goals that are still pending: a paused
+    /// goal is kept for the popup but must not stand in the way of ending a
+    /// turn, and a legacy cancelled item is not pending either.
+    #[test]
+    fn render_pending_goals_skips_paused_and_cancelled_goals() {
+        let goal = |id: u64, status: &str, content: &str| GoalItem {
+            content: content.to_string(),
+            id,
+            status: status.to_string(),
+        };
+        assert_eq!(
+            render_pending_goals(&[
+                goal(1, "pending", "ship the release"),
+                goal(2, "paused", "later"),
+                goal(3, "cancelled", "done"),
+            ]),
+            "○ ship the release"
+        );
+        assert!(render_pending_goals(&[goal(4, "paused", "later")]).is_empty());
+    }
 
     /// The unparsed-tool-call detector fires on the template markers a server
     /// leaks when it isn't parsing tool calls, and stays quiet for a model that

@@ -1328,12 +1328,22 @@ fn todo_row(t: &hrdr_tools::TodoItem, mark: &str) -> String {
 /// The goal panel's one row: a compact label for the whole list, so a long
 /// intention cannot push the tasks off the panel. The goals themselves live in
 /// the popup (`/goal read`, or a click on this row).
-fn goal_row(active: usize) -> String {
-    if active == 1 {
-        "○ /goal active".to_string()
-    } else {
-        format!("○ /goal active ×{active}")
+fn goal_row(active: usize, paused: usize) -> String {
+    let label = |n: usize, what: &str| {
+        if n == 1 {
+            what.to_string()
+        } else {
+            format!("{what} ×{n}")
+        }
+    };
+    let mut parts = Vec::new();
+    if active > 0 {
+        parts.push(label(active, "active"));
     }
+    if paused > 0 {
+        parts.push(label(paused, "paused"));
+    }
+    format!("○ /goal {}", parts.join(" · "))
 }
 
 /// A live panel's laid-out body rows, plus what a click on each row does.
@@ -1358,15 +1368,18 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     // needs the number, and the popup is where the items are read. A poisoned
     // lock still yields its data, as it does for the `goal` tool and `/goal read`
     // — a poisoned list must not make the row vanish while the popup lists it.
-    let active_goals = app
-        .panes
-        .active_pane()
-        .goals
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .filter(|goal| goal.is_active())
-        .count();
+    let (active_goals, paused_goals) = {
+        let goals = app
+            .panes
+            .active_pane()
+            .goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            goals.iter().filter(|goal| goal.is_active()).count(),
+            goals.iter().filter(|goal| goal.is_paused()).count(),
+        )
+    };
     // Sorted by reference under the lock: this runs every frame, and the rows
     // below format fresh strings anyway, so cloning the items would buy nothing.
     let todos_guard = app.panes.active_pane().todos.lock().ok();
@@ -1374,7 +1387,7 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
         .as_deref()
         .map(|todos| todos.iter().collect())
         .unwrap_or_default();
-    if active_goals == 0 && todos.is_empty() {
+    if active_goals == 0 && paused_goals == 0 && todos.is_empty() {
         return None;
     }
     // The one being worked on (in_progress) at the top, then the not-yet-started
@@ -1394,9 +1407,9 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     let inner = inner_width(width) as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut hits: Vec<(usize, RowHit)> = Vec::new();
-    if active_goals > 0 {
+    if active_goals > 0 || paused_goals > 0 {
         lines.push(Line::from(Span::styled(
-            truncate_columns(&goal_row(active_goals), inner),
+            truncate_columns(&goal_row(active_goals, paused_goals), inner),
             Style::default().fg(app.theme.accent).bg(bg),
         )));
         hits.push((0, RowHit::ShowGoals));
@@ -1468,12 +1481,19 @@ mod todo_panel_tests {
 
     #[test]
     fn a_single_active_goal_is_one_compact_row() {
-        assert_eq!(goal_row(1), "○ /goal active");
+        assert_eq!(goal_row(1, 0), "○ /goal active");
     }
 
     #[test]
     fn several_active_goals_show_their_count() {
-        assert_eq!(goal_row(3), "○ /goal active ×3");
+        assert_eq!(goal_row(3, 0), "○ /goal active ×3");
+    }
+
+    #[test]
+    fn a_paused_goal_says_paused_and_a_mixed_list_says_both() {
+        assert_eq!(goal_row(0, 1), "○ /goal paused");
+        assert_eq!(goal_row(0, 2), "○ /goal paused ×2");
+        assert_eq!(goal_row(1, 2), "○ /goal active · paused ×2");
     }
 
     /// A switcher row is a click target too: a wide sub-agent label must be cut

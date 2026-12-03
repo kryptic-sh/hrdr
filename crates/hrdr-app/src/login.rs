@@ -1404,6 +1404,12 @@ mod tests {
         fn clear_goals(&mut self) -> usize {
             crate::commands::clear_all_goals(&mut self.goals)
         }
+        fn pause_goals(&mut self) -> usize {
+            crate::commands::pause_goals(&mut self.goals)
+        }
+        fn resume_goals(&mut self) -> usize {
+            crate::commands::resume_goals(&mut self.goals)
+        }
         fn set_input(&mut self, _text: String) {}
         fn prepend_input(&mut self, _text: String) {}
         fn insert_input(&mut self, _text: String) {}

@@ -165,6 +165,13 @@ pub trait CommandHost {
     /// Empty that agent's goal list from the frontend, with no model turn.
     /// Returns how many entries were still active (0 when none were).
     fn clear_goals(&mut self) -> usize;
+    /// Pause that agent's pending goals from the frontend, with no model turn.
+    /// A paused goal stays in the list but stops driving the turn-end nudge.
+    /// Returns how many changed (0 when none were pending).
+    fn pause_goals(&mut self) -> usize;
+    /// Resume that agent's paused goals from the frontend, with no model turn.
+    /// Returns how many changed (0 when none were paused).
+    fn resume_goals(&mut self) -> usize;
     /// Replace the input buffer.
     fn set_input(&mut self, text: String);
     /// Prepend text to the input buffer (`/add` attaches a file block).

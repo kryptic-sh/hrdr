@@ -29,6 +29,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   they are removed the next time the popup is read. (`crates/hrdr-tools`,
   `crates/hrdr-app`, `crates/hrdr-tui`).
 
+- **`/goal pause` and `/goal resume`.** A paused goal stays in the list and the
+  popup but stops driving the turn-end nudge; the panel row says
+  `○ /goal paused` and shows both counts when a legacy list is mixed. Both
+  subcommands are frontend-local with no model turn: `pause` pauses every
+  pending goal, `resume` resumes every paused one, and each reports how many
+  changed (`crates/hrdr-tools`, `crates/hrdr-app`, `crates/hrdr-tui`).
+
 ## [0.20.0] - 2026-12-03
 
 ### Added

@@ -391,11 +391,27 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             // Frontend-local subcommands first, so they work while a turn runs.
             match arg.to_ascii_lowercase().as_str() {
                 "" => host.info(
-                    "usage: /goal <goal description> | /goal read | /goal clear \
-                         (read and clear are reserved words)"
+                    "usage: /goal <goal description> | /goal read | /goal pause | /goal resume | \
+                         /goal clear (read, pause, resume and clear are reserved words)"
                         .to_string(),
                 ),
                 "read" => host.show_goals(),
+                "pause" => {
+                    let n = host.pause_goals();
+                    host.info(match n {
+                        0 => "no active goals to pause".to_string(),
+                        1 => "paused 1 goal".to_string(),
+                        n => format!("paused {n} goals"),
+                    });
+                }
+                "resume" => {
+                    let n = host.resume_goals();
+                    host.info(match n {
+                        0 => "no paused goals to resume".to_string(),
+                        1 => "resumed 1 goal".to_string(),
+                        n => format!("resumed {n} goals"),
+                    });
+                }
                 "clear" => {
                     let n = host.clear_goals();
                     host.info(match n {
@@ -865,6 +881,12 @@ mod tests {
         fn clear_goals(&mut self) -> usize {
             crate::commands::clear_all_goals(&mut self.goals)
         }
+        fn pause_goals(&mut self) -> usize {
+            crate::commands::pause_goals(&mut self.goals)
+        }
+        fn resume_goals(&mut self) -> usize {
+            crate::commands::resume_goals(&mut self.goals)
+        }
         fn set_input(&mut self, text: String) {
             self.input = text;
         }
@@ -1238,9 +1260,9 @@ mod tests {
         assert!(dispatch(&mut host, "/goal"));
         assert!(host.prompts.is_empty());
         assert!(
-            host.info_log.last().is_some_and(
-                |l| l.contains("usage: /goal <goal description> | /goal read | /goal clear")
-            ),
+            host.info_log.last().is_some_and(|l| l.contains(
+                "usage: /goal <goal description> | /goal read | /goal pause | /goal resume | /goal clear"
+            )),
             "{:?}",
             host.info_log
         );
@@ -1335,6 +1357,56 @@ mod tests {
             Some("no active goals to clear")
         );
         assert!(host.prompts.is_empty(), "{:?}", host.prompts);
+    }
+
+    /// `/goal pause` and `/goal resume` are frontend-local: they change status
+    /// without a model turn, work while a turn runs, and are idempotent.
+    #[tokio::test]
+    async fn goal_pause_and_resume_are_frontend_local_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+        host.busy = true;
+        host.goals = vec![
+            goal(1, "pending", "keep releases green"),
+            goal(2, "paused", "already paused"),
+        ];
+
+        assert!(dispatch(&mut host, "/goal pause"));
+        assert_eq!(
+            host.info_log.last().map(String::as_str),
+            Some("paused 1 goal")
+        );
+        assert!(host.goals.iter().all(|g| g.status == "paused"));
+
+        host.info_log.clear();
+        assert!(dispatch(&mut host, "/goal pause"));
+        assert_eq!(
+            host.info_log.last().map(String::as_str),
+            Some("no active goals to pause")
+        );
+
+        host.info_log.clear();
+        assert!(dispatch(&mut host, "/goal resume"));
+        assert_eq!(
+            host.info_log.last().map(String::as_str),
+            Some("resumed 2 goals")
+        );
+        assert!(host.goals.iter().all(|g| g.status == "pending"));
+
+        host.info_log.clear();
+        assert!(dispatch(&mut host, "/goal resume"));
+        assert_eq!(
+            host.info_log.last().map(String::as_str),
+            Some("no paused goals to resume")
+        );
+        assert!(host.prompts.is_empty(), "{:?}", host.prompts);
+        assert!(
+            host.info_log
+                .iter()
+                .all(|l| !l.contains("can't /goal while a turn is running")),
+            "{:?}",
+            host.info_log
+        );
     }
 
     /// Both local subcommands run while the agent is busy: neither is gated by

@@ -157,20 +157,30 @@ pub struct GoalItem {
     /// (legacy items saved before this field existed).
     #[serde(default)]
     pub id: u64,
-    /// `pending` | `cancelled`. The current tool removes a cancelled goal
-    /// instead of keeping it, so `pending` is the only status it writes; the
-    /// `cancelled` arm is still honoured so a session saved by an older build
-    /// resumes with its tombstones readable (and they are pruned on the next
-    /// popup read).
+    /// `pending` | `paused` | `cancelled`. The tool writes `pending` when it
+    /// sets the goal and removes it on cancel; `paused` is set by the
+    /// frontend's `/goal pause`, and `cancelled` survives only in sessions
+    /// saved by an older build (pruned on the next popup read).
     #[serde(default = "default_status")]
     pub status: String,
 }
 
 impl GoalItem {
-    /// Whether this goal still counts as standing — everything except an
-    /// explicit `cancelled`. One rule, so the panel's count, the popup and
-    /// `/goal clear` cannot disagree.
+    /// Whether this goal drives the turn-end nudge — `pending` only. A paused
+    /// goal is still the current intention but is not standing right now.
     pub fn is_active(&self) -> bool {
+        self.status == "pending"
+    }
+
+    /// A paused goal stays in the list and the popup without counting as
+    /// active or driving the nudge.
+    pub fn is_paused(&self) -> bool {
+        self.status == "paused"
+    }
+
+    /// Whether this goal is still part of the list — everything except a legacy
+    /// `cancelled` tombstone. The popup cleanup keeps the newest of these.
+    pub fn is_live(&self) -> bool {
         self.status != "cancelled"
     }
 }

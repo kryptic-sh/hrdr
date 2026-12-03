@@ -147,10 +147,10 @@ fn render_goals(goals: &[GoalItem]) -> String {
     }
     let mut out = String::new();
     for g in goals {
-        let mark = if g.status == "cancelled" {
-            "✗"
-        } else {
-            "○"
+        let mark = match g.status.as_str() {
+            "cancelled" => "✗",
+            "paused" => "⏸",
+            _ => "○",
         };
         out.push_str(&format!("#{} {mark} {}\n", g.id, g.content));
     }
@@ -282,23 +282,37 @@ mod tests {
         assert!(err.contains("no goal #1"), "{err}");
     }
 
-    /// The one active/cancelled rule the panel, the popup and `/goal clear`
-    /// share: only an explicit `cancelled` stops a goal counting as standing.
+    /// The one status rule the panel, the popup, the nudge and `/goal clear`
+    /// share: only `pending` drives the nudge; `paused` stays live but quiet,
+    /// and a legacy `cancelled` item is a tombstone.
     #[test]
-    fn is_active_counts_everything_but_cancelled() {
+    fn is_active_means_pending_and_paused_is_live_but_quiet() {
         let pending = GoalItem {
             content: "keep releases green".to_string(),
             id: 1,
             status: "pending".to_string(),
         };
         assert!(pending.is_active());
+        assert!(!pending.is_paused());
+        assert!(pending.is_live());
+
+        let paused = GoalItem {
+            content: "on hold".to_string(),
+            id: 2,
+            status: "paused".to_string(),
+        };
+        assert!(!paused.is_active());
+        assert!(paused.is_paused());
+        assert!(paused.is_live());
 
         let cancelled = GoalItem {
             content: "old intention".to_string(),
-            id: 2,
+            id: 3,
             status: "cancelled".to_string(),
         };
         assert!(!cancelled.is_active());
+        assert!(!cancelled.is_paused());
+        assert!(!cancelled.is_live());
     }
 
     #[tokio::test]
@@ -320,7 +334,7 @@ mod tests {
         assert!(out.contains("#2 ○ b"), "{out}");
 
         // Legacy sessions can still carry explicitly cancelled items; the
-        // renderer marks them so a resumed list reads honestly.
+        // renderer marks them and paused goals so a resumed list reads honestly.
         let legacy = [
             GoalItem {
                 content: "old".to_string(),
@@ -328,11 +342,18 @@ mod tests {
                 status: "cancelled".to_string(),
             },
             GoalItem {
+                content: "on hold".to_string(),
+                id: 5,
+                status: "paused".to_string(),
+            },
+            GoalItem {
                 content: "current".to_string(),
                 id: 4,
                 status: "pending".to_string(),
             },
         ];
-        assert!(render_goals(&legacy).contains("#3 ✗ old"));
+        let rendered = render_goals(&legacy);
+        assert!(rendered.contains("#3 ✗ old"), "{rendered}");
+        assert!(rendered.contains("#5 ⏸ on hold"), "{rendered}");
     }
 }
