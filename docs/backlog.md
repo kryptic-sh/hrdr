@@ -87,8 +87,8 @@ only the list. Delete a line when its question is answered.
   the screen by stripping escapes"._
 - **Per-pane compaction cancel; main-scoped system lines.** _Left open by the
   compaction fix._
-- **Queue items 5, 7, 9** — Windows terminal titles, TODO-to-TODO dependencies,
-  OpenAI usage-dashboard parity. _Session coordination and queued work._
+- **Queue items 7, 9** — TODO-to-TODO dependencies, OpenAI usage-dashboard
+  parity. _Session coordination and queued work._
 - **Replacing `serde_yaml_ng`.** _Needs a decision 2026-10-14._
 - **Which built-ins become skills.** _Needs a decision 2026-08-09._
 - **Project-writable instruction surfaces** — a write sub-agent can edit
@@ -459,14 +459,14 @@ push each verified slice to `main` before proceeding to the next slice.
    the one that notices the drift. A first-turn LLM name could reuse the same
    path later, but is not part of this. Implement and test the rename after the
    preceding queued work.
-5. **Terminal titles — Windows report unresolved.** **[Deferred — question for
-   the owner; see the index at the top]** The status/cwd/name title shipped
-   (`hrdr-tui`'s `app::title`), and `tests/tui_pty.rs` shows on Windows that the
-   OSC title reaches a ConPTY client. The reported Windows symptom (the tab
-   staying `PowerShell`) was not reproduced, so its cause is unknown: a terminal
-   setting such as Windows Terminal's `suppressApplicationTitle`, or a host that
-   ignores OSC titles, would produce it with hrdr working. **Question for the
-   owner:** which terminal and profile showed `PowerShell`? The macOS and Linux
+5. **Terminal titles — Windows report unresolved.** The status/cwd/name title
+   shipped (`hrdr-tui`'s `app::title`), and `tests/tui_pty.rs` shows on Windows
+   that the OSC title reaches a ConPTY client. The reported Windows symptom (the
+   tab staying `PowerShell`) was not reproduced, so its cause is unknown: a
+   terminal setting such as Windows Terminal's `suppressApplicationTitle`, or a
+   host that ignores OSC titles, would produce it with hrdr working. The owner
+   has no further detail (2026-12-03); leave it here until it reproduces — the
+   first datum needed is still which terminal and profile. The macOS and Linux
    pty runs are on CI only.
 6. **Selectable shells — macOS/Linux and hook/verify coverage.** Shipped: Git
    Bash first on Windows (`Shell::resolved`, `git_bash`), every installed shell
