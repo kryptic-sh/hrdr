@@ -763,10 +763,12 @@ push each verified slice to `main` before proceeding to the next slice.
     or panel listing them, and selecting one shows its output. They join the
     existing background-task registry (`BackgroundTask`; the
     `hrdr-app::subagents` panel renders sub-agent rows today), so one panel
-    covers sub-agents, watches and commands once `watch` is folded in. Open:
-    whether finished commands stay in the list with their output until
-    dismissed, whether the output view tails live (the shell tool already
-    streams) or shows the buffered result, and the keys for open/select/close.
+    covers sub-agents, watches and commands once `watch` is folded in. **Decided
+    2026-12-03:** a finished command stays listed with its output for a while,
+    then expires and is removed; a running one never expires. The status count
+    is the running ones. Open: the expiry window (proposal: 10 minutes), whether
+    the output view tails live (the shell tool already streams) or shows the
+    buffered result, and the keys for open/select/close.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
