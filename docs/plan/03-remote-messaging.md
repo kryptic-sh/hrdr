@@ -142,12 +142,13 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
   whatever routed network the machines share — LAN, VLAN, tailnet or another VPN
   — with no dependency on a specific provider. The SSH exec fallback is not in
   it. **Decided 2026-12-03:** peers come from a configured candidate list that
-  hrdr probes, and later from a local LAN broadcast that feeds the same list;
-  discovery never implies trust — the user asks the current session to
-  authenticate with a discovered peer, and the fingerprint confirmation is what
-  pairs it. **Decided 2026-12-03:** a successful pairing appends the peer to the
-  `[[peers]]` config, which is the trust store (name, host/port, public key);
-  the fingerprint is derived from the stored key rather than kept beside it.
+  hrdr probes, plus a presence broadcast on every local network it is attached
+  to (LAN, VLAN, or a VPN/tailnet that forwards it); discovery never implies
+  trust — the user asks the current session to authenticate with a discovered
+  peer, and the fingerprint confirmation is what pairs it. **Decided
+  2026-12-03:** a successful pairing appends the peer to the `[[peers]]` config,
+  which is the trust store (name, host/port, public key); the fingerprint is
+  derived from the stored key rather than kept beside it.
 - **What the sender's identity rests on.** Phase 1 can bind a message to "this
   SSH login from this host key" and present it as remote provenance ("peer on
   `box2` via SSH"), without pretending it is the same-user guarantee local has.
@@ -201,12 +202,14 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    same change. Nothing in it depends on a specific VPN or discovery service.
    The framing is ours and the transport stays behind the seam, so HTTP can be
    added later without touching the envelope (decided 2026-12-03).
-3. **Discovery (decided 2026-12-03).** First a configured candidate list that
-   hrdr probes — one entry per peer (`name`, `host`, `port`), a TCP connect and
-   a descriptor reply, which works over any routed network and in CI on
-   loopback. Later, a local LAN broadcast on top — the way a LAN game announces
-   itself — feeding the same candidate list, with the same pairing as the only
-   trust step.
+3. **Discovery (decided 2026-12-03).** Two sources feeding one candidate list.
+   First a configured list that hrdr probes — one entry per peer (`name`,
+   `host`, `port`), a TCP connect and a descriptor reply, which works over any
+   routed network and in CI on loopback. On top, a gaming-style presence
+   broadcast: each hrdr announces itself on every local network it is attached
+   to — the LAN, a VLAN, or a VPN/tailnet that forwards broadcast/multicast —
+   and listens for the same. Where a network does not forward it (Tailscale does
+   not), the configured list is the fallback. Pairing is the only trust step.
 4. **SSH exec fallback — later, not in the first slice** (the owner's machines
    reach each other over the tailnet). `[[peers]]` config (`host`, `name`,
    optional port); `ssh` discovery merged into `sessions`; delivery via stdin;
