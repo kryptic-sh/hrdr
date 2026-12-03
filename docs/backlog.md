@@ -251,19 +251,20 @@ push each verified slice to `main` before proceeding to the next slice.
    mints the id (2026-10-29). A failed start is retried, backing off from
    `START_RETRY_DELAY` (`a_failed_start_is_retried_and_announced_once`). Only
    the main agent gets the tools — sub-agents cannot message peers, so no child
-   identity is issued yet. **Decided 2026-12-03:** the session is effectively a
-   group chat. Main ↔ sub-agent traffic is visible to the session. A sub-agent's
-   peer access is off by default; the main agent may grant a child direct access
-   to peers when the work needs it, and then the child messages another
-   sub-agent directly (a DM, not routed through the main agent) — and, once
-   network comms exist, a peer in another session or on another machine. The
-   main agent reads every such DM and can intervene or send guidance from it.
-   That makes each sub-agent an addressable endpoint (`PeerIdentity.agent` is
-   always `"main"` today) and puts every sub-agent exchange in front of the main
-   agent; the one-seam work and the authenticated envelope (queue items 12
-   and 13) carry the identity. How the grant is represented and revoked, how the
-   main agent sees a DM — a message, a notice or a transcript entry — and
-   whether a sub-agent sees another's DM to the main agent are open in
+   identity is issued yet. **Decided 2026-12-03:** every agent — main and
+   sub-agent alike — gets the same peer chat interface (`sessions` /
+   `message_session`), but a sub-agent's peer access is off by default and is
+   granted by the main agent (or an orchestrator) when it will help the work.
+   The session is effectively a group chat: main ↔ sub-agent traffic is visible
+   to the session, while a granted child messages another sub-agent directly (a
+   DM, not routed through the main agent) — and, once network comms exist, a
+   peer in another session or on another machine. The main agent reads every
+   such DM and can intervene or send guidance from it. That makes each sub-agent
+   an addressable endpoint (`PeerIdentity.agent` is always `"main"` today); the
+   one-seam work and the authenticated envelope (queue items 12 and 13) carry
+   the identity. How the grant is represented and revoked, how the main agent
+   sees a DM — a message, a notice or a transcript entry — and whether a
+   sub-agent sees another's DM to the main agent are open in
    [plan 01](plan/01-messaging-seam.md). Headless `hrdr run` (`apps/hrdr`'s
    `headless_messaging`) registers as `run-<pid>` during its prompt's turn,
    closes admission when that turn ends, and runs the accepted messages as
