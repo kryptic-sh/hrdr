@@ -724,14 +724,18 @@ push each verified slice to `main` before proceeding to the next slice.
     it lacks is running while the turn continues — the call awaits the process —
     and the wake when it finishes, which is exactly what `watch` provides today.
     **Decided 2026-12-03:** the model sets it explicitly with a
-    `background: true` argument on `shell`, used when it knows the work is long
-    (e.g. a `gh` call waiting on CI); the call returns an id and the result
-    follows later. There is no automatic detach — a foreground call keeps the
-    shape it has — and the user keeps the Ctrl+B rescue from queue item 11. That
-    gives `shell` the capability `watch` was standing in for, and `verify` can
-    then be re-examined as a convenience over it. Nothing is removed until the
-    shell has the capability and the prompt, hooks and `waits_on` are moved with
-    it. Decide per tool.
+    `background: true` argument on `shell`. The rule: `background: false` (the
+    default) when it must block on the result before it can continue;
+    `background: true` when it only needs to be notified and can work on
+    something else meanwhile. A background call returns an id at once and wakes
+    the agent with the output and exit status when the command finishes — the
+    notification is the point, so this is the wake `watch` has today. There is
+    no automatic detach — a foreground call keeps the shape it has — and the
+    user keeps the Ctrl+B rescue from queue item 11. That gives `shell` the
+    capability `watch` was standing in for, and `verify` can then be re-examined
+    as a convenience over it. Nothing is removed until the shell has the
+    capability and the prompt, hooks and `waits_on` are moved with it. Decide
+    per tool.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
