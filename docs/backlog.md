@@ -631,9 +631,9 @@ push each verified slice to `main` before proceeding to the next slice.
     are [plan 03](plan/03-remote-messaging.md). **Decided 2026-12-03:** the
     install (machine) key is the trust anchor a peer pins once; it certifies
     session keys, and a session key certifies each sub-agent's short-lived key.
-    Open: where the install key is stored and what a changed fingerprint does,
-    and whether signing starts on the local pipe before any remote transport
-    exists.
+    It lives in a 0600 file in the config directory. Open: what a changed
+    fingerprint does, and whether signing starts on the local pipe before any
+    remote transport exists.
 14. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`

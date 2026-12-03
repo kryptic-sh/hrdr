@@ -147,8 +147,9 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
   certifies each sub-agent's short-lived key, which expires with its task. A
   message is signed by the session key (main) or the child's key with its
   certificate attached, so a receiver verifies the chain and the agent id. The
-  SSH channel is only the pipe. Open: where the install key is stored (profile
-  file versus OS keystore) and what a changed fingerprint does.
+  SSH channel is only the pipe. **Decided 2026-12-03:** the install key is a
+  0600 file in the config directory (no OS keystore). Open: what a changed
+  fingerprint does.
 - **Direction.** The receiving side must also be authenticated to the sender;
   the SSH host key does that in phase 1.
 - **Provenance in the prompt** already marks peer text as peer input, not a
@@ -194,8 +195,7 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 
 ## Open questions for the owner
 
-- Install-key storage and rotation: a 0600 file in the profile versus an OS
-  keystore, and on a changed fingerprint do peers require an explicit re-pair?
+- A changed install-key fingerprint: refuse and require an explicit re-pair?
 - Which machines, and how do they reach each other — SSH, Tailscale, both?
 - Must messages queue while the peer machine's session is offline (needs a
   store-and-forward relay), or is "peer not reachable" acceptable?
