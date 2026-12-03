@@ -89,6 +89,7 @@ mod messaging;
 mod messaging_tools;
 mod selector;
 mod session;
+mod session_name;
 mod title;
 mod util;
 
@@ -549,6 +550,10 @@ pub(crate) struct App {
     /// and refreshed whenever the session id is assigned (see
     /// [`Self::refresh_subagent_dir`]).
     subagent_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
+    /// The name policy the `rename_session` tool reads, and the rename it asked
+    /// for that the next turn save applies. Updated by `/rename`, a resume and
+    /// `/clear` (see `session_name`).
+    session_name: session_name::SharedSessionName,
     /// A session was created by [`Self::reserve_session_id`] at turn start, so
     /// the first autosave still owes the user the "session saved" notice. The
     /// reservation stays silent on purpose: announcing it there would print the
@@ -969,8 +974,10 @@ impl App {
         config.todo_ttl = todo_ttl;
         let cfg = config.clone();
         let messaging = messaging::MessagingState::new(cfg.session_messaging);
+        let session_name = session_name::shared();
         let mut agent = Agent::new(config)?;
         messaging.register_tools(&mut agent);
+        session_name::register_tools(&mut agent, session_name.clone());
         let todos = agent.todos();
         let goals = agent.goals();
         let crons = agent.crons();
@@ -1034,6 +1041,7 @@ impl App {
         let mut app = Self {
             agent: Arc::new(tokio::sync::Mutex::new(agent)),
             subagent_dir,
+            session_name,
             registry,
             panes: {
                 let mut panes = hrdr_app::PaneSet::new();

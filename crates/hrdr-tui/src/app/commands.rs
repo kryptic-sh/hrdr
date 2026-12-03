@@ -52,17 +52,45 @@ impl super::App {
         // turn's own bookkeeping — the agent that edited the file already has the
         // change in its context; compaction, which can fire before any request, and
         // a `/cwd` switch are what re-seed it.) Say so when it actually changed.
+        // The cell reset a `/clear` performs must not undo a name the user (or
+        // an adopted session) sets before a deferred reset lands: capture the
+        // generation and reset only if it is unchanged.
+        let generation = self
+            .session_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generation;
         let reloaded = if let Ok(mut a) = self.agent.try_lock() {
             a.clear();
+            // Reset the rename tool's cell here without the generation guard:
+            // this branch runs on the UI thread with no await between capturing
+            // the generation and this reset, so nothing can pin the name in
+            // between. The spawned branch below is where the guard matters.
+            let mut cell = self
+                .session_name
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cell.named_by_user = false;
+            cell.pending = None;
             a.project_docs_changed()
         } else {
             // The just-aborted turn still holds the lock until its task drops;
             // clear through an awaited lock.
             let agent = self.agent.clone();
             let tx = self.tx.clone();
+            let session_name = self.session_name.clone();
             tokio::spawn(async move {
                 let mut a = agent.lock().await;
                 a.clear();
+                {
+                    let mut cell = session_name
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if cell.generation == generation {
+                        cell.named_by_user = false;
+                        cell.pending = None;
+                    }
+                }
                 if a.project_docs_changed() {
                     let _ = tx
                         .send(TurnMsg::System(
@@ -124,6 +152,10 @@ impl super::App {
         // Without this the new conversation would append onto the one we just left.
         self.registry.detach_transcript(hrdr_agent::MAIN_KEY);
         self.state_mut().name.clear();
+        // A fresh session's name is auto-derived again: the user's pin belonged
+        // to the session we just left, and the `rename_session` tool must be
+        // able to rename the new one.
+        self.state_mut().named_by_user = false;
         self.find = hrdr_app::FindState::default();
         self.pending_goto = None;
         self.login_modal = None;
@@ -377,12 +409,25 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.state().id.clone()
     }
     fn set_session_label(&mut self, name: String) {
-        let st = self.app.state_mut();
-        st.name = name;
-        // The user named this session explicitly (`/rename` or `/new <name>`), so
-        // retention must never purge it. The auto-name path does not come through
-        // here, so it stays `named_by_user == false`.
-        st.named_by_user = true;
+        {
+            let st = self.app.state_mut();
+            st.name = name;
+            // The user named this session explicitly (`/rename` or `/new <name>`), so
+            // retention must never purge it. The auto-name path does not come through
+            // here, so it stays `named_by_user == false`.
+            st.named_by_user = true;
+        }
+        let mut cell = self
+            .app
+            .session_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cell.named_by_user = true;
+        // A rename the model asked for is moot once the user names the session.
+        cell.pending = None;
+        // A deferred `/clear` reset that captured the old generation must not
+        // undo this pin.
+        cell.generation = cell.generation.wrapping_add(1);
     }
     fn autosave(&mut self) {
         self.app.autosave();

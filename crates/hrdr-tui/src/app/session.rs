@@ -403,6 +403,21 @@ impl super::App {
         messages: Vec<hrdr_agent::Message>,
         cwd: String,
     ) -> bool {
+        // Apply a rename the model asked for before the snapshot is taken, so
+        // the save that follows persists the new name. A name the user set is
+        // never replaced, even if the tool was somehow reached.
+        let pending = {
+            let mut cell = self
+                .session_name
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pending = cell.pending.take();
+            cell.named_by_user = self.state().named_by_user;
+            pending
+        };
+        if let Some(name) = pending.filter(|_| !self.state().named_by_user) {
+            self.state_mut().name = name;
+        }
         let todos = self.todos_snapshot();
         let goals = self.goals_snapshot();
         let crons = self.crons_snapshot();
@@ -858,6 +873,20 @@ impl super::App {
                 "attachment not restored — {loss}; the message now says so, \
                  re-attach the file if the model still needs it"
             ));
+        }
+        // The `rename_session` tool reads this policy: the adopted session's
+        // pin comes with it, and a rename requested for the session we left
+        // does not carry over. Done here because both `/resume` and startup
+        // auto-resume come through this one function.
+        {
+            let named = self.state().named_by_user;
+            let mut cell = self
+                .session_name
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cell.named_by_user = named;
+            cell.pending = None;
+            cell.generation = cell.generation.wrapping_add(1);
         }
     }
 }

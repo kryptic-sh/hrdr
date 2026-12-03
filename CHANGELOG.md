@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The agent can rename its own session.** `rename_session` sets the display
+  name when the work no longer matches the first message's name. A name the user
+  set (`/rename`, `/new <name>`) is pinned: the tool refuses and asks them to
+  rename it, and `/clear`, a resume and `/rename` keep the tool's view of that
+  policy current. The rename is applied and persisted on the next turn save.
+  (`crates/hrdr-tui`).
+
 - **A TODO item can wait on another TODO item.** `waits_on_todo` names another
   item's `#N`; while that item is still `pending` or `in_progress`, the
   dependent is exempt from the turn-end nudge, exactly like an item blocked on a

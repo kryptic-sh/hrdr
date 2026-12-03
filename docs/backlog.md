@@ -131,7 +131,7 @@ only the list. Delete a line when its question is answered.
   `compaction_tail_start` and the trailing backslash (_Correctness review
   2026-08-14_); resumed `read_only` (_Security audit 2026-08-30_); the cron late
   fire (_Correctness review 2026-09-04_); the unix completion-identity red/green
-  (_Windows support review_); per-surface shell choice (queue item 6).
+  (_Windows support review_); per-surface shell choice (queue item 5).
 - **Added 2026-10-20, second pass — each tagged where it lives:** an endpoint
   override for testing the OAuth exchanges (_Session coordination →
   "Config-mutation path tests"_); measuring a head-only summarization request,
@@ -257,7 +257,7 @@ push each verified slice to `main` before proceeding to the next slice.
    SMS/email-shaped: the sender is told it was sent, a reply arrives as just
    another message (no read receipt, no blocking ask). That makes each sub-agent
    an addressable endpoint (`PeerIdentity.agent` is always `"main"` today); the
-   one-seam work and the authenticated envelope (queue items 11 and 12) carry
+   one-seam work and the authenticated envelope (queue items 10 and 11) carry
    the identity. How the grant is represented and revoked, how the main agent
    sees a DM — a message, a notice or a transcript entry — and whether a
    sub-agent sees another's DM to the main agent are open in
@@ -447,16 +447,7 @@ push each verified slice to `main` before proceeding to the next slice.
    findings were removed from their sections. Gaps: an audit judged by reading,
    so an entry it could not decide stayed; the queue above was not audited this
    way.
-4. **LLM-managed session names — decided 2026-12-03.** The agent may rename an
-   auto-derived session when it judges the name no longer fits the work; a
-   session the user named (`/new <name>`, `/rename`) is pinned, and the agent
-   never renames it. The default name from the first message
-   (`session_name_from`) stays as the fallback. A rename is a `rename_session`
-   tool call the model makes itself — no extra request, and the model is already
-   the one that notices the drift. A first-turn LLM name could reuse the same
-   path later, but is not part of this. Implement and test the rename after the
-   preceding queued work.
-5. **Terminal titles — Windows report unresolved.** The status/cwd/name title
+4. **Terminal titles — Windows report unresolved.** The status/cwd/name title
    shipped (`hrdr-tui`'s `app::title`), and `tests/tui_pty.rs` shows on Windows
    that the OSC title reaches a ConPTY client. The reported Windows symptom (the
    tab staying `PowerShell`) was not reproduced, so its cause is unknown: a
@@ -465,14 +456,14 @@ push each verified slice to `main` before proceeding to the next slice.
    has no further detail (2026-12-03); leave it here until it reproduces — the
    first datum needed is still which terminal and profile. The macOS and Linux
    pty runs are on CI only.
-6. **Selectable shells — macOS/Linux and hook/verify coverage.** Shipped: Git
+5. **Selectable shells — macOS/Linux and hook/verify coverage.** Shipped: Git
    Bash first on Windows (`Shell::resolved`, `git_bash`), every installed shell
    offered through the `shell` tool's `shell` argument, and dialect sections for
    each offered shell. Verified locally on Windows only; macOS/Linux rely on CI.
    Hooks still run the default shell only. **Decided 2026-12-03:** the TUI's
    `!command` uses the default shell; `verify` is replaced by a prompt section
-   (queue item 15); `watch` remains until `shell background: true` ships.
-7. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
+   (queue item 14); `watch` remains until `shell background: true` ships.
+6. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
    verified by hand: pasting and typing in a real Windows Terminal and in a
    classic console window (the pty tests run under ConPTY only). CI's Windows
    jobs pin Microsoft's ConPTY host (`scripts/pin-conpty.ps1`), so crossterm's
@@ -489,7 +480,7 @@ push each verified slice to `main` before proceeding to the next slice.
    `every_registered_command_is_recognized_by_dispatch`. What is still open is
    only the hand check: pasting and typing in a real Windows Terminal and in a
    classic console window, which needs your machine's terminals.
-8. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
+7. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
    **Blocked 2026-12-03:** the owner has no OpenAI subscription right now, so
    the dashboard look this needs cannot happen; revisit when there is one.
    Nothing has been implemented. The comparison below stands as the starting
@@ -533,7 +524,7 @@ push each verified slice to `main` before proceeding to the next slice.
    `x-codex-turn-state` sticky routing and `x-openai-subagent` on compaction
    requests may have functional effects (cache locality, request
    classification). Adopt them as Codex-private headers, or leave them?
-9. **Send a queued message now — requested 2026-12-02.** A user message
+8. **Send a queued message now — requested 2026-12-02.** A user message
    submitted while a turn runs goes to the steering queue and is delivered at
    the top of the next round (`Agent::run` calls `drain_steering` in
    `turn_loop.rs` before each model request), i.e. only after the current
@@ -548,48 +539,46 @@ push each verified slice to `main` before proceeding to the next slice.
    decide whether it flushes one message or the whole queue, whether peer
    messages waiting behind a busy agent are included, and what happens to the
    entry-time stamp and the `Steered` event on a forced delivery.
-10. **Detach a foreground task so a message can land — requested 2026-12-02.**
-    `shell` and `verify` run in the foreground of a tool call: the model waits
-    for the result, so a queued message cannot be delivered until the command
-    finishes or the turn is cancelled — and cancelling loses the work.
-    Cancelling is the only way out today. Let a running foreground command be
-    moved to the background, by a binding in the tool panel (candidate Ctrl+B)
-    or as part of the queued-message action, so the process keeps running, its
-    output and exit status arrive later as a background-task result
-    (`Context::background_tasks`, the registry `watch` and a detached `task`
-    already use), and the next round can take the user's message while the work
-    continues. Decide which tools are detachable (`shell` yes; `verify` runs
-    several commands in sequence; an MCP call is request/response on one pipe
-    and should be refused), how the early return is represented to the model
-    (the tool result cannot be retracted, so the call must end with a "moved to
-    background, id N" result), and what the frontend shows for the detached
-    entry.
+9. **Detach a foreground task so a message can land — requested 2026-12-02.**
+   `shell` and `verify` run in the foreground of a tool call: the model waits
+   for the result, so a queued message cannot be delivered until the command
+   finishes or the turn is cancelled — and cancelling loses the work. Cancelling
+   is the only way out today. Let a running foreground command be moved to the
+   background, by a binding in the tool panel (candidate Ctrl+B) or as part of
+   the queued-message action, so the process keeps running, its output and exit
+   status arrive later as a background-task result (`Context::background_tasks`,
+   the registry `watch` and a detached `task` already use), and the next round
+   can take the user's message while the work continues. Decide which tools are
+   detachable (`shell` yes; `verify` runs several commands in sequence; an MCP
+   call is request/response on one pipe and should be refused), how the early
+   return is represented to the model (the tool result cannot be retracted, so
+   the call must end with a "moved to background, id N" result), and what the
+   frontend shows for the detached entry.
 
-    **Surveyed 2026-12-02 — nothing runs a user command detached today.**
-    **Direction 2026-12-03:** this is the same mechanism as queue item 15's
-    shell background work, so settle the design once and share it rather than
-    building a detach for `watch` and a background mode for `shell` separately.
-    `ShellTool::execute` awaits `run_streamed_command`, and
-    `VerifyTool::execute` awaits each check in sequence; `watch` returns an ack
-    immediately but its poller awaits each check; `task` is always detached and
-    its schema has no `background` argument (`delegation.rs` states there is no
-    foreground mode); `!command` is spawned by the TUI outside the model's turn.
-    The process tree belongs to the tool future — stdout/stderr readers, the
-    `ProcessGroup` guard and the spool state are its locals — and dropping that
-    future kills it: `ToolBatchGuard::drop` aborts every in-flight tool task
-    when the turn is cancelled. So a detach needs a supervisor task that
-    outlives the call and a way for the batch to skip that abort.
-    `BackgroundTask` (`hrdr-tools::lib`) has no command kind (`BackgroundKind`
-    is only task/watch/cron), no pid or job handle, no exit code and no live
-    output sink. `GroupKill::release` lets a self-daemonising child survive but
-    discards the pid, so nothing can kill it later; on Windows every child is
-    spawned into a kill-on-close Job Object and the release path clears the
-    limit while keeping no handle. The spooled-output plumbing
-    (`run_streamed_command`'s overflow file, `note_spooled_command`) exists, but
-    the live stream is call-scoped. There is no running-tools panel; the only
-    panel renders `BackgroundTask` rows (`hrdr-app::subagents`).
+   **Surveyed 2026-12-02 — nothing runs a user command detached today.**
+   **Direction 2026-12-03:** this is the same mechanism as queue item 14's shell
+   background work, so settle the design once and share it rather than building
+   a detach for `watch` and a background mode for `shell` separately.
+   `ShellTool::execute` awaits `run_streamed_command`, and `VerifyTool::execute`
+   awaits each check in sequence; `watch` returns an ack immediately but its
+   poller awaits each check; `task` is always detached and its schema has no
+   `background` argument (`delegation.rs` states there is no foreground mode);
+   `!command` is spawned by the TUI outside the model's turn. The process tree
+   belongs to the tool future — stdout/stderr readers, the `ProcessGroup` guard
+   and the spool state are its locals — and dropping that future kills it:
+   `ToolBatchGuard::drop` aborts every in-flight tool task when the turn is
+   cancelled. So a detach needs a supervisor task that outlives the call and a
+   way for the batch to skip that abort. `BackgroundTask` (`hrdr-tools::lib`)
+   has no command kind (`BackgroundKind` is only task/watch/cron), no pid or job
+   handle, no exit code and no live output sink. `GroupKill::release` lets a
+   self-daemonising child survive but discards the pid, so nothing can kill it
+   later; on Windows every child is spawned into a kill-on-close Job Object and
+   the release path clears the limit while keeping no handle. The spooled-output
+   plumbing (`run_streamed_command`'s overflow file, `note_spooled_command`)
+   exists, but the live stream is call-scoped. There is no running-tools panel;
+   the only panel renders `BackgroundTask` rows (`hrdr-app::subagents`).
 
-11. **One messaging seam — investigation started 2026-12-02.** Cross-session
+10. **One messaging seam — investigation started 2026-12-02.** Cross-session
     messaging and main ↔ sub-agent messaging should be the same seam with a
     different transport: in process for an agent and the sub-agent it started,
     `local_ipc` for two sessions. Today only the final `Steer` delivery is
@@ -598,7 +587,7 @@ push each verified slice to `main` before proceeding to the next slice.
     speak, `task_steer` is parent-only and its result arrives as a
     `drain_background` user message). Plan, open questions and current state:
     [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md).
-12. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
+11. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
     system needs one authenticated messaging layer that agents use to talk to
     each other, not authentication bolted onto whichever transport carries the
     bytes. **Decided 2026-12-03:** each session holds its own keypair (Ed25519);
@@ -641,7 +630,7 @@ push each verified slice to `main` before proceeding to the next slice.
     entries expire 30 days after they were queued; there is no relay. The first
     remote slice is text only — any text format, `text/markdown` by default —
     and attachments come after it.
-13. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+12. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
     rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After
@@ -676,7 +665,7 @@ push each verified slice to `main` before proceeding to the next slice.
     gate. Keep `git branch -d` allowed, and do not open a hole that makes an
     unapproved delete one flag away.
 
-14. **A harness restart is invisible to the model — requested 2026-12-03.** A
+13. **A harness restart is invisible to the model — requested 2026-12-03.** A
     command or watch that was running when the hrdr process restarted is gone,
     and nothing tells the model why. A foreground `shell`/`verify` call is
     repaired on the next turn or resume by
@@ -699,7 +688,7 @@ push each verified slice to `main` before proceeding to the next slice.
     and a system or notice entry naming each watch/task that died. Decide
     whether that is one summary line per resume or one per orphaned call, and
     what a resumed idle session with nothing in flight should say.
-15. **Deprecate `verify` and `watch`? — discussion opened 2026-12-03.** Both are
+14. **Deprecate `verify` and `watch`? — discussion opened 2026-12-03.** Both are
     actions the model could in principle express through `shell`, but they are
     not equivalent. `verify` runs the project's own gate commands (parsed from
     CI config) in order and stops at the first failure, so a run cannot quietly
@@ -723,7 +712,7 @@ push each verified slice to `main` before proceeding to the next slice.
     the agent with the output and exit status when the command finishes — the
     notification is the point, so this is the wake `watch` has today. There is
     no automatic detach — a foreground call keeps the shape it has — and the
-    user keeps the Ctrl+B rescue from queue item 10. **Decided 2026-12-03:**
+    user keeps the Ctrl+B rescue from queue item 9. **Decided 2026-12-03:**
     `verify` is removed as a tool. Its flow moves into the system prompt: the CI
     config is read, and the gate commands are rendered with what each does, so
     the model runs them through `shell` when it judges they are due. The rule
@@ -748,9 +737,9 @@ push each verified slice to `main` before proceeding to the next slice.
     on. The whole-gate rule stays in the prompt section; there is no ledger.
     Background shell commands join the background-task list, and a "Background
     commands" item counts the running ones and opens a panel to inspect them —
-    see queue item 16. `waits_on` then names a background task id, not a watch
+    see queue item 15. `waits_on` then names a background task id, not a watch
     id.
-16. **Background commands panel — requested 2026-12-03.** A status item shows
+15. **Background commands panel — requested 2026-12-03.** A status item shows
     how many background shell commands are running; activating it opens a popup
     or panel listing them, and selecting one shows its output. They join the
     existing background-task registry (`BackgroundTask`; the
@@ -2338,6 +2327,16 @@ Windows arm compiles locally now.
 
 Not bugs; things whose surprise is worth having written down.
 
+- **The first-turn session name is still the first message.** `rename_session`
+  is the only model-controlled naming path. Generating the initial name with a
+  separate model request was considered and is not built; if it is wanted, it
+  can reuse the same tool after the first turn.
+
+- **A fork of a user-named session is machine-named yet pinned.**
+  `Session::fork` renames the copy to `<name> (fork)` but copies
+  `named_by_user`, so `rename_session` refuses to touch the fork. Decide whether
+  a fork should inherit the pin or start auto-named.
+
 - **A refused launch identity is only detected for ChatGPT entitlements.** Added
   2026-12-02. `startup_checks` (`apps/hrdr/src/main.rs`) recovers from exactly
   one refusal: `hrdr_agent::NotEntitled`, whose only producer is the ChatGPT
@@ -3253,7 +3252,7 @@ and **not** fixed.
 
 - **Multiline paste** — fixed for modern console hosts (`58b2c631`); the
   bracketed-paste pty regressions run ungated on Linux, macOS and Windows CI.
-  What is left is under queue item 7 at the top of this file.
+  What is left is under queue item 6 at the top of this file.
 - **`cwd_slug` keys session folders on the raw cwd string, through an unstable
   **[Deferred — question for the owner; see the index at the top]** hash — needs
   a decision.** Two problems in `hrdr-agent`'s `paths::cwd_slug`. (1) Windows
@@ -3986,7 +3985,7 @@ session/transcript 100 MiB caps; untrusted-content envelope nonce forgery —
 **Hardening (correct today, fragile):** **[Deferred — question for the owner;
 see the index at the top]** `verify` executes gate commands parsed from repo CI
 YAML — keep out of `JAIL_ TOOLS` (already is). The `--dry-run` question is moot
-since `verify` is being replaced by a prompt section (queue item 15).
+since `verify` is being replaced by a prompt section (queue item 14).
 Session-file `read_only` and identity are still trusted from disk at resume
 (same-user files; the `cwd` is re-checked against the trust store since
 2026-10-15). **Question:** re-derive `read_only` on resume rather than trusting

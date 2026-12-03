@@ -14109,3 +14109,180 @@ fn frontend_tool_registration_excludes_restricted_agents() {
     })));
     assert!(!install(&mut agent_with(|config| config.delegated = true)));
 }
+
+/// A rename the model asked for lands on the next turn save — unless the user
+/// set the name, in which case it is pinned.
+#[tokio::test]
+async fn a_pending_agent_rename_applies_only_to_an_auto_named_session() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.state_mut().name = "first message".into();
+    h.app.state_mut().named_by_user = false;
+    h.app.session_name.lock().unwrap().pending = Some("release checks".into());
+    h.app.sync_and_enqueue_turn_save(vec![], "/tmp/x".into());
+    assert_eq!(h.app.state().name, "release checks");
+
+    h.app.state_mut().name = "mine".into();
+    h.app.state_mut().named_by_user = true;
+    h.app.session_name.lock().unwrap().pending = Some("theirs".into());
+    h.app.sync_and_enqueue_turn_save(vec![], "/tmp/x".into());
+    assert_eq!(h.app.state().name, "mine");
+}
+
+/// The main agent is actually given the tool, and a resumed user-named session
+/// arrives with the tool's pin already set (the startup auto-resume path, not
+/// just `/resume`).
+#[tokio::test]
+async fn the_rename_tool_is_registered_and_a_resumed_pin_follows_it() {
+    let mut h = Harness::new(vec![]).await;
+    {
+        let agent = h.app.agent.try_lock().unwrap();
+        assert!(
+            agent
+                .tools()
+                .iter()
+                .any(|(name, _)| name == "rename_session"),
+            "the interactive main agent must hold the tool"
+        );
+    }
+
+    let mut state = h.app.state().clone();
+    state.name = "mine".into();
+    state.named_by_user = true;
+    // A rename requested for the session we are leaving must not survive the
+    // adoption and land on the resumed one.
+    h.app.session_name.lock().unwrap().pending = Some("stale".into());
+    let generation = h.app.session_name.lock().unwrap().generation;
+    h.app.auto_resume_state(state, "resumed".into());
+    {
+        let cell = h.app.session_name.lock().unwrap();
+        assert!(
+            cell.named_by_user,
+            "a resumed user-named session pins the tool"
+        );
+        assert!(cell.pending.is_none(), "a stale rename does not carry over");
+        assert!(
+            cell.generation > generation,
+            "adopting a session bumps the generation a deferred reset captured"
+        );
+    }
+
+    // The other direction: a resumed auto-named session unpins it.
+    let mut state = h.app.state().clone();
+    state.name = "auto".into();
+    state.named_by_user = false;
+    h.app.auto_resume_state(state, "auto".into());
+    assert!(!h.app.session_name.lock().unwrap().named_by_user);
+}
+
+/// `/clear` starts an auto-named session again, so the pin it inherited must go
+/// with the session it belonged to.
+#[tokio::test]
+async fn clear_unpins_the_session_name() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.state_mut().named_by_user = true;
+    {
+        let mut cell = h.app.session_name.lock().unwrap();
+        cell.named_by_user = true;
+        cell.pending = Some("stale".into());
+    }
+
+    h.app.clear_all();
+
+    assert!(!h.app.state().named_by_user);
+    let cell = h.app.session_name.lock().unwrap();
+    assert!(!cell.named_by_user);
+    assert!(
+        cell.pending.is_none(),
+        "a stale rename is cleared with the session"
+    );
+}
+
+/// A `/clear` whose reset runs later (the spawned branch) must not unpin a name
+/// set in between, nor drop the rename that came with it.
+#[tokio::test]
+async fn a_deferred_clear_reset_does_not_unpin_a_newer_name() {
+    let mut h = Harness::new(vec![]).await;
+    // Observable proof that the spawned clear ran: it clears this history.
+    assert!(
+        h.app
+            .with_agent(|a| a.set_messages(vec![hrdr_agent::Message::user("seed")]))
+            .is_some(),
+        "the seed must land, or the clear has nothing observable to remove"
+    );
+
+    // Hold the agent lock so `clear_all` takes its spawned branch.
+    let agent = h.app.agent.clone();
+    let guard = agent.lock().await;
+    h.app.clear_all();
+
+    // The name lands while the reset is still waiting for the lock.
+    {
+        let mut cell = h.app.session_name.lock().unwrap();
+        cell.named_by_user = true;
+        cell.pending = Some("kept".into());
+        cell.generation = cell.generation.wrapping_add(1);
+    }
+
+    drop(guard);
+    // Wait for the spawned task to acquire the lock and run its (skipped)
+    // reset, rather than sleeping for a fixed time.
+    let mut cleared = false;
+    for _ in 0..400 {
+        if h.app
+            .agent
+            .try_lock()
+            .map(|a| {
+                !a.messages()
+                    .iter()
+                    .any(|m| m.role == hrdr_agent::MessageRole::User)
+            })
+            .unwrap_or(false)
+        {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(cleared, "the spawned clear did run");
+
+    let cell = h.app.session_name.lock().unwrap();
+    assert!(
+        cell.named_by_user,
+        "a deferred reset must not unpin a newer name"
+    );
+    assert_eq!(cell.pending.as_deref(), Some("kept"));
+}
+
+/// The other half of the interlock: with nothing pinned in between, the
+/// deferred `/clear` reset does unpin the old name.
+#[tokio::test]
+async fn a_deferred_clear_reset_unpins_when_nothing_changed() {
+    let mut h = Harness::new(vec![]).await;
+    {
+        let mut cell = h.app.session_name.lock().unwrap();
+        cell.named_by_user = true;
+        cell.pending = Some("stale".into());
+    }
+
+    let agent = h.app.agent.clone();
+    let guard = agent.lock().await;
+    h.app.clear_all();
+    drop(guard);
+
+    let mut unpinned = false;
+    for _ in 0..400 {
+        let done = {
+            let cell = h.app.session_name.lock().unwrap();
+            !cell.named_by_user && cell.pending.is_none()
+        };
+        if done {
+            unpinned = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        unpinned,
+        "the deferred reset must unpin an unchanged name and drop its pending rename"
+    );
+}
