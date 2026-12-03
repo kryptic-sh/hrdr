@@ -1555,6 +1555,7 @@ impl Agent {
                 RequestHistory::ProtocolFree => Some(flatten_tool_protocol(&self.messages)),
             };
             let messages = flattened.as_deref().unwrap_or(&self.messages);
+            self.last_request_at = Some(std::time::Instant::now());
             match self.client.chat_stream(messages, defs).await {
                 Ok(stream) => return Ok(stream),
                 Err(e) => {

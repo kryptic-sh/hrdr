@@ -6208,6 +6208,81 @@ async fn a_successful_compact_clears_the_self_compact_failure_record() {
     );
 }
 
+/// The idle cache-expiry trigger compacts once while the prompt cache is warm
+/// and the context is large enough, and never twice for the same request. A
+/// provider with no exposed TTL never fires (the unit test covers that boundary;
+/// here the TTL is pinned because the mock endpoint is OpenAI-shaped).
+#[tokio::test]
+async fn cache_expiry_compaction_fires_once_inside_the_window() {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::{Duration, Instant};
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = requests.clone();
+    let server = MockServer::start_with_hook(
+        vec![MockResp::Sse(vec![
+            text_chunk("s1", "Summary of the conversation so far."),
+            stop_chunk("s1"),
+            "[DONE]".to_string(),
+        ])],
+        move |_| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        },
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    let big = "x".repeat(120_000);
+    for i in 0..3 {
+        Arc::make_mut(&mut agent.messages).push(ChatMessage::user(format!("{big} turn {i}")));
+        Arc::make_mut(&mut agent.messages).push(ChatMessage::assistant(format!("reply {i}")));
+    }
+    agent.context_window = Some(100_000);
+    agent.context_window_probed = true;
+    let last_request = Instant::now() - Duration::from_secs(250);
+    agent.set_cache_expiry_for_test(Some(Duration::from_secs(300)), Some(last_request), None);
+    assert!(
+        agent.cache_expiry_compaction_due(),
+        "50s of a 5-minute window remain with a large context"
+    );
+
+    let mut notices = Vec::new();
+    let report = agent
+        .maybe_compact_expiring_cache(&mut |event| {
+            if let crate::AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+    assert!(report.is_some(), "it compacts inside the window");
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("prompt cache about to expire"),
+        "{notices:?}"
+    );
+
+    // No new request has replaced the warm prefix: the same window is done.
+    agent.set_cache_expiry_for_test(
+        Some(Duration::from_secs(300)),
+        Some(last_request),
+        Some(last_request),
+    );
+    assert!(!agent.cache_expiry_compaction_due());
+    assert!(
+        agent
+            .maybe_compact_expiring_cache(&mut |_| {})
+            .await
+            .is_none()
+    );
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the same cache window is summarized once"
+    );
+}
+
 /// REGRESSION: a failed proactive compaction used to disable proactive
 /// compaction for the whole session, and only a *successful* `compact`
 /// could re-enable it — which nothing would call, because the caller that

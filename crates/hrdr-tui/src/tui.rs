@@ -215,6 +215,9 @@ pub(crate) async fn run_loop(
     // Frame pacing for message-only wakes — see `defer_message_frame`.
     let mut last_draw: Option<Instant> = None;
     let mut woken_by_messages = false;
+    // The prompt cache has a minutes-long lifetime, so a several-second poll is
+    // ample and keeps the idle path cheap.
+    let mut next_cache_expiry_check = Instant::now() + Duration::from_secs(5);
 
     // A command handed to hrdr on the command line (`hrdr /new`, `hrdr /model`,
     // `hrdr '!git status'`) runs here — after the session is up and any auto-resume
@@ -245,6 +248,12 @@ pub(crate) async fn run_loop(
         // behind the running turn) the next message another session sent.
         app.sync_messaging();
         app.maybe_deliver_peer();
+        // Compact an idle session while its prompt cache is still warm, so the
+        // next turn sends a summary instead of re-reading the whole history.
+        if Instant::now() >= next_cache_expiry_check {
+            app.maybe_compact_expiring_cache();
+            next_cache_expiry_check = Instant::now() + Duration::from_secs(5);
+        }
         // A turn that caught a tool panic ran through the process-global panic
         // hook, which left the alt screen and dropped raw mode before
         // `catch_unwind` recovered. Re-enter before drawing, or every frame from

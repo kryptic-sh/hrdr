@@ -1093,6 +1093,51 @@ async fn a_paused_goal_shows_a_paused_row() {
     );
 }
 
+/// An idle tick compacts the main session while its prompt cache is still warm,
+/// replaces the history with the summary, and reports through the turn channel.
+#[tokio::test]
+async fn an_idle_tick_compacts_while_the_prompt_cache_is_warm() {
+    use std::time::{Duration, Instant};
+
+    let mut h = Harness::new(vec![
+        MockReply::Text("Summary of the conversation so far.".into()),
+        MockReply::Text("ok".into()),
+    ])
+    .await;
+    {
+        let mut agent = h.app.agent.lock().await;
+        let big = "x".repeat(120_000);
+        for i in 0..3 {
+            agent.push_user_note(format!("{big} turn {i}"));
+        }
+        agent.set_context_window(Some(100_000));
+        agent.set_cache_expiry_for_test(
+            Some(Duration::from_secs(300)),
+            Some(Instant::now() - Duration::from_secs(250)),
+            None,
+        );
+    }
+
+    h.app.maybe_compact_expiring_cache();
+    loop {
+        let msg = h.rx.recv().await.expect("the compaction task reports");
+        let done = matches!(msg, TurnMsg::CacheExpiryCompacted(_));
+        h.app.on_turn_msg(msg);
+        if done {
+            break;
+        }
+    }
+
+    let agent = h.app.agent.lock().await;
+    assert!(
+        agent
+            .messages_owned()
+            .iter()
+            .any(|m| matches!(&m.origin, hrdr_agent::MessageOrigin::Summary(_))),
+        "the idle compaction replaced the history with a summary"
+    );
+}
+
 /// `/goal read` shows the list in the popup and reaches no model.
 #[tokio::test]
 async fn slash_goal_read_opens_the_popup_and_sends_no_prompt() {

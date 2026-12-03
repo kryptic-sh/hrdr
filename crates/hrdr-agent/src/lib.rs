@@ -1005,6 +1005,20 @@ pub struct Agent {
     /// how full its context is, so it can compact before the next request rather
     /// than after one has already failed. See [`Agent::maybe_self_compact`].
     last_prompt_tokens: Option<u32>,
+    /// When this agent last issued a model request — the start of the current
+    /// provider prompt-cache window. `None` before the first request and on a
+    /// fresh resume, which keeps the cache-expiry trigger off until a request
+    /// exists to have warmed a cache.
+    last_request_at: Option<std::time::Instant>,
+    /// The request whose warm prefix the cache-expiry compaction already
+    /// summarized. Equal to `last_request_at` means this window has been
+    /// handled, so the trigger cannot fire twice for one cache window.
+    cache_compacted_at: Option<std::time::Instant>,
+    /// Test-only TTL override: the mock server's OpenAI-shaped endpoint has no
+    /// exposed cache lifetime, so a test that needs the cache-expiry trigger to
+    /// fire sets the lifetime here instead of switching the wire protocol.
+    /// `None` (production) derives it from the provider.
+    cache_ttl_override: Option<std::time::Duration>,
     tools: ToolRegistry,
     ctx: ToolContext,
     messages: Arc<Vec<ChatMessage>>,

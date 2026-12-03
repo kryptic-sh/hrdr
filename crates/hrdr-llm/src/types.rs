@@ -81,6 +81,10 @@ pub enum CompactionReason {
     /// The conversation is being moved to a different model whose context window
     /// cannot hold the outgoing model's history.
     ModelSwitch,
+    /// The session is idle and its provider prompt cache is about to lapse; a
+    /// summary now costs a cached read instead of the next turn paying full
+    /// price to re-read the whole history.
+    CacheExpiry,
 }
 
 impl CompactionReason {
@@ -91,6 +95,7 @@ impl CompactionReason {
             Self::ContextFilling => "context was filling up — compacted",
             Self::ContextOverflow => "context window exceeded — compacted",
             Self::ModelSwitch => "compacted before switching models",
+            Self::CacheExpiry => "prompt cache about to expire — compacted",
         }
     }
 }

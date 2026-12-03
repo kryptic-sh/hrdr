@@ -321,6 +321,9 @@ pub(crate) enum TurnMsg {
         hrdr_app::PaneId,
         Result<hrdr_agent::CompactionReport, String>,
     ),
+    /// The idle cache-expiry check finished. `Some` when it actually compacted;
+    /// `None` when the agent decided it was not due after all.
+    CacheExpiryCompacted(Option<hrdr_agent::CompactionReport>),
     /// A model/provider switch re-probed the endpoint's advertised context window.
     /// Carries the pane whose agent was switched: `/model` acts on the agent being
     /// viewed, so its probe result belongs to that agent and not to the session's.
@@ -3348,6 +3351,47 @@ impl App {
         self.turn_handle = Some(handle);
     }
 
+    /// On an idle tick, compact while the session's prompt cache is still warm.
+    /// Cheap when not due: the agent decides under a `try_lock`, and only a
+    /// `true` answer spawns a summarization.
+    pub(crate) fn maybe_compact_expiring_cache(&mut self) {
+        // Idle only: no turn, no compaction in flight, and no `/compact` queued
+        // behind one — a manual compaction is the user's call on the same
+        // conversation, so the idle trigger must not get there first.
+        if self.running()
+            || self.compacting()
+            || self.turn_handle.is_some()
+            || self.pending_compaction.is_some()
+        {
+            return;
+        }
+        let due = self
+            .agent
+            .try_lock()
+            .map(|agent| agent.cache_expiry_compaction_due())
+            .unwrap_or(false);
+        if due {
+            self.spawn_cache_expiry_compaction();
+        }
+    }
+
+    /// Run [`Agent::maybe_compact_expiring_cache`] on the session's agent in the
+    /// background, so the idle UI keeps drawing while it summarizes.
+    fn spawn_cache_expiry_compaction(&mut self) {
+        self.registry.begin_turn(hrdr_agent::MAIN_KEY);
+        let agent = self.agent.clone();
+        let tx = self.tx.clone();
+        let live = self.registry.clone();
+        let handle = tokio::spawn(async move {
+            let mut agent = agent.lock().await;
+            let mut on_event = |ev| live.record(hrdr_agent::MAIN_KEY, &ev);
+            let report = agent.maybe_compact_expiring_cache(&mut on_event).await;
+            drop(agent);
+            let _ = tx.send(TurnMsg::CacheExpiryCompacted(report)).await;
+        });
+        self.turn_handle = Some(handle);
+    }
+
     /// Record a submitted input for Up/Down recall (shared browser).
     fn record_history(&mut self, input: &str) {
         self.history.record(input);
@@ -3661,6 +3705,20 @@ impl App {
                 // Another `/compact` typed while this one ran: run it now that the
                 // agent is idle (or wait, if the relaunch above started a turn).
                 self.drain_pending_compaction();
+            }
+            TurnMsg::CacheExpiryCompacted(report) => {
+                self.turn_handle = None;
+                self.registry.end_turn(hrdr_agent::MAIN_KEY);
+                if let Some(report) = report {
+                    if report.shrank() {
+                        self.update_chrome(hrdr_app::PaneId::MAIN, |s| {
+                            s.usage.set_last(Some((report.context_after, 0)))
+                        });
+                    }
+                    // The agent already emitted its Notice; the transcript
+                    // renders it, and the summary is what must survive a resume.
+                    self.autosave();
+                }
             }
         }
     }

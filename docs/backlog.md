@@ -616,26 +616,7 @@ push each verified slice to `main` before proceeding to the next slice.
     starts on the local pipe before any remote transport exists (recommended, so
     the guarantee is uniform), and whether an agent's identity is its key plus a
     session-scoped id or a per-agent key.
-14. **Compact an idle open session before its prompt cache expires — requested
-    2026-12-02.** After a pause, the next turn re-reads the whole history at
-    full price because the provider's cache expired; compacting while the prefix
-    is still a cache hit costs a cheap read plus the summary, and the next turn
-    then sends the summary instead of the full history. Per session: track the
-    last request time and the provider's cache TTL (Anthropic's 5 minute default
-    or the configured `prompt_cache_ttl = "1h"`; providers without an explicit
-    TTL have no signal and must default to off rather than a guessed timer), and
-    when an **open** session is idle and the TTL is within a lead window of
-    expiry, compact as soon as the context is **at least 20% of the context
-    window** (`context_window` versus the current estimate) — the owner's rule,
-    and on by default rather than behind a flag. Below 20% the re-read is cheap
-    enough not to bother. It must not fire mid-turn, while a manual `/compact`
-    is pending, twice for the same cache window, or when `budget_preflight`
-    refuses; it reports a notice when it fires. Decide its interaction with the
-    context-full trigger in `compaction.rs`. Tests: the 20% boundary on both
-    sides, inside/outside the TTL window, manual compaction pending, a provider
-    with no TTL, and a `MockServer` e2e proving a compaction request is issued
-    inside the window and none outside it.
-15. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+14. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
     rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After

@@ -36,6 +36,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pending goal, `resume` resumes every paused one, and each reports how many
   changed (`crates/hrdr-tools`, `crates/hrdr-app`, `crates/hrdr-tui`).
 
+- **An idle session compacts before its prompt cache expires.** When the session
+  is idle and the provider's prompt-cache lifetime is within a minute of
+  expiring, with the estimated context at least 20% of the window, hrdr compacts
+  then: the summarization request reads a warm prefix instead of the next turn
+  re-reading the whole history at full price. Anthropic's five-minute default
+  and the configured `prompt_cache_ttl = "1h"` drive it; a provider with no
+  exposed TTL leaves it off. It never runs mid-turn, behind a queued `/compact`,
+  twice for one cache window, or when the budget preflight refuses, and it
+  reports a notice when it fires (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
 ## [0.20.0] - 2026-12-03
 
 ### Added

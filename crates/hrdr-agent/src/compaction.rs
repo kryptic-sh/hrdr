@@ -15,6 +15,7 @@ use anyhow::{Result, bail};
 use hrdr_llm::{CompactionReason, TokenTarget, ToolDef};
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::config::{AutoCompactSize, auto_compact_floor};
 use crate::{
@@ -33,6 +34,52 @@ use crate::{
 /// a configured size included — rather than recomputing a threshold of its own.
 pub fn compaction_trigger(window: u32, reserved: u32) -> u32 {
     window.saturating_sub(reserved.min(window / 4))
+}
+
+/// How much of the provider prompt-cache lifetime may remain when the idle
+/// cache-expiry compaction starts. A whole minute leaves room for the
+/// summarization request to reach the provider before the prefix lapses.
+const CACHE_EXPIRY_LEAD: Duration = Duration::from_secs(60);
+
+/// Anthropic's default prompt-cache lifetime (`prompt_cache_ttl` unset).
+const ANTHROPIC_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// The lifetime selected by `prompt_cache_ttl = "1h"`.
+const ANTHROPIC_CACHE_TTL_1H: Duration = Duration::from_secs(60 * 60);
+
+/// The share of the context window below which a cache-expiry compaction is
+/// not worth its summary: the re-read is cheap enough to skip. A fifth is the
+/// owner's 20% rule.
+const CACHE_EXPIRY_MIN_SHARE: u32 = 5;
+
+/// Whether an idle session's warm prompt cache is close enough to expiry, with
+/// a large enough context, to summarize now. Pure so both the agent method and
+/// its boundary tests read the same arithmetic.
+fn cache_expiry_due(
+    now: Instant,
+    last_request_at: Option<Instant>,
+    compacted_at: Option<Instant>,
+    ttl: Option<Duration>,
+    window: Option<u32>,
+    estimate: u32,
+) -> bool {
+    let (Some(ttl), Some(last)) = (ttl, last_request_at) else {
+        return false;
+    };
+    // This warm window was already summarized; a new request starts the next.
+    if compacted_at == Some(last) {
+        return false;
+    }
+    let elapsed = now.saturating_duration_since(last);
+    // Only while the prefix is still cached: before expiry, inside the lead
+    // window. Past expiry the summary would read the history at full price.
+    if elapsed + CACHE_EXPIRY_LEAD < ttl || elapsed >= ttl {
+        return false;
+    }
+    let Some(window) = window else {
+        return false;
+    };
+    estimate >= window / CACHE_EXPIRY_MIN_SHARE
 }
 
 /// Where proactive compaction fires for a configured
@@ -406,6 +453,9 @@ fn continuation_framing(reason: CompactionReason, has_tail: bool) -> String {
         }
         CompactionReason::ModelSwitch => {
             "This conversation was compacted so it could move to a model with a smaller context window."
+        }
+        CompactionReason::CacheExpiry => {
+            "This conversation was compacted while its prompt cache was still warm, so the next turn would not have to re-read the whole history."
         }
     };
     let tail = if has_tail {
@@ -865,6 +915,22 @@ impl Agent {
     pub fn set_compaction_reserved(&mut self, tokens: u32) {
         self.compaction_reserved = tokens;
         self.publish_chrome();
+    }
+
+    /// Test hook: pin the prompt-cache lifetime and the request timestamps so
+    /// the idle cache-expiry trigger can be driven without waiting minutes.
+    /// Production code never calls this; `None` restores the provider-derived
+    /// TTL, and the timestamps behave as after a real request.
+    #[doc(hidden)]
+    pub fn set_cache_expiry_for_test(
+        &mut self,
+        ttl: Option<Duration>,
+        last_request_at: Option<Instant>,
+        compacted_at: Option<Instant>,
+    ) {
+        self.cache_ttl_override = ttl;
+        self.last_request_at = last_request_at;
+        self.cache_compacted_at = compacted_at;
     }
 
     /// Compact the conversation: ask the model for a structured summary and
@@ -1349,6 +1415,7 @@ impl Agent {
         output_cap: Option<u32>,
         on_event: &mut F,
     ) -> Result<(ChatMessage, crate::usage::CallSpend)> {
+        self.last_request_at = Some(std::time::Instant::now());
         let mut stream = client.chat_stream(req, defs).await?;
         // The stream's own sink is a no-op — the summary's text is not the
         // user's to read — but the round is TIMED like any other, because its
@@ -1516,6 +1583,83 @@ impl Agent {
         }
     }
 
+    /// Whether the session's warm prompt cache is about to lapse while its
+    /// context is large enough to be worth summarizing. Cheap and pure: a
+    /// frontend polls it under a `try_lock` on an idle tick, and only a `true`
+    /// answer spends a model call.
+    pub fn cache_expiry_compaction_due(&self) -> bool {
+        if !self.auto_compact {
+            return false;
+        }
+        let estimate = estimate_tokens_in_messages(&self.messages, self.client.token_target())
+            .saturating_add(estimate_tokens_in_tools(&self.tools.defs()));
+        cache_expiry_due(
+            Instant::now(),
+            self.last_request_at,
+            self.cache_compacted_at,
+            self.prompt_cache_ttl(),
+            self.context_window,
+            estimate,
+        )
+    }
+
+    /// Compact while the idle session's prompt cache is still warm, so the next
+    /// turn sends a summary instead of re-reading the whole history at full
+    /// price. Returns the report when it fired; `None` means not due, refused
+    /// by the budget, or nothing to shrink.
+    ///
+    /// Called by a frontend on its idle tick. A headless run has no idle period
+    /// and never calls it; a turn's own compaction is
+    /// [`Self::maybe_self_compact`]. The two triggers cannot fire for the same
+    /// history: `compact` replaces it and clears the readings both judge.
+    pub async fn maybe_compact_expiring_cache<F: FnMut(AgentEvent)>(
+        &mut self,
+        on_event: &mut F,
+    ) -> Option<CompactionReport> {
+        if !self.cache_expiry_compaction_due() {
+            return None;
+        }
+        // Proactive compaction is optional optimization: a budget refusal should
+        // not spend a call it will only reject, and must not be reported as a
+        // failure. The next idle tick re-checks if the budget changes.
+        if self.budget_preflight().await.is_err() {
+            return None;
+        }
+        let result = self
+            .compact(CompactionReason::CacheExpiry, None, on_event)
+            .await;
+        // The window is handled whatever came of it: a failed or empty summary
+        // must not be retried on every idle tick until the cache lapses.
+        self.cache_compacted_at = self.last_request_at;
+        match result {
+            Ok(report) if report.shrank() => {
+                on_event(AgentEvent::Notice(format!(
+                    "prompt cache about to expire — {}",
+                    report.notice()
+                )));
+                Some(report)
+            }
+            _ => None,
+        }
+    }
+
+    /// The provider's explicit prompt-cache lifetime, when it publishes one.
+    /// Only the native Anthropic backend exposes a TTL to the client; an
+    /// OpenAI-style endpoint documents none, so the trigger stays off there
+    /// rather than guessing a timer.
+    fn prompt_cache_ttl(&self) -> Option<Duration> {
+        if let Some(ttl) = self.cache_ttl_override {
+            return Some(ttl);
+        }
+        (self.client.token_target() == TokenTarget::Anthropic).then(|| {
+            if self.client.cache_ttl_1h() {
+                ANTHROPIC_CACHE_TTL_1H
+            } else {
+                ANTHROPIC_CACHE_TTL
+            }
+        })
+    }
+
     /// Whether an earlier proactive-compaction failure still suppresses this
     /// attempt.
     ///
@@ -1581,6 +1725,72 @@ pub(crate) mod tests {
             reserved,
             floor,
         }
+    }
+
+    #[test]
+    fn cache_expiry_due_covers_the_lead_window_and_the_twenty_percent_floor() {
+        let now = Instant::now();
+        let ttl = Some(Duration::from_secs(300));
+        let inside = now.checked_sub(Duration::from_secs(250));
+        let check = |elapsed_secs: u64, window: Option<u32>, estimate: u32| {
+            cache_expiry_due(
+                now,
+                now.checked_sub(Duration::from_secs(elapsed_secs)),
+                None,
+                ttl,
+                window,
+                estimate,
+            )
+        };
+        // 50s remain: inside the 60s lead, at exactly the 20% floor.
+        assert!(cache_expiry_due(
+            now,
+            inside,
+            None,
+            ttl,
+            Some(100_000),
+            20_000
+        ));
+        assert!(!cache_expiry_due(
+            now,
+            inside,
+            None,
+            ttl,
+            Some(100_000),
+            19_999
+        ));
+        // 61s left is outside the lead; exactly 60s is inside.
+        assert!(!check(239, Some(100_000), 50_000));
+        assert!(check(240, Some(100_000), 50_000));
+        // Expired: the summary would read at full price.
+        assert!(!check(300, Some(100_000), 50_000));
+        // No TTL, no request, and no window all keep the trigger off.
+        assert!(!cache_expiry_due(
+            now,
+            inside,
+            None,
+            None,
+            Some(100_000),
+            50_000
+        ));
+        assert!(!cache_expiry_due(
+            now,
+            None,
+            None,
+            ttl,
+            Some(100_000),
+            50_000
+        ));
+        assert!(!cache_expiry_due(now, inside, None, ttl, None, 50_000));
+        // A window already summarized is not summarized twice.
+        assert!(!cache_expiry_due(
+            now,
+            inside,
+            inside,
+            ttl,
+            Some(100_000),
+            50_000
+        ));
     }
 
     #[test]
