@@ -775,7 +775,20 @@ push each verified slice to `main` before proceeding to the next slice.
     hit index one past the new length. Fix: `transcript.get(hit)` and return
     when absent, clear `tool_hits` whenever the transcript is replaced, and add
     a test that a stale hit is ignored rather than panicking. Not reproduced
-    locally; the report came from the installed binary.
+    locally; the report came from the installed binary. **Parked 2026-12-04 on
+    `wip/stale-tool-hit-panic` (`b7cfb2a3`):** coded (`toggle_tool_at` and
+    `tool_group_head` bounds-checked via `.get(...)`, `draw_transcript` takes
+    `pending_scroll_row` alongside `pending_scroll_entry`,
+    `clear_transcript_hits` wired into `prune_scrollback` when main is active,
+    `clear_transcript`, `focus_pane`, `adopt_state_inner`, and `sync_panes`
+    fallback, plus 7 regression tests verified red → green, `CHANGELOG.md` and
+    `docs/backlog.md` updated), independent review passed with zero blockers and
+    zero nits, `cargo fmt --all --check`, `prettier --check`,
+    `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`,
+    and `cargo test -p hrdr-tui` (459 passed) all green. **Left:** run the full
+    workspace test suite + doctests once `agent-lock` is free,
+    fast-forward/merge onto `main`, watch CI, and delete
+    `wip/stale-tool-hit-panic`.
 18. **Let a sub-agent be restarted from its persisted transcript, and expire
     those transcripts after 7 days — requested 2026-12-04.** The persistence
     half already exists: `crates/hrdr-agent/src/transcript_log.rs` writes an
@@ -970,6 +983,28 @@ push each verified slice to `main` before proceeding to the next slice.
       group fully, clicking anywhere inside it collapses it back to the summary.
     - `/verbose` stays the orthogonal override: it renders everything full
       regardless of group state.
+20. **Gemini provider and Google AI subscription support — ToS-compliant paths,
+    raised 2026-12-04.** Needs the owner's call on which path(s) to build.
+    **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /
+    `oauth.rs` consumer-OAuth pattern — extracting or reusing `~/.gemini`,
+    `agy`, or `gemini-cli` consumer OAuth credentials inside `hrdr-agent`'s own
+    raw prompt/history/tool loop (or shimming `agy`/`gemini-cli` as a raw
+    completion proxy) violates ToS and triggers coding-tool access suspensions.
+    Two compliant paths:
+    - **Path A — Native Gemini API-key provider (`gemini://model`):** add
+      `gemini` (alias `google`) in `hrdr-agent` authenticated strictly via
+      `GEMINI_API_KEY` / `GOOGLE_API_KEY` (AI Studio / Vertex, plain API key in
+      `auth.json`, no consumer OAuth), plus a native wire backend
+      `crates/hrdr-llm/src/gemini.rs` speaking
+      `https://generativelanguage.googleapis.com/v1beta`
+      (`streamGenerateContent?alt=sse`), capturing and replaying
+      `thoughtSignature` on tool-call turns, mapping `/effort` to
+      `thinkingConfig`, and mapping image/PDF attachments to `inlineData`.
+    - **Path B — Subscription quota via unmodified `agy` / `gemini-cli`:**
+      invoke the unmodified `agy` or `gemini` binary in headless mode (`agy -p`,
+      `gemini -p`) or over ACP (`agy acp`) as an opaque external subagent/tool
+      or ACP backend where the official binary owns its auth, session state, and
+      internal agent loop (never reading or forwarding its OAuth tokens).
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
