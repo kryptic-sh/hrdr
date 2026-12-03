@@ -668,7 +668,7 @@ push each verified slice to `main` before proceeding to the next slice.
     this repo's `AGENTS.md`. Items 14–16 are one section of that port: read the
     whole thread, write as the user, post the approved bytes from a file.
 
-18. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
+17. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
     system needs one authenticated messaging layer that agents use to talk to
     each other, not authentication bolted onto whichever transport carries the
     bytes. Every install holds a device key (Ed25519); every message is an
@@ -684,34 +684,7 @@ push each verified slice to `main` before proceeding to the next slice.
     starts on the local pipe before any remote transport exists (recommended, so
     the guarantee is uniform), and whether an agent's identity is its key plus a
     session-scoped id or a per-agent key.
-19. **Goals in the TODO panel are one compact label, not their full text —
-    requested 2026-12-02.** `todo_lines` (`crates/hrdr-tui/src/ui.rs`) renders
-    every non-cancelled goal as `goal_row`: `○ goal#<id> <content>`, so a long
-    standing intention fills the panel and pushes the actual tasks off it. Show
-    one row — `○ /goal active` (with `×N` when more than one) — and open a modal
-    popup listing the goals (id, content, status) on click, reusing the existing
-    modal chrome (`app.popup`, `draw_notice_popup`/`popup_bar`) and the todo
-    panel's click handling. Give it a keyboard path too (activating the row, or
-    a `/goal` command), since mouse-only would be inaccessible. Tests: the panel
-    row does not contain the goal content; the popup does; with zero goals the
-    row is absent and with several the count is shown. The existing
-    `goal_rows_render_above_todo_rows_in_the_todo_panel` test (`app/e2e.rs`)
-    needs updating for the compact form.
-
-    **Subcommands (owner, 2026-12-02):** `/goal <text>` keeps asking the model
-    to set one, and the command grows `/goal read` and `/goal clear`. `read`
-    opens the same popup as clicking the panel marker (one implementation, two
-    entry points). `clear` cancels the active goals from the frontend directly —
-    no model round trip — reports how many it cleared, and is a no-op with a
-    notice when there are none. `dispatch.rs`'s `"goal"` arm currently answers
-    an empty arg with `usage: /goal <goal description>`; parse `read`/`clear` as
-    subcommands before treating the text as a description, and keep the existing
-    busy guard for the model-driven form only. Tests: `read` opens the popup and
-    sends no prompt, `clear` empties the active list and leaves cancelled goals
-    cancelled, both are idempotent, and `/goal clear` never blocks on a busy
-    agent.
-
-20. **`/goal pause` (and resume) — requested 2026-12-02.** Pausing a goal keeps
+18. **`/goal pause` (and resume) — requested 2026-12-02.** Pausing a goal keeps
     it in the list but stops it counting as active — it must not drive the
     turn-end nudge, and the compact marker should say `○ /goal paused` (or show
     both when the list is mixed). `GoalItem.status` (`hrdr-tools::lib`)
@@ -724,7 +697,7 @@ push each verified slice to `main` before proceeding to the next slice.
     whether `pause` with several active goals pauses all of them, and whether
     `resume` without an argument resumes all paused ones; record the answer here
     when it is made.
-21. **Compact an idle open session before its prompt cache expires — requested
+19. **Compact an idle open session before its prompt cache expires — requested
     2026-12-02.** After a pause, the next turn re-reads the whole history at
     full price because the provider's cache expired; compacting while the prefix
     is still a cache hit costs a cheap read plus the summary, and the next turn
@@ -743,23 +716,7 @@ push each verified slice to `main` before proceeding to the next slice.
     sides, inside/outside the TTL window, manual compaction pending, a provider
     with no TTL, and a `MockServer` e2e proving a compaction request is issued
     inside the window and none outside it.
-22. **`auto_compact_size`: compact when the context passes a configured share or
-    token count — requested 2026-12-02.** New config key that accepts either a
-    percentage of the model's context window (`"50%"`) or an absolute token
-    count, and compacts at the next round boundary once the estimated context
-    reaches it. Resolution: a percentage needs the window (from config or the
-    catalog); until it is known, defer rather than guess; a value above
-    the context-full trigger is clamped with a notice, and a value below a floor is
-    refused rather than thrashing compaction every round. Unset keeps today's
-    behaviour (`maybe_self_compact`'s context-full trigger) unchanged. It
-    composes with the cache-expiry trigger in item 21 — whichever fires first,
-    never both for the same window — and both go through the same compaction
-    path. Config parsing accepts the string and integer forms with a clear error
-    for anything else; tests cover `"50%"` and a token count, resolution with
-    and without a window, the boundary on both sides, clamping, and a
-    `MockServer` e2e that the threshold crossing compacts at the next round
-    boundary and not mid-round.
-23. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+20. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
     rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After
@@ -2091,33 +2048,6 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
   category→skills grouping, which only pays off past a few dozen entries; and a
   body still arrives as one tool result, so a procedure over
   `COMMAND_OUTPUT_MAX_BYTES` spills to a file the model must read.
-- **The `models` drill-down does not say what it is not showing (noted
-  2026-12-02).** Four observable defects, found from a session on
-  `deepseek://deepseek-flash` that concluded "opencode models are not available
-  for sub-agents" when `zen://` and `go://` were reachable all along:
-  1. `mode: providers` lists only the providers this machine is set up for
-     (`configured_providers` → `provider_auth_state` in
-     `hrdr-agent/src/models.rs`), and the payload has no field saying so. A
-     single row reads as "the only provider that exists", not "the only one this
-     session can reach" — `hrdr models` and the picker's catalogues are wider.
-  2. A `query` that matches nothing returns `{"models": []}` with no distinction
-     between "no match among this session's reachable rows" and "no such model
-     in any catalogue" (`ModelsTool::execute` → `scope_models`).
-  3. The alias map lives only in `ProviderName::new`
-     (`hrdr-agent/src/model_ref.rs`: `opencode`/`opencode-zen` → `zen`,
-     `opencode-go` → `go`, `anthropic` → `claude`, `codex`/`chatgpt` → `openai`,
-     `infr` → `local`); `mode: providers` shows canonical names only, so nothing
-     tells a caller that `opencode/…` must be written `zen://…`.
-  4. `ModelSpec::from_str` reads any string without `://` as `ModelOnly`, so a
-     single-slash `opencode/deepseek-v4.1-flash-free` is silently a model id on
-     the current provider rather than an error naming the `provider://model`
-     spelling.
-
-  Wanted: the payload states its scope; an empty `query` result distinguishes
-  the two cases above; the alias map is discoverable from the same tool (in
-  `mode: providers` or in the error a near-miss produces); and a single-slash
-  spec is rejected with the `provider://model` hint instead of being taken as a
-  model id.
 
 ---
 
@@ -2413,20 +2343,19 @@ Windows arm compiles locally now.
   survive a reload (re-layer them after the re-read) or whether the reload is
   documented as "the file wins".
 
-
 Not bugs; things whose surprise is worth having written down.
 
 - **A refused launch identity is only detected for ChatGPT entitlements.** Added
-  2026-12-02. `startup_checks` (`apps/hrdr/src/main.rs`) recovers from exactly one
-  refusal: `hrdr_agent::NotEntitled`, whose only producer is the ChatGPT account
-  catalog (`confirm_identity`). A revoked API key, or a model-level `403` on
-  OpenAI/OpenRouter/Anthropic or a `[providers.*]` of your own, is not detected at
-  startup — nothing probes the endpoint for access before the first turn — so it
-  surfaces as a failed turn instead of the picker. Detection would mean a
-  pre-flight request per launch, which is exactly the cost the network-free
-  startup checks were built to avoid; the owner's call which is worse. A resumed
-  session sitting on the same model is also asked rather than failed loudly; that
-  is deliberate — asking never substitutes a model.
+  2026-12-02. `startup_checks` (`apps/hrdr/src/main.rs`) recovers from exactly
+  one refusal: `hrdr_agent::NotEntitled`, whose only producer is the ChatGPT
+  account catalog (`confirm_identity`). A revoked API key, or a model-level
+  `403` on OpenAI/OpenRouter/Anthropic or a `[providers.*]` of your own, is not
+  detected at startup — nothing probes the endpoint for access before the first
+  turn — so it surfaces as a failed turn instead of the picker. Detection would
+  mean a pre-flight request per launch, which is exactly the cost the
+  network-free startup checks were built to avoid; the owner's call which is
+  worse. A resumed session sitting on the same model is also asked rather than
+  failed loudly; that is deliberate — asking never substitutes a model.
 
 - **A blocking hook that cannot run lets the action through.** **[Deferred —
   question for the owner; see the index at the top]** `run_event_hooks`
@@ -3694,7 +3623,7 @@ length verification and 64-hex-only sweep; `Retry-After` parsing (strict,
 clamped, cannot stall or panic).
 
 **Coverage:** walked in full — hrdr-agent (`agents_dir`, commands, skills,
-trust, attachment_store, session load/save/locks/sweep/compression, auth_store,
+trust, attachment*store, session load/save/locks/sweep/compression, auth_store,
 auth, oauth both flows + refresh coordinator, store_lock, transcript_log,
 registry, config, resolve, provider_catalog, prompt, turn_loop, delegation,
 hooks, history), hrdr-app (config/sessions/login/util), hrdr-editor, hrdr-llm
@@ -3704,9 +3633,9 @@ guardrails, gate, mcp/*, the tool implementations), hrdr-tui (render paths,
 `trust_prompt`), `apps/hrdr/src/main.rs`. Skimmed, not line-by-line:
 `chatgpt_models.rs` account-catalog fetch, compaction summarization internals,
 budget.rs, MCP client wiring, the TUI's `app.rs` input-handler detail and
-selectors, `apps/hrdr/tests/*` beyond the headless suite. GAP:
-`hrdr-agent/src/prompt.rs` prompt _text_ — read, not audited line-by-line.
-(`hrdr-app/src/login.rs`, also
+selectors,
+`apps/hrdr/tests/*`beyond the headless suite. GAP:`hrdr-agent/src/prompt.rs`
+prompt \_text* — read, not audited line-by-line. (`hrdr-app/src/login.rs`, also
 listed here, was reviewed in full 2026-10-20.) `apps/hrdr/src/main.rs` beyond
 the trust gate was not audited by chunk 1 (covered by chunk 2).
 
