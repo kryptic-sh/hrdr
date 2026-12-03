@@ -129,10 +129,9 @@ only the list. Delete a line when its question is answered.
   check, and a real-time lock-staleness test (_Deferred 2026-08-11 — media_);
   the hrdr clipboard worker and text-over-PNG (_Windows support review_);
   `compaction_tail_start` and the trailing backslash (_Correctness review
-  2026-08-14_); `verify` dry run and resumed `read_only` (_Security audit
-  2026-08-30_); the cron late fire (_Correctness review 2026-09-04_); the unix
-  completion-identity red/green (_Windows support review_); per-surface shell
-  choice (queue item 6).
+  2026-08-14_); resumed `read_only` (_Security audit 2026-08-30_); the cron late
+  fire (_Correctness review 2026-09-04_); the unix completion-identity red/green
+  (_Windows support review_); per-surface shell choice (queue item 6).
 - **Added 2026-10-20, second pass — each tagged where it lives:** an endpoint
   override for testing the OAuth exchanges (_Session coordination →
   "Config-mutation path tests"_); measuring a head-only summarization request,
@@ -471,8 +470,8 @@ push each verified slice to `main` before proceeding to the next slice.
    offered through the `shell` tool's `shell` argument, and dialect sections for
    each offered shell. Verified locally on Windows only; macOS/Linux rely on CI.
    Hooks still run the default shell only. **Decided 2026-12-03:** the TUI's
-   `!command` uses the default shell. `verify` and `watch` are not decided — see
-   queue item 16, which asks whether they should exist at all.
+   `!command` uses the default shell; `verify` is replaced by a prompt section
+   (queue item 16); `watch` remains until `shell background: true` ships.
 7. **TODO-to-TODO dependencies — decided 2026-12-03.** Some TODOs are chained,
    so `waits_on` may name another item as well as a watch; an item blocked on an
    incomplete one is exempt from the turn-end nudge until that item completes,
@@ -731,11 +730,19 @@ push each verified slice to `main` before proceeding to the next slice.
     the agent with the output and exit status when the command finishes — the
     notification is the point, so this is the wake `watch` has today. There is
     no automatic detach — a foreground call keeps the shape it has — and the
-    user keeps the Ctrl+B rescue from queue item 11. That gives `shell` the
-    capability `watch` was standing in for, and `verify` can then be re-examined
-    as a convenience over it. Nothing is removed until the shell has the
-    capability and the prompt, hooks and `waits_on` are moved with it. Decide
-    per tool.
+    user keeps the Ctrl+B rescue from queue item 11. **Decided 2026-12-03:**
+    `verify` is removed as a tool. Its flow moves into the system prompt: the CI
+    config is read, and the gate commands are rendered with what each does, so
+    the model runs them through `shell` when it judges they are due. The rule
+    that the whole gate must run — not a convenient subset — moves into that
+    prompt section; that enforcement was `verify`'s reason to exist. The parser
+    already exists (`gate.rs`); the prompt assembly gains the section; the tool
+    and its tool-level tests go, replaced by a prompt test that the commands
+    appear. Open details: rebuild the section when the CI config changes, and
+    what to say when the repo has no CI gate. `watch` is a removal candidate
+    once `shell background: true` ships — its wake is the background completion,
+    and `waits_on` would name a background task id instead of a watch id. Not
+    removed until then.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
@@ -3958,12 +3965,12 @@ session/transcript 100 MiB caps; untrusted-content envelope nonce forgery —
 
 **Hardening (correct today, fragile):** **[Deferred — question for the owner;
 see the index at the top]** `verify` executes gate commands parsed from repo CI
-YAML — keep out of `JAIL_ TOOLS` (already is) and consider a `--dry-run`;
-session-file `read_only` and identity are still trusted from disk at resume
+YAML — keep out of `JAIL_ TOOLS` (already is). The `--dry-run` question is moot
+since `verify` is being replaced by a prompt section (queue item 16).
+Session-file `read_only` and identity are still trusted from disk at resume
 (same-user files; the `cwd` is re-checked against the trust store since
-2026-10-15). **Questions:** add a `verify` dry run that lists the commands
-without running them? Re-derive `read_only` on resume rather than trusting the
-file?
+2026-10-15). **Question:** re-derive `read_only` on resume rather than trusting
+the file?
 
 **Coverage:** hrdr-tools walked in full incl. `mcp/` and secret_diff; the
 platform-gated backends (Windows LowIntegrity, macOS Seatbelt) were only read —
