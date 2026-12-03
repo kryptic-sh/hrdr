@@ -182,11 +182,10 @@ Fixed 2026-10-18 (`vim_editor`, pinned by `vim_tests::keys_drive_the_vim_fsm`).
 The hjkl engine itself is capable — `dw`, counts, `ciw`/`ci"`, `.`, undo/redo,
 visual delete, named registers, `/` search, macros, marks and `R` all worked in
 the probe; `:` is a no-op by design (ex commands are the host's). What remains
-is how hrdr hosts it. Every `hjkl-*` crate resolves to 0.43.0 (adopted
-2026-10-20; its `hjkl-vim` API breaks touched nothing hrdr uses — the workspace
-built and passed unchanged); crates.io has had newer releases since (0.46.0 for
-`hjkl-clipboard`, checked 2026-11-29), not yet taken. Evidence is marked:
-**[ran]** observed, **[read]** from the code, **[inferred]** not confirmed.
+is how hrdr hosts it. Every `hjkl-*` crate resolves to 0.46.0 (adopted
+2026-12-03; `hjkl-engine-tui` now adapts ttyr key events, so hrdr-editor
+converts crossterm's). Evidence is marked: **[ran]** observed, **[read]** from
+the code, **[inferred]** not confirmed.
 
 1. **Vim e2e coverage.** [ran] `app::e2e::ctrl_d_scrolls_and_never_quits` never
    feeds a key to the engine — which is how the crash went unnoticed. The
@@ -991,10 +990,10 @@ rows are cached and only the spinner changes (`ChunkRows::AnimatedChrome`).
 
 ## Dependency upgrades held back, 2026-10-14
 
-The 2026-08-03 entries are resolved: `hjkl` is on 0.41 and `reqwest` on 0.13.
-Kept from that sweep, because it is what caught a silent failure: `toml` 1.0
-changed `Value`'s `FromStr` to parse a single VALUE rather than a document, so
-`text.parse::<toml::Value>()` fails on any real config with
+The 2026-08-03 entries are resolved: `hjkl` was on 0.41 (now 0.46) and `reqwest`
+on 0.13. Kept from that sweep, because it is what caught a silent failure:
+`toml` 1.0 changed `Value`'s `FromStr` to parse a single VALUE rather than a
+document, so `text.parse::<toml::Value>()` fails on any real config with
 `unexpected content, expected nothing`; parse a `toml::Table` for a document.
 
 On 2026-10-14 `cargo update` took every compatible release and
@@ -1169,7 +1168,6 @@ live here:
   `hrdr-tools` still re-exports both, which nothing outside `lsp.rs`'s tests
   calls, left from the removed rename and LSP-navigation tools. Dropping them is
   a public-API break of a published crate, so it waits for a minor bump.
-  Separately, `hjkl-*` 0.46 is out (the tree is on 0.43).
 
 ## Deferred 2026-08-05
 
@@ -3329,16 +3327,14 @@ and **not** fixed.
   byte, and a 256 MiB read cap — on top of `b2e2e257` (allocate before
   `EmptyClipboard`, 2026-10-18). Each was shown red by reverting it; the ignored
   real-clipboard round trip was not run (it would replace the owner's
-  clipboard). **hrdr has only the first:** it is on hjkl 0.43.0 (which carries
-  `b2e2e257`). `99b0d328` has shipped since — the `v0.44.0` tag and every later
-  one contain it, and crates.io's newest `hjkl-clipboard` is 0.46.0 (both
-  checked 2026-11-29) — so taking it is the next `hjkl-*` upgrade, not a release
-  to cut. Left upstream, by decision or nature: `set_text` stops at an interior
-  NUL (`CF_UNICODETEXT` is NUL-terminated, so the format cannot carry one); line
-  endings are not converted (hjkl's own backlog holds that decision; hrdr strips
-  `\r` in `clipboard_text`); `get_png`/`get_bytes` copy the whole `GlobalSize`
-  block, whose slack past the written bytes the PNG and CF_HTML parsers ignore;
-  16-bit and palette DIBs are still refused.
+  clipboard). **hrdr now carries both:** the stack moved to 0.46.0 on
+  2026-12-03, so `b2e2e257` and `99b0d328` are in. Left upstream, by decision or
+  nature: `set_text` stops at an interior NUL (`CF_UNICODETEXT` is
+  NUL-terminated, so the format cannot carry one); line endings are not
+  converted (hjkl's own backlog holds that decision; hrdr strips `\r` in
+  `clipboard_text`); `get_png`/`get_bytes` copy the whole `GlobalSize` block,
+  whose slack past the written bytes the PNG and CF_HTML parsers ignore; 16-bit
+  and palette DIBs are still refused.
 
   Open, **in hrdr** [read] **[Deferred — question for the owner; see the index
   at the top]** every clipboard call is a synchronous OS call on the UI thread —
