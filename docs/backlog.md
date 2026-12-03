@@ -815,6 +815,32 @@ push each verified slice to `main` before proceeding to the next slice.
       keep it for good. Note also that the sub-agent 7-day rule is shorter than
       its parent session's 30, so a live session keeps a transcript directory
       whose files inside it have already expired.
+    - **The cleanup clock must be a stored "last interaction" time, not mtime —
+      requested 2026-12-04.** File mtime is the wrong input: a compression, a
+      copy or any unrelated touch resets it, and on the sub-agent side a long
+      tail of appends keeps pushing it out. Both stores need an explicit value
+      on disk, read by the sweep.
+      - **Main session:** `Session.updated` (unix seconds) is already written
+        and refreshed on every save (`Session::new`), and `SessionMeta.updated`
+        is read from it. `sweep_dir` nevertheless decides on
+        `entry.metadata() .modified()`. Switch the purge and compress decisions
+        to the file's `updated` field; the purge path already calls
+        `Session::load_path` before deleting, so it can read the value it is
+        deciding on. Compression preserves mtime today only to keep the purge
+        clock stable — with `updated` stored, that workaround is no longer
+        load-bearing.
+      - **Sub-agent transcript:** `Record` (`hrdr-agent/src/transcript_log.rs`)
+        carries no timestamp at all, in `Start`, `End` or anywhere else. Add one
+        to the run's terminal record (and to `Start`) so the 7-day expiry is
+        measured from the run's last interaction; an interrupted run with no
+        `End` falls back to its last record's timestamp, and only then to mtime.
+        Decide the encoding (unix seconds, `#[serde(default)]` so old files
+        still parse) and whether a resumed run updates the same field rather
+        than starting a new clock.
+      - **Say what "interaction" means** in the field's doc comment: the last
+        moment the agent itself did something (a save, an event), never a
+        filesystem event. Any sweep that finds no timestamp on an old file must
+        skip it rather than delete on an mtime guess.
 
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
