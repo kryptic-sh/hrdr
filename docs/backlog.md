@@ -639,8 +639,9 @@ push each verified slice to `main` before proceeding to the next slice.
     framed TCP protocol under Noise IK; transports stay behind the seam, so HTTP
     can be added later without changing the envelope. It runs over any routed
     network the machines share — LAN, VLAN, tailnet or another VPN — and depends
-    on no specific provider or discovery service. Peers are found by network
-    discovery, but discovery never implies trust: the user asks the current
+    on no specific provider or discovery service. Peers come from a configured
+    candidate list that hrdr probes; a local LAN broadcast feeding the same list
+    comes later. Discovery never implies trust: the user asks the current
     session to authenticate with a discovered peer, and that fingerprint
     confirmation is what pairs it. Pairing writes the peer into the `[[peers]]`
     config (name, host/port, public key), which is the trust store. A send goes

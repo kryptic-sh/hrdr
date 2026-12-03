@@ -141,7 +141,8 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
   remote slice is direct TCP + Noise IK with explicit `[[peers]]` config, over
   whatever routed network the machines share — LAN, VLAN, tailnet or another VPN
   — with no dependency on a specific provider. The SSH exec fallback is not in
-  it. **Decided 2026-12-03:** peers are found by network discovery, but
+  it. **Decided 2026-12-03:** peers come from a configured candidate list that
+  hrdr probes, and later from a local LAN broadcast that feeds the same list;
   discovery never implies trust — the user asks the current session to
   authenticate with a discovered peer, and the fingerprint confirmation is what
   pairs it. **Decided 2026-12-03:** a successful pairing appends the peer to the
@@ -200,27 +201,31 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    same change. Nothing in it depends on a specific VPN or discovery service.
    The framing is ours and the transport stays behind the seam, so HTTP can be
    added later without touching the envelope (decided 2026-12-03).
-3. **SSH exec fallback — later, not in the first slice** (the owner's machines
+3. **Discovery (decided 2026-12-03).** First a configured candidate list that
+   hrdr probes — one entry per peer (`name`, `host`, `port`), a TCP connect and
+   a descriptor reply, which works over any routed network and in CI on
+   loopback. Later, a local LAN broadcast on top — the way a LAN game announces
+   itself — feeding the same candidate list, with the same pairing as the only
+   trust step.
+4. **SSH exec fallback — later, not in the first slice** (the owner's machines
    reach each other over the tailnet). `[[peers]]` config (`host`, `name`,
    optional port); `ssh` discovery merged into `sessions`; delivery via stdin;
    remote provenance in the peer block. For machines with no direct route or a
    peer behind NAT. Tests use a fake `ssh` script (the E2E fixtures already stub
    `gh` this way), so CI needs no network.
-4. **Outbox (decided 2026-12-03).** Every send goes to a durable outbox first;
+5. **Outbox (decided 2026-12-03).** Every send goes to a durable outbox first;
    the caller waits up to 10 s for delivery. Delivered in the window → reported
    sent. Not delivered → the result says the peer was offline and the message is
    queued, and the outbox keeps retrying when the peer returns. An entry that is
    never delivered is discarded 30 days after it was queued. No relay is
    involved.
-5. **Attachments — later.** The first slice is text only. The body carries a
+6. **Attachments — later.** The first slice is text only. The body carries a
    content type, default `text/markdown` (agents read markdown best) and any
    text format allowed; attachments follow once text works, over the same
    channel (chunked) or a separate one — shape still open.
 
 ## Open questions for the owner
 
-- Which discovery mechanism: mDNS/DNS-SD (link-local, so it does not cross a
-  VLAN or VPN), a small hrdr-specific broadcast, or probing a configured seed?
 - Should a remote session appear in `sessions` by default once its host is
   configured, or only after a probe succeeding in this session?
 
