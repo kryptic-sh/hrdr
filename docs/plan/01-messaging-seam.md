@@ -48,23 +48,22 @@ transport, not the layer that owns messaging.
    provenance marker the parent (and, if policy allows, other sessions) can see.
    **Decided 2026-12-03:** a child is addressable by the other sub-agents in its
    own session, so they coordinate directly instead of through the main agent;
-   the main agent sees every such exchange and can intervene. **Decided
-   2026-12-03:** the key belongs to the session, and sub-agents send through the
-   same seam with no key of their own; an agent id is authenticated at session
-   level. The envelope metadata names the sender: session id, agent id (`main`
-   or the sub-agent's task id), machine and key fingerprint, with the recipient
-   signed as well so a message cannot be re-aimed. What the signature
-   authenticates is the session; the agent id is **stamped by the runtime** from
-   the calling agent's own context, never taken from a model-supplied `from`
-   field, so a model cannot claim to be another agent. That is the enforceable
-   contract: the seam owns the sender, the tool schema has no sender parameter.
-   What it is not is cryptographic against a compromised process — which can
-   read the session key anyway. Per-agent keys, certified by the session key,
-   are the only way to make the agent id survive a compromised process or an
-   untrusted relay; in-process they buy nothing, and they were traded away for
-   simplicity. Still open: whether a child is also reachable through discovery
-   outside its session, and whether a signature is checked (or skipped) for
-   in-process messages, where it is provenance rather than a boundary.
+   the main agent sees every such exchange and can intervene. The session is a
+   group chat, and identity is a three-level chain: the install (machine) key is
+   the peer-pinned anchor, it certifies each session key, and the session key
+   certifies a short-lived key for each sub-agent (expiring with its task). The
+   main signs with the session key. The envelope names the sender — session id,
+   agent id (`main` or the sub-agent's task id), machine and key fingerprint —
+   plus the recipient, so it cannot be re-aimed; a sub-agent's message carries
+   its certificate. A receiver verifies machine key → session certificate →
+   agent certificate → message signature, and checks the certificate's agent id
+   against `from.agent`. The sender is still stamped by the runtime, never taken
+   from a model-supplied `from` field: the certificate proves that identity to a
+   peer, and the runtime is what keeps the model from choosing it. In-process
+   the certificate buys nothing (the process can read any sibling's key); across
+   a process or machine boundary it is what makes the agent id meaningful. Still
+   open: whether a child is also reachable through discovery outside its
+   session, where the install key lives, and what a changed fingerprint does.
 3. **Replies.** **Decided 2026-12-03:** messages are SMS/email-shaped, not RPC.
    A send reports that it was sent (`accepted` today) and nothing more — no read
    receipt, no blocking ask, no wait for an answer. A reply is just another

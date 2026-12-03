@@ -628,8 +628,10 @@ push each verified slice to `main` before proceeding to the next slice.
     provenance only (the process can read everything either way). Transports
     (in-process, `local_ipc`, SSH, TCP) only move bytes. Order: after the
     one-seam work ([plan 01](plan/01-messaging-seam.md)); the remote transports
-    are [plan 03](plan/03-remote-messaging.md). Open: how a peer trusts a fresh
-    session key (certified by a long-lived install key, or pinned per session),
+    are [plan 03](plan/03-remote-messaging.md). **Decided 2026-12-03:** the
+    install (machine) key is the trust anchor a peer pins once; it certifies
+    session keys, and a session key certifies each sub-agent's short-lived key.
+    Open: where the install key is stored and what a changed fingerprint does,
     and whether signing starts on the local pipe before any remote transport
     exists.
 14. **The `git branch -D` guard cannot be satisfied by an explicit user approval

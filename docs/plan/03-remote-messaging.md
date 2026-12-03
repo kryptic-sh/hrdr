@@ -141,13 +141,14 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 - **What the sender's identity rests on.** Phase 1 can bind a message to "this
   SSH login from this host key" and present it as remote provenance ("peer on
   `box2` via SSH"), without pretending it is the same-user guarantee local has.
-  **Decided 2026-12-03:** each session gets its own Ed25519 keypair, and
-  sub-agents share the session's key and send through the same seam (no key of
-  their own; the agent id is authenticated at session level). A message is
-  signed by the session key, with first-contact fingerprint confirmation, and
-  the SSH channel is only the pipe. Open: how a peer trusts a fresh session key
-  — certified by a long-lived install key, or pinned per session (TOFU again for
-  every new session).
+  **Decided 2026-12-03:** the trust chain is install key → session key → child
+  key. A peer pins the machine's install key once (first-contact fingerprint or
+  config); the install key certifies each session key, and the session key
+  certifies each sub-agent's short-lived key, which expires with its task. A
+  message is signed by the session key (main) or the child's key with its
+  certificate attached, so a receiver verifies the chain and the agent id. The
+  SSH channel is only the pipe. Open: where the install key is stored (profile
+  file versus OS keystore) and what a changed fingerprint does.
 - **Direction.** The receiving side must also be authenticated to the sender;
   the SSH host key does that in phase 1.
 - **Provenance in the prompt** already marks peer text as peer input, not a
@@ -193,9 +194,8 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 
 ## Open questions for the owner
 
-- Trust bootstrap: does a new session key stand on its own (pinned on first
-  contact) or get certified by a long-lived install key, so a peer confirms the
-  machine once? Is SSH identity enough for the first remote slice?
+- Install-key storage and rotation: a 0600 file in the profile versus an OS
+  keystore, and on a changed fingerprint do peers require an explicit re-pair?
 - Which machines, and how do they reach each other — SSH, Tailscale, both?
 - Must messages queue while the peer machine's session is offline (needs a
   store-and-forward relay), or is "peer not reachable" acceptable?
