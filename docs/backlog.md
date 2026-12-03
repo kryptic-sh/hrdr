@@ -650,6 +650,30 @@ push each verified slice to `main` before proceeding to the next slice.
     gate. Keep `git branch -d` allowed, and do not open a hole that makes an
     unapproved delete one flag away.
 
+15. **A harness restart is invisible to the model — requested 2026-12-03.** A
+    command or watch that was running when the hrdr process restarted is gone,
+    and nothing tells the model why. A foreground `shell`/`verify` call is
+    repaired on the next turn or resume by
+    `turn_loop::repair_dangling_tool_calls` into a bare `[interrupted]` result
+    with no cause, and the transcript's running entry is settled to
+    done-and-failed by `transcript::settle_restored_entries` without a word to
+    the model. A `watch` had already returned its ack, and its poller died with
+    the process: `BackgroundTask` rows live only in
+    `ToolContext::background_tasks` and are not part of `SessionState`, so an
+    item's `waits_on` becomes inert (`waits_on_running_watch` in
+    `hrdr-tools/src/tools/todo.rs`) with nothing saying it will never rule. A
+    detached `task` sub-agent's result likewise never arrives. Make the restart
+    explicit to the model — the command/watch stopped because the harness was
+    restarted. That needs a way to know the previous run did not shut down
+    cleanly: a clean-exit marker written on shutdown and checked at startup, or
+    a turn-in-progress flag written before each round, so the claim is only made
+    when it is true. Then surface it where the model reads it: a cause on the
+    repaired tool result in place of the `[interrupted]` stub (matching
+    `AgentRegistry::open_tool_ends`'s "(this call never returned — …)" shape),
+    and a system or notice entry naming each watch/task that died. Decide
+    whether that is one summary line per resume or one per orphaned call, and
+    what a resumed idle session with nothing in flight should say.
+
 **GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
 rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
 with `WLR_BACKENDS=headless`. Neither was run: this machine's WSL has neither
