@@ -4037,7 +4037,7 @@ mod tests {
     fn an_oversized_agents_md_queues_a_notice_at_construction() {
         let dir = tempfile::tempdir().unwrap();
         let big = dir.path().join("AGENTS.md");
-        std::fs::write(&big, format!("Use tabs.\n{}", "x".repeat(70 * 1024))).unwrap();
+        std::fs::write(&big, format!("Use tabs.\n{}", "x".repeat(140 * 1024))).unwrap();
 
         let mut agent = Agent::new(AgentConfig {
             cwd: dir.path().to_path_buf(),

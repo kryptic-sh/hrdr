@@ -3691,7 +3691,7 @@ async fn compaction_does_not_repeat_an_oversized_agents_md_notice() {
     ])])
     .await;
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("AGENTS.md"), "x".repeat(70_000)).unwrap();
+    std::fs::write(dir.path().join("AGENTS.md"), "x".repeat(140 * 1024)).unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     let first = agent.take_pending_notices();
     assert!(
@@ -3757,7 +3757,7 @@ async fn compaction_announces_a_file_that_crossed_the_cap_mid_session() {
     }
     agent.compaction_tail_turns = 1;
     agent.preserve_recent_tokens = 0;
-    std::fs::write(&agents, "x".repeat(70_000)).unwrap();
+    std::fs::write(&agents, "x".repeat(140 * 1024)).unwrap();
 
     let report = agent
         .compact(crate::CompactionReason::UserRequested, None, &mut |_| {})

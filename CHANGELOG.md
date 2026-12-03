@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The `AGENTS.md` injection cap doubles to 128 KiB** (was 64 KiB), still
+  measured on the part above `<!-- hrdr:ignore-below -->`, so a file shared with
+  harnesses that do not ship hrdr's rules costs nothing below the marker. The 1
+  MiB scan window is unchanged. The owner's shared rules file is 68,457 bytes
+  and was being skipped whole under the old cap (`crates/hrdr-agent`).
+
 - **The per-turn tool-round cap defaults to 1,000 rounds** (was 300). A long
   legitimate run — a backlog sweep, a large migration — can spend the old budget
   inside a single user message and get forced to wrap up mid-task. The USD
@@ -17,8 +23,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The hjkl stack moves to 0.46.** `hjkl-engine-tui` now takes a ttyr key
   event, so `hrdr-editor` converts crossterm's keys into ttyr's before handing
-  them to the engine; the clipboard backend also carries upstream's 0.44
-  fixes (an `OpenClipboard` retry, DIB mask handling, a 256 MiB read cap).
+  them to the engine; the clipboard backend also carries upstream's 0.44 fixes
+  (an `OpenClipboard` retry, DIB mask handling, a 256 MiB read cap).
   (`Cargo.toml`, `crates/hrdr-editor`).
 
 - **The prompt now carries the rules the shared `AGENTS.md` assumes hrdr

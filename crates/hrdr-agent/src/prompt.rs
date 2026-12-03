@@ -846,7 +846,7 @@ const AGENTS_FILE: &str = "AGENTS.md";
 /// [`AGENTS_IGNORE_MARKER`] when there is one — not on the file's size on disk.
 /// A file whose injected half is small is no burden on the prompt however much
 /// it carries below the marker for harnesses that do not ship hrdr's rules.
-const MAX_AGENTS_FILE_BYTES: u64 = 64 * 1024;
+const MAX_AGENTS_FILE_BYTES: u64 = 128 * 1024;
 
 /// How much of an AGENTS.md hrdr reads looking for [`AGENTS_IGNORE_MARKER`].
 ///
@@ -3864,8 +3864,8 @@ mod tests {
         assert!(!says(global, "opencode global"), "{global}");
 
         // An oversized winner is skipped (and reported) rather than injected,
-        // which is the case the >64 KiB fix exists for.
-        std::fs::write(&candidates[0], "x".repeat(70 * 1024)).unwrap();
+        // which is the case the per-file cap exists for.
+        std::fs::write(&candidates[0], "x".repeat(140 * 1024)).unwrap();
         let docs = gather_agent_docs_with(root, ProjectInstructions::Skip, &candidates);
         assert!(docs.global.is_none(), "{:?}", docs.global);
         assert!(
@@ -3881,16 +3881,17 @@ mod tests {
     ///
     /// It used to vanish without a word: the file was on disk, hrdr stat'd it, and
     /// the agent then behaved exactly as though the project had no instructions,
-    /// including when asked whether it had read them. hermes' own `AGENTS.md` is
-    /// 73.4 KB — a real file, on the far side of this cap.
+    /// including when asked whether it had read them. The owner's shared
+    /// `AGENTS.md` is 68,457 bytes: the old 64 KiB cap skipped a file already in
+    /// use, which is why the cap is now 128 KiB.
     #[test]
     fn an_oversized_agents_md_is_reported_not_silently_dropped() {
         let tmp = tempfile::tempdir().unwrap();
         let proj = tmp.path().join("project");
         std::fs::create_dir(&proj).unwrap();
         let big = proj.join(AGENTS_FILE);
-        // Comfortably over the 64 KiB per-file cap.
-        std::fs::write(&big, format!("Use tabs.\n{}", "x".repeat(70 * 1024))).unwrap();
+        // Comfortably over the 128 KiB per-file cap.
+        std::fs::write(&big, format!("Use tabs.\n{}", "x".repeat(140 * 1024))).unwrap();
 
         let docs = gather_agent_docs(&proj, ProjectInstructions::Load);
         // Still not loaded — the cap does its job …
@@ -3914,14 +3915,14 @@ mod tests {
         let notice = rec.notice(false);
         assert!(notice.contains(&big.display().to_string()), "{notice}");
         // No marker, so the whole trimmed file is the injected part: the notice
-        // must state that exact size — "Use tabs.\n" plus 70 KiB of `x`.
+        // must state that exact size — "Use tabs.\n" plus 140 KiB of `x`.
         let file_len = std::fs::metadata(&big).unwrap().len();
-        assert_eq!(file_len, 10 + 70 * 1024, "the size the notice must state");
+        assert_eq!(file_len, 10 + 140 * 1024, "the size the notice must state");
         assert!(
             says(&notice, &format!("({file_len} bytes would be injected)")),
             "the size, exactly: {notice}"
         );
-        assert!(says(&notice, "64 KiB per-file cap"), "{notice}");
+        assert!(says(&notice, "128 KiB per-file cap"), "{notice}");
         assert!(
             says(&notice, "NOT in the prompt"),
             "the consequence has to be spelled out, not implied: {notice}"
@@ -3936,7 +3937,7 @@ mod tests {
     fn a_skip_notice_names_the_file_it_skipped() {
         let claude = SkippedAgentDoc {
             path: std::path::PathBuf::from("/home/u/.claude/CLAUDE.md"),
-            bytes: 64 * 1024 + 1,
+            bytes: MAX_AGENTS_FILE_BYTES + 1,
             reason: AgentDocSkip::TooLarge,
         };
         assert!(
@@ -3947,7 +3948,7 @@ mod tests {
 
         let nameless = SkippedAgentDoc {
             path: std::path::PathBuf::from(".."),
-            bytes: 64 * 1024 + 1,
+            bytes: MAX_AGENTS_FILE_BYTES + 1,
             reason: AgentDocSkip::TooLarge,
         };
         assert!(
@@ -4025,8 +4026,8 @@ mod tests {
             docs.skipped
         );
 
-        // 66,003 after normalisation: over the cap, reported by that figure.
-        std::fs::write(&path, format!("{}end", "x\r\n".repeat(33_000))).unwrap();
+        // 132,003 after normalisation: over the cap, reported by that figure.
+        std::fs::write(&path, format!("{}end", "x\r\n".repeat(66_000))).unwrap();
         let docs = gather_agent_docs(&proj, ProjectInstructions::Load);
         let rec = docs
             .skipped
@@ -4034,7 +4035,7 @@ mod tests {
             .find(|s| s.path == path)
             .unwrap_or_else(|| panic!("the file must be recorded: {:?}", docs.skipped));
         assert_eq!(rec.reason, AgentDocSkip::TooLarge);
-        assert_eq!(rec.bytes, 66_003);
+        assert_eq!(rec.bytes, 132_003);
 
         // A line ending that repeated `\r\n` -> `\n` collapses more than once:
         // `\r\r\n` is `\r\n` after one replace and `\n` at the fixed point.
@@ -4535,7 +4536,7 @@ mod tests {
         let proj = tmp.path().join("project");
         std::fs::create_dir(&proj).unwrap();
         let path = proj.join(AGENTS_FILE);
-        let injected = 70 * 1024;
+        let injected = MAX_AGENTS_FILE_BYTES as usize + 1024;
         std::fs::write(
             &path,
             format!(
