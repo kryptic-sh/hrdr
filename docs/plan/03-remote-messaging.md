@@ -211,7 +211,9 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    and listens for the same. An announcement adds that peer to the candidate
    list for this run; only pairing persists it. Where a network does not forward
    it (Tailscale does not), the configured list is the fallback. Pairing is the
-   only trust step.
+   only trust step. `sessions` lists every known peer — paired or discovered,
+   reachable or not — and each carries `online: true/false`; an offline peer has
+   no session rows.
 4. **SSH exec fallback — later, not in the first slice** (the owner's machines
    reach each other over the tailnet). `[[peers]]` config (`host`, `name`,
    optional port); `ssh` discovery merged into `sessions`; delivery via stdin;
@@ -228,11 +230,6 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
    content type, default `text/markdown` (agents read markdown best) and any
    text format allowed; attachments follow once text works, over the same
    channel (chunked) or a separate one — shape still open.
-
-## Open questions for the owner
-
-- Should a remote session appear in `sessions` by default once its host is
-  configured, or only after a probe succeeding in this session?
 
 ## Tests
 
