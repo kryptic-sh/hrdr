@@ -87,9 +87,8 @@ only the list. Delete a line when its question is answered.
   the screen by stripping escapes"._
 - **Per-pane compaction cancel; main-scoped system lines.** _Left open by the
   compaction fix._
-- **Queue items 4, 5, 7, 9** — LLM-managed session names, Windows terminal
-  titles, TODO-to-TODO dependencies, OpenAI usage-dashboard parity. _Session
-  coordination and queued work._
+- **Queue items 5, 7, 9** — Windows terminal titles, TODO-to-TODO dependencies,
+  OpenAI usage-dashboard parity. _Session coordination and queued work._
 - **Replacing `serde_yaml_ng`.** _Needs a decision 2026-10-14._
 - **Which built-ins become skills.** _Needs a decision 2026-08-09._
 - **Project-writable instruction surfaces** — a write sub-agent can edit
@@ -451,22 +450,15 @@ push each verified slice to `main` before proceeding to the next slice.
    findings were removed from their sections. Gaps: an audit judged by reading,
    so an entry it could not decide stayed; the queue above was not audited this
    way.
-4. **LLM-managed session names.** **[Deferred — question for the owner; see the
-   index at the top]** Generate the default session name through the LLM on its
-   first turn. Let the agent rename the session when its direction, goal, or
-   progress changes enough that the existing name no longer fits. Implement and
-   test initial naming and subsequent meaningful renaming after the preceding
-   queued work. **Deferred 2026-10-14 — questions for the owner before
-   implementation:** (a) Should the agent ever rename a session the user named
-   explicitly (`/new <name>`, `/rename`)? Recommended: never — a user name is
-   pinned until the user clears or changes it — with the alternative being that
-   the agent may propose a rename the user confirms. (b) How is the name
-   produced? Options: a separate small model request after the first turn (one
-   extra request per session, works with any model), or a `rename_session` tool
-   the model calls itself (no extra request, but depends on the model choosing
-   to call it). (c) Which model pays for (b)'s first option — the session's
-   model or the configured `subagent_model`? Today a session is named from the
-   first line of its first message (`session_name_from`).
+4. **LLM-managed session names — decided 2026-12-03.** The agent may rename an
+   auto-derived session when it judges the name no longer fits the work; a
+   session the user named (`/new <name>`, `/rename`) is pinned, and the agent
+   never renames it. The default name from the first message
+   (`session_name_from`) stays as the fallback. A rename is a `rename_session`
+   tool call the model makes itself — no extra request, and the model is already
+   the one that notices the drift. A first-turn LLM name could reuse the same
+   path later, but is not part of this. Implement and test the rename after the
+   preceding queued work.
 5. **Terminal titles — Windows report unresolved.** **[Deferred — question for
    the owner; see the index at the top]** The status/cwd/name title shipped
    (`hrdr-tui`'s `app::title`), and `tests/tui_pty.rs` shows on Windows that the
