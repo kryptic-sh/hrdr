@@ -48,11 +48,19 @@ transport, not the layer that owns messaging.
    provenance marker the parent (and, if policy allows, other sessions) can see.
    **Decided 2026-12-03:** a child is addressable by the other sub-agents in its
    own session, so they coordinate directly instead of through the main agent;
-   the main agent sees every such exchange and can intervene. Still open:
-   whether a child is also reachable through discovery outside its session, and
-   every addressable endpoint needs an authenticated identity — a device key
-   signing an envelope that names the agent — so the same check covers
-   in-process, same-machine and remote senders ([03](03-remote-messaging.md)).
+   the main agent sees every such exchange and can intervene. **Decided
+   2026-12-03:** the key belongs to the session, and sub-agents send through the
+   same seam with no key of their own; an agent id is authenticated at session
+   level. The envelope metadata names the sender: session id, agent id (`main`
+   or the sub-agent's task id), machine and key fingerprint, with the recipient
+   signed as well so a message cannot be re-aimed. What the signature
+   authenticates is the session; the agent id is declared within it, so a
+   same-session agent could claim another's id — acceptable while the process is
+   the trust boundary and the main reads everything, and the reason per-agent
+   keys were traded away. Still open: whether a child is also reachable through
+   discovery outside its session, and whether a signature is checked (or
+   skipped) for in-process messages, where it is provenance rather than a
+   boundary.
 3. **Replies.** **Decided 2026-12-03:** messages are SMS/email-shaped, not RPC.
    A send reports that it was sent (`accepted` today) and nothing more — no read
    receipt, no blocking ask, no wait for an answer. A reply is just another

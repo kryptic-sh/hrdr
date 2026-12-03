@@ -614,19 +614,24 @@ push each verified slice to `main` before proceeding to the next slice.
 13. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
     system needs one authenticated messaging layer that agents use to talk to
     each other, not authentication bolted onto whichever transport carries the
-    bytes. Every install holds a device key (Ed25519); every message is an
-    envelope signed by it naming the sender — session id, **agent id** (main or
-    sub-agent), machine and key fingerprint. The receiver verifies the signature
-    before the message enters any queue, dedupes by request id, and shows the
-    verified identity as provenance rather than the claimed `SessionRef`. The
-    same envelope and check cover a sub-agent in the same process, a session on
-    the same machine, and a session on another machine; transports (in-process,
-    `local_ipc`, SSH, TCP) only move bytes. Order: after the one-seam work
-    ([plan 01](plan/01-messaging-seam.md)); the remote transports are
-    [plan 03](plan/03-remote-messaging.md). Open questions: whether signing
-    starts on the local pipe before any remote transport exists (recommended, so
-    the guarantee is uniform), and whether an agent's identity is its key plus a
-    session-scoped id or a per-agent key.
+    bytes. **Decided 2026-12-03:** each session holds its own keypair (Ed25519);
+    sub-agents share the session's key and send through the same seam, so they
+    get no key of their own and an agent id is authenticated at session level
+    rather than cryptographically per agent. Every message is an envelope signed
+    by the session key naming the sender — session id, **agent id** (`main`, or
+    the sub-agent's task id), machine and key fingerprint, with the recipient in
+    the signed data too so a valid message cannot be re-aimed. The receiver
+    verifies the signature before the message enters any queue, dedupes by
+    request id, and shows the verified identity as provenance rather than the
+    claimed `SessionRef`. The same envelope type is used at every boundary; the
+    check matters across a process or machine boundary, while in-process it is
+    provenance only (the process can read everything either way). Transports
+    (in-process, `local_ipc`, SSH, TCP) only move bytes. Order: after the
+    one-seam work ([plan 01](plan/01-messaging-seam.md)); the remote transports
+    are [plan 03](plan/03-remote-messaging.md). Open: how a peer trusts a fresh
+    session key (certified by a long-lived install key, or pinned per session),
+    and whether signing starts on the local pipe before any remote transport
+    exists.
 14. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`

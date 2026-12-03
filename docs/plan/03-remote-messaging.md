@@ -141,9 +141,13 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 - **What the sender's identity rests on.** Phase 1 can bind a message to "this
   SSH login from this host key" and present it as remote provenance ("peer on
   `box2` via SSH"), without pretending it is the same-user guarantee local has.
-  Phase 2 adds a per-install key (Ed25519) so a message is signed by the device,
-  with first-contact fingerprint confirmation, and the SSH channel is only the
-  pipe.
+  **Decided 2026-12-03:** each session gets its own Ed25519 keypair, and
+  sub-agents share the session's key and send through the same seam (no key of
+  their own; the agent id is authenticated at session level). A message is
+  signed by the session key, with first-contact fingerprint confirmation, and
+  the SSH channel is only the pipe. Open: how a peer trusts a fresh session key
+  — certified by a long-lived install key, or pinned per session (TOFU again for
+  every new session).
 - **Direction.** The receiving side must also be authenticated to the sender;
   the SSH host key does that in phase 1.
 - **Provenance in the prompt** already marks peer text as peer input, not a
@@ -170,10 +174,10 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 
 0. **The seam** ([01](01-messaging-seam.md)) — in-process and local transports
    behind one channel. Prerequisite; nothing here starts before it.
-1. **Device keys and signed envelopes, on every transport.** Per-install Ed25519
-   identity, pairing with fingerprint confirmation, a signed envelope naming
-   session and agent, receiver-side verification before queueing, dedupe by
-   request id. This is the authenticated messaging layer: it covers the local
+1. **Session keys and signed envelopes, on every transport.** Per-session
+   Ed25519 identity, pairing with fingerprint confirmation, a signed envelope
+   naming session and agent, receiver-side verification before queueing, dedupe
+   by request id. This is the authenticated messaging layer: it covers the local
    pipe first, so the guarantee is uniform before any byte leaves the machine.
 2. **TCP + Noise IK for both transports.** Length-prefixed frames over TCP,
    Noise IK with pinned static keys: loopback for same-machine peers (plus the
@@ -189,8 +193,9 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 
 ## Open questions for the owner
 
-- Is the trust model "my machines, my keys" (SSH identity is enough), or do you
-  want per-device keys and explicit pairing from the start?
+- Trust bootstrap: does a new session key stand on its own (pinned on first
+  contact) or get certified by a long-lived install key, so a peer confirms the
+  machine once? Is SSH identity enough for the first remote slice?
 - Which machines, and how do they reach each other — SSH, Tailscale, both?
 - Must messages queue while the peer machine's session is offline (needs a
   store-and-forward relay), or is "peer not reachable" acceptable?
