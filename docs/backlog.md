@@ -87,8 +87,8 @@ only the list. Delete a line when its question is answered.
   the screen by stripping escapes"._
 - **Per-pane compaction cancel; main-scoped system lines.** _Left open by the
   compaction fix._
-- **Queue items 7, 9** — TODO-to-TODO dependencies, OpenAI usage-dashboard
-  parity. _Session coordination and queued work._
+- **Queue item 9** — OpenAI usage-dashboard parity. _Session coordination and
+  queued work._
 - **Replacing `serde_yaml_ng`.** _Needs a decision 2026-10-14._
 - **Which built-ins become skills.** _Needs a decision 2026-08-09._
 - **Project-writable instruction surfaces** — a write sub-agent can edit
@@ -476,12 +476,13 @@ push each verified slice to `main` before proceeding to the next slice.
    only — no per-call choice there. **[Deferred — question for the owner; see
    the index at the top]** **Question:** give those a shell choice too (a config
    key per surface, or one shared default), or keep them on the default shell?
-7. **TODO-to-TODO dependencies — question for the owner.** **[Deferred —
-   question for the owner; see the index at the top]** Watch-aware TODO nudges
-   shipped: an item's `waits_on` names a running watch (see the changelog). The
-   request's repeated "TODO item" wording could also mean one TODO item waiting
-   on another; that was not built. Should it be, and should a blocked item then
-   be exempt from the nudge the same way?
+7. **TODO-to-TODO dependencies — decided 2026-12-03.** Some TODOs are chained,
+   so `waits_on` may name another item as well as a watch; an item blocked on an
+   incomplete one is exempt from the turn-end nudge until that item completes,
+   exactly as a watch-blocked item is. Watch-aware nudges already shipped (see
+   the changelog). Implement: accept an item id in `waits_on`, settle the cycle
+   case (refuse a cycle at creation, or treat it as permanently blocked), and
+   extend the nudge test table.
 8. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
    verified by hand: pasting and typing in a real Windows Terminal and in a
    classic console window (the pty tests run under ConPTY only). CI's Windows
