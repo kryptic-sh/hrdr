@@ -31,7 +31,8 @@ impl Tool for TodoTool {
                             "content": {"type": "string", "description": "The task, in a few words."},
                             "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"], "description": "pending: not started. in_progress: exactly one item at a time. completed: done. cancelled: abandoned."},
                             "evidence": {"type": "string", "description": "How you verified this item: the command you ran and what it reported (e.g. `cargo test -p x: 12 passed`). REQUIRED to move an item to `completed` — the call is rejected without it. Omit for every other status."},
-                            "waits_on": {"type": "integer", "description": "The id of a running `watch` this item cannot progress without. While that watch runs, ending your turn does not count the item as left unfinished; when the watch reports, reassess the item. Only for pending or in_progress items."}
+                            "waits_on": {"type": "integer", "description": "The id of a running `watch` this item cannot progress without. While that watch runs, ending your turn does not count the item as left unfinished; when the watch reports, reassess the item. Only for pending or in_progress items."},
+                            "waits_on_todo": {"type": "integer", "description": "The id of another TODO item this one cannot progress without — `#N` from the list. While that item is pending or in_progress, ending your turn does not count this one as left unfinished. Only for pending or in_progress items; no self-links and no cycles."}
                         },
                         "required": ["content", "status"]
                     }
@@ -73,7 +74,18 @@ impl Tool for TodoTool {
             if let Some(err) = invalid_watch_links(ctx, &items) {
                 bail!(err);
             }
-            assign_ids(&prior, &mut items);
+            // Ids must be settled before a link is validated: the model rarely
+            // echoes them, so `assign_ids` re-derives them from the prior list,
+            // and a link may legitimately name an id that only appears there.
+            if let Some(err) = assign_ids(&prior, &mut items) {
+                bail!(err);
+            }
+            if let Some(err) = invalid_todo_ids(&items) {
+                bail!(err);
+            }
+            if let Some(err) = invalid_todo_links(&items) {
+                bail!(err);
+            }
         }
         let rendered = render_todos(&items);
         // A poisoned lock must not silently report success with a stale list.
@@ -160,12 +172,19 @@ fn parse_item(v: serde_json::Value) -> Result<TodoItem> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let waits_on = m.remove("waits_on").and_then(|w| w.as_u64());
+    let waits_on_todo = match m.remove("waits_on_todo") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(parse_link(&value).ok_or_else(|| {
+            anyhow!("`waits_on_todo` must be the target item's #N — an integer or a \"#N\" string")
+        })?),
+    };
     Ok(TodoItem {
         content,
         id,
         status,
         evidence,
         waits_on,
+        waits_on_todo,
     })
 }
 
@@ -258,6 +277,133 @@ pub fn waits_on_running_watch(item: &TodoItem, tasks: &[crate::BackgroundTask]) 
     })
 }
 
+/// The error owed when two items carry the same nonzero id, or `None` when
+/// every id is unique. Kept separate from the link errors: duplicated ids are
+/// their own problem and the link advice below does not apply to them.
+fn invalid_todo_ids(items: &[TodoItem]) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let duplicates: Vec<u64> = items
+        .iter()
+        .filter(|t| t.id != 0 && !seen.insert(t.id))
+        .map(|t| t.id)
+        .collect();
+    if duplicates.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "invalid TODO ids: {} — every item needs its own id",
+        duplicates
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// The error owed when an item names a `waits_on_todo` that cannot block it, or
+/// `None` when every link is valid: only open items can wait, the target must be
+/// in the list, no item waits on itself, and the links must not form a cycle.
+/// A link to an already completed or cancelled item is allowed and inert — the
+/// prerequisite is simply done.
+fn invalid_todo_links(items: &[TodoItem]) -> Option<String> {
+    let mut problems = Vec::new();
+    for t in items {
+        let Some(target) = t.waits_on_todo else {
+            continue;
+        };
+        if !matches!(t.status.as_str(), "pending" | "in_progress") {
+            problems.push(format!(
+                "`{}` is {} — only pending or in_progress items can wait on another item",
+                t.content, t.status
+            ));
+            continue;
+        }
+        if target == t.id {
+            problems.push(format!("`{}` waits on itself (#{target})", t.content));
+            continue;
+        }
+        if !items.iter().any(|other| other.id == target) {
+            problems.push(format!(
+                "`{}` waits on #{target}, which is not in the list",
+                t.content
+            ));
+        }
+    }
+    if let Some(mut cycle) = todo_cycle(items) {
+        cycle.push(cycle[0]);
+        problems.push(format!(
+            "the links form a cycle: {}",
+            cycle
+                .iter()
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>()
+                .join(" → ")
+        ));
+    }
+    if problems.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "invalid `waits_on_todo`: {}\nLink an item only to another open item in the same list, \
+         never to itself and never in a circle — or drop `waits_on_todo`.",
+        problems.join("; ")
+    ))
+}
+
+/// The first cycle found among `waits_on_todo` links, as the ids in order, or
+/// `None` when the links are acyclic. Ids not present in the list end the walk:
+/// they are reported as missing links instead.
+fn todo_cycle(items: &[TodoItem]) -> Option<Vec<u64>> {
+    let by_id: std::collections::HashMap<u64, &TodoItem> = items
+        .iter()
+        .filter(|t| t.id != 0)
+        .map(|t| (t.id, t))
+        .collect();
+    for start in by_id.keys() {
+        let mut seen: Vec<u64> = Vec::new();
+        let mut current = Some(*start);
+        while let Some(id) = current {
+            if let Some(pos) = seen.iter().position(|seen| *seen == id) {
+                return Some(seen[pos..].to_vec());
+            }
+            seen.push(id);
+            current = by_id
+                .get(&id)
+                .and_then(|t| t.waits_on_todo)
+                .filter(|next| *next != id);
+        }
+    }
+    None
+}
+
+/// Parse a `waits_on_todo` value: an integer id, or a string like `"3"` or
+/// `"#3"`. Anything else is an error at the call site rather than a silently
+/// dropped link — a model that writes `"#3"` has said something checkable.
+fn parse_link(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().trim_start_matches('#').trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Whether `item` is waiting rather than neglected: on a running watch, or on
+/// another item that is still pending or in progress. Callers pass the current
+/// list so a chain of items is exempt from the turn-end nudge until its
+/// prerequisite is done.
+pub fn todo_is_blocked(
+    item: &TodoItem,
+    tasks: &[crate::BackgroundTask],
+    todos: &[TodoItem],
+) -> bool {
+    waits_on_running_watch(item, tasks)
+        || item.waits_on_todo.is_some_and(|id| {
+            todos.iter().any(|other| {
+                other.id == id && matches!(other.status.as_str(), "pending" | "in_progress")
+            })
+        })
+}
+
 /// The note naming the unfinished TODO items that wait on watch `id`, now that
 /// the watch has ended — or `None` when nothing waits on it. Whatever the
 /// outcome (met, failed, timed out, cancelled), those items are no longer
@@ -289,30 +435,49 @@ pub fn watch_dependents_note(todos: &[TodoItem], id: u64) -> Option<String> {
 /// sessions saved before the field existed — gets a freshly minted id, starting
 /// one past the largest id seen across prior ∪ incoming so an echoed new id
 /// never collides with a minted one.
-fn assign_ids(prior: &[TodoItem], items: &mut [TodoItem]) {
-    let mut next = prior
+fn assign_ids(prior: &[TodoItem], items: &mut [TodoItem]) -> Option<String> {
+    let highest = prior
         .iter()
         .chain(items.iter())
         .filter(|t| t.id != 0)
         .map(|t| t.id)
         .max()
         .unwrap_or(0)
-        .max(1)
-        + 1;
+        .max(1);
+    // `id` comes from untrusted tool arguments. `next` is `None` only when the
+    // list already carries `u64::MAX`, which is an error only if an id must be
+    // minted; echoing that id with nothing new is fine, and `MAX` itself is
+    // mintable when the list stops one below it.
+    let mut next = highest.checked_add(1);
+    let mut used: std::collections::HashSet<u64> =
+        items.iter().filter(|t| t.id != 0).map(|t| t.id).collect();
     for t in items.iter_mut() {
         if t.id != 0 {
             continue;
         }
-        t.id = prior
+        // A prior identity is reusable only once: two items with the same
+        // content in the incoming list must not both inherit one id, or the
+        // duplicate would look like an echoed id the model never sent.
+        let reused = prior
             .iter()
-            .find(|p| p.content == t.content && p.id != 0)
-            .map(|p| p.id)
-            .unwrap_or_else(|| {
-                let id = next;
-                next += 1;
+            .find(|p| p.content == t.content && p.id != 0 && !used.contains(&p.id))
+            .map(|p| p.id);
+        t.id = match reused {
+            Some(id) => id,
+            None => {
+                let Some(id) = next else {
+                    return Some(format!(
+                        "invalid TODO ids: no id can be minted past #{highest}; \
+                         reset the list with lower ids"
+                    ));
+                };
+                next = id.checked_add(1);
                 id
-            });
+            }
+        };
+        used.insert(t.id);
     }
+    None
 }
 
 /// Map a free-form status string onto one of `pending | in_progress | completed | cancelled`.
@@ -350,6 +515,9 @@ fn render_todos(todos: &[TodoItem]) -> String {
         if let Some(watch) = t.waits_on {
             out.push_str(&format!(" (waits on watch #{watch})"));
         }
+        if let Some(todo) = t.waits_on_todo {
+            out.push_str(&format!(" (waits on #{todo})"));
+        }
         out.push('\n');
         // Echo the evidence back under its item. It is the model's own claim,
         // and putting it where the user reads the list is what makes an empty
@@ -372,6 +540,7 @@ mod tests {
             status: status.to_string(),
             evidence: evidence.map(str::to_string),
             waits_on: None,
+            waits_on_todo: None,
         }
     }
 
@@ -382,6 +551,7 @@ mod tests {
             status: status.to_string(),
             evidence: evidence.map(str::to_string),
             waits_on: None,
+            waits_on_todo: None,
         }
     }
 
@@ -494,8 +664,34 @@ mod tests {
     fn an_echoed_id_is_kept() {
         let prior: [TodoItem; 0] = [];
         let mut next = vec![item_with_id("fix it", "pending", None, 42)];
-        assign_ids(&prior, &mut next);
+        assert!(assign_ids(&prior, &mut next).is_none());
         assert_eq!(next[0].id, 42, "a model that echoes an id keeps it");
+    }
+
+    #[test]
+    fn the_highest_id_is_refused_only_when_a_new_id_must_be_minted() {
+        let prior: [TodoItem; 0] = [];
+        let mut echoed = vec![item_with_id("keep", "pending", None, u64::MAX)];
+        assert!(
+            assign_ids(&prior, &mut echoed).is_none(),
+            "echoing the highest id with nothing new is fine"
+        );
+
+        let mut overflow = vec![
+            item_with_id("keep", "pending", None, u64::MAX),
+            item("new", "pending", None),
+        ];
+        assert!(
+            assign_ids(&prior, &mut overflow).is_some(),
+            "no id can be minted past the highest"
+        );
+
+        let mut last = vec![
+            item_with_id("keep", "pending", None, u64::MAX - 1),
+            item("new", "pending", None),
+        ];
+        assert!(assign_ids(&prior, &mut last).is_none());
+        assert_eq!(last[1].id, u64::MAX, "MAX itself is mintable");
     }
 
     #[test]
@@ -513,7 +709,7 @@ mod tests {
             item("brand new", "pending", None),
             item("legacy", "completed", Some("ran it")),
         ];
-        assign_ids(&prior, &mut next);
+        assert!(assign_ids(&prior, &mut next).is_none());
         assert_eq!(next[0].id, 7, "same content reuses the prior id");
         assert_eq!(next[1].id, 8, "a new item gets the next minted id");
         assert_eq!(next[2].id, 9, "a legacy id-0 item is minted too");
@@ -523,13 +719,19 @@ mod tests {
             item_with_id("echoed", "pending", None, 100),
             item("new b", "pending", None),
         ];
-        assign_ids(&prior, &mut next);
+        assert!(assign_ids(&prior, &mut next).is_none());
         assert_eq!(next[1].id, 100, "the echoed id is untouched");
         assert_eq!(
             next[0].id, 101,
             "minting starts past the largest id seen, echoed ones included"
         );
         assert_eq!(next[2].id, 102, "minting continues in order");
+        // Two items with the same content as one prior id: the first reuses it,
+        // the second is minted rather than sharing it.
+        let prior = [item_with_id("dup", "pending", None, 5)];
+        let mut next = vec![item("dup", "pending", None), item("dup", "pending", None)];
+        assert!(assign_ids(&prior, &mut next).is_none());
+        assert_eq!((next[0].id, next[1].id), (5, 6));
     }
 
     fn watch(id: u64, done: bool) -> crate::BackgroundTask {
@@ -610,5 +812,154 @@ mod tests {
             "a finished item is not reassessed: {note}"
         );
         assert!(watch_dependents_note(&[], 40).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_todo_can_wait_on_another_todo_and_renders_the_link() {
+        let ctx = ToolContext::new(".");
+        let call = |todos: serde_json::Value| TodoTool.execute(json!({ "todos": todos }), &ctx);
+        let listed = call(json!([
+            {"content": "write the fix", "status": "in_progress", "id": 3},
+            {"content": "add a test", "status": "pending", "id": 4, "waits_on_todo": 3}
+        ]))
+        .await
+        .unwrap();
+        assert!(listed.contains("add a test (waits on #3)"), "{listed}");
+
+        let todos = ctx.todos.lock().unwrap().clone();
+        assert_eq!(todos[1].waits_on_todo, Some(3));
+        assert!(
+            todo_is_blocked(&todos[1], &[], &todos),
+            "an item waiting on an open item is blocked"
+        );
+        assert!(
+            !todo_is_blocked(&todos[0], &[], &todos),
+            "the prerequisite itself is not blocked"
+        );
+
+        let mut done = todos.clone();
+        done[0].status = "completed".into();
+        assert!(
+            !todo_is_blocked(&done[1], &[], &done),
+            "a completed prerequisite stops blocking"
+        );
+
+        let mut cancelled = todos.clone();
+        cancelled[0].status = "cancelled".into();
+        assert!(
+            !todo_is_blocked(&cancelled[1], &[], &cancelled),
+            "a cancelled prerequisite stops blocking too"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_todo_links_are_refused_and_leave_the_list_alone() {
+        let ctx = ToolContext::new(".");
+        let call = |todos: serde_json::Value| TodoTool.execute(json!({ "todos": todos }), &ctx);
+        *ctx.todos.lock().unwrap() = vec![item_with_id("kept", "pending", None, 7)];
+
+        for (todos, why) in [
+            (
+                json!([{"content": "a", "status": "pending", "id": 1, "waits_on_todo": 1}]),
+                "a self-link",
+            ),
+            (
+                json!([{"content": "a", "status": "pending", "id": 1, "waits_on_todo": 9}]),
+                "an id not in the list",
+            ),
+            (
+                json!([
+                    {"content": "a", "status": "completed", "evidence": "ran it", "id": 1, "waits_on_todo": 2},
+                    {"content": "b", "status": "pending", "id": 2}
+                ]),
+                "a finished item",
+            ),
+            (
+                json!([
+                    {"content": "a", "status": "pending", "id": 1, "waits_on_todo": 2},
+                    {"content": "b", "status": "pending", "id": 2, "waits_on_todo": 1}
+                ]),
+                "a cycle",
+            ),
+        ] {
+            let error = call(todos).await.unwrap_err().to_string();
+            assert!(error.contains("invalid `waits_on_todo`"), "{why}: {error}");
+        }
+        let error = call(json!([
+            {"content": "a", "status": "pending", "id": 5},
+            {"content": "b", "status": "pending", "id": 5}
+        ]))
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("invalid TODO ids"), "{error}");
+        assert!(
+            !error.contains("waits_on_todo"),
+            "a duplicate id is not a link error: {error}"
+        );
+        assert_eq!(
+            ctx.todos.lock().unwrap()[0].content,
+            "kept",
+            "a refused call leaves the list as it was"
+        );
+    }
+
+    /// The model rarely echoes ids: a link names an id from the rendered list
+    /// while the items themselves are sent without one, so validation has to run
+    /// after `assign_ids` re-derives them from the prior list.
+    #[tokio::test]
+    async fn a_link_names_a_prior_id_without_the_target_echoing_it() {
+        let ctx = ToolContext::new(".");
+        let call = |todos: serde_json::Value| TodoTool.execute(json!({ "todos": todos }), &ctx);
+        call(json!([
+            {"content": "write the fix", "status": "in_progress"},
+            {"content": "add a test", "status": "pending"}
+        ]))
+        .await
+        .unwrap();
+        let target = ctx.todos.lock().unwrap()[0].id;
+
+        let listed = call(json!([
+            {"content": "write the fix", "status": "in_progress"},
+            {"content": "add a test", "status": "pending", "waits_on_todo": target}
+        ]))
+        .await
+        .expect("a link to a prior id resolves without echoing it");
+        assert!(
+            listed.contains(&format!("add a test (waits on #{target})")),
+            "{listed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hash_prefixed_link_is_accepted_and_junk_is_refused() {
+        let ctx = ToolContext::new(".");
+        let call = |todos: serde_json::Value| TodoTool.execute(json!({ "todos": todos }), &ctx);
+        call(json!([
+            {"content": "write the fix", "status": "pending"},
+            {"content": "add a test", "status": "pending"}
+        ]))
+        .await
+        .unwrap();
+        let target = ctx.todos.lock().unwrap()[0].id;
+
+        let listed = call(json!([
+            {"content": "write the fix", "status": "pending"},
+            {"content": "add a test", "status": "pending", "waits_on_todo": format!("# {target}")}
+        ]))
+        .await
+        .unwrap();
+        assert!(
+            listed.contains(&format!("(waits on #{target})")),
+            "{listed}"
+        );
+
+        let error = format!(
+            "{:#}",
+            call(json!([{"content": "a", "status": "pending", "waits_on_todo": "soon"}]))
+                .await
+                .unwrap_err()
+        );
+        assert!(error.contains("`waits_on_todo`"), "{error}");
     }
 }

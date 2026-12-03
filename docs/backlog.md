@@ -257,7 +257,7 @@ push each verified slice to `main` before proceeding to the next slice.
    SMS/email-shaped: the sender is told it was sent, a reply arrives as just
    another message (no read receipt, no blocking ask). That makes each sub-agent
    an addressable endpoint (`PeerIdentity.agent` is always `"main"` today); the
-   one-seam work and the authenticated envelope (queue items 12 and 13) carry
+   one-seam work and the authenticated envelope (queue items 11 and 12) carry
    the identity. How the grant is represented and revoked, how the main agent
    sees a DM — a message, a notice or a transcript entry — and whether a
    sub-agent sees another's DM to the main agent are open in
@@ -471,16 +471,8 @@ push each verified slice to `main` before proceeding to the next slice.
    each offered shell. Verified locally on Windows only; macOS/Linux rely on CI.
    Hooks still run the default shell only. **Decided 2026-12-03:** the TUI's
    `!command` uses the default shell; `verify` is replaced by a prompt section
-   (queue item 16); `watch` remains until `shell background: true` ships.
-7. **TODO-to-TODO dependencies — decided 2026-12-03.** Some TODOs are chained,
-   so `waits_on` may name another item as well as a watch; an item blocked on an
-   incomplete one is exempt from the turn-end nudge until that item completes,
-   exactly as a watch-blocked item is. Watch-aware nudges already shipped (see
-   the changelog). Implement: accept an item id in `waits_on`, settle the cycle
-   case (refuse a cycle at creation, or treat it as permanently blocked), and
-   extend the nudge test table. Once `watch` is folded into `shell` (queue item
-   16), the id names a background task instead of a watch.
-8. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
+   (queue item 15); `watch` remains until `shell background: true` ships.
+7. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
    verified by hand: pasting and typing in a real Windows Terminal and in a
    classic console window (the pty tests run under ConPTY only). CI's Windows
    jobs pin Microsoft's ConPTY host (`scripts/pin-conpty.ps1`), so crossterm's
@@ -497,7 +489,7 @@ push each verified slice to `main` before proceeding to the next slice.
    `every_registered_command_is_recognized_by_dispatch`. What is still open is
    only the hand check: pasting and typing in a real Windows Terminal and in a
    classic console window, which needs your machine's terminals.
-9. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
+8. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
    **Blocked 2026-12-03:** the owner has no OpenAI subscription right now, so
    the dashboard look this needs cannot happen; revisit when there is one.
    Nothing has been implemented. The comparison below stands as the starting
@@ -541,22 +533,22 @@ push each verified slice to `main` before proceeding to the next slice.
    `x-codex-turn-state` sticky routing and `x-openai-subagent` on compaction
    requests may have functional effects (cache locality, request
    classification). Adopt them as Codex-private headers, or leave them?
-10. **Send a queued message now — requested 2026-12-02.** A user message
-    submitted while a turn runs goes to the steering queue and is delivered at
-    the top of the next round (`Agent::run` calls `drain_steering` in
-    `turn_loop.rs` before each model request), i.e. only after the current
-    round's tool calls finish; peer messages queue the same way. Add a binding
-    that delivers the queued message without waiting — Enter submits and
-    Alt/Shift+Enter inserts a newline, so Ctrl+Enter is free, but check it
-    against the vim mode's keymap first. Decide what "now" means: (a) cancel the
-    in-flight model stream, keep the partial assistant text, and re-request with
-    the steer appended; (b) let the running tool finish, then deliver before the
-    next request (today's drain already does this, so it is a no-op unless the
-    round has more tool calls queued); or (c) only reorder within the queue.
-    Also decide whether it flushes one message or the whole queue, whether peer
-    messages waiting behind a busy agent are included, and what happens to the
-    entry-time stamp and the `Steered` event on a forced delivery.
-11. **Detach a foreground task so a message can land — requested 2026-12-02.**
+9. **Send a queued message now — requested 2026-12-02.** A user message
+   submitted while a turn runs goes to the steering queue and is delivered at
+   the top of the next round (`Agent::run` calls `drain_steering` in
+   `turn_loop.rs` before each model request), i.e. only after the current
+   round's tool calls finish; peer messages queue the same way. Add a binding
+   that delivers the queued message without waiting — Enter submits and
+   Alt/Shift+Enter inserts a newline, so Ctrl+Enter is free, but check it
+   against the vim mode's keymap first. Decide what "now" means: (a) cancel the
+   in-flight model stream, keep the partial assistant text, and re-request with
+   the steer appended; (b) let the running tool finish, then deliver before the
+   next request (today's drain already does this, so it is a no-op unless the
+   round has more tool calls queued); or (c) only reorder within the queue. Also
+   decide whether it flushes one message or the whole queue, whether peer
+   messages waiting behind a busy agent are included, and what happens to the
+   entry-time stamp and the `Steered` event on a forced delivery.
+10. **Detach a foreground task so a message can land — requested 2026-12-02.**
     `shell` and `verify` run in the foreground of a tool call: the model waits
     for the result, so a queued message cannot be delivered until the command
     finishes or the turn is cancelled — and cancelling loses the work.
@@ -574,7 +566,7 @@ push each verified slice to `main` before proceeding to the next slice.
     entry.
 
     **Surveyed 2026-12-02 — nothing runs a user command detached today.**
-    **Direction 2026-12-03:** this is the same mechanism as queue item 16's
+    **Direction 2026-12-03:** this is the same mechanism as queue item 15's
     shell background work, so settle the design once and share it rather than
     building a detach for `watch` and a background mode for `shell` separately.
     `ShellTool::execute` awaits `run_streamed_command`, and
@@ -597,7 +589,7 @@ push each verified slice to `main` before proceeding to the next slice.
     the live stream is call-scoped. There is no running-tools panel; the only
     panel renders `BackgroundTask` rows (`hrdr-app::subagents`).
 
-12. **One messaging seam — investigation started 2026-12-02.** Cross-session
+11. **One messaging seam — investigation started 2026-12-02.** Cross-session
     messaging and main ↔ sub-agent messaging should be the same seam with a
     different transport: in process for an agent and the sub-agent it started,
     `local_ipc` for two sessions. Today only the final `Steer` delivery is
@@ -606,7 +598,7 @@ push each verified slice to `main` before proceeding to the next slice.
     speak, `task_steer` is parent-only and its result arrives as a
     `drain_background` user message). Plan, open questions and current state:
     [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md).
-13. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
+12. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
     system needs one authenticated messaging layer that agents use to talk to
     each other, not authentication bolted onto whichever transport carries the
     bytes. **Decided 2026-12-03:** each session holds its own keypair (Ed25519);
@@ -649,7 +641,7 @@ push each verified slice to `main` before proceeding to the next slice.
     entries expire 30 days after they were queued; there is no relay. The first
     remote slice is text only — any text format, `text/markdown` by default —
     and attachments come after it.
-14. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+13. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
     rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After
@@ -684,7 +676,7 @@ push each verified slice to `main` before proceeding to the next slice.
     gate. Keep `git branch -d` allowed, and do not open a hole that makes an
     unapproved delete one flag away.
 
-15. **A harness restart is invisible to the model — requested 2026-12-03.** A
+14. **A harness restart is invisible to the model — requested 2026-12-03.** A
     command or watch that was running when the hrdr process restarted is gone,
     and nothing tells the model why. A foreground `shell`/`verify` call is
     repaired on the next turn or resume by
@@ -707,7 +699,7 @@ push each verified slice to `main` before proceeding to the next slice.
     and a system or notice entry naming each watch/task that died. Decide
     whether that is one summary line per resume or one per orphaned call, and
     what a resumed idle session with nothing in flight should say.
-16. **Deprecate `verify` and `watch`? — discussion opened 2026-12-03.** Both are
+15. **Deprecate `verify` and `watch`? — discussion opened 2026-12-03.** Both are
     actions the model could in principle express through `shell`, but they are
     not equivalent. `verify` runs the project's own gate commands (parsed from
     CI config) in order and stops at the first failure, so a run cannot quietly
@@ -731,7 +723,7 @@ push each verified slice to `main` before proceeding to the next slice.
     the agent with the output and exit status when the command finishes — the
     notification is the point, so this is the wake `watch` has today. There is
     no automatic detach — a foreground call keeps the shape it has — and the
-    user keeps the Ctrl+B rescue from queue item 11. **Decided 2026-12-03:**
+    user keeps the Ctrl+B rescue from queue item 10. **Decided 2026-12-03:**
     `verify` is removed as a tool. Its flow moves into the system prompt: the CI
     config is read, and the gate commands are rendered with what each does, so
     the model runs them through `shell` when it judges they are due. The rule
@@ -756,9 +748,9 @@ push each verified slice to `main` before proceeding to the next slice.
     on. The whole-gate rule stays in the prompt section; there is no ledger.
     Background shell commands join the background-task list, and a "Background
     commands" item counts the running ones and opens a panel to inspect them —
-    see queue item 17. `waits_on` then names a background task id, not a watch
+    see queue item 16. `waits_on` then names a background task id, not a watch
     id.
-17. **Background commands panel — requested 2026-12-03.** A status item shows
+16. **Background commands panel — requested 2026-12-03.** A status item shows
     how many background shell commands are running; activating it opens a popup
     or panel listing them, and selecting one shows its output. They join the
     existing background-task registry (`BackgroundTask`; the
@@ -3259,7 +3251,7 @@ and **not** fixed.
 
 - **Multiline paste** — fixed for modern console hosts (`58b2c631`); the
   bracketed-paste pty regressions run ungated on Linux, macOS and Windows CI.
-  What is left is under queue item 8 at the top of this file.
+  What is left is under queue item 7 at the top of this file.
 - **`cwd_slug` keys session folders on the raw cwd string, through an unstable
   **[Deferred — question for the owner; see the index at the top]** hash — needs
   a decision.** Two problems in `hrdr-agent`'s `paths::cwd_slug`. (1) Windows
@@ -3992,7 +3984,7 @@ session/transcript 100 MiB caps; untrusted-content envelope nonce forgery —
 **Hardening (correct today, fragile):** **[Deferred — question for the owner;
 see the index at the top]** `verify` executes gate commands parsed from repo CI
 YAML — keep out of `JAIL_ TOOLS` (already is). The `--dry-run` question is moot
-since `verify` is being replaced by a prompt section (queue item 16).
+since `verify` is being replaced by a prompt section (queue item 15).
 Session-file `read_only` and identity are still trusted from disk at resume
 (same-user files; the `cwd` is re-checked against the trust store since
 2026-10-15). **Question:** re-derive `read_only` on resume rather than trusting

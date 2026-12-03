@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A TODO item can wait on another TODO item.** `waits_on_todo` names another
+  item's `#N`; while that item is still `pending` or `in_progress`, the
+  dependent is exempt from the turn-end nudge, exactly like an item blocked on a
+  running watch. Links are validated (the target must be in the list, no
+  self-link, no cycle), and a completed or cancelled prerequisite stops
+  blocking. Waiting items are no longer omitted from the nudge silently: they
+  are named in a separate "Waiting, not unfinished" block, so the model keeps
+  the chain in view. (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
 ## [0.21.0] - 2026-12-03
 
 ### Changed

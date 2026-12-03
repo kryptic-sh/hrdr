@@ -69,7 +69,7 @@ pub use tools::{
     DEFAULT_VERIFY_TIMEOUT_SECS, DEFAULT_WATCH_INTERVAL_SECS, DEFAULT_WATCH_TIMEOUT_SECS, EditTool,
     FindTool, GoalTool, GrepTool, LsTool, ReadTool, ReplaceTool, Shell, ShellTool, TodoTool,
     TreeTool, VerifyTool, WatchTool, WriteTool, available_shell_tools, redact_secret_diffs,
-    run_user_command, waits_on_running_watch, watch_dependents_note,
+    run_user_command, todo_is_blocked, waits_on_running_watch, watch_dependents_note,
 };
 pub use verification::{CheckKind, Scope, VerificationLedger};
 pub use web::{WebFetchTool, WebSearchTool};
@@ -125,6 +125,14 @@ pub struct TodoItem {
     /// reassessment. A link to a watch that is no longer running is inert.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on: Option<u64>,
+    /// The id of another TODO item this one is waiting on. While that item is
+    /// still `pending` or `in_progress`, this one is blocked rather than
+    /// neglected, so the turn-end nudge leaves it alone; once the prerequisite
+    /// completes or is cancelled, this item is nudged like any other. Links are
+    /// validated (the target must be in the list, no self-link, no cycle) and
+    /// are inert while the target is still listed but already done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_on_todo: Option<u64>,
 }
 
 fn default_status() -> String {

@@ -1148,6 +1148,7 @@ mod tests {
             status: status.to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         };
         let mut todos = vec![
             todo("done thing", "completed"),

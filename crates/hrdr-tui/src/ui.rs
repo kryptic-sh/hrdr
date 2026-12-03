@@ -1465,6 +1465,7 @@ mod todo_panel_tests {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         };
         assert_eq!(todo_row(&t, "⠋"), "⠋ #7 fix it");
         // An id-less (legacy) item renders as `#0` — unassigned, but the shape
@@ -1475,6 +1476,7 @@ mod todo_panel_tests {
             status: "completed".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         };
         assert_eq!(todo_row(&t, "✓"), "✓ #0 legacy");
     }

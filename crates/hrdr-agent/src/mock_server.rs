@@ -1110,6 +1110,7 @@ async fn agent_run_nudges_once_then_ends_on_pending_todos() {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         },
         TodoItem {
             content: "add a test".to_string(),
@@ -1117,6 +1118,7 @@ async fn agent_run_nudges_once_then_ends_on_pending_todos() {
             status: "pending".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         },
     ];
 
@@ -1603,6 +1605,7 @@ fn todo_item(content: &str, status: &str, waits_on: Option<u64>) -> TodoItem {
         status: status.to_string(),
         evidence: None,
         waits_on,
+        waits_on_todo: None,
     }
 }
 
@@ -1644,10 +1647,19 @@ async fn agent_run_nudges_only_items_not_waiting_on_a_running_watch() {
         .collect();
     assert_eq!(nudges.len(), 1, "{nudges:?}");
     let body = nudges[0].content.as_deref().unwrap();
-    assert!(body.contains("write release notes"), "{body}");
+    // The waiting item is listed in its own "Waiting, not unfinished" block,
+    // never among the unfinished items the nudge asks the model to close out.
+    let (unfinished, waiting) = body
+        .split_once("Waiting, not unfinished")
+        .unwrap_or((body, ""));
+    assert!(unfinished.contains("write release notes"), "{body}");
     assert!(
-        !body.contains("confirm the release published"),
+        !unfinished.contains("confirm the release published"),
         "the item waiting on a running watch is not nudged: {body}"
+    );
+    assert!(
+        waiting.contains("confirm the release published"),
+        "the waiting item stays visible without being nudged: {body}"
     );
 }
 
@@ -1725,6 +1737,92 @@ async fn agent_run_nudges_an_item_whose_watch_has_ended() {
     );
 }
 
+/// In a chain the prerequisite is still open work, so it is nudged; the
+/// dependent that waits on it is left alone.
+#[tokio::test]
+async fn agent_run_nudges_the_open_prerequisite_of_a_chain_but_not_the_dependent() {
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            text_chunk("c1", "Working on the prerequisite."),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Still working."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    let mut prerequisite = todo_item("write the fix", "in_progress", None);
+    prerequisite.id = 1;
+    let mut dependent = todo_item("add a test", "pending", None);
+    dependent.id = 2;
+    dependent.waits_on_todo = Some(1);
+    *agent.todos().lock().unwrap() = vec![prerequisite, dependent];
+
+    agent.run_input("fix it", |_| {}).await.unwrap();
+
+    let nudge = agent
+        .messages()
+        .iter()
+        .find(|m| m.origin == MessageOrigin::Nudge)
+        .expect("the open prerequisite is still work to finish");
+    let body = nudge.content.clone().unwrap_or_default();
+    let (unfinished, waiting) = body
+        .split_once("Waiting, not unfinished")
+        .unwrap_or((body.as_str(), ""));
+    assert!(unfinished.contains("write the fix"), "{body}");
+    assert!(
+        !unfinished.contains("add a test"),
+        "the dependent is blocked, not unfinished: {body}"
+    );
+    assert!(
+        waiting.contains("#2 add a test (waits on #1)"),
+        "the dependent is waiting and must stay visible: {body}"
+    );
+}
+
+/// Once the prerequisite is done the link is inert, so the dependent is nudged
+/// like any other unfinished item.
+#[tokio::test]
+async fn agent_run_nudges_an_item_whose_prerequisite_completed() {
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            text_chunk("c1", "The prerequisite is done."),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Deferring the chained item."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    let mut prerequisite = todo_item("write the fix", "completed", None);
+    prerequisite.id = 1;
+    prerequisite.evidence = Some("cargo test: 155 passed".into());
+    let mut dependent = todo_item("add a test", "pending", None);
+    dependent.id = 2;
+    dependent.waits_on_todo = Some(1);
+    *agent.todos().lock().unwrap() = vec![prerequisite, dependent];
+
+    agent.run_input("fix it", |_| {}).await.unwrap();
+
+    let nudge = agent
+        .messages()
+        .iter()
+        .find(|m| m.origin == MessageOrigin::Nudge)
+        .expect("a completed prerequisite must not leave the item blocked");
+    let body = nudge.content.clone().unwrap_or_default();
+    assert!(body.contains("add a test"), "{body}");
+}
+
 /// The watch's delivery names the items that waited on it, whatever its
 /// outcome, so the agent reassesses them instead of leaving them parked.
 #[test]
@@ -1778,6 +1876,7 @@ async fn agent_run_no_nudge_when_todos_all_completed() {
         status: "completed".to_string(),
         evidence: None,
         waits_on: None,
+        waits_on_todo: None,
     }];
 
     let mut events: Vec<AgentEvent> = Vec::new();
@@ -1821,6 +1920,7 @@ async fn agent_run_no_nudge_when_todos_completed_or_cancelled() {
             status: "completed".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         },
         TodoItem {
             content: "skip the other".to_string(),
@@ -1828,6 +1928,7 @@ async fn agent_run_no_nudge_when_todos_completed_or_cancelled() {
             status: "cancelled".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         },
     ];
 
@@ -1873,6 +1974,7 @@ async fn agent_run_no_nudge_while_a_background_subagent_is_running() {
         status: "in_progress".to_string(),
         evidence: None,
         waits_on: None,
+        waits_on_todo: None,
     }];
     let handle = tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -2009,6 +2111,7 @@ async fn agent_run_wrap_up_round_never_nudges() {
         status: "pending".to_string(),
         evidence: None,
         waits_on: None,
+        waits_on_todo: None,
     }];
 
     let mut events: Vec<AgentEvent> = Vec::new();
@@ -2396,6 +2499,7 @@ async fn agent_run_re_nudges_when_nudged_todos_are_deleted_not_resolved() {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         },
         TodoItem {
             content: "add a test".to_string(),
@@ -2403,6 +2507,7 @@ async fn agent_run_re_nudges_when_nudged_todos_are_deleted_not_resolved() {
             status: "pending".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         },
     ];
 
@@ -2446,6 +2551,57 @@ async fn agent_run_re_nudges_when_nudged_todos_are_deleted_not_resolved() {
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
 
+/// A waiting item the nudge named is part of the shrink watch too: completing
+/// the prerequisite and dropping the dependent still triggers the backstop.
+#[tokio::test]
+async fn agent_run_re_nudges_when_a_waiting_item_is_dropped_after_the_nudge() {
+    let reconcile = serde_json::to_string(&json!({"todos": [
+        {"content": "write the fix", "id": 1, "status": "completed", "evidence": "cargo test: 3 passed"}
+    ]}))
+    .unwrap();
+    let server = MockServer::start(vec![
+        // Round 1: the prerequisite is open and the dependent waits on it.
+        MockResp::Sse(vec![
+            text_chunk("c1", "Working on the prerequisite."),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        // Round 2: completes the prerequisite and silently drops the dependent.
+        MockResp::Sse(vec![
+            tool_start_chunk("c2", "call_1", "todo"),
+            tool_args_chunk("c2", &reconcile),
+            tool_calls_stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c3", "Restored."),
+            stop_chunk("c3"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    let mut prerequisite = todo_item("write the fix", "in_progress", None);
+    prerequisite.id = 1;
+    let mut dependent = todo_item("add a test", "pending", None);
+    dependent.id = 2;
+    dependent.waits_on_todo = Some(1);
+    *agent.todos().lock().unwrap() = vec![prerequisite, dependent];
+
+    agent.run_input("do the thing", |_| {}).await.unwrap();
+
+    let back = agent
+        .messages()
+        .iter()
+        .filter(|m| m.origin == MessageOrigin::Nudge)
+        .filter_map(|m| m.content.as_deref())
+        .find(|body| body.contains("removed from the list rather than resolved"))
+        .expect("dropping a waiting item must trigger the shrink backstop");
+    assert!(back.contains("- add a test"), "{back}");
+}
+
 /// The backstop is not a tripwire on any `todo` call after a nudge: a model
 /// that reconciles honestly — every item still there, statuses moved on —
 /// gets no second nudge, even though it rewrote the whole list (the tool has
@@ -2486,6 +2642,7 @@ async fn agent_run_does_not_re_nudge_when_todos_are_resolved_in_place() {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         },
         TodoItem {
             content: "add a test".to_string(),
@@ -2493,6 +2650,7 @@ async fn agent_run_does_not_re_nudge_when_todos_are_resolved_in_place() {
             status: "pending".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         },
     ];
 

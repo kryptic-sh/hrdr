@@ -465,7 +465,7 @@ pub(crate) fn format_duration(d: std::time::Duration) -> String {
 /// list plus a named item gone missing is the honest signal, and it is checked
 /// only while a nudge is outstanding.
 struct TodoShrinkWatch {
-    /// Contents of the items the nudge named as unfinished.
+    /// Contents of the items the nudge named as unfinished or waiting.
     unfinished: Vec<String>,
     /// Length of the whole list when the nudge was sent.
     len: usize,
@@ -691,25 +691,44 @@ impl Agent {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .clone();
-                    let unfinished: Vec<TodoItem> = self
+                    let todos = self
                         .ctx
                         .todos
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    let unfinished: Vec<TodoItem> = todos
                         .iter()
                         .filter(|t| {
                             t.status.as_str() != "completed"
                                 && t.status.as_str() != "cancelled"
-                                && !hrdr_tools::waits_on_running_watch(t, &watches)
+                                && !hrdr_tools::todo_is_blocked(t, &watches, &todos)
                         })
                         .cloned()
+                        .collect();
+                    // Waiting items are not in the list above, but they should
+                    // not disappear from the model's view of the turn: name them
+                    // separately, with what they wait on.
+                    let waiting: Vec<&TodoItem> = todos
+                        .iter()
+                        .filter(|t| {
+                            t.status.as_str() != "completed"
+                                && t.status.as_str() != "cancelled"
+                                && hrdr_tools::todo_is_blocked(t, &watches, &todos)
+                        })
                         .collect();
                     if !unfinished.is_empty() {
                         nudged_this_turn = true;
                         // Watch the rounds that follow for the list being
-                        // *emptied* instead of reconciled (see below).
+                        // *emptied* instead of reconciled (see below). Waiting
+                        // items count too: the nudge named them, so dropping one
+                        // is the same evasion as dropping an unfinished one.
                         todo_watch = Some(TodoShrinkWatch {
-                            unfinished: unfinished.iter().map(|t| t.content.clone()).collect(),
+                            unfinished: unfinished
+                                .iter()
+                                .map(|t| t.content.clone())
+                                .chain(waiting.iter().map(|t| t.content.clone()))
+                                .collect(),
                             len: self.todo_snapshot().1,
                         });
                         on_event(AgentEvent::Notice(format!(
@@ -717,6 +736,32 @@ impl Agent {
                              finish or defer explicitly",
                             unfinished.len()
                         )));
+                        let waiting_block = if waiting.is_empty() {
+                            String::new()
+                        } else {
+                            let lines = waiting
+                                .iter()
+                                .map(|t| {
+                                    let link = match (t.waits_on, t.waits_on_todo) {
+                                        (Some(watch), _)
+                                            if hrdr_tools::waits_on_running_watch(t, &watches) =>
+                                        {
+                                            format!("watch #{watch}")
+                                        }
+                                        (_, Some(todo)) => format!("#{todo}"),
+                                        // The filter above admits only blocked
+                                        // items, so one arm above always applies.
+                                        _ => String::new(),
+                                    };
+                                    format!("#{} {} (waits on {link})", t.id, t.content)
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            format!(
+                                "\n\nWaiting, not unfinished — leave these blocked until what they \
+                                 wait on is done:\n{lines}"
+                            )
+                        };
                         self.push_user_message(
                             format!(
                                 "[Your turn was about to end, but these TODO items are not \
@@ -726,8 +771,9 @@ impl Agent {
                                  each marked `completed` or `cancelled` — and say plainly, to \
                                  the user, why you cancelled what you cancelled. Do not \
                                  replace, collapse, or drop items to make the list look \
-                                 finished; a shorter list is not a resolved list.]",
-                                render_unfinished_todos(&unfinished)
+                                 finished; a shorter list is not a resolved list.{}]",
+                                render_unfinished_todos(&unfinished),
+                                waiting_block
                             ),
                             MessageOrigin::Nudge,
                         );

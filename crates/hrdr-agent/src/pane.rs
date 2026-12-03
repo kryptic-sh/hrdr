@@ -1066,6 +1066,7 @@ mod tests {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: None,
+            waits_on_todo: None,
         }]));
         live.update(1, |e| {
             e.effort = Some("high".into());

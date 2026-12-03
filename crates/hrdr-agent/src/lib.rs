@@ -6183,6 +6183,7 @@ mod tests {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: Some(81),
+            waits_on_todo: None,
         }];
         let tool = TaskCancelTool {
             bg_handles: bg_handles(),

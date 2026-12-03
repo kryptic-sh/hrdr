@@ -4289,6 +4289,7 @@ mod roundtrip_audit {
                 status: "completed".into(),
                 evidence: None,
                 waits_on: None,
+                waits_on_todo: None,
             }],
             goals: vec![hrdr_tools::GoalItem {
                 content: "a goal".into(),
