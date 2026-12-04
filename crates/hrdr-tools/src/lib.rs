@@ -211,36 +211,72 @@ pub struct CronItem {
     pub content: String,
 }
 
+/// UX label for a background `shell` command (`type` parameter on `shell`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellCommandType {
+    #[default]
+    Normal,
+    Watch,
+    Verify,
+}
+
+impl ShellCommandType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShellCommandType::Normal => "normal",
+            ShellCommandType::Watch => "watch",
+            ShellCommandType::Verify => "verify",
+        }
+    }
+
+    /// Short prefix used in [`BackgroundTask::label`].
+    pub fn label_prefix(self) -> &'static str {
+        match self {
+            ShellCommandType::Normal => "shell",
+            ShellCommandType::Watch => "watch",
+            ShellCommandType::Verify => "verify",
+        }
+    }
+}
+
 /// Which producer a [`BackgroundTask`] entry belongs to. One variant per kind
 /// of background work in the shared registry (`task` sub-agents, `watch`
-/// pollers, `cron` reminders); `task_cancel` reads it to say what cancelling
-/// means for that kind — a sub-agent may have edited the working directory, a
-/// watch wrote nothing.
+/// pollers, `cron` reminders, detached `shell` commands); `task_cancel` reads
+/// it to say what cancelling means for that kind — a sub-agent or background
+/// command may have edited the working directory, a watch wrote nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackgroundKind {
     #[default]
     Task,
     Watch,
     Cron,
+    Command,
 }
 
 /// The process-wide background-registry id counter — see
 /// [`BackgroundTask::next_id`].
 static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// A detached background sub-agent (every `task` runs detached): it runs
-/// concurrently with the main agent, streaming into `log`; when `done`, its
-/// `result` is delivered into the conversation and the entry is pruned. Shared
-/// via [`ToolContext::background_tasks`] so the frontend can show live progress.
+/// A detached background sub-agent (every `task` runs detached) or background
+/// command/watch/cron: it runs concurrently with the main agent, streaming into
+/// `log`; when `done`, its `result` is delivered into the conversation and the
+/// entry is pruned. Shared via [`ToolContext::background_tasks`] so the
+/// frontend can show live progress.
 #[derive(Debug, Clone, Default)]
 pub struct BackgroundTask {
     /// Stable id for the run — shown to the model and used for delivery matching.
     pub id: u64,
-    /// Which producer this entry belongs to ([`BackgroundKind::Task`] or
-    /// [`BackgroundKind::Watch`]); `task_cancel` reads it to describe what
+    /// Which producer this entry belongs to ([`BackgroundKind::Task`],
+    /// [`BackgroundKind::Watch`], [`BackgroundKind::Cron`], or
+    /// [`BackgroundKind::Command`]); `task_cancel` reads it to describe what
     /// cancelling means for that kind. Defaults to `Task` so legacy
     /// constructions (tests) keep meaning "a sub-agent".
     pub kind: BackgroundKind,
+    /// UX classification for [`BackgroundKind::Command`] entries (`normal`,
+    /// `watch`, or `verify`); defaults to [`ShellCommandType::Normal`] for
+    /// other kinds.
+    pub command_type: ShellCommandType,
     /// Id of the `task` tool call that spawned it, matching its transcript
     /// entry. `None` when the spawn had no call context (tests, `/task`).
     pub tool_id: Option<String>,
@@ -257,6 +293,12 @@ pub struct BackgroundTask {
     /// Whether the task was cancelled by the parent (`task_cancel`) — its result
     /// (if any) is discarded, not delivered.
     pub cancelled: bool,
+    /// Optional cancellation signal for producers not tracked in `hrdr-agent`'s
+    /// `bg_handles` (such as [`BackgroundKind::Command`]). `task_cancel` and
+    /// `abort_background_tasks` call `notify_waiters()` so the spawned task
+    /// drops its running subprocess future and kills the process tree
+    /// immediately.
+    pub cancel_notify: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// A background task's coarse state, derived from its flags for reporting by the

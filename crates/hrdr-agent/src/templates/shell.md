@@ -79,6 +79,14 @@ Shell:
   nobody can give takes the whole turn down with it.
 - A server or watcher only runs when the user asked for one, and then in the
   background — never in the foreground of a tool call you are waiting on.
+- `shell` accepts `background: true` (default `false`) and
+  `type: normal | watch | verify` (default `normal`). Use `background: false`
+  when you must block on the result before continuing; use `background: true`
+  when you only need to be notified and can work on something else meanwhile —
+  it returns a `#id` immediately and wakes you with output and exit status when
+  the command finishes (cancel with `task_cancel <id>`). Tag background commands
+  with `type: "watch"` when waiting on an external event or `type: "verify"` for
+  a CI gate check; a TODO item can name the returned id in `waits_on`.
 - Waiting for something outside hrdr — a CI run, a deploy, a build on another
   machine — is NOT your turn to spend. Call `watch` with a check command that
   exits 0 when the thing is done (e.g.

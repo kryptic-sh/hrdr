@@ -539,6 +539,7 @@ async fn spawn_background(
             result: None,
             delivered: false,
             cancelled: false,
+            ..Default::default()
         },
     );
     let ts_inner = transcript.clone();
@@ -2022,7 +2023,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
         // told so below rather than left to assume a clean rollback. A watch
         // wrote nothing; its success message says so instead of promising edits
         // to check. The kind field separates the two — never a label sniff.
-        let kind = {
+        let (kind, cancel_notify) = {
             let mut v = ctx
                 .background_tasks
                 .lock()
@@ -2031,23 +2032,29 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 Some(t) => {
                     t.cancelled = true;
                     t.done = true;
-                    match t.kind {
+                    let notify = t.cancel_notify.clone();
+                    let label = match t.kind {
                         hrdr_tools::BackgroundKind::Watch => "watch",
                         hrdr_tools::BackgroundKind::Cron => {
                             "cron reminder — cancels this one delivery; the cron itself \
                              keeps firing (cancel it with `cron cancel`)"
                         }
+                        hrdr_tools::BackgroundKind::Command => "background command",
                         hrdr_tools::BackgroundKind::Task => "background task",
-                    }
+                    };
+                    (label, notify)
                 }
                 None if !aborted => anyhow::bail!(
-                    "no background task #{id}. Ids come from `task`'s or `watch`'s return \
-                     value. {}",
+                    "no background task #{id}. Ids come from `task`, `watch`, or `shell` (with \
+                     `background: true`). {}",
                     running_tasks_hint(&self.live)
                 ),
-                None => "background task",
+                None => ("background task", None),
             }
         };
+        if let Some(notify) = cancel_notify {
+            notify.notify_waiters();
+        }
         // Clear its live panel entry.
         self.live.with(|v| {
             for e in v.iter_mut().filter(|e| e.bg_id == Some(id)) {
@@ -2060,6 +2067,19 @@ impl hrdr_tools::Tool for TaskCancelTool {
             Ok(format!(
                 "Cancelled watch #{id}. It only polled a check — nothing was written to your \
                  working directory, and its result will not be delivered.{}",
+                hrdr_tools::watch_dependents_note(
+                    &ctx.todos
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    id,
+                )
+                .unwrap_or_default()
+            ))
+        } else if kind == "background command" {
+            Ok(format!(
+                "Cancelled background command #{id}. Its subprocess was terminated and its result \
+                 will not be delivered; anything it had already written to your working directory \
+                 remains there.{}",
                 hrdr_tools::watch_dependents_note(
                     &ctx.todos
                         .lock()
@@ -2484,11 +2504,19 @@ impl Agent {
         // afterward; no stale result can be recreated. Nothing on disk needs
         // tearing down: a sub-agent's edits went into the working dir as it made
         // them, and a reset of the conversation must not touch those.
-        self.ctx
-            .background_tasks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        let notifies: Vec<Arc<tokio::sync::Notify>> = {
+            let mut v = self
+                .ctx
+                .background_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let notifies = v.iter().filter_map(|t| t.cancel_notify.clone()).collect();
+            v.clear();
+            notifies
+        };
+        for notify in notifies {
+            notify.notify_waiters();
+        }
         self.registry.with(|v| {
             v.retain(|e| e.key == 0 || e.bg_id.is_none());
         });
@@ -2542,6 +2570,7 @@ mod background_publication_tests {
                 result: None,
                 delivered: false,
                 cancelled: false,
+                ..Default::default()
             },
         );
         assert!(

@@ -808,6 +808,7 @@ mod retention_tests {
                 result: None,
                 delivered: false,
                 cancelled: false,
+                ..Default::default()
             });
         assert!(app.is_retention_busy());
         app.background_tasks.lock().unwrap()[0].done = true;

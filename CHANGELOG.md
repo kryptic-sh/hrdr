@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Background `shell` commands (`background: true` and `type`).** `shell` now
+  accepts `background: true` to run a command detached under the shared
+  background-task registry (`BackgroundKind::Command`), returning a task id
+  immediately, streaming bounded output into `BackgroundTask.log`, killing the
+  process group immediately on `task_cancel` or session clear, supporting TODO
+  `waits_on`, and waking the agent with output and exit status on completion.
+  `shell` also accepts `type: normal | watch | verify` (`ShellCommandType`) as a
+  UX label for background runs. (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-tui`).
+
 - **Harness restart visibility for interrupted turns, tool calls, and background
   tasks.** `SessionState` now persists `turn_in_progress` and any active
   background tasks (`PersistedBackgroundTask`) during active turns and clears

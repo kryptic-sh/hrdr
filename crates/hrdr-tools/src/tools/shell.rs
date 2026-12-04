@@ -442,7 +442,23 @@ struct ShellArgs {
     /// Which installed shell runs the command; the default when absent.
     #[serde(default)]
     shell: Option<String>,
+    /// Run detached in the background and return a task id immediately; wake
+    /// with output and exit status when finished.
+    #[serde(default)]
+    background: bool,
+    /// UX label for a background command (`normal`, `watch`, `verify`).
+    #[serde(default, rename = "type")]
+    command_type: crate::ShellCommandType,
 }
+
+/// Ring-buffer cap on a background command's live `log` in the registry so a
+/// noisy detached command cannot grow memory without bound while still showing
+/// live progress.
+const COMMAND_LOG_MAX_BYTES: usize = 64 * 1024;
+
+/// Cap on the delivered result for a background command — matches
+/// `WATCH_REPORT_MAX_BYTES` / `BACKGROUND_REPORT_MAX_BYTES`.
+const COMMAND_REPORT_MAX_BYTES: usize = 24_000;
 
 /// The JSON-Schema for the `shell` tool; only the command description differs by
 /// shell.
@@ -470,6 +486,22 @@ fn shell_parameters(command_desc: &str) -> serde_json::Value {
                                 are not one. Set true only when the escapes ARE the \
                                 thing under test — checking that your own CLI colours \
                                 its errors, or that a progress line redraws."
+            },
+            "background": {
+                "type": "boolean",
+                "default": false,
+                "description": "Run the command detached in the background and return a task id \
+                                immediately; you are woken with its output and exit status when \
+                                it finishes. Use false when you need the result before \
+                                continuing, true when you can work on something else while \
+                                waiting."
+            },
+            "type": {
+                "type": "string",
+                "enum": ["normal", "watch", "verify"],
+                "default": "normal",
+                "description": "UX label for a background command: normal (default), watch \
+                                (something you are waiting on), or verify (a CI gate check)."
             }
         },
         "required": ["command"]
@@ -574,6 +606,70 @@ impl Tool for ShellTool {
             ctx.enforce_timeout_floor,
         );
         let timeout = Duration::from_secs(timeout_secs);
+        if a.background {
+            if a.command.trim().is_empty() {
+                bail!("shell needs a non-empty `command`");
+            }
+            if !ctx.cwd.is_dir() {
+                bail!("working directory does not exist: {}", ctx.cwd.display());
+            }
+            let id = crate::BackgroundTask::next_id();
+            let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
+            let preview = crate::truncate(a.command.trim(), 60).replace(['\n', '\r'], " ");
+            let label = format!("{}: {preview}", a.command_type.label_prefix());
+            // Push BEFORE spawning so `task_cancel {id}` and the panel can see
+            // the entry as soon as this call returns.
+            {
+                let mut v = ctx
+                    .background_tasks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                v.push(crate::BackgroundTask {
+                    id,
+                    kind: crate::BackgroundKind::Command,
+                    command_type: a.command_type,
+                    tool_id: ctx.call_id.clone(),
+                    label,
+                    log: String::new(),
+                    done: false,
+                    result: None,
+                    delivered: false,
+                    cancelled: false,
+                    cancel_notify: Some(std::sync::Arc::clone(&cancel)),
+                });
+            }
+            // Detached context: replace the foreground tool call's stream sink
+            // with a private bounded channel that feeds `BackgroundTask.log`, so
+            // the foreground call's stream closes immediately when we return.
+            let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<String>(128);
+            let mut bg_ctx = ctx.clone();
+            bg_ctx.stream = Some(log_tx);
+            let log_tasks = std::sync::Arc::clone(&bg_ctx.background_tasks);
+            tokio::spawn(async move {
+                while let Some(chunk) = log_rx.recv().await {
+                    append_background_log(&log_tasks, id, &chunk);
+                }
+            });
+            let job = BackgroundCommandJob {
+                id,
+                cmd,
+                command: a.command,
+                timeout,
+                raised_from,
+                keep_ansi: a.keep_ansi,
+                cancel,
+                bg_ctx,
+            };
+            tokio::spawn(async move {
+                run_background_command(job).await;
+            });
+            let type_label = a.command_type.as_str();
+            return Ok(format!(
+                "started background command #{id} ({type_label}) — running `{preview}`; you'll \
+                 be woken with its output and exit status when it finishes. Cancel with \
+                 `task_cancel {id}`."
+            ));
+        }
         // A command is the usual reason a file the model read goes stale — a
         // formatter, a codegen step, `git checkout`. Note which tracked files
         // this one changed (before/after signatures) so a later `edit` refusal
@@ -624,6 +720,136 @@ impl Tool for ShellTool {
             };
         }
         out
+    }
+}
+
+/// Append live output to a background command's `log`, ring-buffered to
+/// [`COMMAND_LOG_MAX_BYTES`] so a noisy command cannot grow memory without
+/// bound.
+fn append_background_log(
+    tasks: &std::sync::Mutex<Vec<crate::BackgroundTask>>,
+    id: u64,
+    chunk: &str,
+) {
+    let mut v = tasks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(entry) = v.iter_mut().find(|t| t.id == id) else {
+        return;
+    };
+    if chunk.len() > COMMAND_LOG_MAX_BYTES {
+        let mut start = chunk.len() - COMMAND_LOG_MAX_BYTES;
+        while !chunk.is_char_boundary(start) {
+            start += 1;
+        }
+        entry.log = chunk[start..].to_string();
+        return;
+    }
+    if entry.log.len().saturating_add(chunk.len()) > COMMAND_LOG_MAX_BYTES {
+        let keep = COMMAND_LOG_MAX_BYTES.saturating_sub(chunk.len());
+        let mut start = entry.log.len().saturating_sub(keep);
+        while start < entry.log.len() && !entry.log.is_char_boundary(start) {
+            start += 1;
+        }
+        entry.log = entry.log[start..].to_string();
+    }
+    entry.log.push_str(chunk);
+}
+
+struct BackgroundCommandJob {
+    id: u64,
+    cmd: tokio::process::Command,
+    command: String,
+    timeout: Duration,
+    raised_from: Option<u64>,
+    keep_ansi: bool,
+    cancel: std::sync::Arc<tokio::sync::Notify>,
+    bg_ctx: ToolContext,
+}
+
+/// Drive a detached `shell` command (`background: true`) until it finishes or
+/// is cancelled via `cancel`.
+async fn run_background_command(job: BackgroundCommandJob) {
+    let BackgroundCommandJob {
+        id,
+        cmd,
+        command,
+        timeout,
+        raised_from,
+        keep_ansi,
+        cancel,
+        bg_ctx,
+    } = job;
+    // Register for cancellation BEFORE checking `cancelled` in the registry so
+    // a `task_cancel` that landed right after `v.push(...)` cannot be missed.
+    let notified = cancel.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    {
+        let v = bg_ctx
+            .background_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = v.iter().any(|t| t.id == id && !t.cancelled);
+        if !active {
+            return;
+        }
+    }
+
+    let before = bg_ctx.tracked_sigs();
+    let outcome = tokio::select! {
+        biased;
+        _ = &mut notified => None,
+        run = run_streamed_command(cmd, &command, timeout, keep_ansi, &bg_ctx) => Some(run),
+    };
+    let Some(run) = outcome else {
+        // Cancelled: dropping `run_streamed_command` already killed the process
+        // tree via `ProcessGroup`'s `Drop` + `kill_on_drop`.
+        return;
+    };
+
+    bg_ctx.note_modifying_command(&before, &command);
+    let mut formatted = match run {
+        Ok(run) => {
+            let mut text = if bg_ctx.sandbox.wrap_tool_results {
+                crate::wrap_untrusted(&format!("$ {command}"), &run.output)
+            } else {
+                run.output
+            };
+            if let Some(note) =
+                crate::sandbox::sandbox_denial_note(&bg_ctx.sandbox, &text, bg_ctx.unix_style_paths)
+            {
+                text.push_str(&note);
+            }
+            // Non-zero exits already carry `[exit status: N]` from
+            // `run_streamed_command`; include `[exit status: 0]` for clean exits
+            // so the wake report always states the exit status explicitly.
+            if run.passed {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str("[exit status: 0]");
+            }
+            text
+        }
+        Err(e) => format!("{e:#}"),
+    };
+    if let Some(asked) = raised_from {
+        let note = crate::timeout_floor_note(asked, timeout.as_secs());
+        formatted.push('\n');
+        formatted.push_str(&note);
+    }
+    let result = crate::truncate_middle(&formatted, COMMAND_REPORT_MAX_BYTES);
+
+    let mut v = bg_ctx
+        .background_tasks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(entry) = v.iter_mut().find(|t| t.id == id)
+        && !entry.cancelled
+    {
+        entry.done = true;
+        entry.result = Some(result);
     }
 }
 
@@ -2342,5 +2568,206 @@ mod tests {
         let one_long_line = "a".repeat(50);
         let capped = cap_display(&one_long_line, 10, 5, false);
         assert_eq!(capped.len(), 10);
+    }
+
+    async fn wait_bg_done(ctx: &ToolContext, id: u64, max: Duration) -> crate::BackgroundTask {
+        let deadline = std::time::Instant::now() + max;
+        loop {
+            if let Some(task) = ctx
+                .background_tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|t| t.id == id && t.done)
+                .cloned()
+            {
+                return task;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "background command #{id} did not finish within {max:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn parse_bg_id(ack: &str) -> u64 {
+        let rest = ack.split('#').nth(1).expect("ack should contain #<id>");
+        rest.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .expect("numeric id after #")
+    }
+
+    #[tokio::test]
+    async fn background_shell_runs_detached_and_populates_result() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolContext::new(dir.path());
+        ctx.enforce_timeout_floor = false;
+        let tool = ShellTool::new(shell);
+
+        let ack = tool
+            .execute(
+                json!({
+                    "command": "echo bg-hello",
+                    "background": true,
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(ack.contains("started background command #"), "{ack}");
+        assert!(ack.contains("(normal)"), "{ack}");
+        let id = parse_bg_id(&ack);
+
+        let task = wait_bg_done(&ctx, id, Duration::from_secs(10)).await;
+        assert_eq!(task.kind, crate::BackgroundKind::Command);
+        assert_eq!(task.command_type, crate::ShellCommandType::Normal);
+        assert!(task.done && !task.delivered && !task.cancelled);
+        let result = task.result.as_deref().unwrap_or("");
+        assert!(result.contains("bg-hello"), "{result}");
+        assert!(result.contains("[exit status: 0]"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn background_shell_guardrail_fails_synchronously_without_registering() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = ShellTool::new(shell);
+
+        let err = tool
+            .execute(
+                json!({
+                    "command": "git push --force origin main",
+                    "background": true,
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("command blocked"), "{err}");
+        assert!(
+            ctx.background_tasks.lock().unwrap().is_empty(),
+            "blocked command must not create a BackgroundTask"
+        );
+    }
+
+    #[tokio::test]
+    async fn background_shell_cancel_notify_terminates_without_result() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolContext::new(dir.path());
+        ctx.enforce_timeout_floor = false;
+        let tool = ShellTool::new(shell);
+
+        let sleep_cmd = if shell.is_powershell() {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+        let ack = tool
+            .execute(
+                json!({
+                    "command": sleep_cmd,
+                    "background": true,
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let id = parse_bg_id(&ack);
+
+        let started = std::time::Instant::now();
+        let notify = {
+            let mut v = ctx.background_tasks.lock().unwrap();
+            let entry = v.iter_mut().find(|t| t.id == id).unwrap();
+            entry.cancelled = true;
+            entry.done = true;
+            entry.cancel_notify.clone().expect("cancel_notify set")
+        };
+        notify.notify_waiters();
+
+        // Give the spawned task a brief window to react to cancellation and
+        // verify it neither lingers nor populates a result.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let entry = ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .unwrap();
+        assert!(entry.cancelled);
+        assert!(
+            entry.result.is_none(),
+            "cancelled command must not deliver a result"
+        );
+    }
+
+    #[tokio::test]
+    async fn background_shell_parses_watch_and_verify_types() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolContext::new(dir.path());
+        ctx.enforce_timeout_floor = false;
+        let tool = ShellTool::new(shell);
+
+        let watch_ack = tool
+            .execute(
+                json!({
+                    "command": "echo watch-ok",
+                    "background": true,
+                    "type": "watch",
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(watch_ack.contains("(watch)"), "{watch_ack}");
+        let watch_id = parse_bg_id(&watch_ack);
+
+        let verify_ack = tool
+            .execute(
+                json!({
+                    "command": "echo verify-ok",
+                    "background": true,
+                    "type": "verify",
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(verify_ack.contains("(verify)"), "{verify_ack}");
+        let verify_id = parse_bg_id(&verify_ack);
+
+        let watch_task = wait_bg_done(&ctx, watch_id, Duration::from_secs(10)).await;
+        assert_eq!(watch_task.command_type, crate::ShellCommandType::Watch);
+        assert!(
+            watch_task.label.starts_with("watch: "),
+            "{}",
+            watch_task.label
+        );
+
+        let verify_task = wait_bg_done(&ctx, verify_id, Duration::from_secs(10)).await;
+        assert_eq!(verify_task.command_type, crate::ShellCommandType::Verify);
+        assert!(
+            verify_task.label.starts_with("verify: "),
+            "{}",
+            verify_task.label
+        );
     }
 }

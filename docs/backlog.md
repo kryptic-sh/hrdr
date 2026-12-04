@@ -675,32 +675,15 @@ push each verified slice to `main` before proceeding to the next slice.
     gate. Keep `git branch -d` allowed, and do not open a hole that makes an
     unapproved delete one flag away.
 
-13. **Replace `watch` with `shell background: true` — decided 2026-12-03.** The
-    `verify` half has shipped (`VerifyTool` removed; `gate.rs` preserves
-    job/matrix → OS associations and `prompt.rs` renders the OS-grouped
-    `Verification gate` section with the whole-gate rule; remaining open detail:
-    rebuild the gate section when the CI config changes mid-session). What
-    remains is extending `shell` so a long-running command can run in the
-    background — detached from the turn, tracked, with its output and exit
-    status arriving later — instead of keeping a separate `watch` tool.
-    **Decided 2026-12-03:** the model sets it explicitly with a
-    `background: true` argument on `shell`. The rule: `background: false` (the
-    default) when it must block on the result before it can continue;
-    `background: true` when it only needs to be notified and can work on
-    something else meanwhile. A background call returns an id at once and wakes
-    the agent with the output and exit status when the command finishes — the
-    notification is the point, so this is the wake `watch` has today. There is
-    no automatic detach — a foreground call keeps the shape it has — and the
-    user keeps the Ctrl+B rescue from queue item 9. Once
-    `shell background: true` ships, remove `watch` as a tool. `shell` takes a
-    `type` field — `normal` (the default), `watch` and `verify` — which is a
-    **UX label** for rendering background runs, not an enforcement: `normal` for
-    any command, `verify` for one that came from the CI gate, `watch` for
-    something the agent is waiting on. The whole-gate rule stays in the prompt
-    section; there is no ledger. Background shell commands join the
-    background-task list, and a "Background commands" item counts the running
-    ones and opens a panel to inspect them — see queue item 15. `waits_on` then
-    names a background task id, not a watch id.
+13. **Remove `watch` now that `shell background: true` ships — decided
+    2026-12-03.** The `verify` half (OS-grouped CI gate in system prompt,
+    `VerifyTool` removed; remaining open detail: rebuild the gate section when
+    the CI config changes mid-session) and `shell background: true` + `type`
+    (`normal` | `watch` | `verify`, `BackgroundKind::Command`, immediate
+    `task_cancel` kill, wake-on-completion, and TODO `waits_on`) have shipped.
+    What remains: remove `watch` (`WatchTool`) as a separate tool, update
+    remaining `watch` references/tests, and add the "Background commands" panel
+    (queue item 14) + Ctrl+B foreground detach (queue item 9).
 14. **Background commands panel — requested 2026-12-03.** A status item shows
     how many background shell commands are running; activating it opens a popup
     or panel listing them, and selecting one shows its output. They join the

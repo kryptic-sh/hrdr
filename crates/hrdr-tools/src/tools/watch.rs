@@ -217,6 +217,7 @@ impl Tool for WatchTool {
                 result: None,
                 delivered: false,
                 cancelled: false,
+                ..Default::default()
             });
         }
         // The poller's own context, with the stream nulled: `run_streamed_command`

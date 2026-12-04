@@ -82,6 +82,7 @@ impl super::App {
                             hrdr_tools::BackgroundKind::Task => "task",
                             hrdr_tools::BackgroundKind::Watch => "watch",
                             hrdr_tools::BackgroundKind::Cron => "cron",
+                            hrdr_tools::BackgroundKind::Command => "command",
                         }
                         .to_string(),
                         label: t.label.clone(),

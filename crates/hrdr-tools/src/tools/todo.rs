@@ -31,7 +31,7 @@ impl Tool for TodoTool {
                             "content": {"type": "string", "description": "The task, in a few words."},
                             "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"], "description": "pending: not started. in_progress: exactly one item at a time. completed: done. cancelled: abandoned."},
                             "evidence": {"type": "string", "description": "How you verified this item: the command you ran and what it reported (e.g. `cargo test -p x: 12 passed`). REQUIRED to move an item to `completed` — the call is rejected without it. Omit for every other status."},
-                            "waits_on": {"type": "integer", "description": "The id of a running `watch` this item cannot progress without. While that watch runs, ending your turn does not count the item as left unfinished; when the watch reports, reassess the item. Only for pending or in_progress items."},
+                            "waits_on": {"type": "integer", "description": "The id of a running `watch` or background `shell` command this item cannot progress without. While that task runs, ending your turn does not count the item as left unfinished; when it reports, reassess the item. Only for pending or in_progress items."},
                             "waits_on_todo": {"type": "integer", "description": "The id of another TODO item this one cannot progress without — `#N` from the list. While that item is pending or in_progress, ending your turn does not count this one as left unfinished. Only for pending or in_progress items; no self-links and no cycles."}
                         },
                         "required": ["content", "status"]
@@ -227,9 +227,9 @@ fn unevidenced_completions(prior: &[TodoItem], next: &[TodoItem]) -> Option<Stri
     ))
 }
 
-/// The error owed when an item names a `waits_on` that is not a running watch,
-/// or `None` when every link is valid. A link on a finished item is refused
-/// too: only work still to do can be blocked.
+/// The error owed when an item names a `waits_on` that is not a running watch
+/// or background `shell` command, or `None` when every link is valid. A link
+/// on a finished item is refused too: only work still to do can be blocked.
 fn invalid_watch_links(ctx: &ToolContext, items: &[TodoItem]) -> Option<String> {
     let tasks = ctx
         .background_tasks
@@ -241,13 +241,14 @@ fn invalid_watch_links(ctx: &ToolContext, items: &[TodoItem]) -> Option<String> 
             let watch = t.waits_on?;
             if !matches!(t.status.as_str(), "pending" | "in_progress") {
                 return Some(format!(
-                    "`{}` is {} — only pending or in_progress items can wait on a watch",
+                    "`{}` is {} — only pending or in_progress items can wait on a watch or \
+                     background command",
                     t.content, t.status
                 ));
             }
             (!waits_on_running_watch(t, &tasks)).then(|| {
                 format!(
-                    "`{}` waits on #{watch}, which is not a running watch",
+                    "`{}` waits on #{watch}, which is not a running watch or background command",
                     t.content
                 )
             })
@@ -257,20 +258,24 @@ fn invalid_watch_links(ctx: &ToolContext, items: &[TodoItem]) -> Option<String> 
         return None;
     }
     Some(format!(
-        "invalid `waits_on`: {}\nLink an item only to a watch that is still running (the id the \
-         `watch` call returned), or drop `waits_on`.",
+        "invalid `waits_on`: {}\nLink an item only to a watch or background `shell` command that \
+         is still running (the id `watch` or `shell` with `background: true` returned), or drop \
+         `waits_on`.",
         problems.join("; ")
     ))
 }
 
-/// Whether `item` is blocked on a watch that is still running — the one case
-/// in which an unfinished item is waiting rather than neglected. A link to a
-/// finished, cancelled or unknown watch is inert.
+/// Whether `item` is blocked on a watch or background shell command that is
+/// still running — the one case in which an unfinished item is waiting rather
+/// than neglected. A link to a finished, cancelled or unknown task is inert.
 pub fn waits_on_running_watch(item: &TodoItem, tasks: &[crate::BackgroundTask]) -> bool {
     item.waits_on.is_some_and(|watch| {
         tasks.iter().any(|task| {
             task.id == watch
-                && task.kind == crate::BackgroundKind::Watch
+                && matches!(
+                    task.kind,
+                    crate::BackgroundKind::Watch | crate::BackgroundKind::Command
+                )
                 && !task.done
                 && !task.cancelled
         })
@@ -812,6 +817,48 @@ mod tests {
             "a finished item is not reassessed: {note}"
         );
         assert!(watch_dependents_note(&[], 40).is_none());
+    }
+
+    #[tokio::test]
+    async fn waits_on_accepts_running_background_command() {
+        let ctx = ToolContext::new(".");
+        ctx.background_tasks.lock().unwrap().extend([
+            crate::BackgroundTask {
+                id: 50,
+                kind: crate::BackgroundKind::Command,
+                command_type: crate::ShellCommandType::Verify,
+                done: false,
+                ..Default::default()
+            },
+            crate::BackgroundTask {
+                id: 51,
+                kind: crate::BackgroundKind::Command,
+                command_type: crate::ShellCommandType::Normal,
+                done: true,
+                ..Default::default()
+            },
+        ]);
+        let listed = TodoTool
+            .execute(
+                json!({
+                    "todos": [
+                        {"content": "wait for build", "status": "in_progress", "waits_on": 50}
+                    ]
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(listed.contains("wait for build"), "{listed}");
+        let tasks = ctx.background_tasks.lock().unwrap().clone();
+        let mut waiting = item("wait for build", "pending", None);
+        waiting.waits_on = Some(50);
+        assert!(waits_on_running_watch(&waiting, &tasks));
+        waiting.waits_on = Some(51);
+        assert!(
+            !waits_on_running_watch(&waiting, &tasks),
+            "a finished background command is inert"
+        );
     }
 
     #[tokio::test]
