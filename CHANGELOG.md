@@ -8,6 +8,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Transcript interaction timestamps, `.jsonl.zst` compression, and sub-agent
+  transcript retention.** `Record::Start`, `Record::Error`, and `Record::End`
+  now record a unix-second `ts` interaction timestamp (omitted when `0`,
+  backward-compatible with legacy logs). `text_lines` / `read_transcript`
+  transparently decode `.jsonl.zst` with the decompressed byte cap,
+  `TranscriptLog::append` atomically decompresses `<path>.zst` before appending
+  (leaving `.zst` intact on decode errors), and `TranscriptLog::create` refuses
+  to collide with an existing `.jsonl.zst`. `sweep_sessions_with_policy` now
+  compresses idle main-session `.jsonl` files alongside `.json`, compresses
+  sub-agent transcripts after `retention_subagent_compress_after` (24 h
+  default), and purges expired sub-agent transcripts and their sibling `.json`
+  snapshots after `retention_subagent_purge_after` (7 d default), using stored
+  timestamps and respecting parent open-locks for interrupted runs.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
 - **Unified `retention_*` configuration family and `RetentionPolicy` sweep
   controls.** Added `retention_session_compress_after`,
   `retention_session_purge_after`, `retention_subagent_compress_after`,

@@ -1320,8 +1320,8 @@ impl Session {
         // keeps the one it deserialized (the fallback branch does nothing).
         if let Some(stem) = session.state.id.as_deref() {
             let jsonl = path.with_file_name(format!("{stem}.jsonl"));
-            if jsonl.exists() {
-                session.state.transcript = crate::transcript_log::read_transcript(&jsonl);
+            if let Some(resolved) = crate::transcript_log::resolve_transcript_path(&jsonl) {
+                session.state.transcript = crate::transcript_log::read_transcript(&resolved);
             }
             // The rounds committed since the last full save (see
             // `append_journal`), when the journal extends exactly this file.
@@ -1474,10 +1474,15 @@ impl Session {
         // source with no jsonl keeps an empty fork transcript as before.
         if let Some(source_id) = session_id_from_path(source_path) {
             let source_jsonl = source_path.with_file_name(format!("{source_id}.jsonl"));
-            let fork_jsonl =
-                session_file_path(cwd, &outcome.id).with_file_name(format!("{}.jsonl", outcome.id));
-            if source_jsonl.exists() {
-                let _ = std::fs::copy(&source_jsonl, &fork_jsonl);
+            if let Some(resolved) = crate::transcript_log::resolve_transcript_path(&source_jsonl) {
+                let is_zst = resolved.extension().and_then(|e| e.to_str()) == Some("zst");
+                let fork_name = if is_zst {
+                    format!("{}.jsonl.zst", outcome.id)
+                } else {
+                    format!("{}.jsonl", outcome.id)
+                };
+                let fork_jsonl = session_file_path(cwd, &outcome.id).with_file_name(fork_name);
+                let _ = std::fs::copy(&resolved, &fork_jsonl);
             }
         }
         // Reload so the returned session reflects exactly what was written
@@ -1798,17 +1803,24 @@ impl Default for RetentionPolicy {
     }
 }
 
-/// One retention pass over every stored session using a [`RetentionPolicy`].
+/// One retention pass over every stored session and sub-agent transcript using
+/// a [`RetentionPolicy`].
 ///
 /// - A session whose stored [`Session::updated`] timestamp is older than
-///   `policy.session_compress_after` and is still plaintext (`<id>.json`) is
-///   zstd-compressed to `<id>.json.zst`.
+///   `policy.session_compress_after` has its plaintext `<id>.json` and sibling
+///   `<id>.jsonl` zstd-compressed to `.zst`.
 /// - A session whose stored [`Session::updated`] timestamp is older than
 ///   `policy.session_purge_after` is deleted — unless it is among the global
 ///   top `policy.keep_recent` most recently updated sessions, or it was named
 ///   by the user (`named_by_user == true`) and `!policy.purge_named_sessions`.
 ///   Protected / retained sessions may still be compressed.
-/// - Files that cannot be parsed or carry no stored timestamp (`updated == 0`)
+/// - Sub-agent transcripts under `subagents/<session-id>/` are compressed past
+///   `policy.subagent_compress_after` and purged past
+///   `policy.subagent_purge_after` based on their latest stored interaction
+///   timestamp. Completed transcripts (with `Record::End`) can be swept even
+///   while the parent session is open; interrupted transcripts without `End`
+///   require acquiring the parent session's open-lock first.
+/// - Files that cannot be parsed or carry no stored timestamp (`0` / absent)
 ///   are skipped rather than judged from filesystem mtime.
 ///
 /// Best-effort throughout: acquires `sessions/.sweep.lock` for the entire pass
@@ -1818,7 +1830,13 @@ impl Default for RetentionPolicy {
 pub fn sweep_sessions_with_policy(policy: &RetentionPolicy) {
     let compress_after = policy.session_compress_after.filter(|&t| t > 0);
     let purge_after = policy.session_purge_after.filter(|&t| t > 0);
-    if compress_after.is_none() && purge_after.is_none() {
+    let subagent_compress_after = policy.subagent_compress_after.filter(|&t| t > 0);
+    let subagent_purge_after = policy.subagent_purge_after.filter(|&t| t > 0);
+    if compress_after.is_none()
+        && purge_after.is_none()
+        && subagent_compress_after.is_none()
+        && subagent_purge_after.is_none()
+    {
         return;
     }
     let base = sessions_dir();
@@ -1830,7 +1848,7 @@ pub fn sweep_sessions_with_policy(policy: &RetentionPolicy) {
     };
     // Legacy flat layout, then each per-cwd subdirectory. `subagents/` sits under
     // a cwd dir (not a direct child of base) and holds `.jsonl` files, so it is
-    // never treated as a session dir nor swept here.
+    // swept by `sweep_subagents_dir` rather than as a session dir.
     let mut dirs = vec![base.clone()];
     if let Ok(entries) = std::fs::read_dir(&base) {
         for entry in entries.flatten() {
@@ -1892,13 +1910,18 @@ pub fn sweep_sessions_with_policy(policy: &RetentionPolicy) {
             std::collections::HashSet::new()
         };
     for dir in &dirs {
-        sweep_dir(
-            dir,
-            compress_after,
-            purge_after,
-            policy.purge_named_sessions,
-            &protected,
-        );
+        if compress_after.is_some() || purge_after.is_some() {
+            sweep_dir(
+                dir,
+                compress_after,
+                purge_after,
+                policy.purge_named_sessions,
+                &protected,
+            );
+        }
+        if subagent_compress_after.is_some() || subagent_purge_after.is_some() {
+            sweep_subagents_dir(dir, subagent_compress_after, subagent_purge_after);
+        }
     }
 }
 
@@ -1967,9 +1990,11 @@ fn sweep_dir(
         }
         let is_protected = protected.contains(&(dir.to_path_buf(), id.clone()));
         let age = now.saturating_sub(meta.updated);
+        let jsonl_path = dir.join(format!("{id}.jsonl"));
         let want_purge = !is_protected && purge_after.is_some_and(|t| age > t);
-        let want_compress = is_json && compress_after.is_some_and(|t| age > t);
-        if !want_purge && !want_compress {
+        let want_compress_json = is_json && compress_after.is_some_and(|t| age > t);
+        let want_compress_jsonl = compress_after.is_some_and(|t| age > t) && jsonl_path.exists();
+        if !want_purge && !want_compress_json && !want_compress_jsonl {
             continue;
         }
         // Take the session's open-lock. Busy → a live instance is using it;
@@ -1988,14 +2013,18 @@ fn sweep_dir(
         }
         let age = hrdr_tools::unix_now().saturating_sub(session.updated);
         let want_purge = !is_protected && purge_after.is_some_and(|t| age > t);
-        let want_compress = is_json && compress_after.is_some_and(|t| age > t);
+        let want_compress_json = is_json && compress_after.is_some_and(|t| age > t);
+        let want_compress_jsonl = compress_after.is_some_and(|t| age > t) && jsonl_path.exists();
         if want_purge && (purge_named_sessions || !session.state.named_by_user) {
             // Eligible and old enough → purge outright, together with the
-            // session's derived data: its sibling transcript jsonl and its
-            // sub-agents' transcript dir. Otherwise deleting the `.json`
-            // orphans them under `sessions/<cwd>/`.
+            // session's derived data: its sibling transcript jsonl (plaintext
+            // or compressed) and its sub-agents' transcript dir. Otherwise
+            // deleting the `.json` orphans them under `sessions/<cwd>/`.
             let _ = std::fs::remove_file(&path);
-            let _ = std::fs::remove_file(dir.join(format!("{id}.jsonl")));
+            let _ = std::fs::remove_file(&jsonl_path);
+            let _ = std::fs::remove_file(crate::transcript_log::compressed_transcript_path(
+                &jsonl_path,
+            ));
             let _ = std::fs::remove_file(journal_file(dir, &id));
             let _ = std::fs::remove_dir_all(dir.join("subagents").join(&id));
             // Its attachment blobs are shared with every other session in this
@@ -2004,12 +2033,114 @@ fn sweep_dir(
             purged = true;
             continue;
         }
-        if want_compress {
+        if want_compress_json {
             let _ = compress_session_file(&path);
+        }
+        if want_compress_jsonl {
+            let _ = compress_file_zst(&jsonl_path);
         }
     }
     if purged {
         collect_blob_garbage(dir);
+    }
+}
+
+/// Sweep sub-agent transcripts under `dir/subagents/<session-id>/`.
+///
+/// Compresses `.jsonl` transcripts older than `compress_after` to `.jsonl.zst`
+/// and purges `.jsonl` / `.jsonl.zst` transcripts older than `purge_after`,
+/// based solely on their latest stored interaction timestamp (`Record::Start`,
+/// `Record::Error`, `Record::End`). Legacy transcripts with no stored timestamp
+/// are skipped.
+///
+/// Live-writer safety: a transcript with a terminal `Record::End` is finished
+/// and will never be appended to again, so it can be swept even while the parent
+/// session is open. An interrupted transcript without `End` requires acquiring
+/// the parent session's open-lock and re-inspecting under it before acting.
+fn sweep_subagents_dir(dir: &Path, compress_after: Option<u64>, purge_after: Option<u64>) {
+    let subagents_root = dir.join("subagents");
+    if !subagents_root.is_dir() {
+        return;
+    }
+    let Ok(session_dirs) = std::fs::read_dir(&subagents_root) else {
+        return;
+    };
+    let now = hrdr_tools::unix_now();
+    for entry in session_dirs.flatten() {
+        let session_sub_dir = entry.path();
+        if !session_sub_dir.is_dir() {
+            continue;
+        }
+        let Some(sid) = session_sub_dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if sid != sanitize_name(sid) {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(&session_sub_dir) else {
+            continue;
+        };
+        for file_entry in files.flatten() {
+            let file_path = file_entry.path();
+            let Some(name) = file_path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let is_jsonl = name.ends_with(".jsonl");
+            let is_zst = name.ends_with(".jsonl.zst");
+            if !is_jsonl && !is_zst {
+                continue;
+            }
+            let Some(info) = crate::transcript_log::inspect_transcript_retention(&file_path) else {
+                continue;
+            };
+            let Some(last_ts) = info.last_ts else {
+                continue;
+            };
+            let age = now.saturating_sub(last_ts);
+            let want_purge = purge_after.is_some_and(|t| age > t);
+            let want_compress = is_jsonl && compress_after.is_some_and(|t| age > t);
+            if !want_purge && !want_compress {
+                continue;
+            }
+            let _lock = if !info.has_end {
+                let Ok(lock) = acquire_open_lock(dir, sid) else {
+                    continue;
+                };
+                Some(lock)
+            } else {
+                None
+            };
+            let (want_purge, want_compress) = if _lock.is_some() {
+                let Some(fresh) = crate::transcript_log::inspect_transcript_retention(&file_path)
+                else {
+                    continue;
+                };
+                let Some(fresh_ts) = fresh.last_ts else {
+                    continue;
+                };
+                let fresh_age = hrdr_tools::unix_now().saturating_sub(fresh_ts);
+                (
+                    purge_after.is_some_and(|t| fresh_age > t),
+                    is_jsonl && compress_after.is_some_and(|t| fresh_age > t),
+                )
+            } else {
+                (want_purge, want_compress)
+            };
+            if want_purge {
+                let _ = std::fs::remove_file(&file_path);
+                if let Some(stem) = name
+                    .strip_suffix(".jsonl.zst")
+                    .or_else(|| name.strip_suffix(".jsonl"))
+                {
+                    let _ = std::fs::remove_file(session_sub_dir.join(format!("{stem}.json")));
+                    let _ = std::fs::remove_file(session_sub_dir.join(format!("{stem}.json.zst")));
+                }
+            } else if want_compress {
+                let _ = compress_file_zst(&file_path);
+            }
+        }
+        // Clean up the session's sub-agent directory once empty.
+        let _ = std::fs::remove_dir(&session_sub_dir);
     }
 }
 
@@ -2063,31 +2194,37 @@ fn collect_blob_garbage(dir: &Path) {
     crate::attachment_store::sweep_blobs(&blobs, &keep);
 }
 
-/// Compress a plaintext `<id>.json` to `<id>.json.zst` (zstd level 3), atomically
-/// and preserving the original mtime, then remove the plaintext. The caller must
-/// hold the session's open-lock. Returns an error without touching the plaintext
-/// if any step before the swap fails.
-fn compress_session_file(json_path: &Path) -> Result<()> {
-    let orig_mtime = std::fs::metadata(json_path)
+/// Compress `path` to `<path>.zst` (zstd level 3), atomically and preserving
+/// the original mtime, then remove the plaintext. Returns an error without
+/// touching the plaintext if any step before the swap fails.
+fn compress_file_zst(path: &Path) -> Result<PathBuf> {
+    let orig_mtime = std::fs::metadata(path)
         .and_then(|m| m.modified())
-        .with_context(|| format!("reading mtime for {}", json_path.display()))?;
-    let data =
-        std::fs::read(json_path).with_context(|| format!("reading {}", json_path.display()))?;
+        .with_context(|| format!("reading mtime for {}", path.display()))?;
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     // Level 3 is zstd's default — strong ratio for very little CPU.
     let compressed = zstd::encode_all(&data[..], 3)
-        .with_context(|| format!("compressing {}", json_path.display()))?;
-    let zst_path = json_path.with_extension("json.zst");
+        .with_context(|| format!("compressing {}", path.display()))?;
+    let zst_path = crate::transcript_log::compressed_transcript_path(path);
     crate::write_atomic(&zst_path, &compressed)
         .with_context(|| format!("writing {}", zst_path.display()))?;
     // Preserve the plaintext's mtime on the compressed copy as a courtesy for
-    // external tools (retention itself reads `Session.updated`).
+    // external tools (retention itself reads stored interaction timestamps).
     let _ = std::fs::set_times(
         &zst_path,
         std::fs::FileTimes::new().set_modified(orig_mtime),
     );
     // Only now drop the plaintext: the compressed copy is fully written.
-    std::fs::remove_file(json_path).with_context(|| format!("removing {}", json_path.display()))?;
-    Ok(())
+    std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
+    Ok(zst_path)
+}
+
+/// Compress a plaintext `<id>.json` to `<id>.json.zst` (zstd level 3), atomically
+/// and preserving the original mtime, then remove the plaintext. The caller must
+/// hold the session's open-lock. Returns an error without touching the plaintext
+/// if any step before the swap fails.
+fn compress_session_file(json_path: &Path) -> Result<()> {
+    compress_file_zst(json_path).map(|_| ())
 }
 
 // ── save_session: persistence shared by the frontends ─────────────────────────
@@ -3639,6 +3776,323 @@ mod tests {
             assert!(
                 !lock_path.exists(),
                 ".sweep.lock removed after sweep completion"
+            );
+        });
+    }
+
+    #[test]
+    fn sweep_compresses_loads_and_purges_main_session_jsonl() {
+        use crate::transcript_log::{Record, TranscriptLog};
+
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let week = 7 * 24 * 60 * 60;
+            let month = 30 * 24 * 60 * 60;
+
+            // 1. Plaintext .json + .jsonl aged past compress_after: both compress.
+            let json_path = save_aged_session(state("with-log", &cwd), "with-log", week + 600);
+            let jsonl_path = session_transcript_path(&cwd, "with-log");
+            let jsonl_zst = jsonl_path.with_extension("jsonl.zst");
+            {
+                let mut w = TranscriptLog::append(&jsonl_path).unwrap();
+                w.write(&Record::Steered {
+                    text: "hello from jsonl".into(),
+                });
+                w.write(&Record::Text {
+                    chunk: "reply from jsonl".into(),
+                });
+            }
+
+            // 2. Pre-compressed .json.zst with an uncompressed sibling .jsonl:
+            //    sweep must still compress the sibling .jsonl.
+            let pre_json = save_aged_session(state("pre-zst", &cwd), "pre-zst", week + 600);
+            compress_session_file(&pre_json).unwrap();
+            let pre_json_zst = pre_json.with_extension("json.zst");
+            assert!(pre_json_zst.exists() && !pre_json.exists());
+            let pre_jsonl = session_transcript_path(&cwd, "pre-zst");
+            let pre_jsonl_zst = pre_jsonl.with_extension("jsonl.zst");
+            {
+                let mut w = TranscriptLog::append(&pre_jsonl).unwrap();
+                w.write(&Record::Steered {
+                    text: "pre-compressed session".into(),
+                });
+            }
+
+            sweep_sessions(Some(week), Some(month));
+
+            let json_zst = json_path.with_extension("json.zst");
+            assert!(!json_path.exists() && json_zst.exists());
+            assert!(
+                !jsonl_path.exists() && jsonl_zst.exists(),
+                "main session .jsonl compressed alongside .json"
+            );
+            assert!(
+                !pre_jsonl.exists() && pre_jsonl_zst.exists(),
+                "uncompressed sibling .jsonl compressed even when .json.zst already existed"
+            );
+
+            // Session::load_path transparently loads the transcript from .jsonl.zst.
+            let loaded = Session::load_path(&json_zst, true).unwrap();
+            assert!(
+                loaded.state.transcript.iter().any(
+                    |e| matches!(&e.kind, crate::EntryKind::User(s) if s == "hello from jsonl")
+                ),
+                "load_path restores transcript from .jsonl.zst: {:?}",
+                loaded.state.transcript
+            );
+            assert!(
+                loaded.state.transcript.iter().any(
+                    |e| matches!(&e.kind, crate::EntryKind::Assistant(s) if s == "reply from jsonl")
+                ),
+                "load_path restores assistant text from .jsonl.zst"
+            );
+
+            // Purge removes both .json.zst and .jsonl.zst.
+            sweep_sessions(Some(week), Some(week));
+            assert!(!json_zst.exists(), ".json.zst purged");
+            assert!(!jsonl_zst.exists(), ".jsonl.zst purged alongside session");
+            assert!(!pre_json_zst.exists(), "pre-zst .json.zst purged");
+            assert!(!pre_jsonl_zst.exists(), "pre-zst .jsonl.zst purged");
+        });
+    }
+
+    #[test]
+    fn sweep_subagents_compresses_and_purges_ended_even_when_parent_locked() {
+        use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let dir = session_dir(&cwd);
+            let _ = save_aged_session(state("parent-live", &cwd), "parent-live", 60);
+            let _parent_lock = acquire_open_lock(&dir, "parent-live").unwrap();
+
+            let sub_dir = dir.join("subagents").join("parent-live");
+            let now = hrdr_tools::unix_now();
+            let day = 24 * 60 * 60;
+            let week = 7 * day;
+
+            // Ended 2 days ago: past 24h compress, under 7d purge.
+            {
+                let mut t = TranscriptLog::create(&sub_dir, "000-compress-me").unwrap();
+                t.write(&Record::Start {
+                    model: "m".into(),
+                    label: "c".into(),
+                    prompt: "p".into(),
+                    ts: now.saturating_sub(2 * day + 100),
+                });
+                t.write(&Record::End {
+                    status: EndStatus::Ok,
+                    bytes: 0,
+                    ts: now.saturating_sub(2 * day),
+                });
+            }
+            let comp_snap = sub_dir.join("000-compress-me.json");
+            std::fs::write(&comp_snap, "{}").unwrap();
+            // Ended 10 days ago (plaintext): past 7d purge, with sibling .json snapshot.
+            {
+                let mut t = TranscriptLog::create(&sub_dir, "001-purge-plain").unwrap();
+                t.write(&Record::Start {
+                    model: "m".into(),
+                    label: "p".into(),
+                    prompt: "p".into(),
+                    ts: now.saturating_sub(10 * day + 100),
+                });
+                t.write(&Record::End {
+                    status: EndStatus::Ok,
+                    bytes: 0,
+                    ts: now.saturating_sub(10 * day),
+                });
+            }
+            let plain_snap = sub_dir.join("001-purge-plain.json");
+            std::fs::write(&plain_snap, "{}").unwrap();
+            // Ended 10 days ago (already compressed .jsonl.zst): past 7d purge,
+            // with sibling .json snapshot.
+            let old_zst_plain = sub_dir.join("002-purge-zst.jsonl");
+            {
+                let mut t = TranscriptLog::create(&sub_dir, "002-purge-zst").unwrap();
+                t.write(&Record::Start {
+                    model: "m".into(),
+                    label: "z".into(),
+                    prompt: "p".into(),
+                    ts: now.saturating_sub(10 * day + 100),
+                });
+                t.write(&Record::End {
+                    status: EndStatus::Ok,
+                    bytes: 0,
+                    ts: now.saturating_sub(10 * day),
+                });
+            }
+            let old_zst = compress_file_zst(&old_zst_plain).unwrap();
+            let zst_snap = sub_dir.join("002-purge-zst.json");
+            std::fs::write(&zst_snap, "{}").unwrap();
+            assert!(old_zst.exists());
+
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: None,
+                session_purge_after: None,
+                subagent_compress_after: Some(day),
+                subagent_purge_after: Some(week),
+                purge_named_sessions: false,
+                keep_recent: 0,
+            });
+
+            let comp_plain = sub_dir.join("000-compress-me.jsonl");
+            let comp_zst = sub_dir.join("000-compress-me.jsonl.zst");
+            assert!(
+                !comp_plain.exists() && comp_zst.exists(),
+                "ended sub-agent transcript compressed even while parent lock is held"
+            );
+            assert!(
+                comp_snap.exists(),
+                "snapshot kept while transcript survives"
+            );
+            assert!(
+                !sub_dir.join("001-purge-plain.jsonl").exists() && !plain_snap.exists(),
+                "ended plaintext sub-agent and its sibling .json snapshot purged"
+            );
+            assert!(
+                !old_zst.exists() && !zst_snap.exists(),
+                "ended .jsonl.zst sub-agent and its sibling .json snapshot purged"
+            );
+            assert!(sub_dir.exists(), "dir kept while 000-compress-me remains");
+
+            // Now purge the remaining compressed transcript too — its sibling
+            // .json snapshot is purged and the empty dir is removed.
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: None,
+                session_purge_after: None,
+                subagent_compress_after: Some(day),
+                subagent_purge_after: Some(day),
+                purge_named_sessions: false,
+                keep_recent: 0,
+            });
+            assert!(
+                !comp_zst.exists() && !comp_snap.exists(),
+                "remaining sub-agent transcript and sibling .json snapshot purged"
+            );
+            assert!(!sub_dir.exists(), "empty sub-agent dir cleaned up");
+        });
+    }
+
+    #[test]
+    fn sweep_subagents_respects_parent_open_lock_for_interrupted_transcripts() {
+        use crate::transcript_log::{Record, TranscriptLog};
+
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let dir = session_dir(&cwd);
+            let _ = save_aged_session(state("parent-open", &cwd), "parent-open", 60);
+            let parent_lock = acquire_open_lock(&dir, "parent-open").unwrap();
+
+            let sub_dir = dir.join("subagents").join("parent-open");
+            let now = hrdr_tools::unix_now();
+            let day = 24 * 60 * 60;
+            let week = 7 * day;
+
+            // Interrupted (no End), 2 days old.
+            {
+                let mut t = TranscriptLog::create(&sub_dir, "000-inflight").unwrap();
+                t.write(&Record::Start {
+                    model: "m".into(),
+                    label: "i".into(),
+                    prompt: "p".into(),
+                    ts: now.saturating_sub(2 * day),
+                });
+            }
+            let inflight = sub_dir.join("000-inflight.jsonl");
+            let inflight_zst = sub_dir.join("000-inflight.jsonl.zst");
+
+            // While parent open-lock is held, interrupted transcript must be skipped.
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: None,
+                session_purge_after: None,
+                subagent_compress_after: Some(day),
+                subagent_purge_after: Some(week),
+                purge_named_sessions: false,
+                keep_recent: 0,
+            });
+            assert!(
+                inflight.exists() && !inflight_zst.exists(),
+                "interrupted transcript spared while parent session is open"
+            );
+
+            // Once parent open-lock is released, it is compressed and then purgeable.
+            drop(parent_lock);
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: None,
+                session_purge_after: None,
+                subagent_compress_after: Some(day),
+                subagent_purge_after: Some(week),
+                purge_named_sessions: false,
+                keep_recent: 0,
+            });
+            assert!(
+                !inflight.exists() && inflight_zst.exists(),
+                "interrupted transcript compressed once parent lock is free"
+            );
+
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: None,
+                session_purge_after: None,
+                subagent_compress_after: Some(day),
+                subagent_purge_after: Some(day),
+                purge_named_sessions: false,
+                keep_recent: 0,
+            });
+            assert!(
+                !inflight_zst.exists(),
+                "interrupted transcript purged once parent lock is free"
+            );
+            assert!(!sub_dir.exists(), "empty dir removed after purge");
+        });
+    }
+
+    #[test]
+    fn sweep_subagents_skips_legacy_transcript_without_ts_even_with_ancient_mtime() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let dir = session_dir(&cwd);
+            let sub_dir = dir.join("subagents").join("legacy-parent");
+            std::fs::create_dir_all(&sub_dir).unwrap();
+            let legacy = sub_dir.join("000-legacy.jsonl");
+            std::fs::write(
+                &legacy,
+                "{\"t\":\"start\",\"model\":\"m\",\"label\":\"l\",\"prompt\":\"p\"}\n\
+                 {\"t\":\"end\",\"status\":\"ok\",\"bytes\":0}\n",
+            )
+            .unwrap();
+            let day = 24 * 60 * 60;
+            let week = 7 * day;
+            age_file(&legacy, 365 * day);
+
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: None,
+                session_purge_after: None,
+                subagent_compress_after: Some(day),
+                subagent_purge_after: Some(week),
+                purge_named_sessions: false,
+                keep_recent: 0,
+            });
+
+            assert!(
+                legacy.exists(),
+                "legacy sub-agent transcript without stored ts must never be purged from mtime"
+            );
+            assert!(
+                !sub_dir.join("000-legacy.jsonl.zst").exists(),
+                "legacy sub-agent transcript without stored ts must never be compressed from mtime"
             );
         });
     }

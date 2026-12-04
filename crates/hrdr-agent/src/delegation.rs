@@ -522,6 +522,7 @@ async fn spawn_background(
             model: model_for_live.clone(),
             label: label.clone(),
             prompt: opening.sent.clone(),
+            ts: hrdr_tools::unix_now(),
         });
     }
     let publication = register_background_task(
@@ -646,6 +647,7 @@ async fn spawn_background(
                         t.write(&transcript_log::Record::End {
                             status: transcript_log::EndStatus::Ok,
                             bytes: o.len(),
+                            ts: hrdr_tools::unix_now(),
                         });
                     }
                     // Prefer the final segment (the report) over the full prose
@@ -684,10 +686,12 @@ async fn spawn_background(
                     {
                         t.write(&transcript_log::Record::Error {
                             msg: format!("{e:#}"),
+                            ts: hrdr_tools::unix_now(),
                         });
                         t.write(&transcript_log::Record::End {
                             status: transcript_log::EndStatus::Failed,
                             bytes: out.len(),
+                            ts: hrdr_tools::unix_now(),
                         });
                     }
                     format!("(background task failed: {e})")
@@ -721,6 +725,7 @@ async fn spawn_background(
                     t.write(&transcript_log::Record::End {
                         status: transcript_log::EndStatus::Panicked,
                         bytes: 0,
+                        ts: hrdr_tools::unix_now(),
                     });
                 }
                 format!("(background task panicked: {msg})")

@@ -180,7 +180,8 @@ mod tests {
             // Session transcripts are restored from the sibling event log, not JSON.
             let log = dir.path().join("peer.jsonl");
             std::fs::write(&log, &serialized).unwrap();
-            restored.transcript = crate::transcript_log::read_transcript(&log);
+            let resolved = crate::transcript_log::resolve_transcript_path(&log).unwrap_or(log);
+            restored.transcript = crate::transcript_log::read_transcript(&resolved);
             let saved = restored.messages.last().unwrap();
             assert_eq!(saved.origin, MessageOrigin::Peer);
             assert_eq!(saved.content, last.content);

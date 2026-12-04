@@ -35,7 +35,8 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,10 @@ pub enum EndStatus {
     Cancelled,
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// One line in an agent's transcript. A complete, serializable projection of
 /// that agent's `AgentEvent` stream — tool calls keep their full args and
 /// results — plus the `Start`/`End`/`Error` framing needed for orphan
@@ -62,6 +67,11 @@ pub enum Record {
         model: String,
         label: String,
         prompt: String,
+        /// Unix timestamp (seconds) of the last moment the agent itself did
+        /// something (started, erred, ended) — never a filesystem event. `0`
+        /// means absent (legacy files written before timestamps existed).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ts: u64,
     },
     Reasoning {
         text: String,
@@ -96,6 +106,11 @@ pub enum Record {
     },
     Error {
         msg: String,
+        /// Unix timestamp (seconds) of the last moment the agent itself did
+        /// something (started, erred, ended) — never a filesystem event. `0`
+        /// means absent (legacy files written before timestamps existed).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ts: u64,
     },
     End {
         status: EndStatus,
@@ -104,6 +119,11 @@ pub enum Record {
         /// are comparable. `0` on `Panicked`/`Cancelled`, where the output was
         /// never collected. A size hint only; it gates nothing.
         bytes: usize,
+        /// Unix timestamp (seconds) of the last moment the agent itself did
+        /// something (started, erred, ended) — never a filesystem event. `0`
+        /// means absent (legacy files written before timestamps existed).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ts: u64,
     },
 }
 
@@ -189,8 +209,20 @@ impl Record {
                 text: text.clone(),
             }),
             Record::Steered { text } => Some(AgentEvent::Steered(text.clone())),
-            Record::Error { msg } => Some(AgentEvent::Notice(msg.clone())),
+            Record::Error { msg, .. } => Some(AgentEvent::Notice(msg.clone())),
             Record::End { .. } => None,
+        }
+    }
+
+    /// Unix timestamp (seconds) of this interaction record, if recorded (`ts > 0`).
+    pub fn timestamp(&self) -> Option<u64> {
+        match *self {
+            Record::Start { ts, .. } | Record::Error { ts, .. } | Record::End { ts, .. }
+                if ts > 0 =>
+            {
+                Some(ts)
+            }
+            _ => None,
         }
     }
 }
@@ -304,6 +336,12 @@ impl TranscriptLog {
         let mut opts = hrdr_llm::owner_only_options();
         opts.create_new(true).append(true);
         let path = dir.join(format!("{id}.jsonl"));
+        if compressed_transcript_path(&path).exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("compressed transcript already exists for {id}"),
+            ));
+        }
         let file = opts.open(&path)?;
         Ok(Self {
             file,
@@ -330,6 +368,17 @@ impl TranscriptLog {
             // The transcript holds the agent's full prompt and output; keep its
             // directory owner-only (the file inherits from the mode below).
             crate::auth::create_dir_owner_only(parent)?;
+        }
+        // If retention compressed this transcript to `<path>.zst` and the
+        // plaintext copy is gone, atomically decompress it back into place
+        // before opening for append. On any decode/IO failure the `.zst` stays
+        // intact and we return `Err` rather than silently starting an empty
+        // transcript.
+        if !path.exists() {
+            let zst = compressed_transcript_path(path);
+            if zst.exists() {
+                decompress_zst_to_path(&zst, path)?;
+            }
         }
         // Same owner-only policy as [`create`](Self::create) — see
         // [`hrdr_llm::owner_only_options`].
@@ -509,6 +558,118 @@ fn ends_mid_line(path: &Path) -> bool {
     f.read_exact(&mut last).is_ok() && last[0] != b'\n'
 }
 
+/// Return `<path>.zst` (appending `.zst` to the filename, e.g. `foo.jsonl` -> `foo.jsonl.zst`).
+pub(crate) fn compressed_transcript_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".zst");
+    PathBuf::from(os)
+}
+
+fn is_zst_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("zst")
+}
+
+/// Resolve a transcript path, preferring the plaintext `path` if it exists and
+/// falling back to `<path>.zst` if retention compressed it.
+pub fn resolve_transcript_path(path: &Path) -> Option<PathBuf> {
+    if path.exists() {
+        return Some(path.to_path_buf());
+    }
+    let zst = compressed_transcript_path(path);
+    if zst.exists() {
+        return Some(zst);
+    }
+    None
+}
+
+static DECOMPRESS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically decompress `zst_path` into `target_path` (capped at
+/// [`crate::session::MAX_SESSION_FILE_BYTES`]), then remove `zst_path`.
+///
+/// Writes to a sibling owner-only temp file first, flushes/syncs, renames into
+/// place, and only then removes `zst_path`. Any decode or I/O failure cleans up
+/// the temp file and leaves `zst_path` untouched.
+fn decompress_zst_to_path(zst_path: &Path, target_path: &Path) -> std::io::Result<()> {
+    let src = File::open(zst_path)?;
+    let dec = zstd::stream::read::Decoder::new(src)?;
+    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("transcript");
+    let seq = DECOMPRESS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
+
+    let mut tmp_opts = hrdr_llm::owner_only_options();
+    tmp_opts.create_new(true).write(true);
+    let mut tmp = tmp_opts.open(&tmp_path)?;
+
+    let copy_res = (|| -> std::io::Result<()> {
+        let mut limited = dec.take(crate::session::MAX_SESSION_FILE_BYTES + 1);
+        let written = std::io::copy(&mut limited, &mut tmp)?;
+        if written > crate::session::MAX_SESSION_FILE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "decompressed transcript exceeds size limit",
+            ));
+        }
+        tmp.flush()?;
+        tmp.sync_all()?;
+        Ok(())
+    })();
+    drop(tmp);
+    if let Err(e) = copy_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, target_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    // Best-effort cleanup: `target_path` is durably in place and
+    // `resolve_transcript_path` prefers plaintext, so a transient Windows
+    // sharing violation or `NotFound` must not fail the append after
+    // decompression already succeeded.
+    let _ = std::fs::remove_file(zst_path);
+    Ok(())
+}
+
+/// Retention metadata scanned from a transcript file (`.jsonl` or `.jsonl.zst`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TranscriptRetentionInfo {
+    /// Latest non-zero interaction timestamp recorded in the file, if any.
+    pub last_ts: Option<u64>,
+    /// Whether a terminal [`Record::End`] was seen in the file.
+    pub has_end: bool,
+}
+
+/// Scan a transcript file (`.jsonl` or `.jsonl.zst`) for retention decisions.
+///
+/// Parses records best-effort, tracking the latest non-zero interaction
+/// timestamp (`last_ts`) and whether any [`Record::End`] was seen (`has_end`).
+/// Returns `None` if the file cannot be opened.
+pub(crate) fn inspect_transcript_retention(path: &Path) -> Option<TranscriptRetentionInfo> {
+    let lines = text_lines(path)?;
+    let mut last_ts: Option<u64> = None;
+    let mut has_end = false;
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_str::<Record>(&line) else {
+            continue;
+        };
+        if let Some(ts) = rec.timestamp() {
+            last_ts = Some(last_ts.map_or(ts, |prev| prev.max(ts)));
+        }
+        if matches!(rec, Record::End { .. }) {
+            has_end = true;
+        }
+    }
+    Some(TranscriptRetentionInfo { last_ts, has_end })
+}
+
 /// A transcript's lines, as decoded text, in order.
 ///
 /// Splits on `\n` over **bytes** rather than using [`BufRead::lines`]: `lines()`
@@ -518,14 +679,21 @@ fn ends_mid_line(path: &Path) -> bool {
 /// character-aligned), so one damaged line must not be able to truncate a resumed
 /// transcript. Decoded lossily and left for the caller to parse-or-skip.
 ///
-/// The read is bounded at [`crate::session::MAX_SESSION_FILE_BYTES`] — the same
-/// cap the session `.json` load applies — so a transcript past the cap folds
-/// only its first 100 MiB. A file that large is pathological, and a partial
-/// resume beats unbounded memory.
+/// Transparently decodes `.zst` transcripts; the
+/// [`crate::session::MAX_SESSION_FILE_BYTES`] cap applies to the **decompressed**
+/// bytes — the same cap the session `.json` load applies — so a transcript past
+/// the cap folds only its first 100 MiB. A file that large is pathological, and
+/// a partial resume beats unbounded memory.
 fn text_lines(path: &Path) -> Option<impl Iterator<Item = String>> {
     let file = File::open(path).ok()?;
+    let reader: Box<dyn Read> = if is_zst_path(path) {
+        let dec = zstd::stream::read::Decoder::new(file).ok()?;
+        Box::new(dec)
+    } else {
+        Box::new(file)
+    };
     Some(
-        BufReader::new(file)
+        BufReader::new(reader)
             .take(crate::session::MAX_SESSION_FILE_BYTES + 1)
             .split(b'\n')
             .map_while(Result::ok)
@@ -580,14 +748,16 @@ mod tests {
             model: "m".into(),
             label: "l".into(),
             prompt: "p".into(),
+            ts: 0,
         };
         let s = serde_json::to_string(&start).unwrap();
         assert!(s.contains(r#""t":"start""#), "got {s}");
+        assert!(!s.contains(r#""ts""#), "zero ts is omitted: {s}");
         // Round-trips.
         assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), start);
-        // A log written by an older build carried a `kind` here. Unknown fields
-        // are ignored, so those runs still read back rather than being skipped as
-        // unparsable lines.
+        // A log written by an older build carried a `kind` here and no `ts`.
+        // Unknown fields are ignored and missing `ts` defaults to 0, so those
+        // runs still read back rather than being skipped as unparsable lines.
         let legacy = r#"{"t":"start","model":"m","label":"l","kind":"background","prompt":"p"}"#;
         assert_eq!(serde_json::from_str::<Record>(legacy).unwrap(), start);
 
@@ -606,12 +776,14 @@ mod tests {
         let end = Record::End {
             status: EndStatus::Panicked,
             bytes: 3,
+            ts: 0,
         };
         let s = serde_json::to_string(&end).unwrap();
         assert!(
             s.contains(r#""t":"end""#) && s.contains(r#""status":"panicked""#),
             "got {s}"
         );
+        assert!(!s.contains(r#""ts""#), "zero ts is omitted: {s}");
     }
 
     #[test]
@@ -622,6 +794,7 @@ mod tests {
             model: "m".into(),
             label: "l".into(),
             prompt: "p".into(),
+            ts: 0,
         });
         t.write(&Record::Text {
             chunk: "hello".into(),
@@ -629,6 +802,7 @@ mod tests {
         t.write(&Record::End {
             status: EndStatus::Ok,
             bytes: 5,
+            ts: 0,
         });
         let body = std::fs::read_to_string(dir.path().join("001-x.jsonl")).unwrap();
         let lines: Vec<&str> = body.lines().collect();
@@ -653,6 +827,7 @@ mod tests {
             model: "m".into(),
             label: "edit-task".into(),
             prompt: "edit the file".into(),
+            ts: 0,
         });
         t.write(&Record::ToolStart {
             id: "call-1".into(),
@@ -668,6 +843,7 @@ mod tests {
         t.write(&Record::End {
             status: EndStatus::Ok,
             bytes: 0,
+            ts: 0,
         });
 
         let entries = read_transcript(&dir.path().join("003-edit.jsonl"));
@@ -1216,6 +1392,7 @@ mod tests {
             model: "m".into(),
             label: "sub-task".into(),
             prompt: "first run".into(),
+            ts: 0,
         });
         // No End: the first run crashed. It must stay an identifiable orphan.
         drop(first);
@@ -1262,6 +1439,259 @@ mod tests {
         assert!(
             text.contains("first") && text.contains("second"),
             "the read did not stop at the bad line: {entries:?}"
+        );
+    }
+
+    #[test]
+    fn record_timestamps_serialize_nonzero_omit_zero_and_parse_legacy() {
+        let start = Record::Start {
+            model: "m".into(),
+            label: "l".into(),
+            prompt: "p".into(),
+            ts: 1_700_000_001,
+        };
+        let s = serde_json::to_string(&start).unwrap();
+        assert!(s.contains(r#""ts":1700000001"#), "got {s}");
+        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), start);
+        assert_eq!(start.timestamp(), Some(1_700_000_001));
+
+        let err = Record::Error {
+            msg: "boom".into(),
+            ts: 1_700_000_002,
+        };
+        let s = serde_json::to_string(&err).unwrap();
+        assert!(s.contains(r#""ts":1700000002"#), "got {s}");
+        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), err);
+        assert_eq!(err.timestamp(), Some(1_700_000_002));
+
+        let end = Record::End {
+            status: EndStatus::Ok,
+            bytes: 42,
+            ts: 1_700_000_003,
+        };
+        let s = serde_json::to_string(&end).unwrap();
+        assert!(s.contains(r#""ts":1700000003"#), "got {s}");
+        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), end);
+        assert_eq!(end.timestamp(), Some(1_700_000_003));
+
+        // Zero timestamps are omitted and report None.
+        let err_zero = Record::Error {
+            msg: "old".into(),
+            ts: 0,
+        };
+        let s_zero = serde_json::to_string(&err_zero).unwrap();
+        assert!(!s_zero.contains(r#""ts""#), "got {s_zero}");
+        assert_eq!(err_zero.timestamp(), None);
+        let legacy_err = r#"{"t":"error","msg":"old"}"#;
+        assert_eq!(
+            serde_json::from_str::<Record>(legacy_err).unwrap(),
+            err_zero
+        );
+        let legacy_end = r#"{"t":"end","status":"ok","bytes":0}"#;
+        assert_eq!(
+            serde_json::from_str::<Record>(legacy_end).unwrap(),
+            Record::End {
+                status: EndStatus::Ok,
+                bytes: 0,
+                ts: 0,
+            }
+        );
+        assert_eq!(Record::Text { chunk: "hi".into() }.timestamp(), None);
+    }
+
+    #[test]
+    fn read_transcript_transparently_reads_zst_with_torn_line_salvage() {
+        let dir = tempfile::tempdir().unwrap();
+        let zst_path = dir.path().join("007-zst.jsonl.zst");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(br#"{"t":"text","chunk":"alpha"}"#);
+        raw.push(b'\n');
+        // Torn line with invalid UTF-8 in the middle of the compressed stream.
+        raw.extend_from_slice(b"{\"t\":\"text\",\"chunk\":\"\xe2\x82\n");
+        raw.extend_from_slice(br#"{"t":"text","chunk":"beta"}"#);
+        raw.push(b'\n');
+        let compressed = zstd::encode_all(&raw[..], 3).unwrap();
+        std::fs::write(&zst_path, compressed).unwrap();
+
+        let (entries, skipped) = fold_transcript(&zst_path);
+        assert_eq!(skipped, 1);
+        let text: String = entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Assistant(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            text.contains("alpha") && text.contains("beta"),
+            "folded both intact lines from .jsonl.zst: {entries:?}"
+        );
+
+        let plain_path = dir.path().join("007-zst.jsonl");
+        assert_eq!(resolve_transcript_path(&plain_path), Some(zst_path));
+    }
+
+    #[test]
+    fn append_atomically_decompresses_zst_and_appends_new_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain_path = dir.path().join("main.jsonl");
+        let zst_path = compressed_transcript_path(&plain_path);
+        let initial = "{\"t\":\"steered\",\"text\":\"first turn\"}\n{\"t\":\"text\",\"chunk\":\"first reply\"}\n";
+        let compressed = zstd::encode_all(initial.as_bytes(), 3).unwrap();
+        std::fs::write(&zst_path, compressed).unwrap();
+
+        let mut log = TranscriptLog::append(&plain_path).unwrap();
+        assert!(plain_path.exists(), "plaintext materialized on append");
+        assert!(!zst_path.exists(), "stale .zst removed after decompress");
+        log.write(&Record::Steered {
+            text: "second turn".into(),
+        });
+        log.write(&Record::Text {
+            chunk: "second reply".into(),
+        });
+        log.flush();
+        drop(log);
+
+        let entries = read_transcript(&plain_path);
+        let summary: Vec<String> = entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::User(s) => Some(format!("U:{s}")),
+                crate::EntryKind::Assistant(s) => Some(format!("A:{s}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                "U:first turn",
+                "A:first reply",
+                "U:second turn",
+                "A:second reply",
+            ]
+        );
+    }
+
+    #[test]
+    fn append_on_corrupt_zst_errors_and_preserves_zst() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain_path = dir.path().join("corrupt.jsonl");
+        let zst_path = compressed_transcript_path(&plain_path);
+        let corrupt = b"not valid zstd data at all";
+        std::fs::write(&zst_path, corrupt).unwrap();
+
+        let err = match TranscriptLog::append(&plain_path) {
+            Ok(_) => panic!("corrupt .zst must fail append"),
+            Err(e) => e,
+        };
+        assert!(!err.to_string().is_empty());
+        assert!(
+            !plain_path.exists(),
+            "must not create an empty plaintext file"
+        );
+        assert_eq!(
+            std::fs::read(&zst_path).unwrap(),
+            corrupt,
+            "corrupt .zst must remain intact"
+        );
+    }
+
+    #[test]
+    fn create_refuses_when_compressed_transcript_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let zst_path = dir.path().join("000-sub.jsonl.zst");
+        std::fs::write(&zst_path, zstd::encode_all(&b"{}\n"[..], 3).unwrap()).unwrap();
+
+        let err = match TranscriptLog::create(dir.path(), "000-sub") {
+            Ok(_) => panic!("create must refuse when .jsonl.zst exists"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(!dir.path().join("000-sub.jsonl").exists());
+    }
+
+    #[test]
+    fn inspect_transcript_retention_tracks_timestamps_and_end() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Start + End: last_ts comes from End, has_end is true.
+        let complete = dir.path().join("complete.jsonl");
+        {
+            let mut t = TranscriptLog::create(dir.path(), "complete").unwrap();
+            t.write(&Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "p".into(),
+                ts: 1000,
+            });
+            t.write(&Record::End {
+                status: EndStatus::Ok,
+                bytes: 0,
+                ts: 2000,
+            });
+        }
+        assert_eq!(
+            inspect_transcript_retention(&complete),
+            Some(TranscriptRetentionInfo {
+                last_ts: Some(2000),
+                has_end: true,
+            })
+        );
+
+        // Compressed copy reports the exact same retention info.
+        let complete_zst = compressed_transcript_path(&complete);
+        std::fs::write(
+            &complete_zst,
+            zstd::encode_all(&std::fs::read(&complete).unwrap()[..], 3).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_transcript_retention(&complete_zst),
+            Some(TranscriptRetentionInfo {
+                last_ts: Some(2000),
+                has_end: true,
+            })
+        );
+
+        // Interrupted (Start only): last_ts from Start, has_end is false.
+        let interrupted = dir.path().join("interrupted.jsonl");
+        {
+            let mut t = TranscriptLog::create(dir.path(), "interrupted").unwrap();
+            t.write(&Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "p".into(),
+                ts: 1500,
+            });
+        }
+        assert_eq!(
+            inspect_transcript_retention(&interrupted),
+            Some(TranscriptRetentionInfo {
+                last_ts: Some(1500),
+                has_end: false,
+            })
+        );
+
+        // Legacy file with no stored timestamps: last_ts is None.
+        let legacy = dir.path().join("legacy.jsonl");
+        std::fs::write(
+            &legacy,
+            "{\"t\":\"start\",\"model\":\"m\",\"label\":\"l\",\"prompt\":\"p\"}\n\
+             {\"t\":\"end\",\"status\":\"ok\",\"bytes\":0}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_transcript_retention(&legacy),
+            Some(TranscriptRetentionInfo {
+                last_ts: None,
+                has_end: true,
+            })
+        );
+
+        // Missing file returns None.
+        assert_eq!(
+            inspect_transcript_retention(&dir.path().join("missing.jsonl")),
+            None
         );
     }
 }

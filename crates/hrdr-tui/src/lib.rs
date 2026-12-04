@@ -201,6 +201,8 @@ pub async fn run(
     let policy = config.retention_policy();
     if policy.session_compress_after.filter(|&t| t > 0).is_some()
         || policy.session_purge_after.filter(|&t| t > 0).is_some()
+        || policy.subagent_compress_after.filter(|&t| t > 0).is_some()
+        || policy.subagent_purge_after.filter(|&t| t > 0).is_some()
     {
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;

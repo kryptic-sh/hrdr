@@ -760,13 +760,12 @@ push each verified slice to `main` before proceeding to the next slice.
     is the running ones. Open: the expiry window (proposal: 10 minutes), whether
     the output view tails live (the shell tool already streams) or shows the
     buffered result, and the keys for open/select/close.
-16. **Let a sub-agent be restarted from its persisted transcript, and expire
-    those transcripts after 7 days — requested 2026-12-04.** The persistence
-    half already exists: `crates/hrdr-agent/src/transcript_log.rs` writes an
-    append-only JSONL per delegated run at
-    `sessions/<cwd-slug>/subagents/<session-id>/<NNN-label>.jsonl`, and
-    `read_transcript` folds a file back into entries. What is missing is the two
-    halves around it:
+16. **Let a sub-agent be restarted from its persisted transcript, and gate the
+    retention worker on uptime and idleness — requested 2026-12-04.** The
+    persistence and retention sweep halves have shipped (`Record` timestamps,
+    transparent `.jsonl.zst` read and atomic decompress-on-append, main-session
+    and sub-agent transcript compression/purge under `sessions/.sweep.lock`, and
+    the `retention_*` config family). What remains open:
     - **Restart.** Only the main agent resumes (`Session::load_path` →
       `read_transcript`). A sub-agent's file is never read back: the id counter
       restarts each process and each delegated run owns its file outright, so a
@@ -776,106 +775,26 @@ push each verified slice to `main` before proceeding to the next slice.
       whether "restart" means continue the same agent or start a fresh one
       seeded with the old entries, and how the resumed run appends to a file
       whose id counter has restarted.
-    - **Retention.** Nothing sweeps these files. A run's transcript lives until
-      the whole _session_ is deleted (`Session::delete` removes
-      `subagents/<id>/`), so they accumulate for as long as the session is kept.
-      Delete each sub-agent transcript **7 days** after its run ends: decide
-      whether the sweep runs at startup, on a background task, or both, and
-      record the run's end time in the file rather than relying on mtime alone
-      (a long tail of appends would keep pushing the expiry out).
-    - **The main-session half already ships — requested 2026-12-04.** The hourly
-      retention worker (`hrdr-tui/src/lib.rs`) calls
-      `sweep_sessions(config.session_compress_after, config.session_purge_after)`
-      — first pass 30 s after start, then hourly. The defaults
-      (`hrdr-agent/src/config.rs`) are compress after 7 days and purge after 30
-      days idle; both are configurable (`retention_session_purge_after` in
-      seconds, 0 disables the phase). A purge deletes the session's
-      `.json`/`.json.zst`, its `.jsonl`, the journal and `subagents/<id>/`,
-      under that session's open-lock, so a session another instance has open is
-      skipped. `retention_purge_named_sessions` (default `false`) and
-      `retention_keep_recent` (default `10`) are now wired via `RetentionPolicy`
-      / `sweep_sessions_with_policy`. Note that the sub-agent 7-day rule is
-      shorter than its parent session's 30, so a live session keeps a transcript
-      directory whose files inside it have already expired.
-    - **The cleanup clock must be a stored "last interaction" time, not mtime —
-      requested 2026-12-04.** File mtime is the wrong input: a compression, a
-      copy or any unrelated touch resets it, and on the sub-agent side a long
-      tail of appends keeps pushing it out. Main sessions already decide on
-      stored `Session.updated`; the sub-agent store still needs an explicit
-      value on disk, read by the sweep.
-      - **Sub-agent transcript:** `Record` (`hrdr-agent/src/transcript_log.rs`)
-        carries no timestamp at all, in `Start`, `End` or anywhere else. Add one
-        to the run's terminal record (and to `Start`) so the 7-day expiry is
-        measured from the run's last interaction; an interrupted run with no
-        `End` falls back to its last record's timestamp, and only then to mtime.
-        Decide the encoding (unix seconds, `#[serde(default)]` so old files
-        still parse) and whether a resumed run updates the same field rather
-        than starting a new clock.
-      - **Say what "interaction" means** in the field's doc comment: the last
-        moment the agent itself did something (a save, an event), never a
-        filesystem event. Any sweep that finds no timestamp on an old file must
-        skip it rather than delete on an mtime guess.
     - **The sweep waits for uptime and idleness — requested 2026-12-04.** The
       worker starts its first pass 30 s after launch and repeats hourly, with no
       idle gate (`hrdr-tui/src/lib.rs`), so it can land in the middle of a turn.
-      It must not: run only once the process has been up at least **10 minutes**
-      and the session is idle. "Idle" needs a definition and an observable the
-      worker can read — propose: no turn in flight (no streaming reply, no tool
-      call running, no sub-agent or background command started by this instance
-      still running) and no user input for a short grace window; a turn starting
-      while the sweep runs must not be blocked by it, so keep the sweep on a
-      blocking thread and let it skip a session that is busy rather than wait.
-      Decide whether the same gate applies to the hourly repeat (proposal: yes —
-      an idle hrdr re-checks hourly, a busy one runs the pass later) and whether
-      the 10 minutes is a constant or a config key. The per-session open-lock
-      already prevents the sweep from touching a session another instance has
-      open; this gate is about not competing with _this_ instance's own work.
-    - **Every time and schedule is a config value, in one `retention_` family —
-      shipped (config/env/CLI/policy).** All nine `retention_*` keys
-      (`retention_session_compress_after`, `retention_session_purge_after`,
-      `retention_subagent_compress_after`, `retention_subagent_purge_after`,
-      `retention_sweep_start_after`, `retention_sweep_idle_after`,
-      `retention_sweep_interval`, `retention_purge_named_sessions`,
-      `retention_keep_recent`) plus deprecated `session_compress_after` /
-      `session_purge_after` aliases are wired across TOML, `HRDR_*` env vars,
-      and CLI flags. Still to wire: `retention_subagent_*` into transcript
-      compression/purge, and `retention_sweep_*` into the TUI worker's uptime
-      and idleness gate. Drop the deprecated `session_*` aliases at the next
-      minor.
-    - **Compress the transcripts too, not just the session file — requested
-      2026-12-04.** `compress_session_file` only touches `<id>.json`; the
-      `<id>.jsonl` beside it (main session _and_ each sub-agent run) stays
-      plaintext until the purge deletes it, and it is the bigger file — one line
-      per event, tool args and results included. Compress it to `<id>.jsonl.zst`
-      at the same zstd level and with the same preserved mtime. Each transcript
-      follows its own clock: the main session's with
-      `retention_session_compress_after` (7 days), a sub-agent's with
-      `retention_subagent_compress_after` (**24 h** — a delegated run's output
-      is what piles up fastest and is the least likely to be re-read a day
-      later, while its 7-day purge window still gives six days of access to the
-      compressed copy). Three pieces change with it:
-      - **Read:** `text_lines` (`hrdr-agent/src/transcript_log.rs`) opens the
-        path plainly today. It must decode a `.zst` transparently through
-        `zstd::stream::read::Decoder` + `BufReader`, still splitting on newlines
-        and still applying the output cap to the _decompressed_ bytes (the same
-        rule `Session::load_path` uses). Folding, torn-line salvage and the
-        per-line skip count stay exactly as they are.
-      - **Append:** the JSONL is append-only, so a resumed session must not
-        append onto a compressed file. `TranscriptLog::append` looks for
-        `<path>.zst`, decompresses it to the plaintext atomically, removes the
-        `.zst`, then opens it for appending as today; a decode failure must
-        leave the `.zst` in place and surface as an error rather than start an
-        empty transcript. Decide whether the plaintext is recompressed on the
-        next sweep (it is idle again by then) — proposed yes, no new state
-        needed.
-      - **Who may be compressed:** only a file with no live writer — a session
-        the sweep's open-lock proves closed, and a sub-agent transcript whose
-        run has ended (a `Record::End`, or no live process; a run that was
-        killed mid-stream may have no `End` and must be judged by its timestamp,
-        never by mtime alone). Never compress a file whose agent is still
-        appending.
-      - Keep the same rule as the `.json`: a purge removes whichever of
-        `<id>.jsonl` / `<id>.jsonl.zst` exists.
+      It must not: run only once the process has been up at least
+      `retention_sweep_start_after` (10 minutes default) and the session is
+      idle. "Idle" needs a definition and an observable the worker can read —
+      propose: no turn in flight (no streaming reply, no tool call running, no
+      sub-agent or background command started by this instance still running)
+      and no user input for `retention_sweep_idle_after` (120 s default); a turn
+      starting while the sweep runs must not be blocked by it, so keep the sweep
+      on a blocking thread and let it skip a session that is busy rather than
+      wait. Apply the same gate to repeats on `retention_sweep_interval` (3600 s
+      default) with a shorter retry gap after a skipped pass. The per-session
+      open-lock already prevents the sweep from touching a session another
+      instance has open; this gate is about not competing with _this_ instance's
+      own work.
+    - **Drop deprecated `session_*` aliases at the next minor.**
+      `session_compress_after` / `session_purge_after` (`HRDR_SESSION_*`,
+      `--session-*-after`) remain as deprecated aliases of `retention_session_*`
+      for now.
 17. **Gemini provider and Google AI subscription support — ToS-compliant paths,
     raised 2026-12-04.** Needs the owner's call on which path(s) to build.
     **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /
