@@ -792,17 +792,9 @@ push each verified slice to `main` before proceeding to the next slice.
     - **The cleanup clock must be a stored "last interaction" time, not mtime —
       requested 2026-12-04.** File mtime is the wrong input: a compression, a
       copy or any unrelated touch resets it, and on the sub-agent side a long
-      tail of appends keeps pushing it out. Both stores need an explicit value
-      on disk, read by the sweep.
-      - **Main session:** `Session.updated` (unix seconds) is already written
-        and refreshed on every save (`Session::new`), and `SessionMeta.updated`
-        is read from it. `sweep_dir` nevertheless decides on
-        `entry.metadata() .modified()`. Switch the purge and compress decisions
-        to the file's `updated` field; the purge path already calls
-        `Session::load_path` before deleting, so it can read the value it is
-        deciding on. Compression preserves mtime today only to keep the purge
-        clock stable — with `updated` stored, that workaround is no longer
-        load-bearing.
+      tail of appends keeps pushing it out. Main sessions already decide on
+      stored `Session.updated`; the sub-agent store still needs an explicit
+      value on disk, read by the sweep.
       - **Sub-agent transcript:** `Record` (`hrdr-agent/src/transcript_log.rs`)
         carries no timestamp at all, in `Start`, `End` or anywhere else. Add one
         to the run's terminal record (and to `Start`) so the 7-day expiry is
@@ -830,19 +822,6 @@ push each verified slice to `main` before proceeding to the next slice.
       the 10 minutes is a constant or a config key. The per-session open-lock
       already prevents the sweep from touching a session another instance has
       open; this gate is about not competing with _this_ instance's own work.
-    - **Only one instance may sweep at a time — requested 2026-12-04.** The
-      per-session open-lock stops two sweepers acting on the _same_ session, but
-      two instances can still scan the same directory at once (both stat every
-      file, both run the attachment-blob GC, both compress) with nothing
-      arbitrating between them. Take one cross-process lock for the whole pass:
-      an `O_EXCL`-created `sessions/.sweep.lock`, same `PID TIMESTAMP` shape and
-      stale handling as [`acquire_open_lock_mode`] (`session.rs`) — reap a dead
-      owner or one older than `STALE_LOCK_AGE_SECS`, and if the owner is live,
-      **skip this pass** rather than queue; the next hourly tick tries again.
-      Hold it for the entire pass (compress, purge and blob GC) and remove it on
-      drop, so a crash mid-sweep leaves a lock the next run can prove stale.
-      Note it is one machine's `sessions/` root: instances on other hosts have
-      their own, which is correct — nothing is shared across them.
     - **Every time and schedule is a config value, in one `retention_` family —
       requested 2026-12-04.** Follow the existing shape (`Option<u64>` in the
       config file, `HRDR_*` env var, CLI flag, seconds, `0` disables), so the

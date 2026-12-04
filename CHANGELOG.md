@@ -34,6 +34,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Session retention now uses a cross-process sweep lock and the stored
+  `Session.updated` timestamp.** `sweep_sessions` acquires an `O_EXCL`
+  `sessions/.sweep.lock` for the full pass (reaping stale locks past
+  `STALE_LOCK_AGE_SECS` and skipping immediately when another live hrdr instance
+  is sweeping), so only one instance scans, compresses, purges, or runs blob GC
+  at a time. `sweep_dir` now decides compression and purge eligibility from each
+  session's stored `updated` unix-second timestamp (re-checked under the
+  per-session open-lock) instead of filesystem `mtime`, and skips unparseable
+  files or files with no stored timestamp (`updated == 0`) rather than falling
+  back to `mtime`. (`crates/hrdr-agent`).
+
 - **Tool groups now have a single expansion level.** Expanding a collapsed tool
   group renders every settled call in full instead of capping each call to a
   preview that required a second click to expand. Clicking the group summary or

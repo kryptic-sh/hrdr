@@ -462,6 +462,11 @@ pub struct Session {
     pub version: u32,
     /// Unix seconds.
     pub created: u64,
+    /// Unix seconds of the last agent interaction (a save or event) — never a
+    /// filesystem event. Retention's compression and purge clocks decide from
+    /// this timestamp rather than file mtime; a file with `0` or no stored
+    /// timestamp is skipped.
+    #[serde(default)]
     pub updated: u64,
     #[serde(flatten)]
     pub state: SessionState,
@@ -539,6 +544,7 @@ pub struct SessionMeta {
     pub name: String,
     /// The working directory this session belongs to (empty when unreadable).
     pub cwd: String,
+    /// Unix seconds of the last agent interaction (`Session.updated`).
     pub updated: u64,
     /// Absolute path to the session file.
     pub path: PathBuf,
@@ -705,6 +711,20 @@ fn remove_open_lock_file_if_owned(lock_path: &Path, pid: u32, created: Option<u6
     }
 }
 
+/// Write `PID TIMESTAMP [LEASE]` into a newly created lock file and return
+/// `(pid, lease_created)` for ownership-checked release on drop.
+fn write_leased_lock_content(f: &mut std::fs::File) -> (u32, Option<u64>) {
+    let lease = hrdr_tools::current_process_lease();
+    let pid = std::process::id();
+    let content = match lease {
+        Some(lease) => format!("{pid} {} {}", hrdr_tools::unix_now(), lease.created),
+        None => format!("{pid} {}", hrdr_tools::unix_now()),
+    };
+    let _ = f.write_all(content.as_bytes());
+    let _ = f.flush();
+    (pid, lease.map(|lease| lease.created))
+}
+
 /// The session is already held open by a live process. Carries the owner's PID
 /// and the unix timestamp it acquired the lock, so a caller can name it in a
 /// clear refusal message.
@@ -767,21 +787,14 @@ fn acquire_open_lock_mode(
             .open(&lock_path)
         {
             Ok(mut f) => {
-                let lease = hrdr_tools::current_process_lease();
-                let pid = std::process::id();
-                let content = match lease {
-                    Some(lease) => format!("{pid} {} {}", hrdr_tools::unix_now(), lease.created),
-                    None => format!("{pid} {}", hrdr_tools::unix_now()),
-                };
-                let _ = f.write_all(content.as_bytes());
-                let _ = f.flush();
+                let (pid, created) = write_leased_lock_content(&mut f);
                 drop(f);
                 return Ok(SessionLock {
                     lock_path,
                     session_id: sanitize_name(id),
                     backed: true,
                     pid,
-                    created: lease.map(|lease| lease.created),
+                    created,
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -990,6 +1003,79 @@ fn replay_journal(path: &Path, messages: &mut Vec<Message>) {
         };
         messages.extend(chunk.messages);
     }
+}
+
+/// Read a `.json` or `.json.zst` session file into a string, enforcing
+/// [`MAX_SESSION_FILE_BYTES`] on both metadata length and decoded bytes.
+fn read_session_file_text(path: &Path, unix_style_paths: bool) -> Result<String> {
+    let f = std::fs::File::open(path).with_context(|| {
+        format!(
+            "opening {}",
+            hrdr_tools::display_path(path, unix_style_paths)
+        )
+    })?;
+    let len = f
+        .metadata()
+        .with_context(|| {
+            format!(
+                "reading metadata for {}",
+                hrdr_tools::display_path(path, unix_style_paths)
+            )
+        })?
+        .len();
+    // A `.json.zst` file is zstd-compressed (retention compressed an idle
+    // session); decode it through the same output cap. The limit for a
+    // plaintext file is on its own length; for a compressed one it is on the
+    // *decompressed* bytes (a small archive can expand past the cap), so both
+    // paths read through `take(limit + 1)` and check the resulting length.
+    let is_compressed = path.extension().and_then(|e| e.to_str()) == Some("zst");
+    let mut data = String::new();
+    if is_compressed {
+        let dec = zstd::stream::read::Decoder::new(f).with_context(|| {
+            format!(
+                "opening zstd stream for {}",
+                hrdr_tools::display_path(path, unix_style_paths)
+            )
+        })?;
+        dec.take(MAX_SESSION_FILE_BYTES + 1)
+            .read_to_string(&mut data)
+            .with_context(|| {
+                format!(
+                    "decompressing {}",
+                    hrdr_tools::display_path(path, unix_style_paths)
+                )
+            })?;
+    } else {
+        if len > MAX_SESSION_FILE_BYTES {
+            anyhow::bail!(
+                "session file {} is {:.1} MiB, exceeds the {:.1} MiB limit",
+                hrdr_tools::display_path(path, unix_style_paths),
+                len as f64 / (1024.0 * 1024.0),
+                MAX_SESSION_FILE_BYTES as f64 / (1024.0 * 1024.0),
+            );
+        }
+        data.reserve(1024.min(len as usize));
+        // Read through a limit so a file that grew between metadata and read
+        // cannot OOM the process.
+        f.take(MAX_SESSION_FILE_BYTES + 1)
+            .read_to_string(&mut data)
+            .with_context(|| {
+                format!(
+                    "reading {}",
+                    hrdr_tools::display_path(path, unix_style_paths)
+                )
+            })?;
+    }
+    // Reject the data if more bytes were present than allowed (take()
+    // silently truncates past the limit, so we must check).
+    if data.len() as u64 > MAX_SESSION_FILE_BYTES {
+        anyhow::bail!(
+            "session file {} exceeds the {:.1} MiB limit",
+            hrdr_tools::display_path(path, unix_style_paths),
+            MAX_SESSION_FILE_BYTES as f64 / (1024.0 * 1024.0),
+        );
+    }
+    Ok(data)
 }
 
 impl Session {
@@ -1274,73 +1360,7 @@ impl Session {
     /// needs to know which digests are still spoken for, and resolving would pull
     /// every attachment in every surviving session into memory to learn it.
     fn parse_path(path: &Path, unix_style_paths: bool) -> Result<Session> {
-        let f = std::fs::File::open(path).with_context(|| {
-            format!(
-                "opening {}",
-                hrdr_tools::display_path(path, unix_style_paths)
-            )
-        })?;
-        let len = f
-            .metadata()
-            .with_context(|| {
-                format!(
-                    "reading metadata for {}",
-                    hrdr_tools::display_path(path, unix_style_paths)
-                )
-            })?
-            .len();
-        // A `.json.zst` file is zstd-compressed (retention compressed an idle
-        // session); decode it through the same output cap. The limit for a
-        // plaintext file is on its own length; for a compressed one it is on the
-        // *decompressed* bytes (a small archive can expand past the cap), so both
-        // paths read through `take(limit + 1)` and check the resulting length.
-        let is_compressed = path.extension().and_then(|e| e.to_str()) == Some("zst");
-        let mut data = String::new();
-        if is_compressed {
-            let dec = zstd::stream::read::Decoder::new(f).with_context(|| {
-                format!(
-                    "opening zstd stream for {}",
-                    hrdr_tools::display_path(path, unix_style_paths)
-                )
-            })?;
-            dec.take(MAX_SESSION_FILE_BYTES + 1)
-                .read_to_string(&mut data)
-                .with_context(|| {
-                    format!(
-                        "decompressing {}",
-                        hrdr_tools::display_path(path, unix_style_paths)
-                    )
-                })?;
-        } else {
-            if len > MAX_SESSION_FILE_BYTES {
-                anyhow::bail!(
-                    "session file {} is {:.1} MiB, exceeds the {:.1} MiB limit",
-                    hrdr_tools::display_path(path, unix_style_paths),
-                    len as f64 / (1024.0 * 1024.0),
-                    MAX_SESSION_FILE_BYTES as f64 / (1024.0 * 1024.0),
-                );
-            }
-            data.reserve(1024.min(len as usize));
-            // Read through a limit so a file that grew between metadata and read
-            // cannot OOM the process.
-            f.take(MAX_SESSION_FILE_BYTES + 1)
-                .read_to_string(&mut data)
-                .with_context(|| {
-                    format!(
-                        "reading {}",
-                        hrdr_tools::display_path(path, unix_style_paths)
-                    )
-                })?;
-        }
-        // Reject the data if more bytes were present than allowed (take()
-        // silently truncates past the limit, so we must check).
-        if data.len() as u64 > MAX_SESSION_FILE_BYTES {
-            anyhow::bail!(
-                "session file {} exceeds the {:.1} MiB limit",
-                hrdr_tools::display_path(path, unix_style_paths),
-                MAX_SESSION_FILE_BYTES as f64 / (1024.0 * 1024.0),
-            );
-        }
+        let data = read_session_file_text(path, unix_style_paths)?;
         let mut session: Session = serde_json::from_str(&data).with_context(|| {
             format!(
                 "parsing {}",
@@ -1662,23 +1682,100 @@ pub fn list_sessions(unix_style_paths: bool) -> Vec<SessionMeta> {
 
 // ── retention: compress idle sessions, purge old auto-named ones ──────────────
 //
-// A background worker calls [`sweep_sessions`]
-// every hour. It is peer-safe: multiple hrdr instances can run at once, and the
-// sweep acts on a session only if it can take that session's open-lock — which
-// fails (skipped) when a live instance is using it or another sweeper is on it.
+// A background worker calls [`sweep_sessions`] every hour. It is peer-safe:
+// multiple hrdr instances can run at once, and `sessions/.sweep.lock` ensures
+// only one instance sweeps at a time (if a live owner holds it, the pass skips
+// immediately). For each eligible session, the sweep also takes that session's
+// open-lock — which fails (skipped) when a live instance has it open.
+
+/// Cross-process lock file held for the duration of one [`sweep_sessions`] pass.
+fn sweep_lock_path(base: &Path) -> PathBuf {
+    base.join(".sweep.lock")
+}
+
+/// Owned guard for `sessions/.sweep.lock`, ensuring at most one hrdr instance
+/// runs a retention pass at a time.
+#[derive(Debug)]
+struct SweepLock {
+    lock_path: PathBuf,
+    pid: u32,
+    created: Option<u64>,
+}
+
+impl Drop for SweepLock {
+    fn drop(&mut self) {
+        remove_open_lock_file_if_owned(&self.lock_path, self.pid, self.created);
+    }
+}
+
+/// Try to acquire `sessions/.sweep.lock` without waiting.
+///
+/// Reaps a stale lock (a dead owner past [`STALE_LOCK_AGE_SECS`], or an
+/// unparseable lock aged past it) and retries; if a live owner holds the lock
+/// or the file cannot be created, returns `None` so this pass skips immediately.
+fn acquire_sweep_lock(base: &Path) -> Option<SweepLock> {
+    let lock_path = sweep_lock_path(base);
+    for _ in 0..OPEN_LOCK_ACQUIRE_ATTEMPTS {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(mut f) => {
+                let (pid, created) = write_leased_lock_content(&mut f);
+                drop(f);
+                return Some(SweepLock {
+                    lock_path,
+                    pid,
+                    created,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if crate::store_lock::is_stale_lock(
+                    &lock_path,
+                    STALE_LOCK_AGE_SECS,
+                    SESSION_LOCK_LEASE_FIELD,
+                ) {
+                    let _ = std::fs::remove_file(&lock_path);
+                    continue;
+                }
+                return None;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Minimal header fields read by retention before taking a session's open-lock
+/// or deserializing its full message history.
+#[derive(Deserialize)]
+struct SweepMeta {
+    #[serde(default)]
+    updated: u64,
+}
+
+fn read_sweep_meta(path: &Path) -> Option<SweepMeta> {
+    let data = read_session_file_text(path, true).ok()?;
+    serde_json::from_str(&data).ok()
+}
 
 /// One retention pass over every stored session. `compress_after` /
 /// `purge_after` are ages in seconds; `None` or `0` disables that phase.
 ///
-/// - A session whose file mtime is older than `compress_after` and is still
-///   plaintext (`<id>.json`) is zstd-compressed to `<id>.json.zst`, preserving
-///   its mtime so the purge clock is not reset.
-/// - A session whose file mtime is older than `purge_after` is deleted — but
-///   ONLY if it was not named by the user (`named_by_user == false`).
+/// - A session whose stored [`Session::updated`] timestamp is older than
+///   `compress_after` and is still plaintext (`<id>.json`) is zstd-compressed
+///   to `<id>.json.zst`.
+/// - A session whose stored [`Session::updated`] timestamp is older than
+///   `purge_after` is deleted — but ONLY if it was not named by the user
+///   (`named_by_user == false`).
+/// - Files that cannot be parsed or carry no stored timestamp (`updated == 0`)
+///   are skipped rather than judged from filesystem mtime.
 ///
-/// Best-effort throughout: any per-file error (a busy lock, an unreadable file)
-/// skips that file and the sweep continues. Cheap to call when nothing is due —
-/// it decides by `stat` mtime and only opens a file it is about to act on.
+/// Best-effort throughout: acquires `sessions/.sweep.lock` for the entire pass
+/// (skipping immediately if another live instance is sweeping), and any
+/// per-file error (a busy open-lock, an unreadable file) skips that file while
+/// the sweep continues.
 pub fn sweep_sessions(compress_after: Option<u64>, purge_after: Option<u64>) {
     let compress_after = compress_after.filter(|&t| t > 0);
     let purge_after = purge_after.filter(|&t| t > 0);
@@ -1686,6 +1783,12 @@ pub fn sweep_sessions(compress_after: Option<u64>, purge_after: Option<u64>) {
         return;
     }
     let base = sessions_dir();
+    if !base.is_dir() {
+        return;
+    }
+    let Some(_sweep_lock) = acquire_sweep_lock(&base) else {
+        return;
+    };
     // Legacy flat layout, then each per-cwd subdirectory. `subagents/` sits under
     // a cwd dir (not a direct child of base) and holds `.jsonl` files, so it is
     // never treated as a session dir nor swept.
@@ -1700,8 +1803,9 @@ pub fn sweep_sessions(compress_after: Option<u64>, purge_after: Option<u64>) {
     }
 }
 
-/// Sweep one directory of session files (non-recursive), acting on each that is
-/// past a threshold. See [`sweep_sessions`].
+/// Sweep one directory of session files (non-recursive), acting on each whose
+/// stored [`Session::updated`] timestamp is past a threshold. See
+/// [`sweep_sessions`].
 fn sweep_dir(dir: &Path, compress_after: Option<u64>, purge_after: Option<u64>) {
     let now = hrdr_tools::unix_now();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1720,16 +1824,16 @@ fn sweep_dir(dir: &Path, compress_after: Option<u64>, purge_after: Option<u64>) 
         if !is_json && !name.ends_with(".json.zst") {
             continue;
         }
-        let Some(mtime) = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-        else {
+        // Decide from the stored `updated` timestamp, never filesystem mtime.
+        // Unparseable files or files without a stored timestamp (`0`) are
+        // skipped rather than guessed from mtime.
+        let Some(meta) = read_sweep_meta(&path) else {
             continue;
         };
-        let age = now.saturating_sub(mtime);
+        if meta.updated == 0 {
+            continue;
+        }
+        let age = now.saturating_sub(meta.updated);
         let want_purge = purge_after.is_some_and(|t| age > t);
         let want_compress = is_json && compress_after.is_some_and(|t| age > t);
         if !want_purge && !want_compress {
@@ -1746,34 +1850,37 @@ fn sweep_dir(dir: &Path, compress_after: Option<u64>, purge_after: Option<u64>) 
         if id != sanitize_name(&id) {
             continue;
         }
-        // Take the session's open-lock. Busy → a live instance is using it, or
-        // another sweeper is on it; either way, skip. Held for the whole action.
+        // Take the session's open-lock. Busy → a live instance is using it;
+        // skip. Held for the whole action.
         let Ok(_lock) = acquire_open_lock(dir, &id) else {
             continue;
         };
-        if want_purge {
-            // Retention discards read errors; use the default diagnostic style.
-            match Session::load_path(&path, true) {
-                // Auto-named and old enough → purge outright, together with the
-                // session's derived data: its sibling transcript jsonl and its
-                // sub-agents' transcript dir. Otherwise deleting the `.json` orphans
-                // them under `sessions/<cwd>/`.
-                Ok(s) if !s.state.named_by_user => {
-                    let _ = std::fs::remove_file(&path);
-                    let _ = std::fs::remove_file(dir.join(format!("{id}.jsonl")));
-                    let _ = std::fs::remove_file(journal_file(dir, &id));
-                    let _ = std::fs::remove_dir_all(dir.join("subagents").join(&id));
-                    // Its attachment blobs are shared with every other session in
-                    // this directory, so they cannot be deleted from here — the
-                    // GC below decides, once every survivor has been consulted.
-                    purged = true;
-                    continue;
-                }
-                // User-named → keep. It may still be a compression candidate below.
-                Ok(_) => {}
-                // Unparseable → leave it for `/doctor` rather than delete blindly.
-                Err(_) => continue,
-            }
+        // Re-read under the open-lock so a session saved between the pre-check
+        // and lock acquisition is never purged or compressed on a stale
+        // timestamp, and corrupt files are left intact for `/doctor`.
+        let Ok(session) = Session::parse_path(&path, true) else {
+            continue;
+        };
+        if session.updated == 0 {
+            continue;
+        }
+        let age = hrdr_tools::unix_now().saturating_sub(session.updated);
+        let want_purge = purge_after.is_some_and(|t| age > t);
+        let want_compress = is_json && compress_after.is_some_and(|t| age > t);
+        if want_purge && !session.state.named_by_user {
+            // Auto-named and old enough → purge outright, together with the
+            // session's derived data: its sibling transcript jsonl and its
+            // sub-agents' transcript dir. Otherwise deleting the `.json`
+            // orphans them under `sessions/<cwd>/`.
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(dir.join(format!("{id}.jsonl")));
+            let _ = std::fs::remove_file(journal_file(dir, &id));
+            let _ = std::fs::remove_dir_all(dir.join("subagents").join(&id));
+            // Its attachment blobs are shared with every other session in this
+            // directory, so they cannot be deleted from here — the GC below
+            // decides, once every survivor has been consulted.
+            purged = true;
+            continue;
         }
         if want_compress {
             let _ = compress_session_file(&path);
@@ -1850,8 +1957,8 @@ fn compress_session_file(json_path: &Path) -> Result<()> {
     let zst_path = json_path.with_extension("json.zst");
     crate::write_atomic(&zst_path, &compressed)
         .with_context(|| format!("writing {}", zst_path.display()))?;
-    // Keep the compressed file's mtime equal to the plaintext's, so compression
-    // does not reset the "last used" clock the purge phase reads.
+    // Preserve the plaintext's mtime on the compressed copy as a courtesy for
+    // external tools (retention itself reads `Session.updated`).
     let _ = std::fs::set_times(
         &zst_path,
         std::fs::FileTimes::new().set_modified(orig_mtime),
@@ -2780,11 +2887,25 @@ mod tests {
 
     // ── retention: compress / purge sweep ─────────────────────────────────────
 
-    /// Backdate a file's mtime by `secs_old` seconds so the sweep sees it as idle.
+    /// Backdate a file's mtime by `secs_old` seconds.
     fn age_file(path: &Path, secs_old: u64) {
         let ts = hrdr_tools::unix_now().saturating_sub(secs_old);
         let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(ts);
         std::fs::set_times(path, std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+    }
+
+    /// Save a session whose stored `created`/`updated` timestamps are backdated
+    /// by `secs_old` seconds (while its filesystem mtime remains fresh).
+    fn save_aged_session(st: SessionState, id: &str, secs_old: u64) -> PathBuf {
+        let ts = hrdr_tools::unix_now().saturating_sub(secs_old);
+        Session {
+            version: SESSION_VERSION,
+            created: ts,
+            updated: ts,
+            state: st,
+        }
+        .save(id, true)
+        .unwrap()
     }
 
     #[test]
@@ -2837,20 +2958,13 @@ mod tests {
             let month = 30 * 24 * 60 * 60;
 
             // (a) auto-named, older than a month → purged.
-            Session::new(state("old-auto", &cwd))
-                .save("old-auto", true)
-                .unwrap();
-            age_file(&session_file_path(&cwd, "old-auto"), month + 1000);
+            save_aged_session(state("old-auto", &cwd), "old-auto", month + 1000);
             // (b) user-named, older than a month → kept, but compressed.
             let mut named = state("kept", &cwd);
             named.named_by_user = true;
-            Session::new(named).save("old-named", true).unwrap();
-            age_file(&session_file_path(&cwd, "old-named"), month + 1000);
+            save_aged_session(named, "old-named", month + 1000);
             // (c) auto-named, older than a week but not a month → compressed only.
-            Session::new(state("weekish", &cwd))
-                .save("weekish", true)
-                .unwrap();
-            age_file(&session_file_path(&cwd, "weekish"), week + 1000);
+            save_aged_session(state("weekish", &cwd), "weekish", week + 1000);
             // (d) fresh → untouched.
             Session::new(state("fresh", &cwd))
                 .save("fresh", true)
@@ -2945,11 +3059,7 @@ mod tests {
                 .to_string_lossy()
                 .to_string();
             let month = 30 * 24 * 60 * 60;
-            Session::new(state("busy", &cwd))
-                .save("busy", true)
-                .unwrap();
-            let json = session_file_path(&cwd, "busy");
-            age_file(&json, month + 1000);
+            let json = save_aged_session(state("busy", &cwd), "busy", month + 1000);
             // A live instance holds the open-lock; the sweep must not touch it.
             let _lock = acquire_open_lock(&session_dir(&cwd), "busy").unwrap();
             sweep_sessions(Some(month / 4), Some(month));
@@ -2968,8 +3078,9 @@ mod tests {
             let month = 30 * 24 * 60 * 60;
             // A fresh auto-named session sharing the directory, plus the
             // `subagents/` dir with a marker — the sibling data the escape would
-            // wipe. The crafted file below is a zstd-compressed copy of the real
-            // session's body, so it parses as a valid auto-named session.
+            // wipe. The crafted file below is a zstd-compressed serialized aged
+            // `Session` (`state("crafted", &cwd)`), so it parses as a valid
+            // auto-named session past the purge threshold.
             Session::new(state("kept", &cwd))
                 .save("kept", true)
                 .unwrap();
@@ -2983,10 +3094,16 @@ mod tests {
             // Without the round-trip guard the purge would delete derived data
             // via `subagents/..` — which resolves to the session dir itself and
             // wipes every session in this cwd. It must instead be skipped whole.
-            let src = std::fs::read(session_file_path(&cwd, "kept")).unwrap();
+            let old_ts = hrdr_tools::unix_now().saturating_sub(month + 1000);
+            let aged = Session {
+                version: SESSION_VERSION,
+                created: old_ts,
+                updated: old_ts,
+                state: state("crafted", &cwd),
+            };
+            let src = serde_json::to_vec(&aged).unwrap();
             let crafted = dir.join("..json.zst");
             std::fs::write(&crafted, zstd::encode_all(&src[..], 3).unwrap()).unwrap();
-            age_file(&crafted, month + 1000);
 
             sweep_sessions(Some(month / 4), Some(month));
 
@@ -3013,10 +3130,7 @@ mod tests {
             // A genuine hrdr-written session (sanitized id) old enough to purge,
             // with the sibling transcript and the subagents dir it owns — both
             // must go with it, so the round-trip guard is not too broad.
-            Session::new(state("gone", &cwd))
-                .save("gone", true)
-                .unwrap();
-            age_file(&session_file_path(&cwd, "gone"), month + 1000);
+            save_aged_session(state("gone", &cwd), "gone", month + 1000);
             let transcript = session_transcript_path(&cwd, "gone");
             std::fs::write(&transcript, "transcript").unwrap();
             let sub = child_transcript_dir(&cwd, "gone");
@@ -3031,6 +3145,195 @@ mod tests {
             );
             assert!(!transcript.exists(), "sibling jsonl purged with it");
             assert!(!sub.exists(), "subagents dir purged with it");
+        });
+    }
+
+    #[test]
+    fn sweep_acts_on_old_stored_updated_even_with_fresh_mtime() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let week = 7 * 24 * 60 * 60;
+            let month = 30 * 24 * 60 * 60;
+
+            // Both files are freshly written (fresh mtime), but their stored
+            // `updated` timestamps are past the purge/compress thresholds.
+            let doomed = save_aged_session(state("doomed", &cwd), "doomed", month + 1000);
+            let idle = save_aged_session(state("idle", &cwd), "idle", week + 1000);
+
+            sweep_sessions(Some(week), Some(month));
+
+            assert!(
+                !doomed.exists() && !doomed.with_extension("json.zst").exists(),
+                "old stored `updated` is purged despite fresh mtime"
+            );
+            assert!(
+                !idle.exists() && idle.with_extension("json.zst").exists(),
+                "old stored `updated` is compressed despite fresh mtime"
+            );
+        });
+    }
+
+    #[test]
+    fn sweep_spares_fresh_stored_updated_even_with_old_mtime() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let week = 7 * 24 * 60 * 60;
+            let month = 30 * 24 * 60 * 60;
+
+            let path = Session::new(state("fresh-updated", &cwd))
+                .save("fresh-updated", true)
+                .unwrap();
+            age_file(&path, month + 1000);
+
+            sweep_sessions(Some(week), Some(month));
+
+            assert!(
+                path.exists(),
+                "fresh stored `updated` is never purged despite old mtime"
+            );
+            assert!(
+                !path.with_extension("json.zst").exists(),
+                "fresh stored `updated` is never compressed despite old mtime"
+            );
+        });
+    }
+
+    #[test]
+    fn sweep_skips_sessions_with_missing_or_zero_updated() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let week = 7 * 24 * 60 * 60;
+            let month = 30 * 24 * 60 * 60;
+            let dir = session_dir(&cwd);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            // Explicit `updated: 0`.
+            let zero_path = dir.join("zero-updated.json");
+            let zero_session = Session {
+                version: SESSION_VERSION,
+                created: 0,
+                updated: 0,
+                state: state("zero", &cwd),
+            };
+            std::fs::write(&zero_path, serde_json::to_string(&zero_session).unwrap()).unwrap();
+            age_file(&zero_path, month + 1000);
+
+            // Missing `updated` key altogether.
+            let missing_path = dir.join("missing-updated.json");
+            let mut val = serde_json::to_value(&zero_session).unwrap();
+            val.as_object_mut().unwrap().remove("updated");
+            std::fs::write(&missing_path, serde_json::to_string(&val).unwrap()).unwrap();
+            age_file(&missing_path, month + 1000);
+
+            sweep_sessions(Some(week), Some(month));
+
+            assert!(
+                zero_path.exists() && !zero_path.with_extension("json.zst").exists(),
+                "zero `updated` is skipped rather than compressed or purged"
+            );
+            assert!(
+                missing_path.exists() && !missing_path.with_extension("json.zst").exists(),
+                "missing `updated` is skipped rather than compressed or purged"
+            );
+        });
+    }
+
+    #[test]
+    fn sweep_skips_pass_when_sweep_lock_is_held_by_live_owner() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let week = 7 * 24 * 60 * 60;
+            let month = 30 * 24 * 60 * 60;
+
+            let doomed = save_aged_session(state("doomed", &cwd), "doomed", month + 1000);
+            let idle = save_aged_session(state("idle", &cwd), "idle", week + 1000);
+
+            let base = sessions_dir();
+            let held = acquire_sweep_lock(&base).expect("first sweep lock acquires");
+            assert!(sweep_lock_path(&base).exists());
+
+            // Second sweep pass skips immediately while the live lock is held.
+            sweep_sessions(Some(week), Some(month));
+            assert!(doomed.exists(), "held .sweep.lock skips purge");
+            assert!(
+                idle.exists() && !idle.with_extension("json.zst").exists(),
+                "held .sweep.lock skips compression"
+            );
+            assert!(
+                sweep_lock_path(&base).exists(),
+                "skipped pass leaves live .sweep.lock intact"
+            );
+
+            // Once released, the next pass runs and cleans up its own lock.
+            drop(held);
+            assert!(!sweep_lock_path(&base).exists());
+            sweep_sessions(Some(week), Some(month));
+            assert!(!doomed.exists(), "purge runs once .sweep.lock is free");
+            assert!(
+                !idle.exists() && idle.with_extension("json.zst").exists(),
+                "compression runs once .sweep.lock is free"
+            );
+            assert!(
+                !sweep_lock_path(&base).exists(),
+                "completed sweep removes .sweep.lock"
+            );
+        });
+    }
+
+    #[test]
+    fn sweep_reaps_stale_sweep_lock_and_cleans_up_on_completion() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let week = 7 * 24 * 60 * 60;
+            let month = 30 * 24 * 60 * 60;
+
+            // Dead PID + expired timestamp.
+            let doomed = save_aged_session(state("doomed-dead", &cwd), "doomed-dead", month + 1000);
+            let base = sessions_dir();
+            let lock_path = sweep_lock_path(&base);
+            let old_ts = hrdr_tools::unix_now().saturating_sub(STALE_LOCK_AGE_SECS + 60);
+            std::fs::write(&lock_path, format!("4294967294 {old_ts}")).unwrap();
+
+            sweep_sessions(Some(week), Some(month));
+            assert!(!doomed.exists(), "stale dead-PID .sweep.lock was reaped");
+            assert!(
+                !lock_path.exists(),
+                ".sweep.lock removed after sweep completion"
+            );
+
+            // Unparseable lock aged past STALE_LOCK_AGE_SECS.
+            let doomed2 = save_aged_session(
+                state("doomed-corrupt", &cwd),
+                "doomed-corrupt",
+                month + 1000,
+            );
+            std::fs::write(&lock_path, "corrupt").unwrap();
+            age_file(&lock_path, STALE_LOCK_AGE_SECS + 60);
+
+            sweep_sessions(Some(week), Some(month));
+            assert!(
+                !doomed2.exists(),
+                "expired unparseable .sweep.lock was reaped"
+            );
+            assert!(
+                !lock_path.exists(),
+                ".sweep.lock removed after sweep completion"
+            );
         });
     }
 
@@ -4033,13 +4336,13 @@ mod tests {
             let mut only_mine = Message::user("mine");
             only_mine.attachments = vec![png(2, "only-mine.png")];
             doomed.messages.push(only_mine);
-            Session::new(doomed).save("doomed", true).unwrap();
+            save_aged_session(doomed, "doomed", month + 1000);
 
             // User-named → survives the purge (it is compressed instead), and
             // references the same image bytes as the doomed one.
             let mut keeper = state_with("keeper", &cwd, vec![png(1, "shared.png")]);
             keeper.named_by_user = true;
-            Session::new(keeper).save("keeper", true).unwrap();
+            save_aged_session(keeper, "keeper", month + 1000);
 
             let shared = crate::AttachmentRef::of(&png(1, "x.png")).sha256;
             let orphan = crate::AttachmentRef::of(&png(2, "x.png")).sha256;
@@ -4049,10 +4352,7 @@ mod tests {
                 v
             });
 
-            // Age everything past the purge threshold — the session files so the
-            // sweep acts, the blobs so they are outside the GC's grace window.
-            age_file(&session_file_path(&cwd, "doomed"), month + 1000);
-            age_file(&session_file_path(&cwd, "keeper"), month + 1000);
+            // Age the blobs past the GC's grace window so the orphan is collected.
             let blob_dir = crate::attachment_store::blob_dir_in(&session_dir(&cwd));
             age_file(&blob_dir.join(&shared), month + 1000);
             age_file(&blob_dir.join(&orphan), month + 1000);
@@ -4230,13 +4530,14 @@ mod tests {
                 .to_string_lossy()
                 .to_string();
             let month = 30 * 24 * 60 * 60;
-            Session::new(state_with("doomed", &cwd, vec![png(1, "a.png")]))
-                .save("doomed", true)
-                .unwrap();
+            save_aged_session(
+                state_with("doomed", &cwd, vec![png(1, "a.png")]),
+                "doomed",
+                month + 1000,
+            );
             let digest = crate::AttachmentRef::of(&png(1, "a.png")).sha256;
             std::fs::write(session_dir(&cwd).join("broken.json"), "not valid json").unwrap();
 
-            age_file(&session_file_path(&cwd, "doomed"), month + 1000);
             age_file(
                 &crate::attachment_store::blob_dir_in(&session_dir(&cwd)).join(&digest),
                 month + 1000,
