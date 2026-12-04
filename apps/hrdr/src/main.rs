@@ -279,15 +279,8 @@ struct Cli {
     #[arg(long, global = true)]
     todo_ttl: Option<u64>,
 
-    /// Compress a session file idle longer than this many seconds (0 disables;
-    /// default one week).
-    #[arg(long, global = true)]
-    session_compress_after: Option<u64>,
-
-    /// Purge an auto-named session idle longer than this many seconds (0
-    /// disables; default one month). User-named sessions are never purged.
-    #[arg(long, global = true)]
-    session_purge_after: Option<u64>,
+    #[command(flatten)]
+    retention: RetentionCliArgs,
 
     /// Print shell completions to stdout and exit
     #[arg(long, value_enum, value_name = "SHELL", hide = true)]
@@ -307,6 +300,102 @@ struct Cli {
     /// word after it is part of the command.
     #[arg(trailing_var_arg = true, value_name = "COMMAND")]
     input: Vec<String>,
+}
+
+#[derive(clap::Args, Debug, Clone, Copy, Default)]
+struct RetentionCliArgs {
+    /// Compress a session file idle longer than this many seconds (0 disables;
+    /// default one week).
+    #[arg(long, global = true)]
+    retention_session_compress_after: Option<u64>,
+
+    /// Purge an eligible session idle longer than this many seconds (0
+    /// disables; default one month).
+    #[arg(long, global = true)]
+    retention_session_purge_after: Option<u64>,
+
+    /// Compress a sub-agent transcript older than this many seconds (0
+    /// disables; default one day).
+    #[arg(long, global = true)]
+    retention_subagent_compress_after: Option<u64>,
+
+    /// Purge a sub-agent transcript older than this many seconds (0 disables;
+    /// default one week).
+    #[arg(long, global = true)]
+    retention_subagent_purge_after: Option<u64>,
+
+    /// Wall-clock seconds after launch before the first background retention
+    /// sweep (0 = immediate; default 600).
+    #[arg(long, global = true)]
+    retention_sweep_start_after: Option<u64>,
+
+    /// Wall-clock seconds without user input to count as idle for background
+    /// retention sweeps (0 disables idle grace; default 120).
+    #[arg(long, global = true)]
+    retention_sweep_idle_after: Option<u64>,
+
+    /// Wall-clock seconds between background retention sweep re-checks (0
+    /// disables background sweep; default 3600).
+    #[arg(long, global = true)]
+    retention_sweep_interval: Option<u64>,
+
+    /// Whether retention purges user-named sessions (`true`/`false`; default
+    /// `false`).
+    #[arg(long, global = true)]
+    retention_purge_named_sessions: Option<bool>,
+
+    /// Always keep the N most recently updated sessions regardless of age (0
+    /// disables the floor; default 10).
+    #[arg(long, global = true)]
+    retention_keep_recent: Option<usize>,
+
+    /// Deprecated alias for `--retention-session-compress-after`.
+    #[arg(long, global = true)]
+    session_compress_after: Option<u64>,
+
+    /// Deprecated alias for `--retention-session-purge-after`.
+    #[arg(long, global = true)]
+    session_purge_after: Option<u64>,
+}
+
+impl RetentionCliArgs {
+    /// Apply retention CLI flags onto `config`, layering deprecated aliases
+    /// first so the new `--retention-*` flags win if both are passed.
+    fn apply(self, config: &mut AgentConfig) {
+        if let Some(n) = self.session_compress_after {
+            config.retention_session_compress_after = Some(n);
+        }
+        if let Some(n) = self.session_purge_after {
+            config.retention_session_purge_after = Some(n);
+        }
+        if let Some(n) = self.retention_session_compress_after {
+            config.retention_session_compress_after = Some(n);
+        }
+        if let Some(n) = self.retention_session_purge_after {
+            config.retention_session_purge_after = Some(n);
+        }
+        if let Some(n) = self.retention_subagent_compress_after {
+            config.retention_subagent_compress_after = Some(n);
+        }
+        if let Some(n) = self.retention_subagent_purge_after {
+            config.retention_subagent_purge_after = Some(n);
+        }
+        if let Some(n) = self.retention_sweep_start_after {
+            config.retention_sweep_start_after = Some(n);
+        }
+        if let Some(n) = self.retention_sweep_idle_after {
+            config.retention_sweep_idle_after = Some(n);
+        }
+        if let Some(n) = self.retention_sweep_interval {
+            config.retention_sweep_interval = Some(n);
+        }
+        if let Some(b) = self.retention_purge_named_sessions {
+            config.retention_purge_named_sessions = b;
+        }
+        if let Some(n) = self.retention_keep_recent {
+            config.retention_keep_recent = n;
+        }
+    }
 }
 
 /// Shells `--completions` can generate for: clap_complete's five core shells
@@ -1003,12 +1092,7 @@ async fn main() -> Result<()> {
     if let Some(n) = cli.todo_ttl {
         ui.todo_ttl = n;
     }
-    if let Some(n) = cli.session_compress_after {
-        config.session_compress_after = Some(n);
-    }
-    if let Some(n) = cli.session_purge_after {
-        config.session_purge_after = Some(n);
-    }
+    cli.retention.apply(&mut config);
 
     if remote_provider && config.has_default_model() {
         eprintln!(
@@ -2139,5 +2223,100 @@ mod colour_tests {
             Some(OsStr::new("xterm-256color"))
         ));
         assert!(!colour_wanted(false, None, None));
+    }
+}
+
+#[cfg(test)]
+mod retention_cli_tests {
+    use super::Cli;
+    use clap::Parser;
+    use hrdr_agent::AgentConfig;
+
+    #[test]
+    fn retention_flags_parse_and_apply() {
+        let cli = Cli::try_parse_from([
+            "hrdr",
+            "--retention-session-compress-after",
+            "101",
+            "--retention-session-purge-after",
+            "202",
+            "--retention-subagent-compress-after",
+            "303",
+            "--retention-subagent-purge-after",
+            "404",
+            "--retention-sweep-start-after",
+            "505",
+            "--retention-sweep-idle-after",
+            "606",
+            "--retention-sweep-interval",
+            "707",
+            "--retention-purge-named-sessions",
+            "true",
+            "--retention-keep-recent",
+            "15",
+        ])
+        .unwrap();
+        let mut cfg = AgentConfig::default();
+        cli.retention.apply(&mut cfg);
+        assert_eq!(cfg.retention_session_compress_after, Some(101));
+        assert_eq!(cfg.retention_session_purge_after, Some(202));
+        assert_eq!(cfg.retention_subagent_compress_after, Some(303));
+        assert_eq!(cfg.retention_subagent_purge_after, Some(404));
+        assert_eq!(cfg.retention_sweep_start_after, Some(505));
+        assert_eq!(cfg.retention_sweep_idle_after, Some(606));
+        assert_eq!(cfg.retention_sweep_interval, Some(707));
+        assert!(cfg.retention_purge_named_sessions);
+        assert_eq!(cfg.retention_keep_recent, 15);
+    }
+
+    #[test]
+    fn omitted_retention_bool_flag_preserves_config() {
+        let cli = Cli::try_parse_from(["hrdr"]).unwrap();
+        let mut cfg = AgentConfig {
+            retention_purge_named_sessions: true,
+            ..Default::default()
+        };
+        cli.retention.apply(&mut cfg);
+        assert!(cfg.retention_purge_named_sessions);
+
+        let cli_false =
+            Cli::try_parse_from(["hrdr", "--retention-purge-named-sessions", "false"]).unwrap();
+        cli_false.retention.apply(&mut cfg);
+        assert!(!cfg.retention_purge_named_sessions);
+    }
+
+    #[test]
+    fn deprecated_session_flags_alias_and_new_flags_win() {
+        // Deprecated flags alone still populate the new fields.
+        let cli = Cli::try_parse_from([
+            "hrdr",
+            "--session-compress-after",
+            "111",
+            "--session-purge-after",
+            "222",
+        ])
+        .unwrap();
+        let mut cfg = AgentConfig::default();
+        cli.retention.apply(&mut cfg);
+        assert_eq!(cfg.retention_session_compress_after, Some(111));
+        assert_eq!(cfg.retention_session_purge_after, Some(222));
+
+        // When both old and new flags are passed, the new flags win.
+        let cli = Cli::try_parse_from([
+            "hrdr",
+            "--session-compress-after",
+            "111",
+            "--retention-session-compress-after",
+            "333",
+            "--session-purge-after",
+            "222",
+            "--retention-session-purge-after",
+            "444",
+        ])
+        .unwrap();
+        let mut cfg = AgentConfig::default();
+        cli.retention.apply(&mut cfg);
+        assert_eq!(cfg.retention_session_compress_after, Some(333));
+        assert_eq!(cfg.retention_session_purge_after, Some(444));
     }
 }

@@ -387,28 +387,38 @@ push each verified slice to `main` before proceeding to the next slice.
    live, idle runtime; the two-TUI test now prints, when the wake never comes,
    the endpoint it messaged and every session discovery still finds, so the next
    recurrence shows whether the receiver's runtime was closed or replaced, or
-   live and not acting. **[Deferred — question for the owner; see the index at
-   the top]** Not fixed: the cause is still unknown, and it has not reproduced
-   locally — on 2026-10-20 the test passed 15 of 15 runs alone and 36 of 36
-   under load (nine rounds of four concurrent copies, each beside a full
-   `hrdr-tools` lib run), Windows, pinned ConPTY host. CI's Windows runner is
-   the only place it has failed. **Decided 2026-12-03:** fix the test rather
-   than add a CI retry. A nextest retry was considered and rejected — it turns a
-   red run into a `FLAKY` badge, and an unattributed race is exactly the case
-   where the second attempt can hide the bug. The fix has to make the wake
-   deterministic or have the test observe a condition that is not timing; the
-   assertion itself must stay (the receiver's first model request carries the
-   message and its provenance), so weakening it is not the answer. The wake path
-   (`forward_arrivals`, `maybe_deliver_peer`, the run loop that calls it) has
-   already been read without finding an accepted message left unwoken, so the
-   next step is instrumentation that says what the receiver's loop was doing
-   when the wake was due. Not reproduced locally (12 runs of the two messaging
-   tests together, 6 of the full `tui_pty` suite, Windows, pinned host). No test
-   covers `stopped_by` being set: nothing can make a pipe accept fail on demand.
-   Same day, one parallel `local_ipc` run failed
-   `native_cross_process_rejects_malformed_truncated_and_stalled_frames` after
-   stalling for 43s; four reruns passed in ~5s. Again 2026-10-18, in a full
-   Windows workspace run beside other sessions' builds: that test and
+   live and not acting. Both recurred on 2026-12-04 (`a7a36ed8`, run
+   47315255425, Windows build + smoke): in
+   `a_live_tui_messages_a_peer_and_is_woken_by_its_reply`, `connections` ended
+   at `16591ms pid 976: accepted` / `answered probe with Accepted`, then
+   `message_session` got
+   `sending the request: The pipe is being closed. (os error 232)` in 294 ms
+   with no new `accepted` entry logged after `16591ms`; in
+   `two_live_tuis_message_each_other`, the receiver (`pid 1216`,
+   `session_id: "new-1216"`) was still live with the exact same `EndpointId` and
+   generation and `unreachable: []`, yet never made its wake request —
+   confirming the receiver's TUI runtime was live and not acting. **[Deferred —
+   question for the owner; see the index at the top]** Not fixed: the cause is
+   still unknown, and it has not reproduced locally — on 2026-10-20 the test
+   passed 15 of 15 runs alone and 36 of 36 under load (nine rounds of four
+   concurrent copies, each beside a full `hrdr-tools` lib run), Windows, pinned
+   ConPTY host. CI's Windows runner is the only place it has failed. **Decided
+   2026-12-03:** fix the test rather than add a CI retry. A nextest retry was
+   considered and rejected — it turns a red run into a `FLAKY` badge, and an
+   unattributed race is exactly the case where the second attempt can hide the
+   bug. The fix has to make the wake deterministic or have the test observe a
+   condition that is not timing; the assertion itself must stay (the receiver's
+   first model request carries the message and its provenance), so weakening it
+   is not the answer. The wake path (`forward_arrivals`, `maybe_deliver_peer`,
+   the run loop that calls it) has already been read without finding an accepted
+   message left unwoken, so the next step is instrumentation that says what the
+   receiver's loop was doing when the wake was due. Not reproduced locally (12
+   runs of the two messaging tests together, 6 of the full `tui_pty` suite,
+   Windows, pinned host). No test covers `stopped_by` being set: nothing can
+   make a pipe accept fail on demand. Same day, one parallel `local_ipc` run
+   failed `native_cross_process_rejects_malformed_truncated_and_stalled_frames`
+   after stalling for 43s; four reruns passed in ~5s. Again 2026-10-18, in a
+   full Windows workspace run beside other sessions' builds: that test and
    `native_cross_process_sequential_clients` failed on a `TimedOut` connect, and
    in the same binary `lsp::tests::pre_warm_spawns_the_server_before_any_edit`
    and `json_rpc_error_responses_are_forwarded_not_discarded` found "the python3
@@ -778,17 +788,15 @@ push each verified slice to `main` before proceeding to the next slice.
       `sweep_sessions(config.session_compress_after, config.session_purge_after)`
       — first pass 30 s after start, then hourly. The defaults
       (`hrdr-agent/src/config.rs`) are compress after 7 days and purge after 30
-      days idle; both are configurable (`session_purge_after` in seconds, 0
-      disables the phase). A purge deletes the session's `.json`/`.json.zst`,
-      its `.jsonl`, the journal and `subagents/<id>/`, under that session's
-      open-lock, so a session another instance has open is skipped. **The gap is
-      the exemption:** only sessions with `named_by_user == false` are purged —
-      a session the user named is kept forever. Decide whether a named session
-      should also expire after 30 idle days (the request says "just like the
-      sub-agents"), and if so whether naming extends the window or is meant to
-      keep it for good. Note also that the sub-agent 7-day rule is shorter than
-      its parent session's 30, so a live session keeps a transcript directory
-      whose files inside it have already expired.
+      days idle; both are configurable (`retention_session_purge_after` in
+      seconds, 0 disables the phase). A purge deletes the session's
+      `.json`/`.json.zst`, its `.jsonl`, the journal and `subagents/<id>/`,
+      under that session's open-lock, so a session another instance has open is
+      skipped. `retention_purge_named_sessions` (default `false`) and
+      `retention_keep_recent` (default `10`) are now wired via `RetentionPolicy`
+      / `sweep_sessions_with_policy`. Note that the sub-agent 7-day rule is
+      shorter than its parent session's 30, so a live session keeps a transcript
+      directory whose files inside it have already expired.
     - **The cleanup clock must be a stored "last interaction" time, not mtime —
       requested 2026-12-04.** File mtime is the wrong input: a compression, a
       copy or any unrelated touch resets it, and on the sub-agent side a long
@@ -823,47 +831,17 @@ push each verified slice to `main` before proceeding to the next slice.
       already prevents the sweep from touching a session another instance has
       open; this gate is about not competing with _this_ instance's own work.
     - **Every time and schedule is a config value, in one `retention_` family —
-      requested 2026-12-04.** Follow the existing shape (`Option<u64>` in the
-      config file, `HRDR_*` env var, CLI flag, seconds, `0` disables), so the
-      keys read alike and each phase can be turned off on its own. Every key
-      carries the same `retention_` prefix, so a user scanning the config file
-      sees one block rather than guessing which of `session_*`, `subagent_*` and
-      `sweep_*` belong together:
-      - `retention_session_purge_after` — 30 days idle (main session expiry).
-      - `retention_session_compress_after` — 7 days idle (compress the `.json`
-        to `.json.zst`).
-      - `retention_subagent_compress_after` — 24 h (sub-agent transcript
-        compressed after one idle day).
-      - `retention_subagent_purge_after` — 7 days (sub-agent transcript expiry).
-      - `retention_sweep_start_after` — 600 s; the offset after launch before
-        the first pass (the requested 10 minutes).
-      - `retention_sweep_idle_after` — propose 120 s; how long without user
-        input counts as idle.
-      - `retention_sweep_interval` — 3600 s; how often the worker re-checks, and
-        the retry gap after a skipped pass, so "idle at minute 10" is not stuck
-        waiting an hour.
-      - `retention_purge_named_sessions` (bool, default false) — whether
-        user-named sessions expire too, i.e. the exemption decision above made
-        settable rather than hard-coded.
-      - `retention_keep_recent` (default propose 10) — always keep the N most
-        recently updated sessions regardless of age, a floor so a bad clock, a
-        restore from backup or a mistyped `0` cannot wipe every session at once.
-      - **Renaming the two shipped keys.** `session_purge_after` and
-        `session_compress_after` are already released (0.21.0), so the old names
-        must keep working: accept them as deprecated aliases of
-        `retention_session_purge_after` / `retention_session_compress_after` in
-        the config file, env (`HRDR_SESSION_*`) and CLI (`--session-*-after`),
-        and say so in their help text. Drop the aliases at the next minor. The
-        env var names, not just the file keys, are part of what users already
-        typed.
-      - **Deliberately not configurable:** the sweep lock's stale window (a
-        value set too low reintroduces concurrent sweeps), the lock file path,
-        and the JSONL record shape. A master `enabled` switch is also
-        unnecessary — `0` on each interval already disables that phase.
-      - Each key needs its config-file doc, env var, CLI flag (clap derives
-        `--retention-sweep-interval` from the snake_case field), and a parse
-        test; the idle and start offsets are wall-clock seconds, not turn
-        counts.
+      shipped (config/env/CLI/policy).** All nine `retention_*` keys
+      (`retention_session_compress_after`, `retention_session_purge_after`,
+      `retention_subagent_compress_after`, `retention_subagent_purge_after`,
+      `retention_sweep_start_after`, `retention_sweep_idle_after`,
+      `retention_sweep_interval`, `retention_purge_named_sessions`,
+      `retention_keep_recent`) plus deprecated `session_compress_after` /
+      `session_purge_after` aliases are wired across TOML, `HRDR_*` env vars,
+      and CLI flags. Still to wire: `retention_subagent_*` into transcript
+      compression/purge, and `retention_sweep_*` into the TUI worker's uptime
+      and idleness gate. Drop the deprecated `session_*` aliases at the next
+      minor.
     - **Compress the transcripts too, not just the session file — requested
       2026-12-04.** `compress_session_file` only touches `<id>.json`; the
       `<id>.jsonl` beside it (main session _and_ each sub-agent run) stays

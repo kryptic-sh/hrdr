@@ -145,6 +145,17 @@ pub use config::{
     DEFAULT_MODEL,
     DEFAULT_MODEL_REF,
     DEFAULT_PRESERVE_RECENT_TOKENS,
+    DEFAULT_RETENTION_KEEP_RECENT,
+    DEFAULT_RETENTION_PURGE_NAMED_SESSIONS,
+    DEFAULT_RETENTION_SESSION_COMPRESS_AFTER,
+    DEFAULT_RETENTION_SESSION_PURGE_AFTER,
+    DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER,
+    DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER,
+    DEFAULT_RETENTION_SWEEP_IDLE_AFTER,
+    DEFAULT_RETENTION_SWEEP_INTERVAL_SECS,
+    DEFAULT_RETENTION_SWEEP_START_AFTER,
+    DEFAULT_SESSION_COMPRESS_AFTER,
+    DEFAULT_SESSION_PURGE_AFTER,
     DEFAULT_TAIL_TURNS,
     DEFAULT_TODO_TTL_TURNS,
     GuardrailConfig,
@@ -7154,8 +7165,15 @@ mod tests {
             stop: vec!["<END>".to_string()],
             stream_usage: Some(false),
             request_timeout: Some(30),
-            session_compress_after: Some(111),
-            session_purge_after: Some(222),
+            retention_session_compress_after: Some(111),
+            retention_session_purge_after: Some(222),
+            retention_subagent_compress_after: Some(333),
+            retention_subagent_purge_after: Some(444),
+            retention_sweep_start_after: Some(555),
+            retention_sweep_idle_after: Some(666),
+            retention_sweep_interval: Some(777),
+            retention_purge_named_sessions: Some(true),
+            retention_keep_recent: Some(42),
             prompt_cache_ttl: Some("1h".to_string()),
             subagents: Some(false),
             memory: Some(false),
@@ -7218,8 +7236,15 @@ mod tests {
         assert_eq!(cfg.stop, vec!["<END>".to_string()]);
         assert!(!cfg.stream_usage);
         assert_eq!(cfg.request_timeout, Some(30));
-        assert_eq!(cfg.session_compress_after, Some(111));
-        assert_eq!(cfg.session_purge_after, Some(222));
+        assert_eq!(cfg.retention_session_compress_after, Some(111));
+        assert_eq!(cfg.retention_session_purge_after, Some(222));
+        assert_eq!(cfg.retention_subagent_compress_after, Some(333));
+        assert_eq!(cfg.retention_subagent_purge_after, Some(444));
+        assert_eq!(cfg.retention_sweep_start_after, Some(555));
+        assert_eq!(cfg.retention_sweep_idle_after, Some(666));
+        assert_eq!(cfg.retention_sweep_interval, Some(777));
+        assert!(cfg.retention_purge_named_sessions);
+        assert_eq!(cfg.retention_keep_recent, 42);
         assert_eq!(cfg.prompt_cache_ttl.as_deref(), Some("1h"));
         assert_eq!(cfg.max_cost, Some(2.5));
         assert!(cfg.allow_unpriced);

@@ -82,10 +82,32 @@ pub const DEFAULT_MAX_WRITE_SUBAGENTS: usize = 1;
 /// Turns a completed TODO stays in the agent's list before it ages out.
 pub const DEFAULT_TODO_TTL_TURNS: u64 = 5;
 
-/// Session-retention defaults (seconds): compress after a week idle, purge an
-/// auto-named session after a month idle (see [`sweep_sessions`](crate::sweep_sessions)).
-pub const DEFAULT_SESSION_COMPRESS_AFTER: u64 = 7 * 24 * 60 * 60;
-pub const DEFAULT_SESSION_PURGE_AFTER: u64 = 30 * 24 * 60 * 60;
+/// Session-retention defaults (seconds): compress idle sessions after a week,
+/// purge eligible sessions after a month (see
+/// [`sweep_sessions_with_policy`](crate::sweep_sessions_with_policy)).
+pub const DEFAULT_RETENTION_SESSION_COMPRESS_AFTER: u64 = 7 * 24 * 60 * 60;
+pub const DEFAULT_RETENTION_SESSION_PURGE_AFTER: u64 = 30 * 24 * 60 * 60;
+/// Sub-agent transcript retention defaults (seconds): compress after a day,
+/// purge after a week.
+pub const DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER: u64 = 24 * 60 * 60;
+pub const DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER: u64 = 7 * 24 * 60 * 60;
+/// Background retention sweep timing defaults (wall-clock seconds):
+/// wait 10 minutes after launch before the first sweep, require 2 minutes
+/// without user input to count as idle, and re-check hourly.
+pub const DEFAULT_RETENTION_SWEEP_START_AFTER: u64 = 600;
+pub const DEFAULT_RETENTION_SWEEP_IDLE_AFTER: u64 = 120;
+pub const DEFAULT_RETENTION_SWEEP_INTERVAL_SECS: u64 = 3600;
+/// Whether retention purges user-named sessions (`false` keeps them forever,
+/// though they may still be compressed).
+pub const DEFAULT_RETENTION_PURGE_NAMED_SESSIONS: bool = false;
+/// Minimum number of most recently updated sessions kept regardless of age
+/// (`0` disables the floor).
+pub const DEFAULT_RETENTION_KEEP_RECENT: usize = 10;
+
+/// Deprecated alias for [`DEFAULT_RETENTION_SESSION_COMPRESS_AFTER`].
+pub const DEFAULT_SESSION_COMPRESS_AFTER: u64 = DEFAULT_RETENTION_SESSION_COMPRESS_AFTER;
+/// Deprecated alias for [`DEFAULT_RETENTION_SESSION_PURGE_AFTER`].
+pub const DEFAULT_SESSION_PURGE_AFTER: u64 = DEFAULT_RETENTION_SESSION_PURGE_AFTER;
 
 /// Auto-compaction on by default. The *trigger point* is set by
 /// [`AgentConfig::compaction_reserved`], not by this toggle.
@@ -447,14 +469,39 @@ pub struct AgentConfig {
     /// five minutes; each received stream chunk resets the idle deadline.
     /// Configure `0` to disable the timeout explicitly.
     pub request_timeout: Option<u64>,
-    /// Session retention: compress a session file whose mtime is older than this
-    /// many seconds (zstd). `None` or `0` disables compression. Default one week.
-    /// Swept by [`sweep_sessions`](crate::sweep_sessions).
-    pub session_compress_after: Option<u64>,
-    /// Session retention: purge an AUTO-NAMED session whose mtime is older than
-    /// this many seconds. `None` or `0` disables purging. User-named sessions are
-    /// never purged. Default one month.
-    pub session_purge_after: Option<u64>,
+    /// Session retention: compress a session file whose stored `updated`
+    /// timestamp is older than this many seconds (zstd). `None` or `0`
+    /// disables compression. Default one week.
+    pub retention_session_compress_after: Option<u64>,
+    /// Session retention: purge an eligible session whose stored `updated`
+    /// timestamp is older than this many seconds. `None` or `0` disables
+    /// purging. Default one month.
+    pub retention_session_purge_after: Option<u64>,
+    /// Sub-agent transcript retention: compress a sub-agent transcript older
+    /// than this many seconds. `None` or `0` disables compression. Default one
+    /// day.
+    pub retention_subagent_compress_after: Option<u64>,
+    /// Sub-agent transcript retention: purge a sub-agent transcript older than
+    /// this many seconds. `None` or `0` disables purging. Default one week.
+    pub retention_subagent_purge_after: Option<u64>,
+    /// Background retention sweep: wall-clock seconds after launch before the
+    /// first sweep (`0` = immediate). Default 600 (10 minutes).
+    pub retention_sweep_start_after: Option<u64>,
+    /// Background retention sweep: wall-clock seconds without user input to
+    /// count as idle (`0` disables idle grace). Default 120 (2 minutes).
+    pub retention_sweep_idle_after: Option<u64>,
+    /// Background retention sweep: wall-clock seconds between sweep re-checks
+    /// (`0` disables the background sweep). Default 3600 (1 hour).
+    pub retention_sweep_interval: Option<u64>,
+    /// Session retention: whether user-named sessions (`named_by_user == true`)
+    /// may be purged when older than `retention_session_purge_after`. Default
+    /// `false` (never purge user-named sessions, though they may still be
+    /// compressed).
+    pub retention_purge_named_sessions: bool,
+    /// Session retention: always keep the N most recently updated sessions
+    /// across all directories regardless of age (`0` disables the floor).
+    /// Protected sessions may still be compressed. Default 10.
+    pub retention_keep_recent: usize,
     /// Prompt-cache TTL: `5m` (default) or `1h`. `1h` emits a longer
     /// `cache_control` TTL (Anthropic native + OpenRouter) — cheaper for stable
     /// prompts reused across a longer window. Only meaningful when caching is on.
@@ -976,6 +1023,15 @@ pub(crate) struct FileConfig {
     pub(crate) request_timeout: Option<u64>,
     pub(crate) session_compress_after: Option<u64>,
     pub(crate) session_purge_after: Option<u64>,
+    pub(crate) retention_session_compress_after: Option<u64>,
+    pub(crate) retention_session_purge_after: Option<u64>,
+    pub(crate) retention_subagent_compress_after: Option<u64>,
+    pub(crate) retention_subagent_purge_after: Option<u64>,
+    pub(crate) retention_sweep_start_after: Option<u64>,
+    pub(crate) retention_sweep_idle_after: Option<u64>,
+    pub(crate) retention_sweep_interval: Option<u64>,
+    pub(crate) retention_purge_named_sessions: Option<bool>,
+    pub(crate) retention_keep_recent: Option<usize>,
     pub(crate) prompt_cache_ttl: Option<String>,
     pub(crate) max_cost: Option<f64>,
     pub(crate) allow_unpriced: Option<bool>,
@@ -1230,8 +1286,15 @@ impl Default for AgentConfig {
             stop: Vec::new(),
             stream_usage: true,
             request_timeout: Some(300),
-            session_compress_after: Some(DEFAULT_SESSION_COMPRESS_AFTER),
-            session_purge_after: Some(DEFAULT_SESSION_PURGE_AFTER),
+            retention_session_compress_after: Some(DEFAULT_RETENTION_SESSION_COMPRESS_AFTER),
+            retention_session_purge_after: Some(DEFAULT_RETENTION_SESSION_PURGE_AFTER),
+            retention_subagent_compress_after: Some(DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER),
+            retention_subagent_purge_after: Some(DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER),
+            retention_sweep_start_after: Some(DEFAULT_RETENTION_SWEEP_START_AFTER),
+            retention_sweep_idle_after: Some(DEFAULT_RETENTION_SWEEP_IDLE_AFTER),
+            retention_sweep_interval: Some(DEFAULT_RETENTION_SWEEP_INTERVAL_SECS),
+            retention_purge_named_sessions: DEFAULT_RETENTION_PURGE_NAMED_SESSIONS,
+            retention_keep_recent: DEFAULT_RETENTION_KEEP_RECENT,
             prompt_cache_ttl: None,
             effort: None,
             auto_compact: DEFAULT_AUTO_COMPACT,
@@ -1290,6 +1353,19 @@ impl AgentConfig {
     /// real model id was ever named (see [`DEFAULT_MODEL`]).
     pub fn has_default_model(&self) -> bool {
         self.model.model() == DEFAULT_MODEL
+    }
+
+    /// Build the [`RetentionPolicy`](crate::RetentionPolicy) for session and
+    /// sub-agent retention sweeps from this configuration.
+    pub fn retention_policy(&self) -> crate::RetentionPolicy {
+        crate::RetentionPolicy {
+            session_compress_after: self.retention_session_compress_after,
+            session_purge_after: self.retention_session_purge_after,
+            subagent_compress_after: self.retention_subagent_compress_after,
+            subagent_purge_after: self.retention_subagent_purge_after,
+            purge_named_sessions: self.retention_purge_named_sessions,
+            keep_recent: self.retention_keep_recent,
+        }
     }
 
     /// Cross-field checks on the fully-merged config: a value that is fine alone
@@ -1928,11 +2004,40 @@ impl AgentConfig {
         if let Some(v) = fc.request_timeout {
             self.request_timeout = Some(v);
         }
+        // Deprecated aliases applied first so `retention_session_*` wins if
+        // both appear in the same config file.
         if let Some(v) = fc.session_compress_after {
-            self.session_compress_after = Some(v);
+            self.retention_session_compress_after = Some(v);
         }
         if let Some(v) = fc.session_purge_after {
-            self.session_purge_after = Some(v);
+            self.retention_session_purge_after = Some(v);
+        }
+        if let Some(v) = fc.retention_session_compress_after {
+            self.retention_session_compress_after = Some(v);
+        }
+        if let Some(v) = fc.retention_session_purge_after {
+            self.retention_session_purge_after = Some(v);
+        }
+        if let Some(v) = fc.retention_subagent_compress_after {
+            self.retention_subagent_compress_after = Some(v);
+        }
+        if let Some(v) = fc.retention_subagent_purge_after {
+            self.retention_subagent_purge_after = Some(v);
+        }
+        if let Some(v) = fc.retention_sweep_start_after {
+            self.retention_sweep_start_after = Some(v);
+        }
+        if let Some(v) = fc.retention_sweep_idle_after {
+            self.retention_sweep_idle_after = Some(v);
+        }
+        if let Some(v) = fc.retention_sweep_interval {
+            self.retention_sweep_interval = Some(v);
+        }
+        if let Some(v) = fc.retention_purge_named_sessions {
+            self.retention_purge_named_sessions = v;
+        }
+        if let Some(v) = fc.retention_keep_recent {
+            self.retention_keep_recent = v;
         }
         if let Some(v) = fc.prompt_cache_ttl {
             self.prompt_cache_ttl = Some(v);
@@ -2293,12 +2398,58 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
         c.request_timeout = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
         Ok(())
     }),
+    // Deprecated aliases — applied before `HRDR_RETENTION_SESSION_*` so the
+    // new names win when both are exported.
     ("HRDR_SESSION_COMPRESS_AFTER", |c, v| {
-        c.session_compress_after = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        c.retention_session_compress_after =
+            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
         Ok(())
     }),
     ("HRDR_SESSION_PURGE_AFTER", |c, v| {
-        c.session_purge_after = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        c.retention_session_purge_after =
+            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_RETENTION_SESSION_COMPRESS_AFTER", |c, v| {
+        c.retention_session_compress_after =
+            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_RETENTION_SESSION_PURGE_AFTER", |c, v| {
+        c.retention_session_purge_after =
+            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_RETENTION_SUBAGENT_COMPRESS_AFTER", |c, v| {
+        c.retention_subagent_compress_after =
+            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_RETENTION_SUBAGENT_PURGE_AFTER", |c, v| {
+        c.retention_subagent_purge_after =
+            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_RETENTION_SWEEP_START_AFTER", |c, v| {
+        c.retention_sweep_start_after =
+            Some(env_parse(v, "a whole number of seconds (0 = immediate)")?);
+        Ok(())
+    }),
+    ("HRDR_RETENTION_SWEEP_IDLE_AFTER", |c, v| {
+        c.retention_sweep_idle_after =
+            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_RETENTION_SWEEP_INTERVAL", |c, v| {
+        c.retention_sweep_interval = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_RETENTION_PURGE_NAMED_SESSIONS", |c, v| {
+        c.retention_purge_named_sessions = env_bool(v)?;
+        Ok(())
+    }),
+    ("HRDR_RETENTION_KEEP_RECENT", |c, v| {
+        c.retention_keep_recent = env_parse(v, "a whole number (0 disables)")?;
         Ok(())
     }),
     ("HRDR_PROMPT_CACHE_TTL", |c, v| {
@@ -3642,5 +3793,154 @@ mod launch_overrides_tests {
         LaunchOverrides::default().apply(&mut reloaded);
         assert_eq!(reloaded.effort.as_deref(), Some("high"));
         assert!(reloaded.auto_compact);
+    }
+}
+
+#[cfg(test)]
+mod retention_config_tests {
+    use super::*;
+
+    #[test]
+    fn toml_parses_all_nine_retention_keys() {
+        let fc: FileConfig = toml::from_str(
+            r#"
+            retention_session_compress_after = 100
+            retention_session_purge_after = 200
+            retention_subagent_compress_after = 300
+            retention_subagent_purge_after = 400
+            retention_sweep_start_after = 500
+            retention_sweep_idle_after = 600
+            retention_sweep_interval = 700
+            retention_purge_named_sessions = true
+            retention_keep_recent = 25
+            "#,
+        )
+        .unwrap();
+        assert!(fc.validate(true).is_empty());
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(cfg.retention_session_compress_after, Some(100));
+        assert_eq!(cfg.retention_session_purge_after, Some(200));
+        assert_eq!(cfg.retention_subagent_compress_after, Some(300));
+        assert_eq!(cfg.retention_subagent_purge_after, Some(400));
+        assert_eq!(cfg.retention_sweep_start_after, Some(500));
+        assert_eq!(cfg.retention_sweep_idle_after, Some(600));
+        assert_eq!(cfg.retention_sweep_interval, Some(700));
+        assert!(cfg.retention_purge_named_sessions);
+        assert_eq!(cfg.retention_keep_recent, 25);
+    }
+
+    #[test]
+    fn deprecated_toml_keys_alias_and_new_keys_win() {
+        // Deprecated keys alone populate the new fields.
+        let fc: FileConfig = toml::from_str(
+            r#"
+            session_compress_after = 111
+            session_purge_after = 222
+            "#,
+        )
+        .unwrap();
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(cfg.retention_session_compress_after, Some(111));
+        assert_eq!(cfg.retention_session_purge_after, Some(222));
+
+        // When both old and new keys appear in the same file, new wins.
+        let fc: FileConfig = toml::from_str(
+            r#"
+            retention_session_compress_after = 333
+            session_compress_after = 111
+            retention_session_purge_after = 444
+            session_purge_after = 222
+            "#,
+        )
+        .unwrap();
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(cfg.retention_session_compress_after, Some(333));
+        assert_eq!(cfg.retention_session_purge_after, Some(444));
+    }
+
+    #[test]
+    fn env_setters_cover_all_nine_retention_vars_and_deprecated_aliases() {
+        let find = |name: &str| {
+            ENV_SETTERS
+                .iter()
+                .position(|(n, _)| *n == name)
+                .map(|idx| (idx, ENV_SETTERS[idx].1))
+                .unwrap_or_else(|| panic!("{name} missing from ENV_SETTERS"))
+        };
+
+        let mut cfg = AgentConfig::default();
+        let (old_comp_idx, old_comp) = find("HRDR_SESSION_COMPRESS_AFTER");
+        let (old_purge_idx, old_purge) = find("HRDR_SESSION_PURGE_AFTER");
+        let (new_comp_idx, new_comp) = find("HRDR_RETENTION_SESSION_COMPRESS_AFTER");
+        let (new_purge_idx, new_purge) = find("HRDR_RETENTION_SESSION_PURGE_AFTER");
+
+        // Deprecated env vars must appear BEFORE the new ones so `apply_env`
+        // lets the new env vars win when both are exported.
+        assert!(old_comp_idx < new_comp_idx);
+        assert!(old_purge_idx < new_purge_idx);
+
+        // Deprecated env vars populate the new fields.
+        old_comp(&mut cfg, "11").unwrap();
+        old_purge(&mut cfg, "22").unwrap();
+        assert_eq!(cfg.retention_session_compress_after, Some(11));
+        assert_eq!(cfg.retention_session_purge_after, Some(22));
+
+        // New env vars override when applied in ENV_SETTERS order.
+        new_comp(&mut cfg, "101").unwrap();
+        new_purge(&mut cfg, "202").unwrap();
+        find("HRDR_RETENTION_SUBAGENT_COMPRESS_AFTER").1(&mut cfg, "303").unwrap();
+        find("HRDR_RETENTION_SUBAGENT_PURGE_AFTER").1(&mut cfg, "404").unwrap();
+        find("HRDR_RETENTION_SWEEP_START_AFTER").1(&mut cfg, "505").unwrap();
+        find("HRDR_RETENTION_SWEEP_IDLE_AFTER").1(&mut cfg, "606").unwrap();
+        find("HRDR_RETENTION_SWEEP_INTERVAL").1(&mut cfg, "707").unwrap();
+        find("HRDR_RETENTION_PURGE_NAMED_SESSIONS").1(&mut cfg, "true").unwrap();
+        find("HRDR_RETENTION_KEEP_RECENT").1(&mut cfg, "0").unwrap();
+
+        assert_eq!(cfg.retention_session_compress_after, Some(101));
+        assert_eq!(cfg.retention_session_purge_after, Some(202));
+        assert_eq!(cfg.retention_subagent_compress_after, Some(303));
+        assert_eq!(cfg.retention_subagent_purge_after, Some(404));
+        assert_eq!(cfg.retention_sweep_start_after, Some(505));
+        assert_eq!(cfg.retention_sweep_idle_after, Some(606));
+        assert_eq!(cfg.retention_sweep_interval, Some(707));
+        assert!(cfg.retention_purge_named_sessions);
+        assert_eq!(cfg.retention_keep_recent, 0);
+
+        // Invalid boolean warns and preserves current value.
+        assert!(find("HRDR_RETENTION_PURGE_NAMED_SESSIONS").1(&mut cfg, "maybe").is_err());
+        assert!(cfg.retention_purge_named_sessions);
+    }
+
+    #[test]
+    fn retention_policy_maps_every_field() {
+        let default_cfg = AgentConfig::default();
+        assert_eq!(
+            default_cfg.retention_policy(),
+            crate::RetentionPolicy::default()
+        );
+
+        let cfg = AgentConfig {
+            retention_session_compress_after: Some(10),
+            retention_session_purge_after: Some(20),
+            retention_subagent_compress_after: Some(30),
+            retention_subagent_purge_after: Some(40),
+            retention_purge_named_sessions: true,
+            retention_keep_recent: 7,
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg.retention_policy(),
+            crate::RetentionPolicy {
+                session_compress_after: Some(10),
+                session_purge_after: Some(20),
+                subagent_compress_after: Some(30),
+                subagent_purge_after: Some(40),
+                purge_named_sessions: true,
+                keep_recent: 7,
+            }
+        );
     }
 }

@@ -1760,15 +1760,54 @@ fn read_sweep_meta(path: &Path) -> Option<SweepMeta> {
     serde_json::from_str(&data).ok()
 }
 
-/// One retention pass over every stored session. `compress_after` /
-/// `purge_after` are ages in seconds; `None` or `0` disables that phase.
+/// Policy governing session and sub-agent transcript retention sweeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    /// Compress a session file whose stored [`Session::updated`] timestamp is
+    /// older than this many seconds. `None` or `Some(0)` disables compression.
+    pub session_compress_after: Option<u64>,
+    /// Purge an eligible session whose stored [`Session::updated`] timestamp is
+    /// older than this many seconds. `None` or `Some(0)` disables purging.
+    pub session_purge_after: Option<u64>,
+    /// Compress a sub-agent transcript older than this many seconds.
+    /// `None` or `Some(0)` disables compression.
+    pub subagent_compress_after: Option<u64>,
+    /// Purge a sub-agent transcript older than this many seconds.
+    /// `None` or `Some(0)` disables purging.
+    pub subagent_purge_after: Option<u64>,
+    /// Whether user-named sessions (`named_by_user == true`) may be purged when
+    /// older than `session_purge_after`. `false` keeps them forever (they may
+    /// still be compressed).
+    pub purge_named_sessions: bool,
+    /// Always keep the N most recently updated sessions across all directories
+    /// regardless of age (`0` disables the floor). Protected sessions may still
+    /// be compressed.
+    pub keep_recent: usize,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            session_compress_after: Some(crate::DEFAULT_RETENTION_SESSION_COMPRESS_AFTER),
+            session_purge_after: Some(crate::DEFAULT_RETENTION_SESSION_PURGE_AFTER),
+            subagent_compress_after: Some(crate::DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER),
+            subagent_purge_after: Some(crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER),
+            purge_named_sessions: crate::DEFAULT_RETENTION_PURGE_NAMED_SESSIONS,
+            keep_recent: crate::DEFAULT_RETENTION_KEEP_RECENT,
+        }
+    }
+}
+
+/// One retention pass over every stored session using a [`RetentionPolicy`].
 ///
 /// - A session whose stored [`Session::updated`] timestamp is older than
-///   `compress_after` and is still plaintext (`<id>.json`) is zstd-compressed
-///   to `<id>.json.zst`.
+///   `policy.session_compress_after` and is still plaintext (`<id>.json`) is
+///   zstd-compressed to `<id>.json.zst`.
 /// - A session whose stored [`Session::updated`] timestamp is older than
-///   `purge_after` is deleted — but ONLY if it was not named by the user
-///   (`named_by_user == false`).
+///   `policy.session_purge_after` is deleted — unless it is among the global
+///   top `policy.keep_recent` most recently updated sessions, or it was named
+///   by the user (`named_by_user == true`) and `!policy.purge_named_sessions`.
+///   Protected / retained sessions may still be compressed.
 /// - Files that cannot be parsed or carry no stored timestamp (`updated == 0`)
 ///   are skipped rather than judged from filesystem mtime.
 ///
@@ -1776,9 +1815,9 @@ fn read_sweep_meta(path: &Path) -> Option<SweepMeta> {
 /// (skipping immediately if another live instance is sweeping), and any
 /// per-file error (a busy open-lock, an unreadable file) skips that file while
 /// the sweep continues.
-pub fn sweep_sessions(compress_after: Option<u64>, purge_after: Option<u64>) {
-    let compress_after = compress_after.filter(|&t| t > 0);
-    let purge_after = purge_after.filter(|&t| t > 0);
+pub fn sweep_sessions_with_policy(policy: &RetentionPolicy) {
+    let compress_after = policy.session_compress_after.filter(|&t| t > 0);
+    let purge_after = policy.session_purge_after.filter(|&t| t > 0);
     if compress_after.is_none() && purge_after.is_none() {
         return;
     }
@@ -1791,22 +1830,104 @@ pub fn sweep_sessions(compress_after: Option<u64>, purge_after: Option<u64>) {
     };
     // Legacy flat layout, then each per-cwd subdirectory. `subagents/` sits under
     // a cwd dir (not a direct child of base) and holds `.jsonl` files, so it is
-    // never treated as a session dir nor swept.
-    sweep_dir(&base, compress_after, purge_after);
+    // never treated as a session dir nor swept here.
+    let mut dirs = vec![base.clone()];
     if let Ok(entries) = std::fs::read_dir(&base) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                sweep_dir(&path, compress_after, purge_after);
+                dirs.push(path);
             }
         }
     }
+    let protected: std::collections::HashSet<(PathBuf, String)> =
+        if policy.keep_recent > 0 && purge_after.is_some() {
+            let mut by_session: std::collections::HashMap<(PathBuf, String), u64> =
+                std::collections::HashMap::new();
+            for dir in &dirs {
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if !name.ends_with(".json") && !name.ends_with(".json.zst") {
+                        continue;
+                    }
+                    let Some(id) = session_id_from_path(&path) else {
+                        continue;
+                    };
+                    if id != sanitize_name(&id) {
+                        continue;
+                    }
+                    let Some(meta) = read_sweep_meta(&path) else {
+                        continue;
+                    };
+                    if meta.updated > 0 {
+                        let key = (dir.clone(), id);
+                        by_session
+                            .entry(key)
+                            .and_modify(|u| *u = (*u).max(meta.updated))
+                            .or_insert(meta.updated);
+                    }
+                }
+            }
+            let mut seen: Vec<(u64, PathBuf, String)> = by_session
+                .into_iter()
+                .map(|((dir, id), updated)| (updated, dir, id))
+                .collect();
+            // Most recently updated first, tie-broken deterministically by (dir, id).
+            seen.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| b.2.cmp(&a.2))
+            });
+            seen.into_iter()
+                .take(policy.keep_recent)
+                .map(|(_, dir, id)| (dir, id))
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+    for dir in &dirs {
+        sweep_dir(
+            dir,
+            compress_after,
+            purge_after,
+            policy.purge_named_sessions,
+            &protected,
+        );
+    }
+}
+
+/// One retention pass over every stored session. `compress_after` /
+/// `purge_after` are ages in seconds; `None` or `0` disables that phase.
+///
+/// Convenience wrapper around [`sweep_sessions_with_policy`] that never purges
+/// user-named sessions and disables the `keep_recent` floor.
+pub fn sweep_sessions(compress_after: Option<u64>, purge_after: Option<u64>) {
+    sweep_sessions_with_policy(&RetentionPolicy {
+        session_compress_after: compress_after,
+        session_purge_after: purge_after,
+        subagent_compress_after: None,
+        subagent_purge_after: None,
+        purge_named_sessions: false,
+        keep_recent: 0,
+    });
 }
 
 /// Sweep one directory of session files (non-recursive), acting on each whose
 /// stored [`Session::updated`] timestamp is past a threshold. See
-/// [`sweep_sessions`].
-fn sweep_dir(dir: &Path, compress_after: Option<u64>, purge_after: Option<u64>) {
+/// [`sweep_sessions_with_policy`].
+fn sweep_dir(
+    dir: &Path,
+    compress_after: Option<u64>,
+    purge_after: Option<u64>,
+    purge_named_sessions: bool,
+    protected: &std::collections::HashSet<(PathBuf, String)>,
+) {
     let now = hrdr_tools::unix_now();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1824,21 +1945,6 @@ fn sweep_dir(dir: &Path, compress_after: Option<u64>, purge_after: Option<u64>) 
         if !is_json && !name.ends_with(".json.zst") {
             continue;
         }
-        // Decide from the stored `updated` timestamp, never filesystem mtime.
-        // Unparseable files or files without a stored timestamp (`0`) are
-        // skipped rather than guessed from mtime.
-        let Some(meta) = read_sweep_meta(&path) else {
-            continue;
-        };
-        if meta.updated == 0 {
-            continue;
-        }
-        let age = now.saturating_sub(meta.updated);
-        let want_purge = purge_after.is_some_and(|t| age > t);
-        let want_compress = is_json && compress_after.is_some_and(|t| age > t);
-        if !want_purge && !want_compress {
-            continue;
-        }
         let Some(id) = session_id_from_path(&path) else {
             continue;
         };
@@ -1848,6 +1954,22 @@ fn sweep_dir(dir: &Path, compress_after: Option<u64>, purge_after: Option<u64>) 
         // path derived from an unsanitized id (`subagents/..` would resolve to
         // the session directory itself and wipe the whole cwd's sessions).
         if id != sanitize_name(&id) {
+            continue;
+        }
+        // Decide from the stored `updated` timestamp, never filesystem mtime.
+        // Unparseable files or files without a stored timestamp (`0`) are
+        // skipped rather than guessed from mtime.
+        let Some(meta) = read_sweep_meta(&path) else {
+            continue;
+        };
+        if meta.updated == 0 {
+            continue;
+        }
+        let is_protected = protected.contains(&(dir.to_path_buf(), id.clone()));
+        let age = now.saturating_sub(meta.updated);
+        let want_purge = !is_protected && purge_after.is_some_and(|t| age > t);
+        let want_compress = is_json && compress_after.is_some_and(|t| age > t);
+        if !want_purge && !want_compress {
             continue;
         }
         // Take the session's open-lock. Busy → a live instance is using it;
@@ -1865,10 +1987,10 @@ fn sweep_dir(dir: &Path, compress_after: Option<u64>, purge_after: Option<u64>) 
             continue;
         }
         let age = hrdr_tools::unix_now().saturating_sub(session.updated);
-        let want_purge = purge_after.is_some_and(|t| age > t);
+        let want_purge = !is_protected && purge_after.is_some_and(|t| age > t);
         let want_compress = is_json && compress_after.is_some_and(|t| age > t);
-        if want_purge && !session.state.named_by_user {
-            // Auto-named and old enough → purge outright, together with the
+        if want_purge && (purge_named_sessions || !session.state.named_by_user) {
+            // Eligible and old enough → purge outright, together with the
             // session's derived data: its sibling transcript jsonl and its
             // sub-agents' transcript dir. Otherwise deleting the `.json`
             // orphans them under `sessions/<cwd>/`.
@@ -2997,6 +3119,190 @@ mod tests {
                     .name,
                 "kept"
             );
+        });
+    }
+
+    #[test]
+    fn sweep_policy_purge_named_sessions_controls_user_named_purge() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let week = 7 * 24 * 60 * 60;
+            let month = 30 * 24 * 60 * 60;
+
+            let mut named_keep = state("named-keep", &cwd);
+            named_keep.named_by_user = true;
+            save_aged_session(named_keep, "named-keep", month + 1000);
+
+            // purge_named_sessions: false → kept, but compressed.
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: Some(week),
+                session_purge_after: Some(month),
+                subagent_compress_after: None,
+                subagent_purge_after: None,
+                purge_named_sessions: false,
+                keep_recent: 0,
+            });
+
+            let p = |id: &str| session_file_path(&cwd, id);
+            let z = |id: &str| p(id).with_extension("json.zst");
+            assert!(
+                !p("named-keep").exists() && z("named-keep").exists(),
+                "user-named session kept and compressed when purge_named_sessions is false"
+            );
+
+            // purge_named_sessions: true → expired user-named session is purged.
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: Some(week),
+                session_purge_after: Some(month),
+                subagent_compress_after: None,
+                subagent_purge_after: None,
+                purge_named_sessions: true,
+                keep_recent: 0,
+            });
+            assert!(
+                !p("named-keep").exists() && !z("named-keep").exists(),
+                "user-named session purged when purge_named_sessions is true"
+            );
+        });
+    }
+
+    #[test]
+    fn sweep_policy_keep_recent_protects_across_cwds_and_still_compresses() {
+        with_test_env(|tmp| {
+            let cwd_a = tmp.path().join("proj-a").to_string_lossy().to_string();
+            let cwd_b = tmp.path().join("proj-b").to_string_lossy().to_string();
+            let week = 7 * 24 * 60 * 60;
+            let month = 30 * 24 * 60 * 60;
+
+            // Five expired sessions spread across two cwds, ordered newest to oldest:
+            // s1 (month+100, cwd_a), s2 (month+200, cwd_b), s3 (month+300, cwd_a),
+            // s4 (month+400, cwd_b), s5 (month+500, cwd_a).
+            save_aged_session(state("s1", &cwd_a), "s1", month + 100);
+            save_aged_session(state("s2", &cwd_b), "s2", month + 200);
+            save_aged_session(state("s3", &cwd_a), "s3", month + 300);
+            save_aged_session(state("s4", &cwd_b), "s4", month + 400);
+            save_aged_session(state("s5", &cwd_a), "s5", month + 500);
+
+            // keep_recent: 2 protects s1 and s2 globally, purges s3..s5, and
+            // still compresses s1 and s2 since they are older than compress_after.
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: Some(week),
+                session_purge_after: Some(month),
+                subagent_compress_after: None,
+                subagent_purge_after: None,
+                purge_named_sessions: false,
+                keep_recent: 2,
+            });
+
+            let p = |cwd: &str, id: &str| session_file_path(cwd, id);
+            let z = |cwd: &str, id: &str| p(cwd, id).with_extension("json.zst");
+
+            assert!(
+                !p(&cwd_a, "s1").exists() && z(&cwd_a, "s1").exists(),
+                "most recent session s1 protected from purge and compressed"
+            );
+            assert!(
+                !p(&cwd_b, "s2").exists() && z(&cwd_b, "s2").exists(),
+                "second most recent session s2 (different cwd) protected and compressed"
+            );
+            assert!(
+                !p(&cwd_a, "s3").exists() && !z(&cwd_a, "s3").exists(),
+                "s3 beyond keep_recent purged"
+            );
+            assert!(
+                !p(&cwd_b, "s4").exists() && !z(&cwd_b, "s4").exists(),
+                "s4 beyond keep_recent purged"
+            );
+            assert!(
+                !p(&cwd_a, "s5").exists() && !z(&cwd_a, "s5").exists(),
+                "s5 beyond keep_recent purged"
+            );
+
+            // keep_recent: 0 disables the floor and purges the remaining expired ones.
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: Some(week),
+                session_purge_after: Some(month),
+                subagent_compress_after: None,
+                subagent_purge_after: None,
+                purge_named_sessions: false,
+                keep_recent: 0,
+            });
+            assert!(
+                !p(&cwd_a, "s1").exists() && !z(&cwd_a, "s1").exists(),
+                "s1 purged once keep_recent is 0"
+            );
+            assert!(
+                !p(&cwd_b, "s2").exists() && !z(&cwd_b, "s2").exists(),
+                "s2 purged once keep_recent is 0"
+            );
+        });
+    }
+
+    #[test]
+    fn sweep_policy_keep_recent_dedups_by_session_id_and_ignores_foreign_files() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let week = 7 * 24 * 60 * 60;
+            let month = 30 * 24 * 60 * 60;
+
+            // Three expired valid sessions: s1 (newest), s2, s3 (oldest).
+            let s1_json = save_aged_session(state("s1", &cwd), "s1", month + 100);
+            // Also place a stale compressed sibling for s1 so both `.json` and
+            // `.json.zst` exist simultaneously — must count as ONE keep_recent slot.
+            let s1_bytes = std::fs::read(&s1_json).unwrap();
+            let s1_zst = s1_json.with_extension("json.zst");
+            std::fs::write(&s1_zst, zstd::stream::encode_all(&s1_bytes[..], 3).unwrap()).unwrap();
+
+            save_aged_session(state("s2", &cwd), "s2", month + 200);
+            save_aged_session(state("s3", &cwd), "s3", month + 300);
+
+            // A foreign/unsanitized `.json` file (uppercase stem fails
+            // `id == sanitize_name(&id)`) with a brand-new `updated` timestamp
+            // must NOT consume a `keep_recent` slot.
+            let foreign = session_dir(&cwd).join("FOREIGN.json");
+            let fresh_ts = hrdr_tools::unix_now();
+            std::fs::write(
+                &foreign,
+                serde_json::to_string(&Session {
+                    version: SESSION_VERSION,
+                    created: fresh_ts,
+                    updated: fresh_ts,
+                    state: state("foreign", &cwd),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+
+            sweep_sessions_with_policy(&RetentionPolicy {
+                session_compress_after: Some(week),
+                session_purge_after: Some(month),
+                subagent_compress_after: None,
+                subagent_purge_after: None,
+                purge_named_sessions: false,
+                keep_recent: 2,
+            });
+
+            let p = |id: &str| session_file_path(&cwd, id);
+            let z = |id: &str| p(id).with_extension("json.zst");
+            assert!(
+                !p("s1").exists() && z("s1").exists(),
+                "s1 protected across .json/.json.zst identity and compressed"
+            );
+            assert!(
+                !p("s2").exists() && z("s2").exists(),
+                "s2 protected (neither foreign file nor duplicate s1 files stole its slot)"
+            );
+            assert!(
+                !p("s3").exists() && !z("s3").exists(),
+                "s3 beyond keep_recent purged"
+            );
+            assert!(foreign.exists(), "foreign file left untouched");
         });
     }
 

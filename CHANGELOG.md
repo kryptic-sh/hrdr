@@ -8,6 +8,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Unified `retention_*` configuration family and `RetentionPolicy` sweep
+  controls.** Added `retention_session_compress_after`,
+  `retention_session_purge_after`, `retention_subagent_compress_after`,
+  `retention_subagent_purge_after`, `retention_sweep_start_after`,
+  `retention_sweep_idle_after`, `retention_sweep_interval`,
+  `retention_purge_named_sessions` (default `false`), and
+  `retention_keep_recent` (default `10`) across TOML config, `HRDR_RETENTION_*`
+  environment variables, and `--retention-*` CLI flags, keeping
+  `session_compress_after` / `session_purge_after` (`HRDR_SESSION_*`,
+  `--session-*-after`) as deprecated aliases. Added `RetentionPolicy` and
+  `sweep_sessions_with_policy` so retention sweeps honor
+  `retention_purge_named_sessions` and protect the N most recently updated
+  sessions globally across all session directories from purging (while still
+  allowing compression). (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`, `apps/hrdr`).
+
 - **The agent can pause and resume its own goal.** `goal` gains `op: pause` and
   `op: resume` (taking `id`), matching `/goal pause` and `/goal resume`. Pausing
   keeps the goal in the list with `⏸` status while stopping the turn-end nudge;
