@@ -750,18 +750,7 @@ push each verified slice to `main` before proceeding to the next slice.
     is the running ones. Open: the expiry window (proposal: 10 minutes), whether
     the output view tails live (the shell tool already streams) or shows the
     buffered result, and the keys for open/select/close.
-16. **The agent cannot pause a goal — requested 2026-12-04.** The `goal` tool's
-    ops are `add`, `cancel` and `list`, and the user has `/goal pause` and
-    `/goal resume`; the model has no way to park one. Its only choices are
-    cancel (losing the intent) or leave it pending and be nudged about it every
-    turn. Add `pause` and `resume` ops so a goal can be set aside and picked up
-    when work on it starts again — including in a later session. The state half
-    is already shipped: `GoalItem::is_paused`, the `⏸` row, the nudge filtering
-    (`is_active` means pending) and persistence in `SessionState` across resume.
-    Needs: the ops, an unknown-id refusal, idempotence, the rendered result and
-    tool tests. Decide whether a paused goal can be cancelled or resumed by the
-    same id, and whether `add` may replace one (it replaces active goals today).
-17. **Let a sub-agent be restarted from its persisted transcript, and expire
+16. **Let a sub-agent be restarted from its persisted transcript, and expire
     those transcripts after 7 days — requested 2026-12-04.** The persistence
     half already exists: `crates/hrdr-agent/src/transcript_log.rs` writes an
     append-only JSONL per delegated run at
@@ -930,7 +919,7 @@ push each verified slice to `main` before proceeding to the next slice.
         appending.
       - Keep the same rule as the `.json`: a purge removes whichever of
         `<id>.jsonl` / `<id>.jsonl.zst` exists.
-18. **Gemini provider and Google AI subscription support — ToS-compliant paths,
+17. **Gemini provider and Google AI subscription support — ToS-compliant paths,
     raised 2026-12-04.** Needs the owner's call on which path(s) to build.
     **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /
     `oauth.rs` consumer-OAuth pattern — extracting or reusing `~/.gemini`,

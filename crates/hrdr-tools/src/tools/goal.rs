@@ -8,10 +8,11 @@ use crate::{GoalItem, Tool, ToolContext};
 
 /// A longer-horizon objective the model sets for itself and is reminded of at
 /// turn end while it stays pending. The list holds **only the current goal**:
-/// `add` replaces whatever was set before, `cancel` removes the goal, and
-/// `list` shows what is left. Where `todo` is the replace-whole-list task
-/// tracker, a goal is the one standing intention the harness nags about at
-/// turn end.
+/// `add` replaces whatever was set before, `pause` sets the goal aside so it
+/// stops driving the turn-end nudge, `resume` returns a paused goal to pending,
+/// `cancel` removes the goal, and `list` shows what is left. Where `todo` is
+/// the replace-whole-list task tracker, a goal is the one standing intention
+/// the harness nags about at turn end.
 pub struct GoalTool;
 
 #[async_trait]
@@ -23,8 +24,10 @@ impl Tool for GoalTool {
         "Track the one long-horizon goal the model set for itself. Unlike `todo` (the current \
          task list), a goal is a standing intention the harness reminds you of when you try to \
          end a turn without having resolved it. `op: add` sets the current goal and replaces any \
-         earlier one, `op: cancel` removes the goal with `id` (say why), and `op: list` shows \
-         the current goal."
+         earlier one, `op: pause` sets the goal with `id` aside without losing it (stops the \
+         turn-end nudge until resumed), `op: resume` returns a paused goal with `id` to active \
+         pending, `op: cancel` removes the goal with `id` (say why), and `op: list` shows the \
+         current goal."
     }
     fn parameters(&self) -> serde_json::Value {
         json!({
@@ -32,10 +35,13 @@ impl Tool for GoalTool {
             "properties": {
                 "op": {
                     "type": "string",
-                    "enum": ["add", "cancel", "list"],
+                    "enum": ["add", "pause", "resume", "cancel", "list"],
                     "description": "add: set the current goal with `content`, replacing any \
-                                    earlier one. cancel: remove the goal with `id` (achieved \
-                                    or abandoned — say why). list: show the current goal."
+                                    earlier one. pause: set the goal with `id` aside (stays in \
+                                    the list, stops the turn-end nudge). resume: return a paused \
+                                    goal with `id` to active pending. cancel: remove the goal \
+                                    with `id` (achieved or abandoned — say why). list: show the \
+                                    current goal."
                 },
                 "content": {
                     "type": "string",
@@ -45,8 +51,9 @@ impl Tool for GoalTool {
                 "id": {
                     "type": "integer",
                     "default": 0,
-                    "description": "The goal's `#N` id, for `op: cancel`. Ids come from the \
-                                    `list` output or the add result."
+                    "description": "The goal's `#N` id, for `op: pause`, `op: resume`, or \
+                                    `op: cancel`. Ids come from the `list` output or the add \
+                                    result."
                 }
             },
             "required": ["op"]
@@ -60,10 +67,10 @@ impl Tool for GoalTool {
         true
     }
     /// …but opt back out of concurrency, which `read_only` would otherwise
-    /// imply. `add` and `cancel` both mutate the same shared list, so two of
-    /// them in one batch are order-sensitive — sequential keeps "the last call
-    /// the model made is the list it gets", which is what the turn-end goal
-    /// check then reads back.
+    /// imply. `add`, `pause`, `resume`, and `cancel` all mutate the same shared
+    /// list, so two of them in one batch are order-sensitive — sequential keeps
+    /// "the last call the model made is the list it gets", which is what the
+    /// turn-end goal check then reads back.
     fn concurrent(&self) -> bool {
         false
     }
@@ -101,6 +108,60 @@ impl Tool for GoalTool {
                     render_goals(&goals)
                 ))
             }
+            "pause" => {
+                let id =
+                    a.id.ok_or_else(|| anyhow!("`goal` with `op: pause` needs an `id`"))?;
+                let mut goals = ctx
+                    .goals
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(goal) = goals.iter_mut().find(|g| g.id == id) else {
+                    bail!("no goal #{id}. Ids come from `goal`'s list output or an add result.");
+                };
+                if !goal.is_live() {
+                    bail!("goal #{id} is cancelled and cannot be paused.");
+                }
+                let content = goal.content.clone();
+                let was_paused = goal.is_paused();
+                if !was_paused {
+                    goal.status = "paused".to_string();
+                }
+                let rendered = render_goals(&goals);
+                if was_paused {
+                    Ok(format!(
+                        "goal #{id} is already paused: {content}\n\n{rendered}"
+                    ))
+                } else {
+                    Ok(format!("goal #{id} paused: {content}\n\n{rendered}"))
+                }
+            }
+            "resume" => {
+                let id =
+                    a.id.ok_or_else(|| anyhow!("`goal` with `op: resume` needs an `id`"))?;
+                let mut goals = ctx
+                    .goals
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(goal) = goals.iter_mut().find(|g| g.id == id) else {
+                    bail!("no goal #{id}. Ids come from `goal`'s list output or an add result.");
+                };
+                if !goal.is_live() {
+                    bail!("goal #{id} is cancelled and cannot be resumed.");
+                }
+                let content = goal.content.clone();
+                let was_active = goal.is_active();
+                if !was_active {
+                    goal.status = "pending".to_string();
+                }
+                let rendered = render_goals(&goals);
+                if was_active {
+                    Ok(format!(
+                        "goal #{id} is already active: {content}\n\n{rendered}"
+                    ))
+                } else {
+                    Ok(format!("goal #{id} resumed: {content}\n\n{rendered}"))
+                }
+            }
             "cancel" => {
                 let id =
                     a.id.ok_or_else(|| anyhow!("`goal` with `op: cancel` needs an `id`"))?;
@@ -125,7 +186,11 @@ impl Tool for GoalTool {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 Ok(render_goals(&goals))
             }
-            other => bail!("unknown goal op `{other}` — use `add`, `cancel`, or `list`"),
+            other => {
+                bail!(
+                    "unknown goal op `{other}` — use `add`, `pause`, `resume`, `cancel`, or `list`"
+                )
+            }
         }
     }
 }
@@ -140,7 +205,7 @@ struct GoalArgs {
 }
 
 /// Render the goal list the way `todo` renders its list — `#N` + status mark +
-/// content, pending first — so the model reads ids back for a cancel.
+/// content — so the model reads ids back for pause, resume, or cancel.
 fn render_goals(goals: &[GoalItem]) -> String {
     if goals.is_empty() {
         return "(no goals)".to_string();
@@ -355,5 +420,203 @@ mod tests {
         let rendered = render_goals(&legacy);
         assert!(rendered.contains("#3 ✗ old"), "{rendered}");
         assert!(rendered.contains("#5 ⏸ on hold"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn pause_transitions_pending_to_paused_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        tool()
+            .execute(json!({"op": "add", "content": "ship the release"}), &ctx)
+            .await
+            .unwrap();
+
+        let out = tool()
+            .execute(json!({"op": "pause", "id": 1}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.contains("goal #1 paused: ship the release"), "{out}");
+        assert!(out.contains("#1 ⏸ ship the release"), "{out}");
+        {
+            let goals = ctx.goals.lock().unwrap();
+            assert_eq!(goals.len(), 1);
+            assert!(goals[0].is_paused());
+            assert!(!goals[0].is_active());
+            assert!(goals[0].is_live());
+        }
+
+        // Pausing an already-paused goal is idempotent.
+        let out = tool()
+            .execute(json!({"op": "pause", "id": 1}), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            out.contains("goal #1 is already paused: ship the release"),
+            "{out}"
+        );
+        assert!(out.contains("#1 ⏸ ship the release"), "{out}");
+        assert!(ctx.goals.lock().unwrap()[0].is_paused());
+    }
+
+    #[tokio::test]
+    async fn pause_refuses_missing_id_unknown_id_and_cancelled_tombstone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+
+        let err = tool()
+            .execute(json!({"op": "pause"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`goal` with `op: pause` needs an `id`"),
+            "{err}"
+        );
+
+        let err = tool()
+            .execute(json!({"op": "pause", "id": 9}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no goal #9"), "{err}");
+
+        ctx.goals.lock().unwrap().push(GoalItem {
+            content: "legacy".to_string(),
+            id: 3,
+            status: "cancelled".to_string(),
+        });
+        let err = tool()
+            .execute(json!({"op": "pause", "id": 3}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cancelled"), "{err}");
+        assert_eq!(ctx.goals.lock().unwrap()[0].status, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn resume_transitions_paused_to_pending_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        tool()
+            .execute(json!({"op": "add", "content": "ship the release"}), &ctx)
+            .await
+            .unwrap();
+        tool()
+            .execute(json!({"op": "pause", "id": 1}), &ctx)
+            .await
+            .unwrap();
+
+        let out = tool()
+            .execute(json!({"op": "resume", "id": 1}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.contains("goal #1 resumed: ship the release"), "{out}");
+        assert!(out.contains("#1 ○ ship the release"), "{out}");
+        {
+            let goals = ctx.goals.lock().unwrap();
+            assert_eq!(goals.len(), 1);
+            assert!(goals[0].is_active());
+            assert!(!goals[0].is_paused());
+        }
+
+        // Resuming an already-pending goal is idempotent.
+        let out = tool()
+            .execute(json!({"op": "resume", "id": 1}), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            out.contains("goal #1 is already active: ship the release"),
+            "{out}"
+        );
+        assert!(out.contains("#1 ○ ship the release"), "{out}");
+        assert!(ctx.goals.lock().unwrap()[0].is_active());
+    }
+
+    #[tokio::test]
+    async fn resume_refuses_missing_id_unknown_id_and_cancelled_tombstone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+
+        let err = tool()
+            .execute(json!({"op": "resume"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`goal` with `op: resume` needs an `id`"),
+            "{err}"
+        );
+
+        let err = tool()
+            .execute(json!({"op": "resume", "id": 9}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no goal #9"), "{err}");
+
+        ctx.goals.lock().unwrap().push(GoalItem {
+            content: "legacy".to_string(),
+            id: 3,
+            status: "cancelled".to_string(),
+        });
+        let err = tool()
+            .execute(json!({"op": "resume", "id": 3}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cancelled"), "{err}");
+        assert_eq!(ctx.goals.lock().unwrap()[0].status, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn cancel_removes_a_paused_goal_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        tool()
+            .execute(json!({"op": "add", "content": "on hold"}), &ctx)
+            .await
+            .unwrap();
+        tool()
+            .execute(json!({"op": "pause", "id": 1}), &ctx)
+            .await
+            .unwrap();
+
+        let out = tool()
+            .execute(json!({"op": "cancel", "id": 1}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.contains("goal #1 cancelled: on hold"), "{out}");
+        assert!(out.contains("(no goals)"), "{out}");
+        assert!(ctx.goals.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn add_replaces_a_paused_goal() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        tool()
+            .execute(json!({"op": "add", "content": "on hold"}), &ctx)
+            .await
+            .unwrap();
+        tool()
+            .execute(json!({"op": "pause", "id": 1}), &ctx)
+            .await
+            .unwrap();
+
+        let out = tool()
+            .execute(json!({"op": "add", "content": "new focus"}), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            out.contains("goal #2 set (replaced 1 earlier): new focus"),
+            "{out}"
+        );
+        assert!(out.contains("#2 ○ new focus"), "{out}");
+        let goals = ctx.goals.lock().unwrap();
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0].id, 2);
+        assert_eq!(goals[0].content, "new focus");
+        assert!(goals[0].is_active());
     }
 }

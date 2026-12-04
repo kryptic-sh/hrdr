@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The agent can pause and resume its own goal.** `goal` gains `op: pause` and
+  `op: resume` (taking `id`), matching `/goal pause` and `/goal resume`. Pausing
+  keeps the goal in the list with `⏸` status while stopping the turn-end nudge;
+  resuming returns it to `pending` and restores the nudge. Both ops are
+  idempotent, refuse missing or unknown ids and legacy `cancelled` tombstones,
+  and a paused goal can still be cancelled by id or replaced by `op: add`.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
 - **The agent can rename its own session.** `rename_session` sets the display
   name when the work no longer matches the first message's name. A name the user
   set (`/rename`, `/new <name>`) is pinned: the tool refuses and asks them to
@@ -35,6 +43,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   render everything in full regardless of group state. (`crates/hrdr-tui`).
 
 ### Fixed
+
+- **Paused goals no longer trigger the turn-end pending-goal nudge.** The
+  turn-end goal check in `turn_loop.rs` filtered by `status != "cancelled"`
+  instead of `GoalItem::is_active()`, so a goal paused via `goal` (`op: pause`)
+  or `/goal pause` still triggered a nudge carrying an empty goal list. It now
+  filters by `is_active()` and mentions `goal pause <id>` alongside
+  `goal cancel <id>` in the nudge copy. (`crates/hrdr-agent`).
 
 - **Clicks on stale transcript hit targets no longer panic.** `toggle_tool_at`
   and `tool_group_head` now check transcript indices with `.get(...)` instead of

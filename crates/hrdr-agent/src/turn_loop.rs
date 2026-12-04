@@ -781,9 +781,9 @@ impl Agent {
                     }
                 }
                 // The same backstop for standing goals: a model that ends its
-                // turn with goals still pending either keeps working toward them
-                // or cancels each one explicitly (achieved or abandoned — the
-                // goal tool's cancel is the only way out of the nudge).
+                // turn with goals still pending either keeps working toward
+                // them, pauses one it is setting aside (`goal pause <id>`), or
+                // cancels each one explicitly (achieved or abandoned).
                 if !suppress_goal_nudge && !nudged_this_turn && self.bg_handle_count() == 0 {
                     let pending: Vec<GoalItem> = self
                         .ctx
@@ -791,20 +791,21 @@ impl Agent {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .iter()
-                        .filter(|g| g.status.as_str() != "cancelled")
+                        .filter(|g| g.is_active())
                         .cloned()
                         .collect();
                     if !pending.is_empty() {
                         nudged_this_turn = true;
                         on_event(AgentEvent::Notice(format!(
                             "turn ended with {} pending goals — nudging the model to \
-                             continue or cancel them explicitly",
+                             continue, pause, or cancel them explicitly",
                             pending.len()
                         )));
                         self.push_user_message(
                             format!(
                                 "[Your turn was about to end, but these goals are not yet \
-                                 achieved:\n{}\nEither continue working toward them, or cancel \
+                                 achieved:\n{}\nEither continue working toward them, pause a \
+                                 goal you are setting aside (`goal pause <id>`), or cancel \
                                  each one you consider already achieved or abandoned with the \
                                  goal tool (`goal cancel <id>`), saying plainly why. A \
                                  cancelled goal is a resolved goal — do not just drop it from \

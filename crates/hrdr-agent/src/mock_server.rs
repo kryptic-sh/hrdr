@@ -1381,6 +1381,131 @@ async fn agent_run_goal_tool_call_then_turn_end_nudges_with_the_new_goal() {
     assert!(body.contains("goal cancel <id>"), "{body}");
 }
 
+/// Pausing a goal via `goal` (`op: pause`) lets the turn end cleanly without a
+/// pending-goal nudge, and calling `op: resume` restores the pending-goal nudge
+/// on the next turn.
+#[tokio::test]
+async fn agent_run_goal_pause_suppresses_nudge_and_resume_restores_it() {
+    let add_args = serde_json::to_string(&json!({
+        "op": "add",
+        "content": "ship the release",
+    }))
+    .unwrap();
+    let pause_args = serde_json::to_string(&json!({
+        "op": "pause",
+        "id": 1,
+    }))
+    .unwrap();
+    let resume_args = serde_json::to_string(&json!({
+        "op": "resume",
+        "id": 1,
+    }))
+    .unwrap();
+    let server = MockServer::start(vec![
+        // Turn 1, round 1: add goal #1.
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_add", "goal"),
+            tool_args_chunk("c1", &add_args),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        // Turn 1, round 2: pause goal #1.
+        MockResp::Sse(vec![
+            tool_start_chunk("c2", "call_pause", "goal"),
+            tool_args_chunk("c2", &pause_args),
+            tool_calls_stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+        // Turn 1, round 3: text-only end — paused goal must NOT nudge.
+        MockResp::Sse(vec![
+            text_chunk("c3", "Paused for now."),
+            stop_chunk("c3"),
+            "[DONE]".to_string(),
+        ]),
+        // Turn 2, round 1: resume goal #1.
+        MockResp::Sse(vec![
+            tool_start_chunk("c4", "call_resume", "goal"),
+            tool_args_chunk("c4", &resume_args),
+            tool_calls_stop_chunk("c4"),
+            "[DONE]".to_string(),
+        ]),
+        // Turn 2, round 2: text-only end — resumed goal must trigger a nudge.
+        MockResp::Sse(vec![
+            text_chunk("c5", "Still working."),
+            stop_chunk("c5"),
+            "[DONE]".to_string(),
+        ]),
+        // Turn 2, round 3 (post-nudge): text-only end.
+        MockResp::Sse(vec![
+            text_chunk("c6", "Understood."),
+            stop_chunk("c6"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+
+    // Turn 1: add + pause ends cleanly without nudging.
+    let mut turn1_events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("set a goal then park it", |ev| turn1_events.push(ev))
+        .await
+        .unwrap();
+
+    {
+        let binding = agent.goals();
+        let goals = binding.lock().unwrap();
+        assert_eq!(goals.len(), 1, "paused goal stays stored: {goals:?}");
+        assert_eq!(goals[0].id, 1);
+        assert!(
+            goals[0].is_paused(),
+            "goal must be paused: {goals:?}, events: {turn1_events:?}"
+        );
+    }
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|m| m.origin == MessageOrigin::Nudge),
+        "a paused goal must not nudge"
+    );
+    assert!(
+        turn1_events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TurnDone))
+    );
+
+    // Turn 2: resume restores the pending-goal nudge.
+    let mut turn2_events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("pick the goal back up", |ev| turn2_events.push(ev))
+        .await
+        .unwrap();
+
+    {
+        let binding = agent.goals();
+        let goals = binding.lock().unwrap();
+        assert_eq!(goals.len(), 1, "resumed goal stays stored: {goals:?}");
+        assert_eq!(goals[0].id, 1);
+        assert!(goals[0].is_active(), "goal must be active: {goals:?}");
+    }
+    let nudges: Vec<&ChatMessage> = agent
+        .messages()
+        .iter()
+        .filter(|m| m.origin == MessageOrigin::Nudge)
+        .collect();
+    assert_eq!(nudges.len(), 1, "resumed goal must nudge once: {nudges:?}");
+    let body = nudges[0].content.as_deref().unwrap();
+    assert!(body.contains("ship the release"), "{body}");
+    assert!(
+        turn2_events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TurnDone))
+    );
+}
+
 /// The `cron` tool works through the model's own tool call: `create`
 /// stores the cron and returns an ack naming the cancel path; a
 /// subsequent `cancel` removes it. Two turns, each a tool call

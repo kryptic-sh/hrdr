@@ -161,14 +161,15 @@ pub fn normalize_cron_goal_content(content: &str) -> String {
 pub struct GoalItem {
     pub content: String,
     /// Stable per-goal reference id, minted by the `goal` tool and shown to the
-    /// model as `#N` so it can cancel a specific goal. `0` = unassigned
-    /// (legacy items saved before this field existed).
+    /// model as `#N` so it can pause, resume, or cancel a specific goal. `0` =
+    /// unassigned (legacy items saved before this field existed).
     #[serde(default)]
     pub id: u64,
     /// `pending` | `paused` | `cancelled`. The tool writes `pending` when it
-    /// sets the goal and removes it on cancel; `paused` is set by the
-    /// frontend's `/goal pause`, and `cancelled` survives only in sessions
-    /// saved by an older build (pruned on the next popup read).
+    /// sets or resumes the goal and removes it on cancel; `paused` is set by
+    /// `goal` (`op: pause`) or the frontend's `/goal pause`, and `cancelled`
+    /// survives only in sessions saved by an older build (pruned on the next
+    /// popup read).
     #[serde(default = "default_status")]
     pub status: String,
 }
