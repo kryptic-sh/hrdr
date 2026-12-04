@@ -3746,7 +3746,7 @@ impl App {
         })
     }
 
-    /// A detached sub-agent or watch finished while nothing was running: wake
+    /// A detached sub-agent or background command finished while nothing was running: wake
     /// the model so it reacts to the result instead of sitting on it until the
     /// user's next message.
     ///
@@ -4589,12 +4589,13 @@ mod tests {
     async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() {
         let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
 
-        // Populate background tasks: one running watch, one running task, one done, one cancelled.
+        // Populate background tasks: one running command, one running task, one done, one cancelled.
         {
             let mut tasks = app.background_tasks.lock().unwrap();
             tasks.push(hrdr_tools::BackgroundTask {
                 id: 11,
-                kind: hrdr_tools::BackgroundKind::Watch,
+                kind: hrdr_tools::BackgroundKind::Command,
+                command_type: hrdr_tools::ShellCommandType::Watch,
                 label: "ci build".to_string(),
                 done: false,
                 cancelled: false,
@@ -4636,7 +4637,7 @@ mod tests {
             vec![
                 hrdr_agent::PersistedBackgroundTask {
                     id: 11,
-                    kind: "watch".to_string(),
+                    kind: "command".to_string(),
                     label: "ci build".to_string(),
                 },
                 hrdr_agent::PersistedBackgroundTask {

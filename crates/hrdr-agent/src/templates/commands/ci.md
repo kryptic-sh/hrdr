@@ -57,9 +57,8 @@ change nothing.
    nothing the pipeline will run until the commit that carries it is pushed —
    `gh run rerun <run-id> --failed` re-runs the SAME commit, so it proves a
    flake, never a fix. Commit, push (the repo's normal ownership rules apply),
-   find the new run for the new tip, and watch it to completion with the `watch`
-   tool — a check like
-   `gh run view <id> --json status -q .status | grep -qx completed` — then
+   find the new run for the new tip, and watch it to completion using `shell`
+   with `background: true` and `type: "watch"` (e.g. `gh run watch <id>`), then
    confirm every workflow's conclusion is `success`. A rerun of an unchanged
    commit that turns green is a flake: say so and move on, don't chase it.
 

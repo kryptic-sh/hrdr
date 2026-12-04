@@ -80,7 +80,6 @@ impl super::App {
                         id: t.id,
                         kind: match t.kind {
                             hrdr_tools::BackgroundKind::Task => "task",
-                            hrdr_tools::BackgroundKind::Watch => "watch",
                             hrdr_tools::BackgroundKind::Cron => "cron",
                             hrdr_tools::BackgroundKind::Command => "command",
                         }

@@ -173,10 +173,10 @@ Releasing — "cut a release" / "cut" / "ship it" / "tag a release":
   push either the bump commit or the tag.
 - Then WATCH THE TAG'S RUN to completion, and report whether it published. A
   push succeeding means the tag exists, nothing more. Do not block on it: call
-  `watch` with `gh run view <id> --json status -q .status | grep -qx completed`
-  as the check, END YOUR TURN, and on wake enumerate the run's jobs rather than
-  trusting its summary, and confirm the artifact actually landed where it
-  publishes to. Release pipelines gate their publish jobs on the build jobs, so
-  one red check does not fail loudly — it SKIPS the publish steps and leaves you
-  a green-looking push, a tag on the remote, and nothing released. "Tagged and
-  pushed" is not "released", and only one of them is what was asked.
+  `shell` with `background: true` and `type: "watch"` (e.g.
+  `gh run watch <id>`), END YOUR TURN, and on wake enumerate the run's jobs
+  rather than trusting its summary, and confirm the artifact actually landed
+  where it publishes to. Release pipelines gate their publish jobs on the build
+  jobs, so one red check does not fail loudly — it SKIPS the publish steps and
+  leaves you a green-looking push, a tag on the remote, and nothing released.
+  "Tagged and pushed" is not "released", and only one of them is what was asked.

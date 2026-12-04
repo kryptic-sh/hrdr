@@ -7,7 +7,7 @@
 //! `read` mode only). This module owns the
 //! vocabulary, the path
 //! mechanics, and — via [`sandboxed_shell_command`] — the OS wrapper the
-//! `shell` and `watch` tools spawn through.
+//! `shell` tool spawns through.
 //!
 //! The two layers are not redundant: the software guard sees only the paths a
 //! tool is *handed*, and a shell command is opaque to it. Everything a
@@ -1049,7 +1049,7 @@ pub fn sandbox_denial_note(
     ))
 }
 
-/// The command `shell`/`watch` actually spawn: `cmd_str` run through `shell`,
+/// The command `shell` actually spawns: `cmd_str` run through `shell`,
 /// wrapped in whatever OS confinement the policy's mode demands. Mode `None`
 /// — or a platform/kernel with no backend — returns exactly what
 /// [`crate::Shell::command`] returns today, so the unsandboxed path is

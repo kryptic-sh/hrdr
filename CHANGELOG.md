@@ -148,6 +148,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **Removed the `watch` tool (`WatchTool`, `DEFAULT_WATCH_INTERVAL_SECS`,
+  `DEFAULT_WATCH_TIMEOUT_SECS`) and `BackgroundKind::Watch`.** External waits
+  now run through `shell` with `background: true` and `type: "watch"`, and TODO
+  `waits_on` links now accept any running background command or sub-agent task
+  (`BackgroundKind::Command | BackgroundKind::Task`). (`crates/hrdr-tools`,
+  `crates/hrdr-agent`, `crates/hrdr-tui`).
+
 - **Removed the `verify` tool (`VerifyTool` / `DEFAULT_VERIFY_TIMEOUT_SECS`).**
   Verification gate commands now live exclusively in the OS-grouped
   `Verification gate` system-prompt section and are run through `shell`.

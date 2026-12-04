@@ -5818,13 +5818,13 @@ mod tests {
 
         // A general sub-agent has the full set, shell included…
         let general = tools("general");
-        for t in ["shell", "edit", "write", "replace", "read", "todo", "watch"] {
+        for t in ["shell", "edit", "write", "replace", "read", "todo"] {
             assert!(general.contains(&t.to_string()), "general should have {t}");
         }
         // …and not the tools that were cut: `shell` is how you copy, move, delete,
-        // verify and search now, and the search four belong to jail.
+        // verify, watch and search now, and the search four belong to jail.
         for gone in [
-            "move", "delete", "copy", "grep", "find", "ls", "tree", "verify",
+            "move", "delete", "copy", "grep", "find", "ls", "tree", "verify", "watch",
         ] {
             assert!(
                 !general.contains(&gone.to_string()),
@@ -5839,7 +5839,7 @@ mod tests {
 
         // `coder` is write-capable like `general` — same full set, shell included.
         let coder = tools("coder");
-        for t in ["shell", "edit", "write", "replace", "read", "todo", "watch"] {
+        for t in ["shell", "edit", "write", "replace", "read", "todo"] {
             assert!(coder.contains(&t.to_string()), "coder should have {t}");
         }
         assert!(!coder.contains(&"task".to_string()), "no nested delegation");
@@ -6094,9 +6094,9 @@ mod tests {
         assert_eq!(v[0].id, 2);
     }
 
-    /// A finished watch is delivered exactly like a finished sub-agent: the
-    /// entry flips done, `drain_background` folds its result in as a message,
-    /// prunes the entry, and a second drain delivers nothing.
+    /// A finished background watch command is delivered exactly like a finished
+    /// sub-agent: the entry flips done, `drain_background` folds its result in
+    /// as a message, prunes the entry, and a second drain delivers nothing.
     #[tokio::test]
     async fn a_finished_watch_delivers_once_and_is_pruned() {
         let Some(shell) = hrdr_tools::Shell::detect() else {
@@ -6104,8 +6104,15 @@ mod tests {
         };
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         agent.ctx.enforce_timeout_floor = false;
-        let ack = hrdr_tools::WatchTool::new(shell)
-            .execute(serde_json::json!({"check": "true"}), &agent.ctx)
+        let cmd = match shell {
+            hrdr_tools::Shell::Bash | hrdr_tools::Shell::Posix => "true",
+            hrdr_tools::Shell::PowerShell => "$true",
+        };
+        let ack = hrdr_tools::ShellTool::new(shell)
+            .execute(
+                serde_json::json!({"command": cmd, "background": true, "type": "watch"}),
+                &agent.ctx,
+            )
             .await
             .unwrap();
         let id: u64 = ack
@@ -6127,7 +6134,7 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "watch #{id} never finished"
+                "background command #{id} never finished"
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
@@ -6140,8 +6147,8 @@ mod tests {
                 .last()
                 .and_then(|m| m.content.as_deref())
                 .unwrap_or_default()
-                .contains("exited 0"),
-            "the watch result was delivered"
+                .contains("[exit status: 0]"),
+            "the background command result was delivered"
         );
         // Pruned, so a second drain delivers nothing — exactly-once.
         assert!(
@@ -6162,11 +6169,9 @@ mod tests {
         );
     }
 
-    /// `task_cancel` stops a watch: the poller stops before the round that
-    /// would pass, nothing is delivered, and the success message names a watch
-    /// instead of promising edits to check with `git diff`.
-    /// Cancelling a watch ends what its TODO items waited on, and the cancel
-    /// is the only report the agent gets, so it names them for reassessment.
+    /// Cancelling a background command ends what its TODO items waited on, and
+    /// the cancel is the only report the agent gets, so it names them for
+    /// reassessment.
     #[tokio::test]
     async fn task_cancel_of_a_watch_names_the_items_waiting_on_it() {
         let agent = Agent::new(AgentConfig::default()).unwrap();
@@ -6176,7 +6181,8 @@ mod tests {
             .unwrap()
             .push(hrdr_tools::BackgroundTask {
                 id: 81,
-                kind: hrdr_tools::BackgroundKind::Watch,
+                kind: hrdr_tools::BackgroundKind::Command,
+                command_type: hrdr_tools::ShellCommandType::Watch,
                 label: "watch: ci".to_string(),
                 ..Default::default()
             });
@@ -6196,46 +6202,49 @@ mod tests {
             .execute(serde_json::json!({"id": 81}), &agent.ctx)
             .await
             .unwrap();
-        assert!(out.contains("Cancelled watch #81"), "{out}");
+        assert!(out.contains("Cancelled background command #81"), "{out}");
         assert!(out.contains("#5 confirm the release published"), "{out}");
     }
 
+    /// `task_cancel` stops a background watch command: the subprocess is
+    /// terminated before completing, nothing is delivered, and the cancelled
+    /// entry is pruned.
     #[tokio::test]
     async fn task_cancel_stops_a_watch_and_says_so() {
         let Some(shell) = hrdr_tools::Shell::detect() else {
             return;
         };
-        // The watch's own lifetime, and so the longest round 2 can take to run:
-        // a fixed shorter wait failed under workspace-suite load on Windows,
-        // where each round spawns a Git Bash.
         const WATCH_TIMEOUT_SECS: u64 = 60;
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         agent.ctx.enforce_timeout_floor = false;
         let dir = tempfile::tempdir().unwrap();
         let counter = dir.path().join("count");
-        // Passes on round 3 — the round we cancel just before. The counter
-        // path must be shell-safe: forward slashes (a `C:\…` spelling is read
-        // cwd-relative by Git Bash, so the check would count in a file the
-        // assertions cannot see) and quoted (spaces/globs would break it).
-        let check = match shell {
+        // Writes "2" immediately, then sleeps 30s before writing "3" — we
+        // cancel while it sleeps and confirm "3" is never written.
+        let command = match shell {
             hrdr_tools::Shell::Bash | hrdr_tools::Shell::Posix => {
                 let normalized = counter.to_string_lossy().replace('\\', "/");
                 let counter_arg = shell_words::quote(&normalized);
-                format!(
-                    "c=$(cat {counter_arg} 2>/dev/null || echo 0); c=$((c+1)); echo \"$c\" > {counter_arg}; test \"$c\" -ge 3"
-                )
+                format!("echo 2 > {counter_arg}; sleep 30; echo 3 > {counter_arg}")
             }
             hrdr_tools::Shell::PowerShell => {
                 let counter_arg = shell.quote(&counter.to_string_lossy());
                 format!(
-                    "$p = {counter_arg}; $c = if (Test-Path -LiteralPath $p) {{ [int](Get-Content -LiteralPath $p) }} else {{ 0 }}; \
-                     $c = $c + 1; [System.IO.File]::WriteAllText($p, [string]$c, [System.Text.UTF8Encoding]::new($false)); exit ([int]($c -lt 3))"
+                    "$p = {counter_arg}; \
+                     [System.IO.File]::WriteAllText($p, '2', [System.Text.UTF8Encoding]::new($false)); \
+                     Start-Sleep -Seconds 30; \
+                     [System.IO.File]::WriteAllText($p, '3', [System.Text.UTF8Encoding]::new($false))"
                 )
             }
         };
-        let ack = hrdr_tools::WatchTool::new(shell)
+        let ack = hrdr_tools::ShellTool::new(shell)
             .execute(
-                serde_json::json!({"check": check, "interval_secs": 1, "timeout_secs": WATCH_TIMEOUT_SECS}),
+                serde_json::json!({
+                    "command": command,
+                    "background": true,
+                    "type": "watch",
+                    "timeout_secs": WATCH_TIMEOUT_SECS,
+                }),
                 &agent.ctx,
             )
             .await
@@ -6246,8 +6255,7 @@ mod tests {
             .and_then(|s| s.split(' ').next())
             .and_then(|s| s.parse().ok())
             .expect("an id in the ack");
-        // Wait until round 2 has run (counter == 2), then cancel before the
-        // round 3 that would pass.
+        // Wait until the subprocess has started and written "2", then cancel.
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(WATCH_TIMEOUT_SECS);
         loop {
@@ -6260,7 +6268,7 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "the watch never ran two rounds; entry log: {}",
+                "the background command never wrote counter; entry log: {}",
                 agent
                     .background_tasks()
                     .lock()
@@ -6280,23 +6288,21 @@ mod tests {
             .execute(serde_json::json!({"id": id}), &agent.ctx)
             .await
             .unwrap();
-        assert!(out.contains("Cancelled watch"), "{out}");
-        assert!(!out.contains("git diff"), "{out}");
-        // The poller stopped: the counter never reaches 3, even with plenty of
-        // time for the round that would have passed.
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(out.contains("Cancelled background command"), "{out}");
+        // The subprocess was killed: counter stays at 2.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let c = std::fs::read_to_string(&counter)
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(0);
-        assert_eq!(c, 2, "the poller ran the would-pass round after cancel");
+        assert_eq!(c, 2, "the cancelled command kept running");
         // Nothing is delivered: drain drops the cancelled entry without a message.
         let before = agent.message_count();
         agent.drain_background(&mut |_| {});
         assert_eq!(
             agent.message_count(),
             before,
-            "a cancelled watch is never delivered"
+            "a cancelled background command is never delivered"
         );
         assert!(
             !agent

@@ -3,7 +3,7 @@
 //! The model creates a cron with a 5-field cron expression plus the reminder
 //! content; a per-cron scheduler task sleeps until each next fire and delivers
 //! the reminder into the conversation as a finished [`BackgroundTask`] — the
-//! same spawn-return-deliver contract `watch` uses, so a fire mid-turn is
+//! same spawn-return-deliver contract background `shell` commands use, so a fire mid-turn is
 //! drained at the next request and a fire while idle wakes the model. The cron
 //! persists with the session and its scheduler is re-armed on resume.
 //!
@@ -503,7 +503,7 @@ fn mark_unarmed(ctx: &ToolContext, id: u64) {
 
 /// Deliver one fire as a finished `BackgroundTask` — `drain_background`
 /// (mid-turn) or the frontend's idle wake delivers it into the conversation
-/// like a finished watch. The message ends with the cancel hint — the model's
+/// like a finished background command. The message ends with the cancel hint — the model's
 /// reminder to stop the cron once its goal is achieved.
 ///
 /// Returns false when the cron no longer exists (cancelled or cleared while

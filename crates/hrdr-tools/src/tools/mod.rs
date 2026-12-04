@@ -13,7 +13,6 @@ pub(crate) mod secret_diff;
 pub(crate) mod shell;
 pub(crate) mod todo;
 pub(crate) mod tree;
-pub(crate) mod watch;
 pub(crate) mod write;
 
 /// Hard cap on a rendered source line, so one minified file can't blow context.
@@ -138,7 +137,6 @@ pub use secret_diff::redact_secret_diffs;
 pub use shell::{CommandRun, Shell, ShellTool, available_shell_tools, run_user_command};
 pub use todo::{TodoTool, todo_is_blocked, waits_on_running_watch, watch_dependents_note};
 pub use tree::TreeTool;
-pub use watch::{DEFAULT_WATCH_INTERVAL_SECS, DEFAULT_WATCH_TIMEOUT_SECS, WatchTool};
 pub use write::WriteTool;
 
 #[cfg(test)]

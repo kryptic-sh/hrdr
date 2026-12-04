@@ -675,16 +675,7 @@ push each verified slice to `main` before proceeding to the next slice.
     gate. Keep `git branch -d` allowed, and do not open a hole that makes an
     unapproved delete one flag away.
 
-13. **Remove `watch` now that `shell background: true` ships — decided
-    2026-12-03.** The `verify` half (OS-grouped CI gate in system prompt,
-    `VerifyTool` removed; remaining open detail: rebuild the gate section when
-    the CI config changes mid-session) and `shell background: true` + `type`
-    (`normal` | `watch` | `verify`, `BackgroundKind::Command`, immediate
-    `task_cancel` kill, wake-on-completion, and TODO `waits_on`) have shipped.
-    What remains: remove `watch` (`WatchTool`) as a separate tool, update
-    remaining `watch` references/tests, and add the "Background commands" panel
-    (queue item 14) + Ctrl+B foreground detach (queue item 9).
-14. **Background commands panel — requested 2026-12-03.** A status item shows
+13. **Background commands panel — requested 2026-12-03.** A status item shows
     how many background shell commands are running; activating it opens a popup
     or panel listing them, and selecting one shows its output. They join the
     existing background-task registry (`BackgroundTask`; the
@@ -695,7 +686,7 @@ push each verified slice to `main` before proceeding to the next slice.
     is the running ones. Open: the expiry window (proposal: 10 minutes), whether
     the output view tails live (the shell tool already streams) or shows the
     buffered result, and the keys for open/select/close.
-15. **Let a sub-agent be restarted from its persisted transcript — requested
+14. **Let a sub-agent be restarted from its persisted transcript — requested
     2026-12-04.** The persistence, retention sweep, `retention_*` config family,
     and TUI uptime/idleness worker gate halves have all shipped. What remains
     open:
@@ -712,7 +703,7 @@ push each verified slice to `main` before proceeding to the next slice.
       `session_compress_after` / `session_purge_after` (`HRDR_SESSION_*`,
       `--session-*-after`) remain as deprecated aliases of `retention_session_*`
       for now.
-16. **Gemini provider and Google AI subscription support — ToS-compliant paths,
+15. **Gemini provider and Google AI subscription support — ToS-compliant paths,
     raised 2026-12-04.** Needs the owner's call on which path(s) to build.
     **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /
     `oauth.rs` consumer-OAuth pattern — extracting or reusing `~/.gemini`,

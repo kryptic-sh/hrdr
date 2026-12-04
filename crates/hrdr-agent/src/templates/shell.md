@@ -88,14 +88,15 @@ Shell:
   with `type: "watch"` when waiting on an external event or `type: "verify"` for
   a CI gate check; a TODO item can name the returned id in `waits_on`.
 - Waiting for something outside hrdr — a CI run, a deploy, a build on another
-  machine — is NOT your turn to spend. Call `watch` with a check command that
-  exits 0 when the thing is done (e.g.
-  `gh run view <id> --json status -q .status | grep -qx completed`), and END
-  YOUR TURN: you are woken with the result when the condition flips, like a
-  finished background task. A `sleep` loop in the shell is the wrong shape twice
-  over: it tells you nothing until it ends, and a check-think-sleep-check loop
-  spends a model round-trip per look. Do not shell out a poll loop or
-  `gh run watch` — `watch` is the polling tool, and it runs outside your turn.
+  machine — is NOT your turn to spend. Call `shell` with `background: true` and
+  `type: "watch"` running the wait command (e.g. `gh run watch <id>` or a
+  polling loop that exits 0 when the condition flips), and END YOUR TURN: you
+  are woken with the output and exit status when it finishes, like a finished
+  background task. A foreground `sleep` loop in the shell is the wrong shape
+  twice over: it blocks the turn and tells you nothing until it ends, and a
+  check-think-sleep-check loop spends a model round-trip per look. Run the wait
+  in a background `shell` command with `background: true` and `type: "watch"` so
+  it runs outside your turn.
 - Wait on the process, never on a pattern that names it. An
   `until ! pgrep -f "<pattern>"` loop never exits: the shell running the loop
   has the pattern in its own command line, so `pgrep -f` matches the waiter

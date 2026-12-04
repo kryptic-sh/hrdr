@@ -2403,18 +2403,13 @@ mod tests {
         );
     }
 
-    /// Waiting on something outside hrdr means calling `watch` and ENDING THE
-    /// TURN — the spawn-return-deliver contract that wakes the model when the
-    /// condition flips. The two things a model does instead are both bad: it
-    /// sleeps in the shell (which tells it nothing until the sleep ends, and
-    /// gets killed at the shell timeout), or it runs a check-think-sleep-check
-    /// loop, paying a full model round-trip for every look at a CI run that
-    /// takes half an hour.
-    ///
-    /// The deleted `watch` (4 calls across 9,350, every one a thing `shell`
-    /// plus ending the turn did without a tool) was a repeat-a-command loop;
-    /// the new one is a notify-on-condition watcher, and it ships with its
-    /// consumer wired — the Releasing step calls it on the tag's CI run.
+    /// Waiting on something outside hrdr means calling `shell` with
+    /// `background: true` and `type: "watch"` and ENDING THE TURN — the
+    /// spawn-return-deliver contract that wakes the model when the command
+    /// finishes. The two things a model does instead are both bad: it sleeps in
+    /// the foreground shell (which blocks the turn and gets killed at the shell
+    /// timeout), or it runs a check-think-sleep-check loop, paying a full model
+    /// round-trip for every look at a CI run that takes half an hour.
     #[test]
     fn the_prompt_says_to_end_the_turn_rather_than_wait() {
         let tools = ToolRegistry::with_defaults();
@@ -2423,18 +2418,20 @@ mod tests {
             says(&p, "is NOT your turn to spend"),
             "waiting on CI/a deploy/a build must not look like work: {p}"
         );
-        assert!(says(&p, "END\n  YOUR TURN"), "{p}");
+        assert!(says(&p, "END YOUR TURN"), "{p}");
         // The habits it replaces are named, or the model invents them again.
         assert!(says(&p, "check-think-sleep-check loop"), "{p}");
         assert!(
-            says(&p, "Call `watch`"),
-            "the polling tool is named, or the model re-invents the sleep loop: {p}"
+            says(
+                &p,
+                "Call `shell` with `background: true` and `type: \"watch\"`"
+            ),
+            "background watch shell is named, or the model re-invents the sleep loop: {p}"
         );
-        // And the tool it replaces is offered — a shell-bearing agent can call
-        // it for an external end state.
+        // `watch` is no longer registered as a separate tool — `shell` handles it.
         assert!(
-            tools.defs().iter().any(|d| d.function.name == "watch"),
-            "watch must be registered for a shell-bearing agent"
+            !tools.defs().iter().any(|d| d.function.name == "watch"),
+            "watch must not be registered as a separate tool"
         );
     }
 
@@ -2987,7 +2984,7 @@ mod tests {
             Enforced::PromptOnly(
                 "waiting is not a mistake in the way a destructive command is: the shell tool's \
                  own timeout ends a hung command, and the words cannot be blocked without \
-                 refusing hrdr's `watch` tool and every `tail` that is not following",
+                 refusing `gh run watch` and every `tail` that is not following",
             ),
         ),
         (r#"rm -rf "$DIR""#, Enforced::By(r#"rm -rf "$DIR""#)),

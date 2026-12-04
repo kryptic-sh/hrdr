@@ -1718,7 +1718,8 @@ async fn agent_run_resume_re_arms_restored_crons() {
 fn running_watch(id: u64) -> hrdr_tools::BackgroundTask {
     hrdr_tools::BackgroundTask {
         id,
-        kind: hrdr_tools::BackgroundKind::Watch,
+        kind: hrdr_tools::BackgroundKind::Command,
+        command_type: hrdr_tools::ShellCommandType::Watch,
         label: "watch: ci".to_string(),
         ..Default::default()
     }

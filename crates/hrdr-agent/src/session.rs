@@ -48,10 +48,10 @@ const SESSION_VERSION: u32 = 2;
 pub const RESTART_TOOL_RESULT: &str =
     "(this call never returned — the harness was restarted while it was running)";
 
-/// Snapshot of an in-flight background task (watch, sub-agent task, or cron)
-/// captured when a session is saved, so a resume after a harness restart can
-/// tell both the user and the model which background work died with the old
-/// process and will never report back.
+/// Snapshot of an in-flight background task (background command, sub-agent task,
+/// or cron) captured when a session is saved, so a resume after a harness
+/// restart can tell both the user and the model which background work died with
+/// the old process and will never report back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedBackgroundTask {
     pub id: u64,

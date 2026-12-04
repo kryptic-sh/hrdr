@@ -908,7 +908,7 @@ mod tests {
         assert!(blocked("task_transcript 3"));
         assert!(blocked("task_cancel 1 && echo stopped"));
         assert!(blocked("echo start; task_output 3"));
-        // The hrdr `watch` tool passes this exact command string through.
+        // A `bash -c` wrapper around a task tool is caught too.
         assert!(blocked("bash -c 'task_output 1'"));
         // Program position behind a subshell or a transparent prefix is caught.
         assert!(blocked("(task_output 1)"));

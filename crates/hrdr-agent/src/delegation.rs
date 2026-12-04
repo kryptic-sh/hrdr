@@ -12,11 +12,11 @@
 
 use super::*;
 
-/// Monotonic id source for background registry entries (`task` background mode
-/// and `watch`), delegated to [`hrdr_tools::BackgroundTask::next_id`] so the two
-/// kinds share one counter — task ids and watch ids are matched by
-/// `drain_background`/`task_cancel`/the TUI wake on the same field, so they must
-/// never collide.
+/// Monotonic id source for background registry entries (`task` background mode,
+/// background `shell` commands, and `cron` reminders), delegated to
+/// [`hrdr_tools::BackgroundTask::next_id`] so every kind shares one counter —
+/// ids are matched by `drain_background`/`task_cancel`/the TUI wake on the same
+/// field, so they must never collide.
 fn bg_seq() -> u64 {
     hrdr_tools::BackgroundTask::next_id()
 }
@@ -1968,19 +1968,18 @@ impl hrdr_tools::Tool for TaskCancelTool {
         "task_cancel"
     }
     fn description(&self) -> &'static str {
-        "Cancel a running background sub-agent or watch by its `id` (the one `task` or `watch` \
-         returned). For a sub-agent, this stops the run; it does NOT undo what the sub-agent \
-         already wrote — a write-capable sub-agent edits your working directory directly, so \
-         whatever it managed before the abort is still there, check `git diff` and keep or \
-         revert it deliberately. A watch only polls; cancelling it discards its result and \
-         nothing was written to your tree. Use when the user asks to stop a task/watch or it \
-         is no longer needed."
+        "Cancel a running background sub-agent or background `shell` command by its `id` (the one \
+         `task` or `shell` with `background: true` returned). This stops the run; it does NOT undo \
+         what the sub-agent or command already wrote — both work in your working directory \
+         directly, so whatever they managed before the abort is still there; check `git diff` and \
+         keep or revert it deliberately. Use when the user asks to stop a task/command or it is no \
+         longer needed."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "id": { "type": "integer", "description": "The id, as returned by `task` or `watch`." }
+                "id": { "type": "integer", "description": "The id, as returned by `task` or `shell` (with `background: true`)." }
             },
             "required": ["id"]
         })
@@ -2017,12 +2016,12 @@ impl hrdr_tools::Tool for TaskCancelTool {
             h.abort();
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), h).await;
         }
-        // Mark the registry entry cancelled. A write sub-agent edits the working
-        // dir directly, so cancelling it does NOT undo what it already wrote —
-        // whatever it managed before the abort is in the tree, and the caller is
-        // told so below rather than left to assume a clean rollback. A watch
-        // wrote nothing; its success message says so instead of promising edits
-        // to check. The kind field separates the two — never a label sniff.
+        // Mark the registry entry cancelled. A write sub-agent or background
+        // command works in the working dir directly, so cancelling it does NOT
+        // undo what it already wrote — whatever it managed before the abort is
+        // in the tree, and the caller is told so below rather than left to
+        // assume a clean rollback. The kind field separates the kinds — never a
+        // label sniff.
         let (kind, cancel_notify) = {
             let mut v = ctx
                 .background_tasks
@@ -2032,24 +2031,14 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 Some(t) => {
                     t.cancelled = true;
                     t.done = true;
-                    let notify = t.cancel_notify.clone();
-                    let label = match t.kind {
-                        hrdr_tools::BackgroundKind::Watch => "watch",
-                        hrdr_tools::BackgroundKind::Cron => {
-                            "cron reminder — cancels this one delivery; the cron itself \
-                             keeps firing (cancel it with `cron cancel`)"
-                        }
-                        hrdr_tools::BackgroundKind::Command => "background command",
-                        hrdr_tools::BackgroundKind::Task => "background task",
-                    };
-                    (label, notify)
+                    (t.kind, t.cancel_notify.clone())
                 }
                 None if !aborted => anyhow::bail!(
-                    "no background task #{id}. Ids come from `task`, `watch`, or `shell` (with \
+                    "no background task #{id}. Ids come from `task` or `shell` (with \
                      `background: true`). {}",
                     running_tasks_hint(&self.live)
                 ),
-                None => ("background task", None),
+                None => (hrdr_tools::BackgroundKind::Task, None),
             }
         };
         if let Some(notify) = cancel_notify {
@@ -2063,37 +2052,40 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 e.delivered = true;
             }
         });
-        if kind == "watch" {
-            Ok(format!(
-                "Cancelled watch #{id}. It only polled a check — nothing was written to your \
-                 working directory, and its result will not be delivered.{}",
-                hrdr_tools::watch_dependents_note(
+        match kind {
+            hrdr_tools::BackgroundKind::Command => {
+                let dependents = hrdr_tools::watch_dependents_note(
                     &ctx.todos
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                     id,
                 )
-                .unwrap_or_default()
-            ))
-        } else if kind == "background command" {
-            Ok(format!(
-                "Cancelled background command #{id}. Its subprocess was terminated and its result \
-                 will not be delivered; anything it had already written to your working directory \
-                 remains there.{}",
-                hrdr_tools::watch_dependents_note(
+                .unwrap_or_default();
+                Ok(format!(
+                    "Cancelled background command #{id}. Its subprocess was terminated and its \
+                     result will not be delivered; anything it had already written to your \
+                     working directory remains there.{dependents}"
+                ))
+            }
+            hrdr_tools::BackgroundKind::Task => {
+                let dependents = hrdr_tools::watch_dependents_note(
                     &ctx.todos
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                     id,
                 )
-                .unwrap_or_default()
-            ))
-        } else {
-            Ok(format!(
-                "Cancelled background task #{id}. It worked in YOUR working directory, so anything \
-                 it had already written is still there — this aborted the run, it did not undo the \
-                 edits. Check with `git diff` and keep or revert them yourself."
-            ))
+                .unwrap_or_default();
+                Ok(format!(
+                    "Cancelled background task #{id}. It worked in YOUR working directory, so \
+                     anything it had already written is still there — this aborted the run, it \
+                     did not undo the edits. Check with `git diff` and keep or revert them \
+                     yourself.{dependents}"
+                ))
+            }
+            hrdr_tools::BackgroundKind::Cron => Ok(format!(
+                "Cancelled cron reminder #{id} — this cancels only this one delivery; the cron \
+                 itself keeps firing (cancel it with `cron cancel`)."
+            )),
         }
     }
 }

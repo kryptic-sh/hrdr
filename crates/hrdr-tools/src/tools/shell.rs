@@ -457,7 +457,7 @@ struct ShellArgs {
 const COMMAND_LOG_MAX_BYTES: usize = 64 * 1024;
 
 /// Cap on the delivered result for a background command — matches
-/// `WATCH_REPORT_MAX_BYTES` / `BACKGROUND_REPORT_MAX_BYTES`.
+/// `BACKGROUND_REPORT_MAX_BYTES`.
 const COMMAND_REPORT_MAX_BYTES: usize = 24_000;
 
 /// The JSON-Schema for the `shell` tool; only the command description differs by
@@ -519,7 +519,7 @@ fn shell_parameters(command_desc: &str) -> serde_json::Value {
 /// on a command the model wanted killed after thirty. So the field is poison:
 /// name it, say what replaced it, and do the division for the caller.
 ///
-/// Shared by `shell` and `watch`, which both take a `timeout_secs`.
+/// Used by `shell`, which takes `timeout_secs`.
 pub(crate) fn reject_timeout_ms(args: &serde_json::Value) -> Result<()> {
     let Some(value) = args.get("timeout_ms") else {
         return Ok(());

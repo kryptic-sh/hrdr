@@ -65,9 +65,8 @@ pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
 pub use tools::cron::{CronTool, arm_crons};
 pub use tools::{
-    CommandRun, CommandRun as ShellCommandRun, DEFAULT_TOOL_TIMEOUT_SECS,
-    DEFAULT_WATCH_INTERVAL_SECS, DEFAULT_WATCH_TIMEOUT_SECS, EditTool, FindTool, GoalTool,
-    GrepTool, LsTool, ReadTool, ReplaceTool, Shell, ShellTool, TodoTool, TreeTool, WatchTool,
+    CommandRun, CommandRun as ShellCommandRun, DEFAULT_TOOL_TIMEOUT_SECS, EditTool, FindTool,
+    GoalTool, GrepTool, LsTool, ReadTool, ReplaceTool, Shell, ShellTool, TodoTool, TreeTool,
     WriteTool, available_shell_tools, redact_secret_diffs, run_user_command, todo_is_blocked,
     waits_on_running_watch, watch_dependents_note,
 };
@@ -119,10 +118,11 @@ pub struct TodoItem {
     /// items restored from a session saved before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
-    /// The id of the `watch` this item is waiting on. While that watch is
-    /// running the item is blocked, not neglected, so the turn-end nudge leaves
-    /// it alone; once the watch finishes, its delivery names the item for
-    /// reassessment. A link to a watch that is no longer running is inert.
+    /// The id of the background command or sub-agent this item is waiting on.
+    /// While that task is running the item is blocked, not neglected, so the
+    /// turn-end nudge leaves it alone; once it finishes, its delivery names the
+    /// item for reassessment. A link to a task that is no longer running is
+    /// inert.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on: Option<u64>,
     /// The id of another TODO item this one is waiting on. While that item is
@@ -198,7 +198,7 @@ impl GoalItem {
 /// expression) plus the reminder content delivered to the model each time it
 /// fires. The per-cron scheduler task is spawned by the tool (and re-armed on
 /// session resume) and delivers each fire as a finished `BackgroundTask`, the
-/// same path `watch` uses.
+/// same path background `shell` commands use.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CronItem {
     /// Stable per-cron id, minted by the `cron` tool and shown to the model as
@@ -241,15 +241,13 @@ impl ShellCommandType {
 }
 
 /// Which producer a [`BackgroundTask`] entry belongs to. One variant per kind
-/// of background work in the shared registry (`task` sub-agents, `watch`
-/// pollers, `cron` reminders, detached `shell` commands); `task_cancel` reads
-/// it to say what cancelling means for that kind — a sub-agent or background
-/// command may have edited the working directory, a watch wrote nothing.
+/// of background work in the shared registry (`task` sub-agents, `cron`
+/// reminders, detached `shell` commands); `task_cancel` reads it to say what
+/// cancelling means for that kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackgroundKind {
     #[default]
     Task,
-    Watch,
     Cron,
     Command,
 }
@@ -259,7 +257,7 @@ pub enum BackgroundKind {
 static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A detached background sub-agent (every `task` runs detached) or background
-/// command/watch/cron: it runs concurrently with the main agent, streaming into
+/// command/cron: it runs concurrently with the main agent, streaming into
 /// `log`; when `done`, its `result` is delivered into the conversation and the
 /// entry is pruned. Shared via [`ToolContext::background_tasks`] so the
 /// frontend can show live progress.
@@ -268,10 +266,9 @@ pub struct BackgroundTask {
     /// Stable id for the run — shown to the model and used for delivery matching.
     pub id: u64,
     /// Which producer this entry belongs to ([`BackgroundKind::Task`],
-    /// [`BackgroundKind::Watch`], [`BackgroundKind::Cron`], or
-    /// [`BackgroundKind::Command`]); `task_cancel` reads it to describe what
-    /// cancelling means for that kind. Defaults to `Task` so legacy
-    /// constructions (tests) keep meaning "a sub-agent".
+    /// [`BackgroundKind::Cron`], or [`BackgroundKind::Command`]); `task_cancel`
+    /// reads it to describe what cancelling means for that kind. Defaults to
+    /// `Task` so legacy constructions (tests) keep meaning "a sub-agent".
     pub kind: BackgroundKind,
     /// UX classification for [`BackgroundKind::Command`] entries (`normal`,
     /// `watch`, or `verify`); defaults to [`ShellCommandType::Normal`] for
@@ -312,9 +309,10 @@ pub enum BackgroundStatus {
 
 impl BackgroundTask {
     /// The next background-registry id, shared by every producer so ids never
-    /// collide across kinds: `task` sub-agents and `watch` pollers both register
-    /// here, and `drain_background`/`task_cancel`/the TUI wake all match on
-    /// `id` alone. `fetch_add(1) + 1` so ids start at 1.
+    /// collide across kinds: `task` sub-agents, background `shell` commands,
+    /// and `cron` deliveries all register here, and `drain_background` /
+    /// `task_cancel` / the TUI wake all match on `id` alone. `fetch_add(1) + 1`
+    /// so ids start at 1.
     pub fn next_id() -> u64 {
         BG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
     }
@@ -1760,10 +1758,10 @@ pub trait Tool: Send + Sync {
     /// in seconds. The model can override it per call with `timeout_secs`.
     ///
     /// `None` means **this tool owns its own deadline** and must not be
-    /// preempted. Only `shell` and `watch` do that, and for the same reason: both
-    /// turn expiry into a *result* — partial output with a "timed out" note, "no
-    /// change within Ns" — which an outer cancellation would throw away, leaving
-    /// the model an error where it could have had what was found so far.
+    /// preempted. Only `shell` does that: it turns expiry into a *result* —
+    /// partial output with a "timed out" note — which an outer cancellation
+    /// would throw away, leaving the model an error where it could have had
+    /// what was found so far.
     ///
     /// Everything else gets [`DEFAULT_TOOL_TIMEOUT_SECS`]. Before this existed,
     /// `grep` and `git` had no time bound at all: they capped how much output they
@@ -1851,10 +1849,10 @@ pub trait Tool: Send + Sync {
     /// This tool's schema with `timeout_secs` advertised, so the override is
     /// discoverable rather than a secret the dispatcher honours.
     ///
-    /// Added centrally: a tool that already declares the parameter (`shell`,
-    /// `watch` — the self-managed ones, whose own descriptions explain what
-    /// expiry means for them) keeps its own wording, and a schema with no
-    /// `properties` map at all is left alone.
+    /// Added centrally: a tool that already declares the parameter (`shell` —
+    /// the self-managed one, whose own description explains what expiry means
+    /// for it) keeps its own wording, and a schema with no `properties` map at
+    /// all is left alone.
     fn timed_parameters(&self) -> serde_json::Value {
         let mut schema = self.parameters();
         let Some(secs) = self.timeout_secs() else {
@@ -2012,13 +2010,6 @@ impl ToolRegistry {
         for shell in available_shell_tools() {
             r.register(shell);
         }
-        if let Some(shell) = r.shell() {
-            // `watch` is all subprocesses — same gating as `shell`: no shell on
-            // PATH, no watch. It is deliberately NOT in the read-only set (a
-            // check command may mutate the tree), so read-only sub-agents
-            // (explore/review/plan) get shell but not watch.
-            r.register(Arc::new(WatchTool::new(shell)));
-        }
         r.register(Arc::new(GrepTool));
         r.register(Arc::new(FindTool));
         r.register(Arc::new(LsTool));
@@ -2165,7 +2156,7 @@ impl ToolRegistry {
             .ok_or_else(|| anyhow!("{}", self.unknown_tool_message(name)))?;
         // Every tool call runs under a deadline, in one place, so no tool can
         // forget to have one. The model's `timeout_secs` wins over the tool's
-        // default; a tool that manages its own deadline (`shell`, `watch`) reports
+        // default; a tool that manages its own deadline (`shell`) reports
         // `None` and is awaited untouched, because it turns expiry into a result
         // worth keeping rather than an error.
         let budget = tool.timeout_secs().map(|default| {
@@ -2879,9 +2870,9 @@ mod tests {
     }
 
     /// The override is advertised on every tool that the dispatcher bounds — a
-    /// parameter the model cannot see is a parameter it will not use — and the two
-    /// self-managed tools keep their own wording instead of being given a second
-    /// `timeout_secs` description.
+    /// parameter the model cannot see is a parameter it will not use — and the
+    /// self-managed `shell` tool keeps its own wording instead of being given a
+    /// second `timeout_secs` description.
     #[test]
     fn the_deadline_override_is_advertised_on_the_tools_it_applies_to() {
         let reg = ToolRegistry::with_defaults();
@@ -2889,7 +2880,7 @@ mod tests {
             let name = def.function.name.clone();
             let props = def.function.parameters.get("properties");
             let advertised = props.and_then(|p| p.get("timeout_secs")).is_some();
-            let tool_manages_own = matches!(name.as_str(), "shell" | "watch");
+            let tool_manages_own = name == "shell";
             assert!(
                 advertised,
                 "{name} must advertise timeout_secs (self-managed: {tool_manages_own})"
