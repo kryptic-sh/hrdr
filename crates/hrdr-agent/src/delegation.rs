@@ -195,8 +195,9 @@ pub(crate) const BACKGROUND_REPORT_MAX_BYTES: usize = 24_000;
 pub(crate) const WRITE_HANDBACK_NOTE: &str = "\n\n(Its edits are already in your working tree — \
      there is nothing to merge. REVIEW THEM LIKE A PR before you build on them, report them \
      finished, or commit them: `git diff`, plus `git status --short --untracked-files=all` for \
-     new files, every hunk. Then run `verify`. The report above says what it claims; the diff \
-     says what it did, and a task whose own checks failed can still report success.)";
+     new files, every hunk. Then run the project's verification gate through `shell`. The report \
+     above says what it claims; the diff says what it did, and a task whose own checks failed can \
+     still report success.)";
 
 /// Where a delegated run's state is snapshotted, and everything about the run
 /// that never changes once it is spawned.

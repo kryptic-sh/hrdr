@@ -4092,28 +4092,17 @@ fn tool_group_summary(members: &[Entry]) -> (Vec<String>, bool, bool) {
     }
     let mut sections = Vec::new();
     for (name, n) in counts {
-        let section = if name == "verify" {
-            // The verify tool reads as the named action — `ran verify tool`
-            // (one), `ran 2 verify tools` — not a counted `verify 1`.
-            let verb = if running { "running" } else { "ran" };
-            if n == 1 {
-                format!("{verb} verify tool")
-            } else {
-                format!("{verb} {n} verify tools")
-            }
-        } else {
-            match tool_action(&name) {
-                Some((past, prog, noun, for_)) => {
-                    let verb = if running { prog } else { past };
-                    let noun = plural(noun, n);
-                    if for_ {
-                        format!("{verb} for {n} {noun}")
-                    } else {
-                        format!("{verb} {n} {noun}")
-                    }
+        let section = match tool_action(&name) {
+            Some((past, prog, noun, for_)) => {
+                let verb = if running { prog } else { past };
+                let noun = plural(noun, n);
+                if for_ {
+                    format!("{verb} for {n} {noun}")
+                } else {
+                    format!("{verb} {n} {noun}")
                 }
-                None => format!("{name} {n}"),
             }
+            None => format!("{name} {n}"),
         };
         sections.push(section);
     }
@@ -6413,16 +6402,6 @@ mod block_tests {
         // A lone command call reads `loaded 1 command`, not a bare tool name.
         let (sections, ..) = tool_group_summary(&[entry("s", "command", true, true)]);
         assert_eq!(sections, vec!["loaded 1 command"]);
-
-        // The verify tool reads as the named action, without a count.
-        let (sections, ..) = tool_group_summary(&[entry("v", "verify", true, true)]);
-        assert_eq!(sections, vec!["ran verify tool"]);
-        let (sections, running, _) = tool_group_summary(&[
-            entry("v1", "verify", true, false),
-            entry("v2", "verify", true, false),
-        ]);
-        assert!(running);
-        assert_eq!(sections, vec!["running 2 verify tools"]);
 
         // Pluralization: 2 of each, and `directory` → `directories`.
         let (sections, ..) = tool_group_summary(&[

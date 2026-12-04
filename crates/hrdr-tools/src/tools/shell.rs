@@ -582,8 +582,8 @@ impl Tool for ShellTool {
         // read-before-mutate guard is for.
         let before = ctx.tracked_sigs();
         // `shell` reports the output and lets the model judge the exit code, so
-        // the run's `passed` flag is dropped here — `verify` is the caller that
-        // needs it (see [`CommandRun`]).
+        // the run's `passed` flag is only used below for the ledger and notes
+        // (see [`CommandRun`]).
         let run = run_streamed_command(cmd, &a.command, timeout, a.keep_ansi, ctx).await;
         // Wrapped HERE rather than by the registry (see `wraps_own_output`), because
         // the notes appended below are hrdr's own and must land OUTSIDE the envelope:
@@ -1139,7 +1139,7 @@ pub(crate) async fn run_streamed_command(
 /// `passed` is carried alongside the text rather than left to be read back out
 /// of it, because the two answer different questions. The text is what the model
 /// sees, and a non-zero exit is a legitimate `Ok` tool result — the command ran
-/// and answered. Whether it *succeeded* is a separate fact, and `verify` needs
+/// and answered. Whether it *succeeded* is a separate fact, and callers need
 /// it: reconstructing it by grepping for `[exit status:` in output the tool just
 /// assembled holds only until a command's own output contains that string.
 pub struct CommandRun {

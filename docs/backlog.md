@@ -698,22 +698,14 @@ push each verified slice to `main` before proceeding to the next slice.
     and a system or notice entry naming each watch/task that died. Decide
     whether that is one summary line per resume or one per orphaned call, and
     what a resumed idle session with nothing in flight should say.
-14. **Deprecate `verify` and `watch`? — discussion opened 2026-12-03.** Both are
-    actions the model could in principle express through `shell`, but they are
-    not equivalent. `verify` runs the project's own gate commands (parsed from
-    CI config) in order and stops at the first failure, so a run cannot quietly
-    cover a subset; through `shell` the model would have to find and interpret
-    the CI config itself — the exact "ran part of it and called it green"
-    failure the tool exists to prevent — and the prompt and hook surfaces refer
-    to it. `watch` returns an ack immediately, polls in the background and wakes
-    the turn when the condition flips; a `shell` command cannot wait outside the
-    turn, and a TODO's `waits_on` names a watch id. **Direction (2026-12-03):**
-    extend `shell` so a long-running command can run in the background —
-    detached from the turn, tracked, with its output and exit status arriving
-    later — instead of keeping a separate wait mechanism. `shell` already takes
-    `timeout_secs` (default 300, raised for a cold build or a full suite); what
-    it lacks is running while the turn continues — the call awaits the process —
-    and the wake when it finishes, which is exactly what `watch` provides today.
+14. **Replace `watch` with `shell background: true` — decided 2026-12-03.** The
+    `verify` half has shipped (`VerifyTool` removed; `gate.rs` preserves
+    job/matrix → OS associations and `prompt.rs` renders the OS-grouped
+    `Verification gate` section with the whole-gate rule; remaining open detail:
+    rebuild the gate section when the CI config changes mid-session). What
+    remains is extending `shell` so a long-running command can run in the
+    background — detached from the turn, tracked, with its output and exit
+    status arriving later — instead of keeping a separate `watch` tool.
     **Decided 2026-12-03:** the model sets it explicitly with a
     `background: true` argument on `shell`. The rule: `background: false` (the
     default) when it must block on the result before it can continue;
@@ -722,33 +714,16 @@ push each verified slice to `main` before proceeding to the next slice.
     the agent with the output and exit status when the command finishes — the
     notification is the point, so this is the wake `watch` has today. There is
     no automatic detach — a foreground call keeps the shape it has — and the
-    user keeps the Ctrl+B rescue from queue item 9. **Decided 2026-12-03:**
-    `verify` is removed as a tool. Its flow moves into the system prompt: the CI
-    config is read, and the gate commands are rendered with what each does, so
-    the model runs them through `shell` when it judges they are due. The rule
-    that the whole gate must run — not a convenient subset — moves into that
-    prompt section; that enforcement was `verify`'s reason to exist. The parser
-    already exists (`gate.rs`); the prompt assembly gains the section; the tool
-    and its tool-level tests go, replaced by a prompt test that the commands
-    appear. **Shape (2026-12-03):** the section lists each CI command with the
-    OS it runs on. `GateCheck` today carries only `kind` and `command`, and
-    `Gate::build` collapses to one check per kind per tool, so the OS
-    association is dropped; the parser has to keep the job/matrix→OS
-    association, and the render groups by OS. The environment section already
-    states the harness's OS, so the model runs the matching set and knows the
-    rest are CI's to run — which also fixes the old tool's flattening, where a
-    Linux run could be handed a command that only exists on macOS. Open details:
-    rebuild the section when the CI config changes, and what to say when the
-    repo has no CI gate. **Decided 2026-12-03:** `watch` is removed as a tool
-    once `shell background: true` ships. `shell` takes a `type` field — `normal`
-    (the default), `watch` and `verify` — which is a **UX label** for rendering
-    background runs, not an enforcement: `normal` for any command, `verify` for
-    one that came from the CI gate, `watch` for something the agent is waiting
-    on. The whole-gate rule stays in the prompt section; there is no ledger.
-    Background shell commands join the background-task list, and a "Background
-    commands" item counts the running ones and opens a panel to inspect them —
-    see queue item 15. `waits_on` then names a background task id, not a watch
-    id.
+    user keeps the Ctrl+B rescue from queue item 9. Once
+    `shell background: true` ships, remove `watch` as a tool. `shell` takes a
+    `type` field — `normal` (the default), `watch` and `verify` — which is a
+    **UX label** for rendering background runs, not an enforcement: `normal` for
+    any command, `verify` for one that came from the CI gate, `watch` for
+    something the agent is waiting on. The whole-gate rule stays in the prompt
+    section; there is no ledger. Background shell commands join the
+    background-task list, and a "Background commands" item counts the running
+    ones and opens a panel to inspect them — see queue item 15. `waits_on` then
+    names a background task id, not a watch id.
 15. **Background commands panel — requested 2026-12-03.** A status item shows
     how many background shell commands are running; activating it opens a popup
     or panel listing them, and selecting one shows its output. They join the

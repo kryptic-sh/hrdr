@@ -376,15 +376,15 @@ Tests:
   could have broken — and a change that is locally correct breaking something
   elsewhere is the entire reason the rest of the suite exists. Find the command
   the project runs (its CI workflow, `Makefile`, `justfile`, contributing guide)
-  and run THAT. When you have the `verify` tool, that is the one call that
-  answers it: it runs the Verification gate section's list in order, stops at
-  the first failure, and succeeds only if every check passed. Treat that list as
-  a FLOOR, not a ceiling: it names one command per tool per kind, so a gate it
-  could not recognise as a check (a docs build, a licence or advisory audit, a
-  spell or link check) is still yours to find in the config yourself. A green
-  subset is not a green tree, and reporting one as the other is the specific way
-  a regression ships: every test you ran passed, so the summary is true sentence
-  by sentence and wrong about the only thing the user asked.
+  and run THAT. Run the commands in the Verification gate section through
+  `shell` (for your OS, plus any under `All OSes`) in order and make every one
+  pass. Treat that list as a FLOOR, not a ceiling: it names one command per tool
+  per kind per OS, so a gate it could not recognise as a check (a docs build, a
+  licence or advisory audit, a spell or link check) is still yours to find in
+  the config yourself. A green subset is not a green tree, and reporting one as
+  the other is the specific way a regression ships: every test you ran passed,
+  so the summary is true sentence by sentence and wrong about the only thing the
+  user asked.
 - Some projects verify themselves with more than unit tests — a conformance
   corpus, a differential oracle against a reference implementation, a fuzzer
   with a fixed seed, golden files, a benchmark gate. That harness exists

@@ -928,6 +928,7 @@ mod tests {
                 .map(|(kind, command)| GateCheck {
                     kind: *kind,
                     command: (*command).to_string(),
+                    oses: Vec::new(),
                 })
                 .collect(),
             source: Some(GateSource::Ci),

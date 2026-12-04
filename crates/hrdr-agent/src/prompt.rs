@@ -652,15 +652,12 @@ pub fn gate_section(gate: &hrdr_tools::Gate, tools: &ToolRegistry) -> String {
     if gate.is_empty() {
         return String::new();
     }
-    // Naming the tool only when it is registered. A prompt that sends the model
-    // after a `verify` it does not have costs a refused call and a turn spent
-    // working out why — and this section is exactly where an agent with no shell
-    // (which is where `verify` is absent) would take the instruction literally.
-    let has_verify = tools.defs().iter().any(|d| d.function.name == "verify");
-    let runner = if has_verify {
-        "\nThe `verify` tool runs exactly this list, in this order, and stops at the first \
-         failure. Prefer it over running them by hand: it answers the whole question in one \
-         call, and it cannot report a subset as the whole."
+    // Name `shell` only when it is registered: a jailed agent has no shell, and
+    // telling it to call one costs a refused tool call.
+    let has_shell = tools.defs().iter().any(|d| d.function.name == "shell");
+    let runner = if has_shell {
+        "\nRun these through `shell` for your OS (plus any listed under `All OSes`); checks \
+         listed only for other OSes are CI's to run."
     } else {
         ""
     };
@@ -4760,10 +4757,12 @@ mod tests {
                 hrdr_tools::GateCheck {
                     kind: hrdr_tools::CheckKind::Lint,
                     command: "cargo clippy --all-targets -- -D warnings".to_string(),
+                    oses: Vec::new(),
                 },
                 hrdr_tools::GateCheck {
                     kind: hrdr_tools::CheckKind::Test,
                     command: "cargo test --workspace".to_string(),
+                    oses: Vec::new(),
                 },
             ],
             source: Some(hrdr_tools::GateSource::Ci),
@@ -4794,32 +4793,128 @@ mod tests {
         assert!(gate_section(&hrdr_tools::Gate::default(), &tools).is_empty());
     }
 
-    /// `verify` is named only where it exists. An agent with no shell has no
-    /// `verify`, and telling it to call one costs a refused call and a turn
-    /// spent working out why.
+    /// `gate_section` renders OS-grouped CI commands, directs the model to run
+    /// its OS's checks through `shell` while leaving other-OS checks to CI,
+    /// preserves the whole-gate rule, and never names the removed `verify` tool.
     #[test]
-    fn the_gate_section_names_verify_only_when_it_is_registered() {
+    fn the_gate_section_groups_by_os_and_routes_through_shell() {
         let gate = hrdr_tools::Gate {
-            checks: vec![hrdr_tools::GateCheck {
-                kind: hrdr_tools::CheckKind::Test,
-                command: "cargo test --workspace".to_string(),
-            }],
+            checks: vec![
+                hrdr_tools::GateCheck {
+                    kind: hrdr_tools::CheckKind::Format,
+                    command: "cargo fmt --all -- --check".to_string(),
+                    oses: vec![hrdr_tools::GateOs::Linux],
+                },
+                hrdr_tools::GateCheck {
+                    kind: hrdr_tools::CheckKind::Test,
+                    command: "cargo test --workspace".to_string(),
+                    oses: vec![
+                        hrdr_tools::GateOs::Linux,
+                        hrdr_tools::GateOs::MacOs,
+                        hrdr_tools::GateOs::Windows,
+                    ],
+                },
+                hrdr_tools::GateCheck {
+                    kind: hrdr_tools::CheckKind::Build,
+                    command: "cargo build --features windows".to_string(),
+                    oses: vec![hrdr_tools::GateOs::Windows],
+                },
+            ],
             source: Some(hrdr_tools::GateSource::Ci),
             origins: vec![".github/workflows/ci.yml".to_string()],
         };
+
         let mut tools = ToolRegistry::with_defaults();
-        // Only meaningful on a machine that HAS a shell — `with_defaults`
-        // registers `verify` alongside one, so skip where there is none rather
-        // than assert something the build cannot satisfy.
+        let s = gate_section(&gate, &tools);
+        assert!(s.contains("All OSes:\n"), "{s}");
+        assert!(s.contains("Linux:\n"), "{s}");
+        assert!(s.contains("Windows:\n"), "{s}");
+        assert!(
+            says(&s, "A narrower command proves a narrower thing"),
+            "{s}"
+        );
+        assert!(
+            !says(&s, "`verify`"),
+            "removed verify tool must never be named: {s}"
+        );
         if tools.shell().is_some() {
-            assert!(gate_section(&gate, &tools).contains("`verify` tool"));
+            assert!(says(&s, "through `shell`"), "{s}");
+            assert!(says(&s, "other OSes are CI's to run"), "{s}");
         }
+
+        // Without `shell`, the gate is still stated, but `shell` is not named.
         tools.retain_only(&["read".to_string()]);
         let s = gate_section(&gate, &tools);
+        assert!(!says(&s, "`shell`"), "{s}");
         assert!(!says(&s, "`verify`"), "{s}");
         assert!(
             says(&s, "cargo test --workspace"),
             "the gate is still stated: {s}"
+        );
+    }
+
+    /// A full system prompt built on a repo with a multi-OS CI workflow
+    /// includes the OS-grouped `Verification gate:` section.
+    #[test]
+    fn full_system_prompt_includes_os_grouped_verification_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf = dir.path().join(".github/workflows/ci.yml");
+        std::fs::create_dir_all(wf.parent().unwrap()).unwrap();
+        std::fs::write(
+            &wf,
+            r#"
+name: ci
+on: [push]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo fmt --all -- --check
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: cargo test --workspace
+"#,
+        )
+        .unwrap();
+
+        let gate = hrdr_tools::Gate::detect(dir.path());
+        let tools = ToolRegistry::with_defaults();
+        let prompt = crate::build_system_prompt_sections(
+            &tools,
+            dir.path(),
+            &AgentDocs::default(),
+            &crate::MemoryIndex::default(),
+            &[],
+            &[],
+            None,
+            false,
+            &hrdr_tools::SandboxPolicy::unconfined(),
+            SubagentLimits {
+                read_only: 2,
+                write: 1,
+            },
+            &gate,
+            true,
+        )
+        .unwrap()
+        .render();
+
+        assert!(prompt.contains("\n\nVerification gate:\n"), "{prompt}");
+        assert!(
+            prompt.contains("All OSes:\n  - `cargo test --workspace` (test)"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("Linux:\n  - `cargo fmt --all -- --check` (format)"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("`verify`"),
+            "full system prompt must not reference removed verify tool"
         );
     }
 

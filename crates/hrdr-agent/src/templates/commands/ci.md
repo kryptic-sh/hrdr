@@ -48,9 +48,10 @@ change nothing.
      and nothing around it.
    - Caught problem: fix the code; where a regression test is missing, write one
      that fails on the old code first, as `:fix` does.
-   - Either way, run the project's own gate locally — the exact commands its CI
-     runs (this repo: the `verify` tool) — and make them green before touching
-     the remote. A fix that would fail locally must not be pushed to find out.
+   - Either way, run the project's own gate locally — the exact commands in the
+     Verification gate section for your OS through `shell` — and make them green
+     before touching the remote. A fix that would fail locally must not be
+     pushed to find out.
 
 6. **Verify on the remote, where the failure happened.** A local fix changes
    nothing the pipeline will run until the commit that carries it is pushed —

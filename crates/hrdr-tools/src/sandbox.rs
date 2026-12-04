@@ -52,7 +52,7 @@ pub enum SandboxMode {
     Read,
     /// Read only within the readable roots (its working directory and its own
     /// output dir), write nowhere, and hold **only the read-only tools** — no
-    /// `shell`, no `verify`, no LSP, no `web_fetch`/`web_search`, no MCP, no
+    /// `shell`, no LSP, no `web_fetch`/`web_search`, no MCP, no
     /// `task`, no `memory`. *You read, you do not run.*
     ///
     /// The strongest confinement hrdr has, and **opt-in** (`sandbox = "jail"`).
@@ -2993,7 +2993,7 @@ mod tests {
     ///
     /// Read confinement in `jail` mode is entirely in-process via
     /// [`SandboxPolicy::check_read`], applied on every tool call. There is no OS
-    /// mount to confine — and a jailed agent has no `shell`, no `verify`, and no
+    /// mount to confine — and a jailed agent has no `shell` and no
     /// LSP, so nothing it calls ever spawns a subprocess for an OS layer to
     /// confine anyway. The in-process check works on every platform with no
     /// backend at all.

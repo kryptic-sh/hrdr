@@ -8489,7 +8489,7 @@ async fn a_write_task_result_tells_the_parent_to_review_and_verify() {
         "the result asks for a real review: {result}"
     );
     assert!(
-        result.contains("`verify`"),
+        result.contains("verification gate"),
         "and names the gate to run: {result}"
     );
     assert!(

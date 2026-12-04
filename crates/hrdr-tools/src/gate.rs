@@ -35,11 +35,33 @@ use crate::verification::{
     CheckKind, Scope, classify, classify_segment, normalized_tokens, segments,
 };
 
+/// The operating system a CI gate check targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GateOs {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl GateOs {
+    /// Human-readable heading label for prompt rendering.
+    pub fn label(self) -> &'static str {
+        match self {
+            GateOs::Linux => "Linux",
+            GateOs::MacOs => "macOS",
+            GateOs::Windows => "Windows",
+        }
+    }
+}
+
 /// One command the project gates on, and the question it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateCheck {
     pub kind: CheckKind,
     pub command: String,
+    /// Operating systems this check targets, sorted and deduplicated.
+    /// Empty means OS-agnostic (applies everywhere).
+    pub oses: Vec<GateOs>,
 }
 
 /// Where a gate came from — which is what decides how firmly the prompt states
@@ -101,35 +123,108 @@ impl Gate {
         Self::default()
     }
 
-    /// One check per kind *per tool*, in run order.
+    /// One check per kind *per tool* *per OS*, in run order.
     ///
     /// A real CI config names several commands per kind — three test jobs across
     /// two workflows — and listing them all would turn a four-line prompt
     /// section into a forty-line one the model skims. The gate is the *minimum
     /// bar*, so among commands that answer the same question with the same tool
-    /// it keeps the broadest: a project-wide run beats a narrowed one, and among
-    /// equals the first in file order wins, which keeps the answer stable across
-    /// runs.
+    /// on the same OS it keeps the broadest: a project-wide run beats a narrowed
+    /// one, and among equals the first in file order wins, which keeps the
+    /// answer stable across runs.
     ///
     /// Per *tool*, not per kind, because a polyglot repo's `cargo test` and
     /// `npm run test` are not two spellings of one check — they cover different
     /// halves of the tree, and keeping only one would excuse the other.
+    ///
+    /// Per *OS* before re-merging identical `(kind, command)` entries, so a
+    /// macOS-only or Windows-only command is never dropped because Linux had a
+    /// command of the same `(kind, tool_family)`.
     fn build(checks: Vec<GateCheck>, source: GateSource, origins: Vec<String>) -> Self {
-        let mut best: Vec<GateCheck> = Vec::new();
+        struct SlotEntry {
+            kind: CheckKind,
+            family: String,
+            os_slot: Option<GateOs>,
+            command: String,
+        }
+        struct MergedEntry {
+            kind: CheckKind,
+            command: String,
+            agnostic: bool,
+            oses: Vec<GateOs>,
+        }
+
+        let mut per_slot: Vec<SlotEntry> = Vec::new();
         for check in checks {
             let family = tool_family(&check.command);
-            match best
-                .iter_mut()
-                .find(|b| b.kind == check.kind && tool_family(&b.command) == family)
-            {
-                Some(existing) => {
-                    if !is_whole(&existing.command) && is_whole(&check.command) {
-                        existing.command = check.command;
+            let slots: Vec<Option<GateOs>> = if check.oses.is_empty() {
+                vec![None]
+            } else {
+                check.oses.iter().copied().map(Some).collect()
+            };
+            for os_slot in slots {
+                match per_slot
+                    .iter_mut()
+                    .find(|b| b.kind == check.kind && b.family == family && b.os_slot == os_slot)
+                {
+                    Some(existing) => {
+                        if !is_whole(&existing.command) && is_whole(&check.command) {
+                            existing.command = check.command.clone();
+                        }
                     }
+                    None => per_slot.push(SlotEntry {
+                        kind: check.kind,
+                        family: family.clone(),
+                        os_slot,
+                        command: check.command.clone(),
+                    }),
                 }
-                None => best.push(check),
             }
         }
+
+        let mut merged: Vec<MergedEntry> = Vec::new();
+        for entry in per_slot {
+            match merged
+                .iter_mut()
+                .find(|m| m.kind == entry.kind && m.command == entry.command)
+            {
+                Some(existing) => match entry.os_slot {
+                    None => {
+                        existing.agnostic = true;
+                        existing.oses.clear();
+                    }
+                    Some(os) => {
+                        if !existing.agnostic && !existing.oses.contains(&os) {
+                            existing.oses.push(os);
+                        }
+                    }
+                },
+                None => merged.push(MergedEntry {
+                    kind: entry.kind,
+                    command: entry.command,
+                    agnostic: entry.os_slot.is_none(),
+                    oses: entry.os_slot.into_iter().collect(),
+                }),
+            }
+        }
+
+        let mut best: Vec<GateCheck> = merged
+            .into_iter()
+            .map(|mut m| {
+                if m.agnostic {
+                    m.oses.clear();
+                } else {
+                    m.oses.sort();
+                    m.oses.dedup();
+                }
+                GateCheck {
+                    kind: m.kind,
+                    command: m.command,
+                    oses: m.oses,
+                }
+            })
+            .collect();
+
         best.sort_by_key(|c| gate_rank(c.kind));
         best.truncate(MAX_CHECKS);
         Self {
@@ -180,12 +275,55 @@ impl Gate {
     }
 
     /// The gate as a one-command-per-line list, for a prompt or a note.
+    ///
+    /// Renders a flat bullet list when every check is OS-agnostic, and groups
+    /// under `All OSes:`, `Linux:`, `macOS:`, `Windows:` when any check carries
+    /// OS targeting.
     pub fn command_list(&self) -> String {
-        self.checks
-            .iter()
-            .map(|c| format!("- `{}` ({})", c.command, c.kind.as_str()))
-            .collect::<Vec<_>>()
-            .join("\n")
+        let has_os_tags = self.checks.iter().any(|c| !c.oses.is_empty());
+        if !has_os_tags {
+            let mut sorted: Vec<&GateCheck> = self.checks.iter().collect();
+            sorted.sort_by_key(|c| gate_rank(c.kind));
+            return sorted
+                .into_iter()
+                .map(|c| format!("- `{}` ({})", c.command, c.kind.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+
+        let is_all_oses = |c: &GateCheck| {
+            c.oses.is_empty()
+                || (c.oses.contains(&GateOs::Linux)
+                    && c.oses.contains(&GateOs::MacOs)
+                    && c.oses.contains(&GateOs::Windows))
+        };
+
+        let mut lines: Vec<String> = Vec::new();
+        let mut push_group = |heading: &str, mut group: Vec<&GateCheck>| {
+            if group.is_empty() {
+                return;
+            }
+            group.sort_by_key(|c| gate_rank(c.kind));
+            lines.push(format!("{heading}:"));
+            for c in group {
+                lines.push(format!("  - `{}` ({})", c.command, c.kind.as_str()));
+            }
+        };
+
+        push_group(
+            "All OSes",
+            self.checks.iter().filter(|c| is_all_oses(c)).collect(),
+        );
+        for os in [GateOs::Linux, GateOs::MacOs, GateOs::Windows] {
+            push_group(
+                os.label(),
+                self.checks
+                    .iter()
+                    .filter(|c| !is_all_oses(c) && c.oses.contains(&os))
+                    .collect(),
+            );
+        }
+        lines.join("\n")
     }
 
     /// The gate commands answering `kinds`, inline — what a one-line note tells
@@ -219,9 +357,9 @@ fn is_whole(command: &str) -> bool {
 }
 
 /// Hard cap on the listed checks. A gate the model has to scroll is one it stops
-/// reading, and a repo whose CI has more than eight distinct check tools has a
-/// gate we cannot usefully summarise anyway.
-const MAX_CHECKS: usize = 8;
+/// reading, while still leaving room for multi-OS workflows whose commands
+/// differ per platform.
+const MAX_CHECKS: usize = 12;
 
 /// The tool a command runs, as the identity two commands are compared on:
 /// `cargo test -p x` and `cargo test --workspace` are the same check, `cargo
@@ -380,6 +518,13 @@ fn read_capped(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
+/// One shell command block extracted from a CI file, together with the
+/// operating systems its enclosing job/matrix targeted (empty = OS-agnostic).
+struct RawCommand {
+    text: String,
+    oses: Vec<GateOs>,
+}
+
 /// Every shell string in a YAML pipeline, wherever it sits in the document.
 ///
 /// The recursion is the point: it is what makes this provider-agnostic. GitHub
@@ -387,39 +532,232 @@ fn read_capped(path: &Path) -> Option<String> {
 /// neither path is hard-coded — the walk finds a `run:` or a `script:` at any
 /// depth, so a provider we have never heard of works too as long as it spells
 /// the key one of the handful of ways anyone does.
-fn commands_in_yaml(text: &str) -> Vec<String> {
+fn commands_in_yaml(text: &str) -> Vec<RawCommand> {
     let Ok(doc) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    collect_commands(&doc, false, &mut out);
+    collect_commands(&doc, false, &[], &mut out);
     out
 }
 
-/// Walk `value`, collecting strings that are shell. `under_command` says the
-/// value was reached through a command key, so a bare string is shell rather
-/// than a name; it does not propagate past one level of mapping, because
-/// `run: {name: …, command: …}` puts a *label* next to the command.
-fn collect_commands(value: &serde_yaml_ng::Value, under_command: bool, out: &mut Vec<String>) {
+/// Walk `value`, collecting strings that are shell along with their inherited
+/// OS targeting. `under_command` says the value was reached through a command
+/// key, so a bare string is shell rather than a name; it does not propagate
+/// past one level of mapping, because `run: {name: …, command: …}` puts a
+/// *label* next to the command.
+fn collect_commands(
+    value: &serde_yaml_ng::Value,
+    under_command: bool,
+    inherited_oses: &[GateOs],
+    out: &mut Vec<RawCommand>,
+) {
     use serde_yaml_ng::Value;
     match value {
         Value::String(s) => {
             if under_command {
-                out.push(s.clone());
+                out.push(RawCommand {
+                    text: s.clone(),
+                    oses: inherited_oses.to_vec(),
+                });
             }
         }
         Value::Sequence(items) => {
             for item in items {
-                collect_commands(item, under_command, out);
+                collect_commands(item, under_command, inherited_oses, out);
             }
         }
         Value::Mapping(map) => {
+            let local_oses = detect_mapping_oses(map);
+            let effective_oses = if local_oses.is_empty() {
+                inherited_oses
+            } else {
+                &local_oses
+            };
             for (k, v) in map {
                 let key = k.as_str().unwrap_or_default().to_ascii_lowercase();
-                collect_commands(v, is_command_key(&key), out);
+                collect_commands(v, is_command_key(&key), effective_oses, out);
             }
         }
         _ => {}
+    }
+}
+
+/// Inspect OS-bearing keys on `map` (`runs-on`, `os`, `vmImage`, `pool`,
+/// `macos`) and return the sorted, deduplicated OSes declared at this level.
+fn detect_mapping_oses(map: &serde_yaml_ng::Mapping) -> Vec<GateOs> {
+    use serde_yaml_ng::Value;
+    let mut out = Vec::new();
+    for (k, v) in map {
+        let key = k.as_str().unwrap_or_default().to_ascii_lowercase();
+        match key.as_str() {
+            "runs-on" | "os" | "vmimage" => extract_oses_from_value(v, Some(map), &mut out),
+            "pool" => match v {
+                Value::Mapping(pool_map) => {
+                    if let Some(vm) = lookup_ci_key(pool_map, "vmimage") {
+                        extract_oses_from_value(vm, Some(map), &mut out);
+                    }
+                    if let Some(name) = lookup_ci_key(pool_map, "name") {
+                        extract_oses_from_value(name, Some(map), &mut out);
+                    }
+                }
+                _ => extract_oses_from_value(v, Some(map), &mut out),
+            },
+            "macos" => {
+                if let Value::Mapping(m) = v
+                    && lookup_ci_key(m, "xcode").is_some()
+                {
+                    out.push(GateOs::MacOs);
+                }
+            }
+            _ => {}
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Extract OSes from a YAML value (string or sequence), resolving `${{
+/// matrix.<var> }}` references against the enclosing mapping's
+/// `strategy.matrix` when `enclosing` is `Some`.
+fn extract_oses_from_value(
+    value: &serde_yaml_ng::Value,
+    enclosing: Option<&serde_yaml_ng::Mapping>,
+    out: &mut Vec<GateOs>,
+) {
+    use serde_yaml_ng::Value;
+    match value {
+        Value::String(s) => {
+            if let Some(var) = matrix_var_name(s) {
+                if let Some(map) = enclosing {
+                    resolve_matrix_var(map, var, out);
+                }
+            } else {
+                extract_oses_from_str(s, out);
+            }
+        }
+        Value::Sequence(items) => {
+            for item in items {
+                extract_oses_from_value(item, enclosing, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extract `<var>` from `${{ matrix.<var> }}`.
+fn matrix_var_name(s: &str) -> Option<&str> {
+    let inner = s.trim().strip_prefix("${{")?.strip_suffix("}}")?.trim();
+    inner
+        .strip_prefix("matrix.")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+/// Resolve `matrix.<var>` from sibling `strategy.matrix` (both
+/// `strategy.matrix.<var>` and `strategy.matrix.include[*].<var>`).
+fn resolve_matrix_var(job_map: &serde_yaml_ng::Mapping, var: &str, out: &mut Vec<GateOs>) {
+    use serde_yaml_ng::Value;
+    let Some(Value::Mapping(strategy)) = lookup_ci_key(job_map, "strategy") else {
+        return;
+    };
+    let Some(Value::Mapping(matrix)) = lookup_ci_key(strategy, "matrix") else {
+        return;
+    };
+    let parts: Vec<&str> = var.split('.').collect();
+    let mut vals = Vec::new();
+    collect_dotted_values(matrix, &parts, &mut vals);
+    for val in vals {
+        extract_oses_from_value(val, None, out);
+    }
+    if let Some(Value::Sequence(includes)) = lookup_ci_key(matrix, "include") {
+        for item in includes {
+            if let Value::Mapping(inc_map) = item {
+                let mut inc_vals = Vec::new();
+                collect_dotted_values(inc_map, &parts, &mut inc_vals);
+                for val in inc_vals {
+                    extract_oses_from_value(val, None, out);
+                }
+            }
+        }
+    }
+}
+
+fn lookup_ci_key<'a>(
+    map: &'a serde_yaml_ng::Mapping,
+    want: &str,
+) -> Option<&'a serde_yaml_ng::Value> {
+    map.iter().find_map(|(k, v)| {
+        k.as_str()
+            .filter(|s| s.eq_ignore_ascii_case(want))
+            .map(|_| v)
+    })
+}
+
+fn collect_dotted_values<'a>(
+    map: &'a serde_yaml_ng::Mapping,
+    parts: &[&str],
+    out: &mut Vec<&'a serde_yaml_ng::Value>,
+) {
+    let Some((&first, rest)) = parts.split_first() else {
+        return;
+    };
+    let Some(val) = lookup_ci_key(map, first) else {
+        return;
+    };
+    collect_dotted_from_value(val, rest, out);
+}
+
+fn collect_dotted_from_value<'a>(
+    value: &'a serde_yaml_ng::Value,
+    rest: &[&str],
+    out: &mut Vec<&'a serde_yaml_ng::Value>,
+) {
+    use serde_yaml_ng::Value;
+    if rest.is_empty() {
+        out.push(value);
+        return;
+    }
+    match value {
+        Value::Mapping(m) => collect_dotted_values(m, rest, out),
+        Value::Sequence(items) => {
+            for item in items {
+                collect_dotted_from_value(item, rest, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Case-insensitive keyword matching from runner/image/OS labels to [`GateOs`].
+fn extract_oses_from_str(s: &str, out: &mut Vec<GateOs>) {
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("ubuntu")
+        || lower.contains("linux")
+        || lower.contains("debian")
+        || lower.contains("alpine")
+        || lower.contains("fedora")
+        || lower.contains("centos")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|t| t == "arch" || t == "archlinux")
+    {
+        out.push(GateOs::Linux);
+    }
+    if lower.contains("macos")
+        || lower.contains("osx")
+        || lower.contains("darwin")
+        || lower.contains("xcode")
+    {
+        out.push(GateOs::MacOs);
+    }
+    if lower.contains("windows")
+        || lower.contains("win32")
+        || lower.contains("win64")
+        || lower.contains("msvc")
+    {
+        out.push(GateOs::Windows);
     }
 }
 
@@ -427,15 +765,21 @@ fn collect_commands(value: &serde_yaml_ng::Value, under_command: bool, out: &mut
 /// have is a single overwhelmingly conventional spelling — `sh 'cmd'`, `sh
 /// "cmd"`, `sh '''…'''` — and pulling the quoted argument out of those lines
 /// covers the shape people actually write without pretending to parse Groovy.
-fn commands_in_groovy(text: &str) -> Vec<String> {
+fn commands_in_groovy(text: &str) -> Vec<RawCommand> {
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim();
-        let Some(rest) = line
+        let (rest, oses) = if let Some(rest) = line
             .strip_prefix("sh ")
             .or_else(|| line.strip_prefix("sh("))
-            .or_else(|| line.strip_prefix("bat "))
-        else {
+        {
+            (rest, Vec::new())
+        } else if let Some(rest) = line
+            .strip_prefix("bat ")
+            .or_else(|| line.strip_prefix("bat("))
+        {
+            (rest, vec![GateOs::Windows])
+        } else {
             continue;
         };
         let rest = rest.trim().trim_start_matches('(').trim();
@@ -443,7 +787,10 @@ fn commands_in_groovy(text: &str) -> Vec<String> {
             if let Some(body) = rest.strip_prefix(quote)
                 && let Some(end) = body.find(quote)
             {
-                out.push(body[..end].to_string());
+                out.push(RawCommand {
+                    text: body[..end].to_string(),
+                    oses,
+                });
                 break;
             }
         }
@@ -456,10 +803,10 @@ fn commands_in_groovy(text: &str) -> Vec<String> {
 /// classifier recognises. Everything else — `actions/checkout`, `apt-get
 /// install`, `set -euo pipefail` — classifies to nothing and drops out, which is
 /// why no filtering rules are needed here.
-fn checks_in(commands: &[String]) -> Vec<GateCheck> {
+fn checks_in(commands: &[RawCommand]) -> Vec<GateCheck> {
     let mut out = Vec::new();
     for block in commands {
-        for line in block.lines() {
+        for line in block.text.lines() {
             let line = line.trim().trim_end_matches('\\').trim();
             // A GitHub expression is a template, not a command: `cargo test
             // ${{ matrix.flags }}` cannot be run as written, and telling the
@@ -475,7 +822,11 @@ fn checks_in(commands: &[String]) -> Vec<GateCheck> {
                 if command.is_empty() {
                     continue;
                 }
-                out.push(GateCheck { kind, command });
+                out.push(GateCheck {
+                    kind,
+                    command,
+                    oses: block.oses.clone(),
+                });
             }
         }
     }
@@ -521,6 +872,7 @@ fn check(kind: CheckKind, command: &str) -> GateCheck {
     GateCheck {
         kind,
         command: command.to_string(),
+        oses: Vec::new(),
     }
 }
 
@@ -1137,5 +1489,218 @@ jobs:
         assert_eq!(gate.source, Some(GateSource::Ci));
         assert_eq!(commands(&gate), vec!["cargo test --workspace"]);
         assert_eq!(gate.origins, vec![".gitlab-ci.yml".to_string()]);
+    }
+
+    #[test]
+    fn github_actions_preserves_single_os_and_matrix_os_associations() {
+        let dir = TempDir::new().expect("tempdir");
+        write(
+            dir.path(),
+            ".github/workflows/ci.yml",
+            r#"
+name: ci
+on: [push]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: cargo test --workspace
+  macos-lint:
+    runs-on: macos-latest
+    steps:
+      - run: cargo clippy --all-targets --features macos -- -D warnings
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - run: cargo build --workspace --features windows
+"#,
+        );
+        let gate = Gate::detect(dir.path());
+        assert_eq!(gate.source, Some(GateSource::Ci));
+
+        let find = |cmd: &str| {
+            gate.checks
+                .iter()
+                .find(|c| c.command == cmd)
+                .unwrap_or_else(|| panic!("missing check `{cmd}` in {:?}", gate.checks))
+        };
+
+        assert_eq!(
+            find("cargo fmt --all -- --check").oses,
+            vec![GateOs::Linux],
+            "Linux-only format check must stay Linux-only"
+        );
+        assert_eq!(
+            find("cargo clippy --workspace --all-targets -- -D warnings").oses,
+            vec![GateOs::Linux],
+            "Linux clippy must stay Linux-only"
+        );
+        assert_eq!(
+            find("cargo clippy --all-targets --features macos -- -D warnings").oses,
+            vec![GateOs::MacOs],
+            "macOS-only clippy must not be dropped by Linux clippy"
+        );
+        assert_eq!(
+            find("cargo build --workspace --features windows").oses,
+            vec![GateOs::Windows],
+            "Windows-only build must stay Windows-only"
+        );
+        assert_eq!(
+            find("cargo test --workspace").oses,
+            vec![GateOs::Linux, GateOs::MacOs, GateOs::Windows],
+            "matrix job must associate all three OSes"
+        );
+
+        let list = gate.command_list();
+        assert_eq!(
+            list,
+            "\
+All OSes:
+  - `cargo test --workspace` (test)
+Linux:
+  - `cargo fmt --all -- --check` (format)
+  - `cargo clippy --workspace --all-targets -- -D warnings` (lint)
+macOS:
+  - `cargo clippy --all-targets --features macos -- -D warnings` (lint)
+Windows:
+  - `cargo build --workspace --features windows` (build)"
+        );
+    }
+
+    #[test]
+    fn command_list_is_flat_for_os_agnostic_and_ecosystem_gates() {
+        let dir = TempDir::new().expect("tempdir");
+        write(dir.path(), "Cargo.toml", "[workspace]\n");
+        let gate = Gate::detect(dir.path());
+        assert_eq!(gate.source, Some(GateSource::Ecosystem));
+        assert!(gate.checks.iter().all(|c| c.oses.is_empty()));
+        assert_eq!(
+            gate.command_list(),
+            "\
+- `cargo fmt --all -- --check` (format)
+- `cargo clippy --workspace --all-targets -- -D warnings` (lint)
+- `cargo test --workspace` (test)"
+        );
+    }
+
+    #[test]
+    fn matrix_include_and_other_providers_extract_os_tags() {
+        let dir = TempDir::new().expect("tempdir");
+        write(
+            dir.path(),
+            ".github/workflows/include.yml",
+            r#"
+jobs:
+  check:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+          - runner: macos-14
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: cargo test --workspace
+"#,
+        );
+        let gate = Gate::detect(dir.path());
+        assert_eq!(gate.checks.len(), 1);
+        assert_eq!(gate.checks[0].oses, vec![GateOs::Linux, GateOs::MacOs]);
+        assert_eq!(
+            gate.command_list(),
+            "\
+Linux:
+  - `cargo test --workspace` (test)
+macOS:
+  - `cargo test --workspace` (test)"
+        );
+    }
+
+    #[test]
+    fn a_github_actions_job_named_macos_does_not_leak_macos_to_siblings() {
+        let dir = TempDir::new().expect("tempdir");
+        write(
+            dir.path(),
+            ".github/workflows/ci.yml",
+            r#"
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - run: cargo clippy --all-targets -- -D warnings
+  custom:
+    runs-on: self-hosted
+    steps:
+      - run: cargo test --workspace
+"#,
+        );
+        let gate = Gate::detect(dir.path());
+        let find = |cmd: &str| {
+            gate.checks
+                .iter()
+                .find(|c| c.command == cmd)
+                .unwrap_or_else(|| panic!("missing check `{cmd}` in {:?}", gate.checks))
+        };
+        assert_eq!(
+            find("cargo clippy --all-targets -- -D warnings").oses,
+            vec![GateOs::MacOs]
+        );
+        assert!(
+            find("cargo test --workspace").oses.is_empty(),
+            "self-hosted sibling must remain OS-agnostic, not inherit macOS from sibling job key"
+        );
+    }
+
+    #[test]
+    fn circleci_macos_executor_with_xcode_is_tagged_macos() {
+        let dir = TempDir::new().expect("tempdir");
+        write(
+            dir.path(),
+            ".circleci/config.yml",
+            r#"
+jobs:
+  build:
+    macos:
+      xcode: "15.0"
+    steps:
+      - run: cargo test --workspace
+"#,
+        );
+        let gate = Gate::detect(dir.path());
+        assert_eq!(gate.checks.len(), 1);
+        assert_eq!(gate.checks[0].oses, vec![GateOs::MacOs]);
+    }
+
+    #[test]
+    fn matrix_object_list_resolves_dotted_os_field() {
+        let dir = TempDir::new().expect("tempdir");
+        write(
+            dir.path(),
+            ".github/workflows/matrix-objects.yml",
+            r#"
+jobs:
+  test:
+    strategy:
+      matrix:
+        target:
+          - os: ubuntu-latest
+            arch: x64
+          - os: macos-latest
+            arch: arm64
+    runs-on: ${{ matrix.target.os }}
+    steps:
+      - run: cargo test --workspace
+"#,
+        );
+        let gate = Gate::detect(dir.path());
+        assert_eq!(gate.checks.len(), 1);
+        assert_eq!(gate.checks[0].oses, vec![GateOs::Linux, GateOs::MacOs]);
     }
 }

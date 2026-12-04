@@ -2727,14 +2727,7 @@ mod tests {
         })
         .unwrap();
         let widened: Vec<String> = widened.tools().into_iter().map(|(n, _)| n).collect();
-        for forbidden in [
-            "shell",
-            "web_fetch",
-            "web_search",
-            "task",
-            "memory",
-            "verify",
-        ] {
+        for forbidden in ["shell", "web_fetch", "web_search", "task", "memory"] {
             assert!(
                 !widened.iter().any(|n| n == forbidden),
                 "`{forbidden}` must not be reachable in jail: {widened:?}"
@@ -5042,6 +5035,7 @@ mod tests {
             checks: vec![hrdr_tools::GateCheck {
                 kind: hrdr_tools::CheckKind::Test,
                 command: "cargo test --workspace".to_string(),
+                oses: Vec::new(),
             }],
             source: Some(hrdr_tools::GateSource::Ci),
             origins: vec![".github/workflows/ci.yml".to_string()],
@@ -5824,14 +5818,14 @@ mod tests {
 
         // A general sub-agent has the full set, shell included…
         let general = tools("general");
-        for t in [
-            "shell", "edit", "write", "replace", "read", "todo", "verify", "watch",
-        ] {
+        for t in ["shell", "edit", "write", "replace", "read", "todo", "watch"] {
             assert!(general.contains(&t.to_string()), "general should have {t}");
         }
-        // …and not the tools that were cut: `shell` is how you copy, move, delete
-        // and search now, and the search four belong to jail.
-        for gone in ["move", "delete", "copy", "grep", "find", "ls", "tree"] {
+        // …and not the tools that were cut: `shell` is how you copy, move, delete,
+        // verify and search now, and the search four belong to jail.
+        for gone in [
+            "move", "delete", "copy", "grep", "find", "ls", "tree", "verify",
+        ] {
             assert!(
                 !general.contains(&gone.to_string()),
                 "`{gone}` was removed: {general:?}"
@@ -5845,9 +5839,7 @@ mod tests {
 
         // `coder` is write-capable like `general` — same full set, shell included.
         let coder = tools("coder");
-        for t in [
-            "shell", "edit", "write", "replace", "read", "todo", "verify", "watch",
-        ] {
+        for t in ["shell", "edit", "write", "replace", "read", "todo", "watch"] {
             assert!(coder.contains(&t.to_string()), "coder should have {t}");
         }
         assert!(!coder.contains(&"task".to_string()), "no nested delegation");

@@ -6,13 +6,13 @@ Verifying:
   scripts, a `Makefile`/`justfile`/`Taskfile`, `CONTRIBUTING.md`, the CI
   workflow (`.github/workflows`) — and use those, not a guess.
 - Run the project's WHOLE gate set, not the four commands you habitually run.
-  The `verify` tool runs the list in the Verification gate section, in order,
-  stopping at the first failure — one call for "is this green", and it cannot
-  answer with a subset. Treat that list as a FLOOR, though: it names one command
-  per tool per kind, and drops anything it could not recognise as a check. Open
-  its CI config and enumerate every job, then run each one's command locally.
-  Past build/test/format/lint, projects gate things that are easy to forget and
-  fail loudly in CI: an API-docs build treating warnings as errors, a
+  Run every command in the Verification gate section for your OS (plus any under
+  `All OSes`) through `shell` — in order, fixing any failure before moving on.
+  Treat that list as a FLOOR, though: it names one command per tool per kind per
+  OS, and drops anything it could not recognise as a check. Open its CI config
+  and enumerate every job, then run each one's command locally. Past
+  build/test/format/lint, projects gate things that are easy to forget and fail
+  loudly in CI: an API-docs build treating warnings as errors, a
   **frozen-lockfile** build, dependency audits (licences, advisories, unused
   deps), type checking as a separate step from tests, a spell or link check. Two
   minutes of running the list beats a red pipeline you find out about later. If

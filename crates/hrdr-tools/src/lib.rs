@@ -38,7 +38,7 @@ mod tools;
 mod verification;
 mod web;
 
-pub use gate::{Gate, GateCheck, GateSource};
+pub use gate::{Gate, GateCheck, GateOs, GateSource};
 pub use guardrails::{Guardrail, check_guardrails, default_guardrails};
 pub use hooks::{
     DEFAULT_HOOK_TIMEOUT_SECS, EventHook, Hook, HookEvent, HookOutcome, run_event_hooks,
@@ -66,10 +66,10 @@ pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
 pub use tools::cron::{CronTool, arm_crons};
 pub use tools::{
     CommandRun, CommandRun as ShellCommandRun, DEFAULT_TOOL_TIMEOUT_SECS,
-    DEFAULT_VERIFY_TIMEOUT_SECS, DEFAULT_WATCH_INTERVAL_SECS, DEFAULT_WATCH_TIMEOUT_SECS, EditTool,
-    FindTool, GoalTool, GrepTool, LsTool, ReadTool, ReplaceTool, Shell, ShellTool, TodoTool,
-    TreeTool, VerifyTool, WatchTool, WriteTool, available_shell_tools, redact_secret_diffs,
-    run_user_command, todo_is_blocked, waits_on_running_watch, watch_dependents_note,
+    DEFAULT_WATCH_INTERVAL_SECS, DEFAULT_WATCH_TIMEOUT_SECS, EditTool, FindTool, GoalTool,
+    GrepTool, LsTool, ReadTool, ReplaceTool, Shell, ShellTool, TodoTool, TreeTool, WatchTool,
+    WriteTool, available_shell_tools, redact_secret_diffs, run_user_command, todo_is_blocked,
+    waits_on_running_watch, watch_dependents_note,
 };
 pub use verification::{CheckKind, Scope, VerificationLedger};
 pub use web::{WebFetchTool, WebSearchTool};
@@ -1905,7 +1905,7 @@ pub(crate) fn timeout_floor_note(asked: u64, used: u64) -> String {
 /// the hrdr parent process, outside the sandbox**, so an agent holding them has a
 /// fully working network egress no filesystem confinement touches. `task`
 /// launders anything through a child in a laxer mode. `memory` writes outside the
-/// roots by design. `shell` and `verify` spawn subprocesses the in-process read
+/// roots by design. `shell` spawns subprocesses the in-process read
 /// guard cannot see inside of — and their absence is what makes jail's
 /// confinement complete on every platform with no OS backend at all.
 ///
@@ -1970,16 +1970,11 @@ impl ToolRegistry {
         for shell in available_shell_tools() {
             r.register(shell);
         }
-        // `verify` runs the project's gate commands, so it needs the same shell
-        // — asked of the registry rather than detected a second time, so the two
-        // cannot end up on different dialects. No shell, no `verify`: the tool's
-        // entire body is running commands.
         if let Some(shell) = r.shell() {
-            r.register(Arc::new(VerifyTool::new(shell)));
-            // `watch` is all subprocesses, like `verify` — same gating: no
-            // shell on PATH, no watch. It is deliberately NOT in the read-only
-            // set (a check command may mutate the tree), so read-only
-            // sub-agents (explore/review/plan) get shell but not watch.
+            // `watch` is all subprocesses — same gating as `shell`: no shell on
+            // PATH, no watch. It is deliberately NOT in the read-only set (a
+            // check command may mutate the tree), so read-only sub-agents
+            // (explore/review/plan) get shell but not watch.
             r.register(Arc::new(WatchTool::new(shell)));
         }
         r.register(Arc::new(GrepTool));
@@ -2852,7 +2847,7 @@ mod tests {
             let name = def.function.name.clone();
             let props = def.function.parameters.get("properties");
             let advertised = props.and_then(|p| p.get("timeout_secs")).is_some();
-            let tool_manages_own = matches!(name.as_str(), "shell" | "watch" | "verify");
+            let tool_manages_own = matches!(name.as_str(), "shell" | "watch");
             assert!(
                 advertised,
                 "{name} must advertise timeout_secs (self-managed: {tool_manages_own})"

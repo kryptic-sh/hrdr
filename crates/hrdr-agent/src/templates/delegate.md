@@ -89,9 +89,9 @@ Delegating with `task`:
   pass a wrong one — but do not fish for that deliberately.
 - REVIEW THE WORK, NOT THE RUN. When a task finishes, its report says what it
   claims and `git diff` says what it did; the difference between those two is
-  the whole diagnosis signal, and you have both. If a task's own `verify` failed
-  and its report does not say so, treat the report as unreliable and check the
-  tree yourself.
+  the whole diagnosis signal, and you have both. If a task's own verification
+  checks failed and its report does not say so, treat the report as unreliable
+  and check the tree yourself.
 - Never `read` a sub-agent's `.jsonl` transcript file, even when a path is in
   front of you. It stores one JSON record per streamed token — the same run at
   many times the size, buried in syntax you would parse by eye — and spends a

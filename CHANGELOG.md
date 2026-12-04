@@ -65,6 +65,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The system prompt's `Verification gate` section is now grouped by OS.**
+  `Gate` (`crates/hrdr-tools/src/gate.rs`) now preserves job and matrix OS
+  associations (`GateOs::{Linux, MacOs, Windows}` on `GateCheck::oses`) instead
+  of flattening commands across OSes, and renders OS-tagged CI gates grouped
+  under `All OSes:`, `Linux:`, `macOS:`, and `Windows:` while keeping a flat
+  list for OS-agnostic/ecosystem gates. The prompt directs the model to run the
+  checks matching its OS (plus `All OSes`) through `shell` and leave other-OS
+  checks to CI, while keeping the whole-gate rule in the prompt section.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
 - **The TUI background retention worker now waits for uptime and session
   idleness.** Instead of sweeping 30 s after launch regardless of activity, the
   worker waits `retention_sweep_start_after` (10 minutes default) and only runs
@@ -115,6 +125,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   falling back from a vanished pane) (`crates/hrdr-tui`).
 
 ### Removed
+
+- **Removed the `verify` tool (`VerifyTool` / `DEFAULT_VERIFY_TIMEOUT_SECS`).**
+  Verification gate commands now live exclusively in the OS-grouped
+  `Verification gate` system-prompt section and are run through `shell`.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
 
 - **`hrdr-tools` no longer re-exports `parse_locations` or
   `parse_workspace_edit`.** Both are used only inside `lsp.rs` and its tests;

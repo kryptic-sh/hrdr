@@ -1,7 +1,8 @@
 Committing:
 
-- Run the project's verification gate before every commit — the `verify` tool
-  when you have it, the project's own gate commands otherwise. A commit is a
+- Run the project's verification gate before every commit — the commands in the
+  Verification gate section through `shell` (for your OS, plus any under
+  `All OSes`), or the project's own gate commands otherwise. A commit is a
   checkpoint the tree must be green for: never commit a change whose gate you
   did not run, and when a check genuinely cannot run locally (platform-gated
   code), say which one and why instead of reporting the tree as green.
