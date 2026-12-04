@@ -65,6 +65,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The TUI background retention worker now waits for uptime and session
+  idleness.** Instead of sweeping 30 s after launch regardless of activity, the
+  worker waits `retention_sweep_start_after` (10 minutes default) and only runs
+  when no turn, tool call, compaction, `!command`, sub-agent, background task,
+  or save is active and at least `retention_sweep_idle_after` (2 minutes
+  default) has passed since the last non-hover user input. Skipped passes retry
+  on a short delay (`30 s` when busy, remaining grace window when recently
+  active) instead of waiting a full `retention_sweep_interval` (1 hour default;
+  `0` disables background sweeps), and the worker is aborted cleanly on exit.
+  (`crates/hrdr-tui`).
+
 - **Session retention now uses a cross-process sweep lock and the stored
   `Session.updated` timestamp.** `sweep_sessions` acquires an `O_EXCL`
   `sessions/.sweep.lock` for the full pass (reaping stale locks past

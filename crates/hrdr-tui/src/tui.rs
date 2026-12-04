@@ -190,6 +190,7 @@ pub(crate) async fn run_loop(
     terminal: &mut Tui,
     command: Option<String>,
     start_runtime: bool,
+    retention_activity: &crate::RetentionActivity,
 ) -> Result<()> {
     if start_runtime {
         // Probe the endpoint in the background and warn if it's unreachable or
@@ -234,8 +235,16 @@ pub(crate) async fn run_loop(
     // and `/init`, `/goal` and `/compact` open one — so the promise here covers the
     // held message, not every first turn.
     match dispatch_launch_command(app, command) {
-        Action::OpenEditor => open_in_editor(app, terminal)?,
-        Action::OpenFile(path) => open_file_in_editor(app, terminal, &path)?,
+        Action::OpenEditor => {
+            retention_activity.set_busy(true);
+            open_in_editor(app, terminal)?;
+            retention_activity.note_user_input();
+        }
+        Action::OpenFile(path) => {
+            retention_activity.set_busy(true);
+            open_file_in_editor(app, terminal, &path)?;
+            retention_activity.note_user_input();
+        }
         Action::Redraw => terminal.clear()?,
         Action::None => {}
     }
@@ -281,6 +290,7 @@ pub(crate) async fn run_loop(
             )?;
         }
         if app.should_quit {
+            retention_activity.set_busy(true);
             app.shutdown_messaging().await;
             // Reap a turn cancelled on the quit path first: awaiting the aborted
             // task drops its future and releases the agent lock, so the save
@@ -302,29 +312,45 @@ pub(crate) async fn run_loop(
             break;
         }
 
+        retention_activity.set_busy(app.is_retention_busy());
         let wake =
             wait_for_event_until(app, &mut events, &mut rx, &mut ticker, deferred_frame).await;
         woken_by_messages = matches!(wake, Wake::Message(_));
         match wake {
             Wake::Input(maybe_ev) => match maybe_ev {
-                Some(Ok(Event::Key(key))) => match app.on_key(key) {
-                    // Leaving the alt screen for `$EDITOR` resets the cursor
-                    // shape; forget ours so the next frame asks for it again.
-                    Action::OpenEditor => {
-                        open_in_editor(app, terminal)?;
-                        cursor_insert = None;
-                        terminal_title_sent = None;
+                Some(Ok(Event::Key(key))) => {
+                    retention_activity.note_user_input();
+                    match app.on_key(key) {
+                        // Leaving the alt screen for `$EDITOR` resets the cursor
+                        // shape; forget ours so the next frame asks for it again.
+                        Action::OpenEditor => {
+                            retention_activity.set_busy(true);
+                            open_in_editor(app, terminal)?;
+                            retention_activity.note_user_input();
+                            cursor_insert = None;
+                            terminal_title_sent = None;
+                        }
+                        Action::OpenFile(path) => {
+                            retention_activity.set_busy(true);
+                            open_file_in_editor(app, terminal, &path)?;
+                            retention_activity.note_user_input();
+                            cursor_insert = None;
+                            terminal_title_sent = None;
+                        }
+                        Action::Redraw => terminal.clear()?,
+                        Action::None => {}
                     }
-                    Action::OpenFile(path) => {
-                        open_file_in_editor(app, terminal, &path)?;
-                        cursor_insert = None;
-                        terminal_title_sent = None;
+                }
+                Some(Ok(Event::Mouse(m))) => {
+                    if m.kind != crossterm::event::MouseEventKind::Moved {
+                        retention_activity.note_user_input();
                     }
-                    Action::Redraw => terminal.clear()?,
-                    Action::None => {}
-                },
-                Some(Ok(Event::Mouse(m))) => app.on_mouse(m),
-                Some(Ok(Event::Paste(text))) => app.on_paste(&text),
+                    app.on_mouse(m);
+                }
+                Some(Ok(Event::Paste(text))) => {
+                    retention_activity.note_user_input();
+                    app.on_paste(&text);
+                }
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => break,
             },

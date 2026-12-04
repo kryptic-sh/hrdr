@@ -26,6 +26,9 @@ mod ui;
 mod vt_input;
 
 use std::io::{Stdout, stdout};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::cursor::SetCursorStyle;
@@ -194,27 +197,27 @@ pub async fn run(
     let mut terminal: Tui = Terminal::new(backend)?;
 
     // Session retention: a background worker compresses idle sessions and purges
-    // old eligible ones. First pass 30s after start (out of the way of launch),
-    // then hourly. Peer-safe via each session's open-lock, so several instances
+    // old eligible ones. Gated on process uptime (`retention_sweep_start_after`),
+    // session idleness (`retention_sweep_idle_after`), and `retention_sweep_interval`
+    // (0 disables). Peer-safe via each session's open-lock, so several instances
     // coexist. The sweep is blocking fs I/O, so it runs on a blocking thread —
-    // `hrdr_agent::sweep_sessions_with_policy` is the whole of it.
-    let policy = config.retention_policy();
-    if policy.session_compress_after.filter(|&t| t > 0).is_some()
-        || policy.session_purge_after.filter(|&t| t > 0).is_some()
-        || policy.subagent_compress_after.filter(|&t| t > 0).is_some()
-        || policy.subagent_purge_after.filter(|&t| t > 0).is_some()
-    {
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            loop {
-                let _ = tokio::task::spawn_blocking(move || {
-                    hrdr_app::sweep_sessions_with_policy(&policy)
-                })
-                .await;
-                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
-            }
-        });
-    }
+    // `hrdr_app::sweep_sessions_with_policy` is the whole of it.
+    let retention_activity = Arc::new(RetentionActivity::new());
+    let mut retention_guard =
+        AbortOnDrop(retention_schedule_from_config(&config).map(|schedule| {
+            let policy = config.retention_policy();
+            let activity = retention_activity.clone();
+            tokio::spawn(run_retention_worker(
+                schedule,
+                activity,
+                move || async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        hrdr_app::sweep_sessions_with_policy(&policy)
+                    })
+                    .await;
+                },
+            ))
+        }));
 
     let mut app = App::new(config, ui, logo)?;
     app.set_launch_overrides(launch_overrides);
@@ -223,11 +226,192 @@ pub async fn run(
     // because the picker it may be waiting on is already up.
     apply_refused_default(&mut app, refused);
     app.connect_mcp().await;
-    tui::run_loop(&mut app, &mut terminal, command, true).await?;
+    let loop_result =
+        tui::run_loop(&mut app, &mut terminal, command, true, &retention_activity).await;
+    retention_guard.abort();
+    loop_result?;
     drop(terminal);
     drop(_guard);
     report_undelivered_peer_messages(&app);
     Ok(())
+}
+
+/// Retry cadence while the session is busy (turn, compaction, `!command`,
+/// sub-agent, or background task in flight), capped by the configured sweep
+/// interval.
+const RETENTION_BUSY_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// Floor on the retry sleep after recent user input, so a sub-second remainder
+/// cannot spin-loop if the clock advances in tiny steps.
+const RETENTION_MIN_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// Lock-free activity telemetry shared between [`tui::run_loop`] (writer) and
+/// the background retention worker (reader), so the worker can defer sweeps
+/// without blocking the UI thread.
+pub(crate) struct RetentionActivity {
+    origin: tokio::time::Instant,
+    busy: AtomicBool,
+    last_input_ms: AtomicU64,
+    #[cfg(test)]
+    mock_elapsed_ms: Option<Arc<AtomicU64>>,
+}
+
+impl RetentionActivity {
+    pub(crate) fn new() -> Self {
+        Self {
+            origin: tokio::time::Instant::now(),
+            busy: AtomicBool::new(false),
+            last_input_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            mock_elapsed_ms: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_mock_clock(clock: Arc<AtomicU64>) -> Self {
+        Self {
+            origin: tokio::time::Instant::now(),
+            busy: AtomicBool::new(false),
+            last_input_ms: AtomicU64::new(0),
+            mock_elapsed_ms: Some(clock),
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(clock) = &self.mock_elapsed_ms {
+            return clock.load(Ordering::Relaxed);
+        }
+        u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn note_user_input(&self) {
+        self.last_input_ms
+            .store(self.elapsed_ms(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_busy(&self, busy: bool) {
+        self.busy.store(busy, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn idle_for(&self) -> Duration {
+        let now_ms = self.elapsed_ms();
+        let last_ms = self.last_input_ms.load(Ordering::Relaxed);
+        Duration::from_millis(now_ms.saturating_sub(last_ms))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RetentionSchedule {
+    start_after: Duration,
+    idle_after: Duration,
+    interval: Duration,
+}
+
+/// Resolve the background retention schedule from config, or `None` when no
+/// retention policy threshold is enabled or `retention_sweep_interval == 0`.
+fn retention_schedule_from_config(config: &AgentConfig) -> Option<RetentionSchedule> {
+    let policy = config.retention_policy();
+    let policy_enabled = policy.session_compress_after.filter(|&t| t > 0).is_some()
+        || policy.session_purge_after.filter(|&t| t > 0).is_some()
+        || policy.subagent_compress_after.filter(|&t| t > 0).is_some()
+        || policy.subagent_purge_after.filter(|&t| t > 0).is_some();
+    if !policy_enabled {
+        return None;
+    }
+    let interval_secs = config
+        .retention_sweep_interval
+        .unwrap_or(hrdr_agent::DEFAULT_RETENTION_SWEEP_INTERVAL_SECS);
+    if interval_secs == 0 {
+        return None;
+    }
+    let start_after = Duration::from_secs(
+        config
+            .retention_sweep_start_after
+            .unwrap_or(hrdr_agent::DEFAULT_RETENTION_SWEEP_START_AFTER),
+    );
+    let idle_after = Duration::from_secs(
+        config
+            .retention_sweep_idle_after
+            .unwrap_or(hrdr_agent::DEFAULT_RETENTION_SWEEP_IDLE_AFTER),
+    );
+    Some(RetentionSchedule {
+        start_after,
+        idle_after,
+        interval: Duration::from_secs(interval_secs),
+    })
+}
+
+/// Background retention worker loop: waits `start_after`, then runs `run_sweep`
+/// every `interval` once the session is neither busy nor within `idle_after` of
+/// the last user input. A skipped pass retries after a short gap rather than
+/// waiting a full `interval`.
+async fn run_retention_worker<F, Fut>(
+    schedule: RetentionSchedule,
+    activity: Arc<RetentionActivity>,
+    run_sweep: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    run_retention_worker_with_sleep(schedule, activity, tokio::time::sleep, run_sweep).await;
+}
+
+async fn run_retention_worker_with_sleep<S, SFut, F, Fut>(
+    schedule: RetentionSchedule,
+    activity: Arc<RetentionActivity>,
+    mut sleep: S,
+    mut run_sweep: F,
+) where
+    S: FnMut(Duration) -> SFut,
+    SFut: std::future::Future<Output = ()>,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if !schedule.start_after.is_zero() {
+        sleep(schedule.start_after).await;
+    }
+    loop {
+        if activity.is_busy() {
+            sleep(RETENTION_BUSY_RETRY_DELAY.min(schedule.interval)).await;
+            continue;
+        }
+        let idle = activity.idle_for();
+        if idle < schedule.idle_after {
+            let remaining = schedule.idle_after.saturating_sub(idle);
+            sleep(
+                remaining
+                    .max(RETENTION_MIN_RETRY_DELAY)
+                    .min(schedule.interval),
+            )
+            .await;
+            continue;
+        }
+        run_sweep().await;
+        sleep(schedule.interval).await;
+    }
+}
+
+/// Aborts a spawned background task on explicit [`Self::abort`] or on drop
+/// (covering early `?` returns and unwinds).
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+
+impl AbortOnDrop {
+    fn abort(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.abort();
+    }
 }
 
 /// Act on the launch identity's recovery: `Some(refused)` explains it and opens the
@@ -248,5 +432,385 @@ fn report_undelivered_peer_messages(app: &App) {
     let undelivered = app.messaging.undelivered_on_exit;
     if undelivered > 0 {
         eprintln!("hrdr: {undelivered} peer message(s) were not delivered before exit");
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use hrdr_agent::{AgentConfig, AgentEntry, AgentRegistry, MAIN_KEY};
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::{
+        App, RETENTION_BUSY_RETRY_DELAY, RetentionActivity, RetentionSchedule,
+        retention_schedule_from_config, run_retention_worker_with_sleep,
+    };
+
+    type SleepFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+    /// Deterministic fake sleep + monotonic clock for testing the retention
+    /// worker without real-time sleeps or tokio's `test-util` feature.
+    struct StepClock {
+        now_ms: Arc<AtomicU64>,
+        rx: mpsc::UnboundedReceiver<(Duration, oneshot::Sender<()>)>,
+    }
+
+    impl StepClock {
+        fn new() -> (
+            Self,
+            Arc<RetentionActivity>,
+            impl FnMut(Duration) -> SleepFuture,
+        ) {
+            let now_ms = Arc::new(AtomicU64::new(0));
+            let activity = Arc::new(RetentionActivity::with_mock_clock(now_ms.clone()));
+            let (tx, rx) = mpsc::unbounded_channel();
+            let sleep = move |dur: Duration| -> SleepFuture {
+                let tx = tx.clone();
+                Box::pin(async move {
+                    let (wake_tx, wake_rx) = oneshot::channel();
+                    let _ = tx.send((dur, wake_tx));
+                    let _ = wake_rx.await;
+                })
+            };
+            (Self { now_ms, rx }, activity, sleep)
+        }
+
+        fn advance(&self, dur: Duration) {
+            let add = u64::try_from(dur.as_millis()).unwrap_or(u64::MAX);
+            self.now_ms.fetch_add(add, Ordering::Relaxed);
+        }
+
+        async fn next_sleep(&mut self) -> (Duration, oneshot::Sender<()>) {
+            self.rx.recv().await.expect("worker stopped unexpectedly")
+        }
+    }
+
+    #[test]
+    fn retention_schedule_respects_policy_and_interval_zero() {
+        let mut cfg = AgentConfig::default();
+        // Default config has retention enabled and default sweep cadence.
+        assert_eq!(
+            retention_schedule_from_config(&cfg),
+            Some(RetentionSchedule {
+                start_after: Duration::from_secs(hrdr_agent::DEFAULT_RETENTION_SWEEP_START_AFTER),
+                idle_after: Duration::from_secs(hrdr_agent::DEFAULT_RETENTION_SWEEP_IDLE_AFTER),
+                interval: Duration::from_secs(hrdr_agent::DEFAULT_RETENTION_SWEEP_INTERVAL_SECS),
+            })
+        );
+
+        // `retention_sweep_interval = 0` disables the background worker even when
+        // retention policy thresholds are set.
+        cfg.retention_sweep_interval = Some(0);
+        assert_eq!(retention_schedule_from_config(&cfg), None);
+
+        // All four policy thresholds disabled (`None` / `Some(0)`) also disables
+        // the worker even when interval is positive.
+        cfg.retention_sweep_interval = Some(3600);
+        cfg.retention_session_compress_after = Some(0);
+        cfg.retention_session_purge_after = None;
+        cfg.retention_subagent_compress_after = None;
+        cfg.retention_subagent_purge_after = Some(0);
+        assert_eq!(retention_schedule_from_config(&cfg), None);
+    }
+
+    #[tokio::test]
+    async fn retention_worker_waits_for_start_after_then_runs_when_idle() {
+        let (mut clock, activity, sleep) = StepClock::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let schedule = RetentionSchedule {
+            start_after: Duration::from_secs(600),
+            idle_after: Duration::from_secs(120),
+            interval: Duration::from_secs(3600),
+        };
+
+        let runs_cb = runs.clone();
+        let handle = tokio::spawn(run_retention_worker_with_sleep(
+            schedule,
+            activity,
+            sleep,
+            move || {
+                let runs_cb = runs_cb.clone();
+                async move {
+                    runs_cb.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        ));
+
+        // First sleep is `start_after` (600s); no sweep has run yet.
+        let (dur, wake) = clock.next_sleep().await;
+        assert_eq!(dur, Duration::from_secs(600));
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            0,
+            "worker must not run before start_after elapses"
+        );
+
+        // Once `start_after` elapses while idle, sweep runs immediately and
+        // schedules the next pass at `interval`.
+        clock.advance(dur);
+        let _ = wake.send(());
+        let (next_dur, _next_wake) = clock.next_sleep().await;
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "worker must run once start_after elapses when idle"
+        );
+        assert_eq!(next_dur, Duration::from_secs(3600));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn retention_worker_skips_while_busy_and_runs_promptly_after_clearing() {
+        let (mut clock, activity, sleep) = StepClock::new();
+        activity.set_busy(true);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let schedule = RetentionSchedule {
+            start_after: Duration::from_secs(600),
+            idle_after: Duration::from_secs(120),
+            interval: Duration::from_secs(3600),
+        };
+
+        let runs_cb = runs.clone();
+        let handle = tokio::spawn(run_retention_worker_with_sleep(
+            schedule,
+            activity.clone(),
+            sleep,
+            move || {
+                let runs_cb = runs_cb.clone();
+                async move {
+                    runs_cb.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        ));
+
+        // Complete `start_after` while busy -> must skip and retry after the
+        // short busy retry delay (not 3600s).
+        let (dur, wake) = clock.next_sleep().await;
+        assert_eq!(dur, Duration::from_secs(600));
+        clock.advance(dur);
+        let _ = wake.send(());
+
+        let (retry_dur, retry_wake) = clock.next_sleep().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(retry_dur, RETENTION_BUSY_RETRY_DELAY);
+
+        // Clear busy during the short retry sleep -> runs promptly when it wakes.
+        activity.set_busy(false);
+        clock.advance(retry_dur);
+        let _ = retry_wake.send(());
+
+        let (next_dur, _next_wake) = clock.next_sleep().await;
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "worker should run promptly after busy clears without waiting a full interval"
+        );
+        assert_eq!(next_dur, Duration::from_secs(3600));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn retention_worker_waits_for_idle_after_recent_user_input() {
+        let (mut clock, activity, sleep) = StepClock::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let schedule = RetentionSchedule {
+            start_after: Duration::from_secs(600),
+            idle_after: Duration::from_secs(120),
+            interval: Duration::from_secs(3600),
+        };
+
+        let runs_cb = runs.clone();
+        let handle = tokio::spawn(run_retention_worker_with_sleep(
+            schedule,
+            activity.clone(),
+            sleep,
+            move || {
+                let runs_cb = runs_cb.clone();
+                async move {
+                    runs_cb.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        ));
+
+        // User interacts at t=550s (50s before `start_after`).
+        let (dur, wake) = clock.next_sleep().await;
+        assert_eq!(dur, Duration::from_secs(600));
+        clock.advance(Duration::from_secs(550));
+        activity.note_user_input();
+        clock.advance(Duration::from_secs(50));
+        let _ = wake.send(());
+
+        // At t=600s, idle_for is 50s (< 120s), so worker defers for remaining 70s
+        // (not the full 3600s interval).
+        let (grace_dur, grace_wake) = clock.next_sleep().await;
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            0,
+            "worker must defer while within idle_after of recent user input"
+        );
+        assert_eq!(grace_dur, Duration::from_secs(70));
+
+        // Once the remaining 70s elapses, sweep runs and schedules `interval`.
+        clock.advance(grace_dur);
+        let _ = grace_wake.send(());
+        let (next_dur, _next_wake) = clock.next_sleep().await;
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "worker must run once remaining idle_after grace elapses"
+        );
+        assert_eq!(next_dur, Duration::from_secs(3600));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn retention_worker_repeats_on_interval_and_defers_if_busy_at_repeat_mark() {
+        let (mut clock, activity, sleep) = StepClock::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let schedule = RetentionSchedule {
+            start_after: Duration::from_secs(0),
+            idle_after: Duration::from_secs(0),
+            interval: Duration::from_secs(600),
+        };
+
+        let runs_cb = runs.clone();
+        let handle = tokio::spawn(run_retention_worker_with_sleep(
+            schedule,
+            activity.clone(),
+            sleep,
+            move || {
+                let runs_cb = runs_cb.clone();
+                async move {
+                    runs_cb.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        ));
+
+        // First run immediately (start_after == 0, idle_after == 0), then sleeps `interval`.
+        let (dur, wake) = clock.next_sleep().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(dur, Duration::from_secs(600));
+
+        // Second run after `interval` when idle.
+        clock.advance(dur);
+        let _ = wake.send(());
+        let (dur2, wake2) = clock.next_sleep().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(dur2, Duration::from_secs(600));
+
+        // Busy at the third repeat mark -> deferred with short retry gap.
+        activity.set_busy(true);
+        clock.advance(dur2);
+        let _ = wake2.send(());
+        let (retry_dur, retry_wake) = clock.next_sleep().await;
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            2,
+            "repeat pass must defer while busy"
+        );
+        assert_eq!(retry_dur, RETENTION_BUSY_RETRY_DELAY);
+
+        // Busy clears -> runs at next short retry wake.
+        activity.set_busy(false);
+        clock.advance(retry_dur);
+        let _ = retry_wake.send(());
+        let (dur3, _wake3) = clock.next_sleep().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+        assert_eq!(dur3, Duration::from_secs(600));
+
+        handle.abort();
+    }
+
+    #[test]
+    fn app_is_retention_busy_tracks_turns_compaction_subagents_and_background_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = AgentConfig {
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            model: "local://test-model".parse().unwrap(),
+            cwd: tmp.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::None,
+            ..Default::default()
+        };
+        let ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            ..Default::default()
+        };
+        let app = App::new(config.clone(), ui, "logo").unwrap();
+
+        // Fresh idle app is not busy.
+        assert!(!app.is_retention_busy());
+
+        // Main turn running -> busy.
+        app.registry.begin_turn(MAIN_KEY);
+        assert!(app.is_retention_busy());
+        app.registry.end_turn(MAIN_KEY);
+        assert!(!app.is_retention_busy());
+
+        // Main compacting -> busy.
+        app.registry.update(MAIN_KEY, |e| e.compacting = true);
+        assert!(app.is_retention_busy());
+        app.registry.update(MAIN_KEY, |e| e.compacting = false);
+        assert!(!app.is_retention_busy());
+
+        // Active (not yet done) sub-agent -> busy; once done -> idle.
+        let sub = hrdr_agent::Agent::new(config).expect("minimal sub-agent");
+        let sub_key = AgentRegistry::next_key();
+        app.registry.register(AgentEntry {
+            key: sub_key,
+            bg_id: None,
+            tool_id: None,
+            label: "sub".to_string(),
+            model: sub.model_name(),
+            provider: Some(sub.provider_name().to_string()),
+            base_url: sub.endpoint_base_url(),
+            effort: None,
+            auto_compact: true,
+            compaction_reserved: 0,
+            auto_compact_at: None,
+            sandbox: hrdr_tools::SandboxMode::None,
+            todos: Default::default(),
+            goals: Default::default(),
+            usage: Default::default(),
+            events: hrdr_agent::event_log(),
+            reasoning_open: false,
+            pending_notices: Vec::new(),
+            turn: hrdr_agent::TurnStats::default(),
+            agent: Arc::new(tokio::sync::Mutex::new(sub)),
+            steering: hrdr_agent::steering_queue(),
+            running: false,
+            compacting: false,
+            done: false,
+            delivered: false,
+            pinned: false,
+            transcript: None,
+        });
+        assert!(app.is_retention_busy());
+        app.registry.update(sub_key, |e| e.done = true);
+        assert!(!app.is_retention_busy());
+
+        // Running background task -> busy; once done -> idle.
+        app.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 1,
+                kind: hrdr_tools::BackgroundKind::Task,
+                tool_id: None,
+                label: "bg".to_string(),
+                log: String::new(),
+                done: false,
+                result: None,
+                delivered: false,
+                cancelled: false,
+            });
+        assert!(app.is_retention_busy());
+        app.background_tasks.lock().unwrap()[0].done = true;
+        assert!(!app.is_retention_busy());
     }
 }

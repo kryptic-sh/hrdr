@@ -2405,6 +2405,31 @@ impl App {
         self.running() || self.user_shell.is_some()
     }
 
+    /// Whether this instance is actively running a turn, compaction, `!command`,
+    /// session save, sub-agent, or background task — used to defer the
+    /// background retention sweep until the session is quiet.
+    pub(crate) fn is_retention_busy(&self) -> bool {
+        if self.turn_handle.is_some()
+            || self.user_shell.is_some()
+            || self.save_in_flight
+            || self.pending_compaction.is_some()
+        {
+            return true;
+        }
+        let any_agent_busy = self.registry.with(|entries| {
+            entries
+                .iter()
+                .any(|e| e.running || e.compacting || (!e.owns_session() && !e.done))
+        });
+        if any_agent_busy {
+            return true;
+        }
+        self.background_tasks
+            .lock()
+            .map(|tasks| tasks.iter().any(|t| !t.done && !t.cancelled))
+            .unwrap_or(false)
+    }
+
     /// Whether any animated element is on screen: the inference loader (the
     /// visible pane's model is generating, or the agent is compacting), a turn
     /// in flight on any pane (running tool blocks, streaming reasoning, and the

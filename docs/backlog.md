@@ -760,12 +760,10 @@ push each verified slice to `main` before proceeding to the next slice.
     is the running ones. Open: the expiry window (proposal: 10 minutes), whether
     the output view tails live (the shell tool already streams) or shows the
     buffered result, and the keys for open/select/close.
-16. **Let a sub-agent be restarted from its persisted transcript, and gate the
-    retention worker on uptime and idleness — requested 2026-12-04.** The
-    persistence and retention sweep halves have shipped (`Record` timestamps,
-    transparent `.jsonl.zst` read and atomic decompress-on-append, main-session
-    and sub-agent transcript compression/purge under `sessions/.sweep.lock`, and
-    the `retention_*` config family). What remains open:
+16. **Let a sub-agent be restarted from its persisted transcript — requested
+    2026-12-04.** The persistence, retention sweep, `retention_*` config family,
+    and TUI uptime/idleness worker gate halves have all shipped. What remains
+    open:
     - **Restart.** Only the main agent resumes (`Session::load_path` →
       `read_transcript`). A sub-agent's file is never read back: the id counter
       restarts each process and each delegated run owns its file outright, so a
@@ -775,22 +773,6 @@ push each verified slice to `main` before proceeding to the next slice.
       whether "restart" means continue the same agent or start a fresh one
       seeded with the old entries, and how the resumed run appends to a file
       whose id counter has restarted.
-    - **The sweep waits for uptime and idleness — requested 2026-12-04.** The
-      worker starts its first pass 30 s after launch and repeats hourly, with no
-      idle gate (`hrdr-tui/src/lib.rs`), so it can land in the middle of a turn.
-      It must not: run only once the process has been up at least
-      `retention_sweep_start_after` (10 minutes default) and the session is
-      idle. "Idle" needs a definition and an observable the worker can read —
-      propose: no turn in flight (no streaming reply, no tool call running, no
-      sub-agent or background command started by this instance still running)
-      and no user input for `retention_sweep_idle_after` (120 s default); a turn
-      starting while the sweep runs must not be blocked by it, so keep the sweep
-      on a blocking thread and let it skip a session that is busy rather than
-      wait. Apply the same gate to repeats on `retention_sweep_interval` (3600 s
-      default) with a shorter retry gap after a skipped pass. The per-session
-      open-lock already prevents the sweep from touching a session another
-      instance has open; this gate is about not competing with _this_ instance's
-      own work.
     - **Drop deprecated `session_*` aliases at the next minor.**
       `session_compress_after` / `session_purge_after` (`HRDR_SESSION_*`,
       `--session-*-after`) remain as deprecated aliases of `retention_session_*`
