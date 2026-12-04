@@ -930,32 +930,7 @@ push each verified slice to `main` before proceeding to the next slice.
         appending.
       - Keep the same rule as the `.json`: a purge removes whichever of
         `<id>.jsonl` / `<id>.jsonl.zst` exists.
-18. **A tool group has two expansion levels; collapse it to one — requested
-    2026-12-04.** Clicking `ran N commands` fans the group out to each call's
-    **preview** (the result capped at `TOOL_RESULT_PREVIEW_LINES`, head or
-    tail), and a second click on a single call toggles that call between preview
-    and full (`active_tool_is_open`, `crates/hrdr-tui/src/ui.rs`). The request:
-    one level — expanding the group shows every command **fully expanded**, and
-    collapsing it returns to the summary. There is no per-call state to click
-    into.
-    - `tool_call_block` computes
-      `full = verbose || active_tool_is_open(member.id()) || small`; with the
-      level gone it renders every expanded call at `preview: false` (a call
-      still running keeps its live tail — that is what exists so far, not an
-      expansion state).
-    - Delete the per-call expansion plumbing with it: `active_tool_is_open`, the
-      per-pane `tool_groups` map, `toggle_tool_call_at`,
-      `RowHit::ToggleToolCall` and the per-call body hits, plus the tests that
-      assert a call toggles between preview and full. The `small` term only
-      existed to say "there is nothing to toggle", so it goes too;
-      `tool_fits_preview` and `TOOL_RESULT_PREVIEW_LINES` are then needed only
-      by the running call's live tail, which still shows its newest lines. Check
-      each remaining use rather than leaving a dead constant.
-    - One click target per group (proposed): clicking the summary expands the
-      group fully, clicking anywhere inside it collapses it back to the summary.
-    - `/verbose` stays the orthogonal override: it renders everything full
-      regardless of group state.
-19. **Gemini provider and Google AI subscription support — ToS-compliant paths,
+18. **Gemini provider and Google AI subscription support — ToS-compliant paths,
     raised 2026-12-04.** Needs the owner's call on which path(s) to build.
     **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /
     `oauth.rs` consumer-OAuth pattern — extracting or reusing `~/.gemini`,

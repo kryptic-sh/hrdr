@@ -2282,10 +2282,8 @@ fn highlight_line(line: Line<'static>, needle: &str, hl: Style) -> Line<'static>
 
 /// Cache key for an entry's rendered *body* — the markdown/tool render, before
 /// the block chrome around it.
-/// Fields: (content_fingerprint, render_width, verbose, full_reasoning,
-/// full_body). The last distinguishes a grouped call's preview (tail/head
-/// truncation) from its full body — the two share a cache slot otherwise.
-type BodyKey = (u64, u16, bool, bool, bool);
+/// Fields: (content_fingerprint, render_width, verbose, full_reasoning).
+type BodyKey = (u64, u16, bool, bool);
 
 /// Cache key for a finished *block* — the body plus the chrome that frames it,
 /// which the body key can't see: the block kind, the timestamp/stats rows lent to
@@ -2904,9 +2902,6 @@ pub(crate) enum RowHit {
     ShowGoals,
     /// Unfold (or fold) the finished TODO items.
     ToggleDoneTodos,
-    /// Expand or collapse one call inside a group (its preview → full body, or
-    /// back). Carries the call's transcript index.
-    ToggleToolCall(usize),
 }
 
 /// A chunk's rows — laid out already, or laid out only if they are looked at.
@@ -3002,11 +2997,6 @@ struct PendingBlock {
     /// The body's cache key, extended with the chrome hash to key the block.
     body_key: BodyKey,
     tool_idx: Option<usize>,
-    /// What a click on one of this block's *content* rows does, by body-row
-    /// index (0 = the first content row, below the chrome top pad). Only the
-    /// grouped-call blocks use this: their body rows toggle the call between
-    /// its preview and full output. The chrome pads around them have no hits.
-    row_hits: Vec<(usize, RowHit)>,
     /// How many numbered messages start at this block. Usually 1 (or 0 for blocks
     /// that aren't messages); a block carrying a lent assistant label counts that
     /// message too.
@@ -3123,7 +3113,6 @@ struct AssemblyKey {
     transcript_view_revision: u64,
     header_hash: u64,
     tool_groups_len: usize,
-    tool_open_len: usize,
     thinking_open_len: usize,
     width: u16,
     verbose: bool,
@@ -3348,7 +3337,7 @@ fn flush<'a>(
         rows,
         logo: block.kind == BlockKind::Header && dynamic_valid,
         tool_idx,
-        row_hits: block.row_hits,
+        row_hits: Vec::new(),
     });
     if separate {
         chunks.push(separator());
@@ -3502,15 +3491,7 @@ fn assemble_transcript(
         // A hidden thought is always clickable — collapsed, clicking it opens
         // the block; open, clicking it folds it back.
         let thinking_hidden = matches!(&entry.kind, EntryKind::Reasoning { .. } if !app.verbose);
-        let ck: BodyKey = (
-            base_hash,
-            width,
-            app.verbose,
-            app.verbose || reasoning_open,
-            // Standalone blocks (edit/replace, which never group) always render
-            // in full; only a grouped call's chunk toggles preview vs full.
-            true,
-        );
+        let ck: BodyKey = (base_hash, width, app.verbose, app.verbose || reasoning_open);
         // Every arm produces (kind, header rows, cached body rows) and is then
         // funneled through the one `render_block` call below — no entry paints
         // its own chrome.
@@ -3611,7 +3592,6 @@ fn assemble_transcript(
                         ToolState {
                             ok: *ok,
                             done: *done,
-                            preview: false,
                             frame: SPINNER[0],
                         },
                     )
@@ -3674,7 +3654,6 @@ fn assemble_transcript(
             body_key: ck,
             tool_idx: (matches!(entry.kind, EntryKind::Tool { .. }) || thinking_hidden)
                 .then_some(i),
-            row_hits: Vec::new(),
             msgs: msg_here,
         });
     }
@@ -3785,9 +3764,6 @@ fn cached_assembly(app: &mut App, width: u16, queued: bool) -> Rc<TranscriptAsse
     let tool_groups_len = app
         .active_tool_groups()
         .map_or(0, std::collections::HashSet::len);
-    let tool_open_len = app
-        .active_tool_open()
-        .map_or(0, std::collections::HashSet::len);
     let (pane_id, revision) = {
         let pane = app.panes.active_pane();
         (pane.id, pane.transcript_revision())
@@ -3798,7 +3774,6 @@ fn cached_assembly(app: &mut App, width: u16, queued: bool) -> Rc<TranscriptAsse
         transcript_view_revision: app.transcript_view_revision,
         header_hash: header_hash(app),
         tool_groups_len,
-        tool_open_len,
         thinking_open_len: app.thinking_open.len(),
         width,
         verbose: app.verbose,
@@ -4005,8 +3980,9 @@ fn is_groupable_tool(kind: &EntryKind) -> bool {
     matches!(kind, EntryKind::Tool { name, .. } if !is_always_full_tool(name))
 }
 
-/// The tool-call id of an entry, when it is a tool call — the stable key the
-/// group-expansion state is held under (see `App::tool_groups`).
+/// The provider tool-call id of an entry, when it is a tool call (used by
+/// tests to locate an entry by its call id).
+#[cfg(test)]
 pub(crate) fn tool_call_id(kind: &EntryKind) -> Option<&str> {
     match kind {
         EntryKind::Tool { id, .. } => Some(id),
@@ -4230,7 +4206,7 @@ fn tool_group_summary_block(
         member.content_hash.hash(&mut hasher);
     }
     let members_hash = hasher.finish();
-    let body_key = (members_hash, w as u16, app.verbose, app.verbose, true);
+    let body_key = (members_hash, w as u16, app.verbose, app.verbose);
     let body = BodySource::Dynamic(DynamicBody::ToolGroup {
         entry_idx: head_idx,
         entry_id: members
@@ -4248,29 +4224,14 @@ fn tool_group_summary_block(
         lent: Vec::new(),
         body_key,
         tool_idx: Some(head_idx),
-        row_hits: Vec::new(),
         msgs: 0,
     }
 }
 
-/// Whether a settled call's full output fits the preview cap. Such a call
-/// renders in full with nothing to expand or collapse — the preview and the
-/// full body are the same thing.
-fn tool_fits_preview(name: &str, args: &str, result: &str, unix_style_paths: bool) -> bool {
-    // A mutation's body is its written content (from the args), not the result.
-    if let hrdr_app::ToolBody::Code { content, .. } =
-        hrdr_app::tool_display(name, args, unix_style_paths).body
-    {
-        return content.lines().count() <= TOOL_RESULT_PREVIEW_LINES;
-    }
-    result.lines().count() <= TOOL_RESULT_PREVIEW_LINES
-}
-
 /// One tool call's block — the same path every tool block uses (cached body →
-/// [`tool_lines`] → the shared block chrome). A settled call whose output fits
-/// the preview renders in full with nothing to toggle; a longer one renders as
-/// a preview (the tail, or the head for a mutation) and its body rows toggle it
-/// to the full output and back.
+/// [`tool_lines`] → the shared block chrome). A settled call renders in full;
+/// a running one shows its live tail. Clicking anywhere on the block folds the
+/// group back to its summary.
 fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBlock {
     let theme = &app.theme;
     let EntryKind::Tool {
@@ -4284,15 +4245,7 @@ fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBl
     else {
         unreachable!("only tool members render as tool blocks");
     };
-    let small = *done && tool_fits_preview(name, args, result, app.unix_style_paths());
-    let full = app.verbose || app.active_tool_is_open(member.id()) || small;
-    let body_key = (
-        member.content_hash,
-        w as u16,
-        app.verbose,
-        app.verbose,
-        full,
-    );
+    let body_key = (member.content_hash, w as u16, app.verbose, app.verbose);
     let body = cached_body(app.render_cache_id, idx, body_key, || {
         tool_lines(
             theme,
@@ -4303,25 +4256,10 @@ fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBl
             ToolState {
                 ok: *ok,
                 done: *done,
-                preview: !full,
                 frame: SPINNER[0],
             },
         )
     });
-    // The body rows toggle the call between preview and full — whether it is
-    // currently a preview or already full — except when there is nothing to
-    // toggle: a small call (preview == full) or `verbose` (everything full).
-    // A running call's live tail is the same either way. The chrome pads
-    // around the body have no hits.
-    let togglable = *done && !small && !app.verbose;
-    let row_hits = if togglable {
-        body.iter()
-            .enumerate()
-            .map(|(r, _)| (r, RowHit::ToggleToolCall(idx)))
-            .collect()
-    } else {
-        Vec::new()
-    };
     PendingBlock {
         idx,
         kind: BlockKind::Tool,
@@ -4332,47 +4270,20 @@ fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBl
         },
         lent: Vec::new(),
         body_key,
-        tool_idx: None,
-        row_hits,
+        tool_idx: Some(idx),
         msgs: 0,
     }
 }
 
-/// Whether a tool's output is a *change* (a diff or written content), whose
-/// interesting part is at the front — the preview of such a call shows the
-/// head, not the tail.
-fn is_mutation_tool(name: &str) -> bool {
-    matches!(name, "edit" | "replace" | "write")
-}
-
-/// The head of a mutation's preview: the first [`TOOL_RESULT_PREVIEW_LINES`]
-/// rows, plus a dim `⋮ (N more)` marker when any were cut. Only the kept rows
-/// are pulled from `rows`, so a lazily styled result is styled only that far.
-fn preview_head(
-    rows: impl ExactSizeIterator<Item = Line<'static>>,
-    dim_bg: Style,
-) -> Vec<Line<'static>> {
-    let total = rows.len();
-    let mut out: Vec<Line<'static>> = rows.take(TOOL_RESULT_PREVIEW_LINES).collect();
-    if total > TOOL_RESULT_PREVIEW_LINES {
-        out.push(Line::from(Span::styled(
-            format!("⋮ ({} more line(s))", total - TOOL_RESULT_PREVIEW_LINES),
-            dim_bg,
-        )));
-    }
-    out
-}
-
-/// The tail of a tool's output: the last [`TOOL_RESULT_PREVIEW_LINES`] lines,
-/// behind a dim `⋮ (N earlier)` marker when any were cut — `live` while the
-/// call is still running, so the tail reads as one that is still moving.
-fn preview_tail(lines: &[&str], live: bool, dim_bg: Style) -> Vec<Line<'static>> {
+/// The live tail of a running tool's output: the last
+/// [`TOOL_RESULT_PREVIEW_LINES`] lines, behind a dim `⋮ (live · N earlier)`
+/// marker when any were cut, so the tail reads as one that is still moving.
+fn preview_tail(lines: &[&str], dim_bg: Style) -> Vec<Line<'static>> {
     let start = lines.len().saturating_sub(TOOL_RESULT_PREVIEW_LINES);
     let mut out = Vec::with_capacity(lines.len() - start + 1);
     if start > 0 {
-        let live = if live { "live · " } else { "" };
         out.push(Line::from(Span::styled(
-            format!("⋮ ({live}{start} earlier line(s))"),
+            format!("⋮ (live · {start} earlier line(s))"),
             dim_bg,
         )));
     }
@@ -4385,33 +4296,26 @@ fn preview_tail(lines: &[&str], live: bool, dim_bg: Style) -> Vec<Line<'static>>
 }
 
 /// How one tool call's body renders: its outcome (`ok`/`done` pick the mark
-/// and the full-vs-live-tail result), whether the result is capped to the
-/// preview size, and the spinner frame while the call runs.
+/// and the full-vs-live-tail result) and the spinner frame while the call runs.
 #[derive(Clone, Copy)]
 struct ToolState {
     ok: bool,
     done: bool,
-    preview: bool,
     frame: &'static str,
 }
 
 /// Block body for one tool call: a status header (SPINNER / ✓ / ✗ + tool name +
 /// headline) followed by tool-specific detail — the command and its output for
 /// shell calls, the file contents for `write`, the diff for `edit`,
-/// the tail of the file for `read`, plain output otherwise.
+/// the file contents for `read`, plain output otherwise.
 ///
-/// A tool call has TWO display levels: folded behind its group's `called N
-/// tools` summary — the block [`tool_group_summary_block`] renders, which is
-/// all a collapsed group shows (a running call's live output only appears once
-/// the group is expanded or `/verbose` is on) — or rendered, either as a
-/// preview (a running call's live tail, or the head/tail of a finished call) or
-/// fully expanded: every detail and the whole result. `edit`/`replace` never
-/// group and always render in full. A finished call shows all of its result; a
-/// running one shows the live tail so the newest output stays visible.
-///
-/// `preview` caps the result at [`TOOL_RESULT_PREVIEW_LINES`]: the tail for a
-/// finished call (the newest output, like a running call's live tail), or the
-/// head for a mutation (`edit`/`replace`/`write` — the change is at the front).
+/// A grouped tool call has one expansion level: folded behind its group's
+/// summary — the block [`tool_group_summary_block`] renders, which is all a
+/// collapsed group shows (a running call's live output only appears once the
+/// group is expanded or `/verbose` is on) — or rendered in full once the group
+/// is expanded. `edit`/`replace` never group and always render in full. A
+/// finished call shows all of its result; a running one shows its live tail
+/// (capped at [`TOOL_RESULT_PREVIEW_LINES`]) so the newest output stays visible.
 fn tool_lines(
     theme: &Theme,
     unix_style_paths: bool,
@@ -4453,14 +4357,7 @@ fn tool_lines(
     // Rendered raw — no gutter, no width fill, no language bar: the block's own
     // padding is the only indent, so the contents read as the file's own text.
     if let hrdr_app::ToolBody::Code { lang, content } = &disp.body {
-        // A preview of a mutation shows the head of the written content — the
-        // change is at the front — with a marker where it was cut.
-        let code = if st.preview && is_mutation_tool(name) {
-            preview_head(highlight_lines(lang, content, bg).into_iter(), dim_bg)
-        } else {
-            highlight_lines(lang, content, bg)
-        };
-        out.extend(code);
+        out.extend(highlight_lines(lang, content, bg));
         // Only the failure is worth showing; the success diff duplicates the
         // contents we just rendered.
         if st.done && !st.ok {
@@ -4509,21 +4406,7 @@ fn tool_lines(
     }
     let is_diff = disp.body == hrdr_app::ToolBody::Diff;
     let lines: Vec<&str> = result.lines().collect();
-    if st.done && st.preview {
-        // A settled call's preview: the tail for most tools (the newest output,
-        // same shape as a running call's live tail), the head for a mutation —
-        // the change is at the front of the diff.
-        if is_mutation_tool(name) {
-            out.extend(preview_head(
-                lines
-                    .iter()
-                    .map(|line| Line::from(Span::styled(expand_tabs(line), dim_bg))),
-                dim_bg,
-            ));
-        } else {
-            out.extend(preview_tail(&lines, false, dim_bg));
-        }
-    } else if st.done {
+    if st.done {
         // Finished, in full: a tool call is either its group's summary (when
         // grouped and collapsed) or fully expanded.
         // The edit result's trailing `[lsp]` diagnostics block runs until the
@@ -4542,7 +4425,7 @@ fn tool_lines(
         }
     } else {
         // Still running: show the live tail so the newest output is visible.
-        out.extend(preview_tail(&lines, true, dim_bg));
+        out.extend(preview_tail(&lines, dim_bg));
     }
     out
 }
@@ -5274,20 +5157,6 @@ mod cache_tests {
         let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
         assert_eq!(group_open, (chunk_snapshot(chunks), msg_at, panel_above));
 
-        let entry = app.active_tool_entry("tool-1");
-        app.active_tool_open_mut().insert(entry);
-        app.invalidate_transcript_view();
-        reset_assembly_entry_visits();
-        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
-        assert!(
-            assembly_entry_visits() > 0,
-            "tool expansion must rebuild assembly"
-        );
-        let tool_open = (chunk_snapshot(chunks), msg_at, panel_above);
-        clear_transcript_cache();
-        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
-        assert_eq!(tool_open, (chunk_snapshot(chunks), msg_at, panel_above));
-
         app.thinking_open.insert(reasoning_id);
         app.invalidate_transcript_view();
         reset_assembly_entry_visits();
@@ -5415,7 +5284,7 @@ mod cache_tests {
     fn cached_body_warm_hit_equals_cold_render() {
         BODY_CACHE.with(|c| c.borrow_mut().clear());
 
-        let key = (0xdead_beef_cafe_0001, 80, false, false, true);
+        let key = (0xdead_beef_cafe_0001, 80, false, false);
         let expected = vec![Line::from(Span::raw("cold render content"))];
 
         // Cold miss — closure must be invoked and its result stored.
@@ -5487,9 +5356,8 @@ mod cache_tests {
                     entry_id: header_id,
                 }),
                 lent: Vec::new(),
-                body_key: (0xfeed, 80, false, false, true),
+                body_key: (0xfeed, 80, false, false),
                 tool_idx: None,
-                row_hits: Vec::new(),
                 msgs: 0,
             };
             let frame = DynamicFrame {
@@ -5552,8 +5420,8 @@ mod cache_tests {
     fn cached_body_different_entries_do_not_collide() {
         BODY_CACHE.with(|c| c.borrow_mut().clear());
 
-        let key_a = (0xaaaa, 80, false, false, true);
-        let key_b = (0xbbbb, 80, false, false, true);
+        let key_a = (0xaaaa, 80, false, false);
+        let key_b = (0xbbbb, 80, false, false);
         let lines_a = vec![Line::from(Span::raw("entry A — unique content"))];
         let lines_b = vec![Line::from(Span::raw("entry B — unique content"))];
 
@@ -5581,11 +5449,11 @@ mod cache_tests {
         let before = vec![Line::from(Span::raw("hello"))];
         let after = vec![Line::from(Span::raw("hello world"))];
 
-        let old = cached_body(0, 3, (0x1111, 80, false, false, true), || before.clone());
+        let old = cached_body(0, 3, (0x1111, 80, false, false), || before.clone());
         assert_eq!(*old, before);
 
         // Same entry, new content → new key → the slot is re-rendered.
-        let new = cached_body(0, 3, (0x2222, 80, false, false, true), || after.clone());
+        let new = cached_body(0, 3, (0x2222, 80, false, false), || after.clone());
         assert_eq!(*new, after, "a changed key must not serve the stale render");
 
         BODY_CACHE.with(|c| {
@@ -5751,7 +5619,7 @@ mod cache_tests {
     fn cached_block_keys_on_the_chrome_around_the_body() {
         BLOCK_CACHE.with(|c| c.borrow_mut().clear());
 
-        let body_key = (0x3333, 80, false, false, true);
+        let body_key = (0x3333, 80, false, false);
         let none: &[Lent] = &[];
         let h = chrome_hash(BlockKind::User, none, false);
         assert_ne!(
@@ -6061,9 +5929,8 @@ mod block_tests {
             kind,
             body: BodySource::Cached(Rc::new(vec![Line::from(Span::raw("x"))])),
             lent: Vec::new(),
-            body_key: (0, 10, false, false, true),
+            body_key: (0, 10, false, false),
             tool_idx: None,
-            row_hits: Vec::new(),
             msgs: 0,
         }
     }
@@ -6267,7 +6134,6 @@ mod block_tests {
                 ToolState {
                     ok,
                     done,
-                    preview: false,
                     frame: "⠋",
                 },
             );
@@ -6296,7 +6162,6 @@ mod block_tests {
                 ToolState {
                     ok: true,
                     done: true,
-                    preview: false,
                     frame: "",
                 },
             );
@@ -6331,7 +6196,6 @@ mod block_tests {
             ToolState {
                 ok: true,
                 done: true,
-                preview: false,
                 frame: "⠋",
             },
         );
@@ -6349,7 +6213,6 @@ mod block_tests {
             ToolState {
                 ok: true,
                 done: true,
-                preview: false,
                 frame: "⠋",
             },
         );
@@ -6366,7 +6229,6 @@ mod block_tests {
             ToolState {
                 ok: false,
                 done: false,
-                preview: false,
                 frame: "⠋",
             },
         );
@@ -6395,7 +6257,6 @@ mod block_tests {
             ToolState {
                 ok: true,
                 done: true,
-                preview: false,
                 frame: "",
             },
         );
@@ -6423,7 +6284,6 @@ mod block_tests {
             ToolState {
                 ok: true,
                 done: true,
-                preview: false,
                 frame: "",
             },
         )
@@ -6444,96 +6304,6 @@ mod block_tests {
         );
     }
 
-    /// A settled `edit`'s preview shows the head of its result — the diff's
-    /// first hunk is the change — with the count of what was cut.
-    #[test]
-    fn an_edit_preview_shows_the_head_of_its_result() {
-        let t = Theme::default();
-        let result: String = (0..20)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let rows: Vec<String> = tool_lines(
-            &t,
-            true,
-            "edit",
-            r#"{"path":"a.rs"}"#,
-            &result,
-            ToolState {
-                ok: true,
-                done: true,
-                preview: true,
-                frame: "",
-            },
-        )
-        .iter()
-        .map(text)
-        .collect();
-        let kept = TOOL_RESULT_PREVIEW_LINES;
-        assert!(rows.iter().any(|r| r.contains("line 0")), "{rows:?}");
-        assert!(
-            rows.iter()
-                .any(|r| r.contains(&format!("line {}", kept - 1))),
-            "{rows:?}"
-        );
-        assert!(
-            !rows.iter().any(|r| r.contains(&format!("line {kept}"))),
-            "{rows:?}"
-        );
-        assert!(
-            rows.iter()
-                .any(|r| r.contains(&format!("⋮ ({} more line(s))", 20 - kept))),
-            "{rows:?}"
-        );
-    }
-
-    /// A preview of a mutation (`write`) shows the *head* of the written
-    /// content, not the tail — the change is at the front — with a marker
-    /// where it was cut.
-    #[test]
-    fn a_write_preview_shows_the_head_of_the_content() {
-        let t = Theme::default();
-        let content: String = (0..20)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        // The content rides in JSON, so its newlines must be escaped for the
-        // `write` args to parse (or the body falls back to empty).
-        let escaped = content
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n");
-        let args = format!(r#"{{"path":"a.rs","content":"{escaped}"}}"#);
-        let rows: Vec<String> = tool_lines(
-            &t,
-            true,
-            "write",
-            &args,
-            "",
-            ToolState {
-                ok: true,
-                done: true,
-                preview: true,
-                frame: "",
-            },
-        )
-        .iter()
-        .map(text)
-        .collect();
-        assert!(
-            rows.iter().any(|r| r.contains("line 0")),
-            "the preview starts at the head:\n{rows:?}"
-        );
-        assert!(
-            !rows.iter().any(|r| r.contains("line 19")),
-            "the tail is cut:\n{rows:?}"
-        );
-        assert!(
-            rows.iter().any(|r| r.contains("more line(s)")),
-            "the cut is marked:\n{rows:?}"
-        );
-    }
-
     /// Indented file contents keep their own indentation exactly — the renderer
     /// must not add to it, or every written file reads as over-indented.
     #[test]
@@ -6549,7 +6319,6 @@ mod block_tests {
             ToolState {
                 ok: true,
                 done: true,
-                preview: false,
                 frame: "",
             },
         )
@@ -6578,7 +6347,6 @@ mod block_tests {
             ToolState {
                 ok: true,
                 done: true,
-                preview: false,
                 frame: "",
             },
         )
@@ -6867,7 +6635,6 @@ mod block_tests {
             ToolState {
                 ok: true,
                 done: true,
-                preview: false,
                 frame: "",
             },
         )
@@ -6894,7 +6661,6 @@ mod block_tests {
             ToolState {
                 ok: false,
                 done: true,
-                preview: false,
                 frame: "",
             },
         )
@@ -6919,7 +6685,6 @@ mod block_tests {
             ToolState {
                 ok: true,
                 done: true,
-                preview: false,
                 frame: "",
             },
         );
@@ -6943,7 +6708,6 @@ mod block_tests {
             ToolState {
                 ok: true,
                 done: true,
-                preview: false,
                 frame: "",
             },
         );
@@ -7038,7 +6802,6 @@ mod block_tests {
             ToolState {
                 ok: false,
                 done: false,
-                preview: false,
                 frame: "⠋",
             },
         )

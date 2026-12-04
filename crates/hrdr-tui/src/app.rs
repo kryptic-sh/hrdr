@@ -841,20 +841,15 @@ pub(crate) struct App {
     /// when following.
     pub(crate) home_button: Option<HitRect>,
     /// Clickable screen rects for each visible tool block → the transcript
-    /// entry it toggles, set during draw. A click on a tool GROUP's summary
-    /// toggles the whole group; a click on a standalone block (or a hidden
-    /// thought's summary) toggles that entry. The group chunk's own calls and
-    /// gaps are row-level targets, handled via [`Self::row_hits`].
+    /// entry it toggles, set during draw. A click anywhere on a tool group
+    /// (its summary or any of its rendered calls) toggles the whole group;
+    /// a click on a hidden thought's summary toggles that entry.
     pub(crate) tool_hits: Vec<(HitRect, usize)>,
     /// Tool groups the reader opened (keyed by pane and head tool-call id). While a
-    /// group is open its calls render as child items inside its summary; a
-    /// click on the summary toggles it. Session-lifetime view state — never
-    /// persisted.
+    /// group is open its calls render in full below its summary; a click on the
+    /// summary or any of its calls toggles it. Session-lifetime view state —
+    /// never persisted.
     pub(crate) tool_groups: HashMap<hrdr_app::PaneId, std::collections::HashSet<EntryId>>,
-    /// Individual calls inside an expanded group that the reader opened in
-    /// full (keyed by pane and tool-call id): every other call shows its preview
-    /// (tail/head) until clicked. `verbose` shows every call in full at once.
-    pub(crate) tool_open: HashMap<hrdr_app::PaneId, std::collections::HashSet<EntryId>>,
     /// Thinking entries the reader opened while reasoning is hidden, keyed by
     /// stable entry identity so pruning cannot retarget an open thought.
     pub(crate) thinking_open: std::collections::HashSet<EntryId>,
@@ -1130,7 +1125,6 @@ impl App {
             end_button: None,
             tool_hits: Vec::new(),
             tool_groups: HashMap::new(),
-            tool_open: HashMap::new(),
             thinking_open: std::collections::HashSet::new(),
             render_cache_id: fresh_render_cache_id(),
             transcript_view_revision: 0,
@@ -2216,7 +2210,6 @@ impl App {
                     let mut host = commands::TuiHost { app: self };
                     hrdr_app::CommandHost::show_goals(&mut host);
                 }
-                crate::ui::RowHit::ToggleToolCall(idx) => self.toggle_tool_call_at(idx, row),
             }
             return;
         }
@@ -2224,10 +2217,9 @@ impl App {
     }
 
     /// Toggle the expansion of the tool block under `(col, row)`, if a click
-    /// landed on one. A click on a tool GROUP's summary header toggles the
-    /// whole group (the `called N tools` line appears or the calls fan out);
-    /// a click on an individual block toggles that call's full output. A click
-    /// on a folded thinking summary opens (or closes) that one thought.
+    /// landed on one. A click anywhere on a tool group (its summary header or
+    /// any of its rendered calls) toggles the whole group; a click on a folded
+    /// thinking summary opens (or closes) that one thought.
     fn toggle_tool_at(&mut self, col: u16, row: u16) {
         let rect = self
             .tool_hits
@@ -2266,6 +2258,18 @@ impl App {
         let Some(id) = transcript.get(head).map(Entry::id) else {
             return;
         };
+        // `pending_scroll_row` is the screen row the pinned chunk's TOP lands
+        // on (`draw_chunks`' `entry_pin`), so it must be the group summary's
+        // top row — not a clicked child call's row below it. Pinning to a
+        // child row slides the whole view down by that gap when collapsing
+        // while scrolled up. The summary's rect is the first `tool_hits` entry
+        // keyed by `head` (this frame's layout — the same one that produced
+        // the click).
+        let summary_top = self
+            .tool_hits
+            .iter()
+            .find(|(_, i)| *i == head)
+            .map(|(r, _)| r.y);
         let pane = self.panes.active();
         let removed = self
             .tool_groups
@@ -2286,55 +2290,7 @@ impl App {
         // Hold the chunk steady on the screen row it is on now: the group's
         // height is about to change, and its chunk top is `head`.
         self.pending_scroll_entry = Some(head);
-        self.pending_scroll_row = Some(rect.y);
-    }
-
-    /// A click on one call inside a group (its preview, or its full body):
-    /// expand that one call to its full output or fold it back to its preview,
-    /// holding the group chunk steady on its current screen row.
-    fn toggle_tool_call_at(&mut self, idx: usize, row: u16) {
-        let transcript = self.panes.active_transcript();
-        let Some(head) = crate::ui::tool_group_head(transcript, idx) else {
-            return;
-        };
-        let Some(id) = transcript
-            .get(idx)
-            .filter(|e| crate::ui::tool_call_id(&e.kind).is_some())
-            .map(Entry::id)
-        else {
-            return;
-        };
-        // `pending_scroll_row` is the screen row the pinned chunk's TOP lands
-        // on (`draw_chunks`' `entry_pin`), so it must be the group summary's
-        // top row — not the clicked call's row, which sits below it. Pinning to
-        // the click row slides the whole view down by that gap on every toggle
-        // while scrolled up. The summary's rect is the `tool_hits` entry keyed
-        // by the head index (this frame's layout — the same one that produced
-        // the click).
-        let summary_top = self
-            .tool_hits
-            .iter()
-            .find(|(_, i)| *i == head)
-            .map(|(r, _)| r.y);
-        self.pending_scroll_entry = Some(head);
-        self.pending_scroll_row = Some(summary_top.unwrap_or(row));
-        let pane = self.panes.active();
-        let removed = self
-            .tool_open
-            .get_mut(&pane)
-            .is_some_and(|open| open.remove(&id));
-        if removed {
-            if self
-                .tool_open
-                .get(&pane)
-                .is_some_and(|open| open.is_empty())
-            {
-                self.tool_open.remove(&pane);
-            }
-        } else {
-            self.tool_open.entry(pane).or_default().insert(id);
-        }
-        self.invalidate_transcript_view();
+        self.pending_scroll_row = Some(summary_top.unwrap_or(rect.y));
     }
 
     /// The screen rect of the pane a mouse selection is anchored in — the band
@@ -2821,19 +2777,9 @@ impl App {
         // another pane's open thought must survive main scrollback pruning.
         for entry in &self.panes.main().transcript()[head..keep_start] {
             self.thinking_open.remove(&entry.id());
-            if let Some(open) = self.tool_open.get_mut(&hrdr_app::PaneId::MAIN) {
-                open.remove(&entry.id());
-            }
             if let Some(groups) = self.tool_groups.get_mut(&hrdr_app::PaneId::MAIN) {
                 groups.remove(&entry.id());
             }
-        }
-        if self
-            .tool_open
-            .get(&hrdr_app::PaneId::MAIN)
-            .is_some_and(|open| open.is_empty())
-        {
-            self.tool_open.remove(&hrdr_app::PaneId::MAIN);
         }
         if self
             .tool_groups
@@ -2858,29 +2804,14 @@ impl App {
         self.tool_groups.entry(self.panes.active()).or_default()
     }
 
-    #[cfg(test)]
-    pub(crate) fn active_tool_open_mut(&mut self) -> &mut std::collections::HashSet<EntryId> {
-        self.tool_open.entry(self.panes.active()).or_default()
-    }
-
     pub(crate) fn active_tool_groups(&self) -> Option<&std::collections::HashSet<EntryId>> {
         self.tool_groups.get(&self.panes.active())
-    }
-
-    pub(crate) fn active_tool_open(&self) -> Option<&std::collections::HashSet<EntryId>> {
-        self.tool_open.get(&self.panes.active())
     }
 
     pub(crate) fn active_tool_group_is_open(&self, id: EntryId) -> bool {
         self.tool_groups
             .get(&self.panes.active())
             .is_some_and(|groups| groups.contains(&id))
-    }
-
-    pub(crate) fn active_tool_is_open(&self, id: EntryId) -> bool {
-        self.tool_open
-            .get(&self.panes.active())
-            .is_some_and(|open| open.contains(&id))
     }
 
     /// The active pane's latest tool entry with provider call id `call_id` — what
@@ -2919,7 +2850,6 @@ impl App {
         self.panes.main_mut().clear_transcript();
         // A wholesale clear invalidates every index-based view state.
         self.tool_groups.clear();
-        self.tool_open.clear();
         self.thinking_open.clear();
         self.clear_transcript_hits();
         crate::ui::clear_transcript_cache();
@@ -4215,13 +4145,11 @@ mod tests {
         let sub = call().id();
         app.scrollback = 1;
         app.active_tool_groups_mut().insert(sub);
-        app.active_tool_open_mut().insert(sub);
         app.panes.main_mut().append_transcript(call());
 
         app.prune_scrollback();
 
         assert!(app.active_tool_group_is_open(sub));
-        assert!(app.active_tool_is_open(sub));
     }
 
     #[test]
@@ -4239,24 +4167,16 @@ mod tests {
         let id = evicted.id();
         app.panes.main_mut().append_transcript(evicted);
         app.tool_groups.entry(PaneId::MAIN).or_default().insert(id);
-        app.tool_open.entry(PaneId::MAIN).or_default().insert(id);
         app.prune_scrollback();
         assert!(
             !app.tool_groups
                 .get(&PaneId::MAIN)
                 .is_some_and(|groups| groups.contains(&id))
         );
-        assert!(
-            !app.tool_open
-                .get(&PaneId::MAIN)
-                .is_some_and(|open| open.contains(&id))
-        );
 
         app.active_tool_groups_mut().insert(id);
-        app.active_tool_open_mut().insert(id);
         app.clear_transcript();
         assert!(app.tool_groups.is_empty());
-        assert!(app.tool_open.is_empty());
         assert!(app.thinking_open.is_empty());
     }
 

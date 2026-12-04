@@ -4389,8 +4389,6 @@ async fn an_empty_text_delta_opens_no_entry() {
 /// the summary section.
 #[tokio::test]
 async fn a_lone_tool_block_hit_rect_tracks_its_header() {
-    // Long enough that the call's preview differs from its full body — a small
-    // call renders in full with nothing to toggle.
     let long_output: String = (0..12).map(|i| format!("line {i}\n")).collect();
     let mut h = Harness::new(vec![]).await;
     h.app
@@ -4436,9 +4434,8 @@ async fn a_lone_tool_block_hit_rect_tracks_its_header() {
         "the tool hit rect misses the summary at row {summary_y}"
     );
 
-    // Expand: the call renders below the summary as its own block. Its body is
-    // togglable, so a row hit covers the call's own header — a click there
-    // lands on the call, not the summary.
+    // Expand: the call renders below the summary as its own block, covered by
+    // a tool hit rect so clicking anywhere on the call collapses the group.
     click_at(&mut h.app, 2, summary_y);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let buf = term.backend().buffer();
@@ -4455,14 +4452,14 @@ async fn a_lone_tool_block_hit_rect_tracks_its_header() {
         .expect("tool header rendered after expansion");
     let (rect, _) = h
         .app
-        .row_hits
+        .tool_hits
         .iter()
         .copied()
         .find(|(r, _)| r.contains(2, header_y))
-        .expect("a row hit on the call's header");
+        .expect("a tool hit rect on the call's header");
     assert!(
         rect.contains(2, header_y),
-        "the row hit misses the tool header at row {header_y}"
+        "the tool hit rect misses the tool header at row {header_y}"
     );
 }
 
@@ -5666,62 +5663,10 @@ async fn a_tool_summary_update_rewrites_only_its_own_row() {
     );
 }
 
-/// An expanded group's settled calls render as *previews*, capped at
-/// [`TOOL_RESULT_PREVIEW_LINES`]: the tail of the result (the newest output)
-/// for a normal call, the head for a mutation — the change is at the front. A
-/// short result fits the preview whole.
+/// An expanded group's settled calls render in full — one expansion level, no
+/// per-call preview truncation.
 #[tokio::test]
-async fn an_expanded_group_previews_calls_until_clicked() {
-    let mut h = Harness::new(vec![]).await;
-    h.app
-        .transcript_mut()
-        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
-    // 20 result lines: the 8-line preview shows only the tail.
-    let long: String = (0..20)
-        .map(|i| format!("line {i}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    h.app.push_entry(Entry::now(EntryKind::Tool {
-        id: "a".into(),
-        name: "shell".into(),
-        args: r#"{"command":"ls"}"#.into(),
-        result: long,
-        ok: true,
-        done: true,
-    }));
-    h.app.push_entry(Entry::now(EntryKind::Tool {
-        id: "b".into(),
-        name: "read".into(),
-        args: r#"{"path":"x"}"#.into(),
-        result: "SHORT".into(),
-        ok: true,
-        done: true,
-    }));
-    let entry = h.app.active_tool_entry("a");
-    h.app.active_tool_groups_mut().insert(entry);
-
-    let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
-    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    let screen = buffer_to_string(term.backend().buffer());
-    assert!(
-        screen.contains("line 19"),
-        "the preview shows the newest output:\n{screen}"
-    );
-    assert!(
-        !screen.contains("line 0"),
-        "the head of a long result is cut:\n{screen}"
-    );
-    assert!(
-        screen.contains("12 earlier line(s)"),
-        "the cut is marked:\n{screen}"
-    );
-    assert!(screen.contains("SHORT"), "a short result fits the preview");
-}
-
-/// Clicking one call's preview expands that one call to its full body; clicking
-/// the full body folds it back. The other calls stay previews either way.
-#[tokio::test]
-async fn clicking_a_call_preview_expands_just_that_call() {
+async fn an_expanded_group_renders_settled_calls_in_full() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -5751,43 +5696,149 @@ async fn clicking_a_call_preview_expands_just_that_call() {
 
     let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    // The preview's tail row is the click target for call "a".
-    let preview_row = screen_row_of(&term, "line 19").expect("the preview tail on screen");
-    click_at(&mut h.app, 5, preview_row);
-    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
         screen.contains("line 0"),
-        "clicking the preview expands the full body:\n{screen}"
+        "the head of a long settled result renders in full:\n{screen}"
     );
     assert!(
-        h.app.active_tool_is_open(h.app.active_tool_entry("a")),
-        "the clicked call is marked open"
+        screen.contains("line 19"),
+        "the tail of a long settled result renders in full:\n{screen}"
     );
     assert!(
-        screen.contains("SHORT"),
-        "the other call stays a preview:\n{screen}"
+        !screen.contains("earlier line(s)"),
+        "no preview truncation marker on settled calls:\n{screen}"
     );
+    assert!(screen.contains("SHORT"), "a short result renders in full");
+}
 
-    // Click a full-body row: the call folds back to its preview.
-    let full_row = screen_row_of(&term, "line 0").expect("the full body on screen");
-    click_at(&mut h.app, 5, full_row);
+/// Clicking a rendered call inside an expanded group collapses the whole group
+/// back to its summary line.
+#[tokio::test]
+async fn clicking_a_call_inside_an_expanded_group_collapses_the_group() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    let long: String = (0..20)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: long,
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "b".into(),
+        name: "read".into(),
+        args: r#"{"path":"x"}"#.into(),
+        result: "SHORT".into(),
+        ok: true,
+        done: true,
+    }));
+    let entry = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(entry);
+
+    let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let call_row = screen_row_of(&term, "line 19").expect("the rendered call on screen");
+    click_at(&mut h.app, 5, call_row);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
-        !screen.contains("line 0"),
-        "clicking the full body folds it back to the preview:\n{screen}"
+        h.app.tool_groups.is_empty(),
+        "clicking a rendered call collapses the group"
     );
     assert!(
-        h.app.tool_open.is_empty(),
-        "the call is no longer marked open"
+        screen.contains("ran 1 command · read 1 file"),
+        "the summary remains visible:\n{screen}"
+    );
+    assert!(
+        !screen.contains("line 19") && !screen.contains("SHORT"),
+        "all calls fold back behind the summary:\n{screen}"
+    );
+}
+
+/// A still-running call inside an expanded group keeps its live tail while it
+/// streams; settling switches it to its full output.
+#[tokio::test]
+async fn a_running_call_in_an_expanded_group_shows_its_live_tail() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    let long: String = (0..20)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: long,
+        ok: true,
+        done: false,
+    }));
+    let entry = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(entry);
+
+    let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("live · 12 earlier line(s)"),
+        "a running call shows its live tail marker:\n{screen}"
+    );
+    assert!(
+        !screen.contains("line 0"),
+        "older output is trimmed while running:\n{screen}"
+    );
+    assert!(
+        screen.contains("line 19"),
+        "the newest output is visible:\n{screen}"
+    );
+}
+
+/// `/verbose` renders grouped calls in full regardless of whether the group is
+/// in `tool_groups`.
+#[tokio::test]
+async fn verbose_renders_long_grouped_calls_in_full_regardless_of_group_state() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    let long: String = (0..20)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: long,
+        ok: true,
+        done: true,
+    }));
+    assert!(h.app.tool_groups.is_empty());
+    h.app.verbose = true;
+
+    let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("line 0") && screen.contains("line 19"),
+        "/verbose renders the full call regardless of group state:\n{screen}"
     );
 }
 
 /// Clicking a padding gap between an expanded group's call boxes — not a call,
 /// not the summary — folds the whole group back to its summary line.
 #[tokio::test]
-async fn clicking_a_gap_between_previews_collapses_the_group() {
+async fn clicking_a_gap_between_calls_collapses_the_group() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -6741,12 +6792,12 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
     );
 }
 
-/// A click on one call inside an expanded group pins the GROUP SUMMARY's own
-/// top row, not the clicked call's row — the call path used to set
-/// `pending_scroll_row` to the click row (which sits below the summary), so
-/// every call-toggle while scrolled up shifted the whole view down by the gap.
+/// Collapsing an expanded tool group by clicking a child call pins the group
+/// summary's top row, not the clicked child call's row — pinning to the child
+/// row below the summary would slide the viewport down by that gap while
+/// scrolled up.
 #[tokio::test]
-async fn toggle_tool_call_pins_the_group_summary_row_not_the_click_row() {
+async fn collapsing_a_group_from_a_child_call_pins_the_summary_row() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -6762,9 +6813,6 @@ async fn toggle_tool_call_pins_the_group_summary_row_not_the_click_row() {
         })
     };
     h.app.push_entry(Entry::reasoning("thinking about it"));
-    // 9 lines of output: past the 8-line preview cap, so each settled call's
-    // body is a togglable preview with its own row hits. A tall terminal keeps
-    // the whole group on screen (following), so the summary is a clickable rect.
     let long = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9".to_string();
     h.app.push_entry(tool("a", long.clone()));
     h.app.push_entry(tool("b", long.clone()));
@@ -6784,19 +6832,21 @@ async fn toggle_tool_call_pins_the_group_summary_row_not_the_click_row() {
         .expect("the group summary has a clickable rect");
     let call_row = h
         .app
-        .row_hits
+        .tool_hits
         .iter()
-        .find_map(|(r, hit)| match hit {
-            crate::ui::RowHit::ToggleToolCall(idx) if *idx == 2 => Some(r.y),
-            _ => None,
-        })
-        .expect("the call body has a toggle row");
+        .find(|(_, i)| *i == 2)
+        .map(|(r, _)| r.y)
+        .expect("the child call block has a clickable rect");
     assert!(
         call_row > summary_top,
         "the clicked call sits below the summary — the pin must not use its row"
     );
 
     h.app.click_transcript(1, call_row);
+    assert!(
+        h.app.tool_groups.is_empty(),
+        "clicking the child call collapses the group"
+    );
     assert_eq!(h.app.pending_scroll_entry, Some(head));
     assert_eq!(
         h.app.pending_scroll_row,
@@ -6872,9 +6922,8 @@ fn register_subagent_with_tool(app: &mut App, key: u64, call_id: &str, result: &
     app.sync_panes();
 }
 
-/// Clicking a stale out-of-bounds `tool_hits` entry, a stale `ToggleToolCall`,
-/// or a shifted non-tool entry must be ignored without panicking or leaving a
-/// pending scroll pin.
+/// Clicking a stale out-of-bounds `tool_hits` entry or a shifted non-tool entry
+/// must be ignored without panicking or leaving a pending scroll pin.
 #[tokio::test]
 async fn stale_out_of_bounds_hits_are_ignored_without_pinning_scroll() {
     let mut h = Harness::new(vec![]).await;
@@ -6903,16 +6952,6 @@ async fn stale_out_of_bounds_hits_are_ignored_without_pinning_scroll() {
     assert!(h.app.tool_groups.is_empty());
     assert!(h.app.thinking_open.is_empty());
 
-    h.app.tool_hits.clear();
-    h.app.row_hits = vec![(
-        hit_rect,
-        crate::ui::RowHit::ToggleToolCall(h.app.transcript().len() + 1),
-    )];
-    click_at(&mut h.app, col, row);
-    assert_eq!(h.app.pending_scroll_entry, None);
-    assert_eq!(h.app.pending_scroll_row, None);
-    assert!(h.app.tool_open.is_empty());
-
     // Shifted index landing in-bounds on plain assistant text must not pin scroll either.
     h.app.row_hits.clear();
     h.app.tool_hits = vec![(hit_rect, 0)];
@@ -6933,16 +6972,15 @@ async fn prune_scrollback_clears_hits_only_when_main_is_active() {
     h.app.push_entry(long_tool_entry("first"));
     h.app.push_entry(long_tool_entry("second"));
     let first_id = h.app.active_tool_entry("first");
-    let second_id = h.app.active_tool_entry("second");
     h.app.active_tool_groups_mut().insert(first_id);
     h.render_h(50);
 
     let (summary_rect, _) = h.app.tool_hits.first().copied().expect("summary hit");
     let (call_rect, _) = h
         .app
-        .row_hits
+        .tool_hits
         .iter()
-        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::ToggleToolCall(_)))
+        .find(|(_, idx)| *idx == 2)
         .copied()
         .expect("call hit");
     let click_col = h.app.transcript_rect.x;
@@ -6954,7 +6992,7 @@ async fn prune_scrollback_clears_hits_only_when_main_is_active() {
     assert!(h.app.row_hits.is_empty());
 
     click_at(&mut h.app, click_col, call_rect.y);
-    assert!(!h.app.active_tool_is_open(second_id));
+    assert!(h.app.active_tool_group_is_open(first_id));
     click_at(&mut h.app, click_col, summary_rect.y);
     assert!(h.app.active_tool_group_is_open(first_id));
     assert_eq!(h.app.pending_scroll_entry, None);
@@ -6996,13 +7034,7 @@ async fn clear_transcript_clears_stale_hits_before_next_draw() {
     h.render_h(50);
 
     let (summary_rect, _) = h.app.tool_hits.first().copied().expect("summary hit");
-    let (call_rect, _) = h
-        .app
-        .row_hits
-        .iter()
-        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::ToggleToolCall(_)))
-        .copied()
-        .expect("call hit");
+    let (call_rect, _) = h.app.tool_hits.last().copied().expect("call hit");
     let click_col = h.app.transcript_rect.x;
     click_at(&mut h.app, click_col, call_rect.y);
     assert!(h.app.pending_scroll_entry.is_some());
@@ -7066,7 +7098,7 @@ async fn apply_session_clears_stale_hits_before_next_draw() {
 
     let (summary_rect, _) = h.app.tool_hits.first().copied().expect("summary hit");
     let click_col = h.app.transcript_rect.x;
-    assert!(!h.app.row_hits.is_empty());
+    assert!(h.app.tool_hits.len() >= 2);
 
     let mut next_state = hrdr_app::SessionState {
         model: "local://test-model".parse().unwrap(),
