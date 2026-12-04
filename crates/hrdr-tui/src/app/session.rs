@@ -866,6 +866,7 @@ impl super::App {
         self.tool_groups.clear();
         self.tool_open.clear();
         self.thinking_open.clear();
+        self.clear_transcript_hits();
         crate::ui::clear_transcript_cache();
 
         for loss in &losses {

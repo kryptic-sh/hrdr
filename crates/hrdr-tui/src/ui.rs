@@ -1024,7 +1024,16 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) -> bool {
     // the chunks borrow the app until they are painted.
     let pending_goto = app.pending_goto.take();
     let pending_entry = app.pending_scroll_entry.take();
-    let frame = draw_chunks(f, app, area, text_area, pending_goto, pending_entry);
+    let pending_row = app.pending_scroll_row.take();
+    let frame = draw_chunks(
+        f,
+        app,
+        area,
+        text_area,
+        pending_goto,
+        pending_entry,
+        pending_row,
+    );
 
     // scroll_offset is rows scrolled UP from the bottom; 0 == follow newest. Write
     // it back so "scrolled up" state (and the follow button) is accurate even after
@@ -1058,6 +1067,7 @@ fn draw_chunks(
     text_area: Rect,
     pending_goto: Option<usize>,
     pending_entry: Option<usize>,
+    pending_row: Option<u16>,
 ) -> TranscriptFrame {
     let queued = app.panes.active_pane().pending.clone();
     let assembly = cached_assembly(app, text_area.width, !queued.is_empty());
@@ -1090,14 +1100,11 @@ fn draw_chunks(
     // bottom, so the block would otherwise slide by however many rows it gained
     // or lost. Following the newest output is left alone — the bottom is already
     // pinned.
-    let entry_pin: Option<u16> =
-        pending_entry
-            .zip(app.pending_scroll_row)
-            .and_then(|(idx, row)| {
-                let at = chunks.iter().position(|c| c.tool_idx == Some(idx))?;
-                // The from-top row that puts the chunk's top at screen row `row`.
-                (app.scroll_offset > 0).then(|| clamp_u16(cum[at]).saturating_sub(row))
-            });
+    let entry_pin: Option<u16> = pending_entry.zip(pending_row).and_then(|(idx, row)| {
+        let at = chunks.iter().position(|c| c.tool_idx == Some(idx))?;
+        // The from-top row that puts the chunk's top at screen row `row`.
+        (app.scroll_offset > 0).then(|| clamp_u16(cum[at]).saturating_sub(row))
+    });
     let goto_top = goto_top.or(entry_pin);
     // Total rows at this width.
     // Clamped (not truncated) to u16::MAX: ratatui's `Paragraph::scroll` only
@@ -4040,7 +4047,8 @@ fn tool_group_end(transcript: &[Entry], start: usize) -> usize {
 /// any member index back to its head. A group holds one call or many; only an
 /// always-full call (`edit`/`replace`) has no head.
 pub(crate) fn tool_group_head(transcript: &[Entry], idx: usize) -> Option<usize> {
-    if !is_groupable_tool(&transcript[idx].kind) {
+    let entry = transcript.get(idx)?;
+    if !is_groupable_tool(&entry.kind) {
         return None;
     }
     // The head is the FIRST tool of the contiguous absorbable stretch `idx`
@@ -7068,5 +7076,21 @@ mod block_tests {
         for (row, col, _) in &path {
             assert!((*row as u16) < rows && (*col as u16) < cols, "in bounds");
         }
+    }
+
+    #[test]
+    fn tool_group_head_returns_none_for_out_of_bounds_index() {
+        assert_eq!(tool_group_head(&[], 0), None);
+        let one = [Entry::now(EntryKind::Tool {
+            id: "a".into(),
+            name: "shell".into(),
+            args: "{}".into(),
+            result: String::new(),
+            ok: true,
+            done: true,
+        })];
+        assert_eq!(tool_group_head(&one, 0), Some(0));
+        assert_eq!(tool_group_head(&one, 1), None);
+        assert_eq!(tool_group_head(&one, 501), None);
     }
 }

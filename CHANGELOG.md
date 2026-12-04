@@ -24,6 +24,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are named in a separate "Waiting, not unfinished" block, so the model keeps
   the chain in view. (`crates/hrdr-tools`, `crates/hrdr-agent`).
 
+### Fixed
+
+- **Clicks on stale transcript hit targets no longer panic.** `toggle_tool_at`
+  and `tool_group_head` now check transcript indices with `.get(...)` instead of
+  indexing unchecked, so an out-of-bounds `tool_hits` entry or
+  `RowHit::ToggleToolCall` returns cleanly without setting a dangling
+  `pending_scroll_entry` or `pending_scroll_row` pin. `tool_hits`, `row_hits`,
+  and any pending click scroll pin are also cleared whenever the active
+  transcript's indices are invalidated or swapped before the next draw
+  (`prune_scrollback` while main is active, `clear_transcript`, `focus_pane`,
+  `apply_session` / `adopt_state_inner`, and `sync_panes` when falling back from
+  a vanished pane) (`crates/hrdr-tui`).
+
 ### Removed
 
 - **`hrdr-tools` no longer re-exports `parse_locations` or

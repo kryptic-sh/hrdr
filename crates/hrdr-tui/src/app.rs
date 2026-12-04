@@ -2235,17 +2235,20 @@ impl App {
             .find(|(r, _)| r.contains(col, row))
             .copied();
         let Some((rect, hit)) = rect else { return };
-        // Hold the chunk steady on the screen row it is on now: the next draw
-        // keeps its top at `rect.y` while its height changes, so the viewport
-        // does not jump to the entry (see `draw_chunks`).
-        self.pending_scroll_entry = Some(hit);
-        self.pending_scroll_row = Some(rect.y);
         let transcript = self.panes.active_transcript();
+        let Some(entry) = transcript.get(hit) else {
+            return;
+        };
         // A hidden thought's summary toggles its own expansion, keyed by the
-        // entry's transcript index (its content hash moves as the text
-        // streams, which would un-key an open thought mid-stream).
-        if let EntryKind::Reasoning { .. } = &transcript[hit].kind {
-            let id = transcript[hit].id();
+        // entry's ID (its content hash moves as the text streams, which would
+        // un-key an open thought mid-stream).
+        if let EntryKind::Reasoning { .. } = &entry.kind {
+            let id = entry.id();
+            // Hold the chunk steady on the screen row it is on now: the next
+            // draw keeps its top at `rect.y` while its height changes, so the
+            // viewport does not jump to the entry (see `draw_chunks`).
+            self.pending_scroll_entry = Some(hit);
+            self.pending_scroll_row = Some(rect.y);
             if !self.thinking_open.remove(&id) {
                 self.thinking_open.insert(id);
             }
@@ -2260,29 +2263,30 @@ impl App {
         let Some(head) = crate::ui::tool_group_head(transcript, hit) else {
             return;
         };
-        let id = transcript.get(head).map(Entry::id);
-        if let Some(id) = id {
-            let pane = self.panes.active();
-            let removed = self
+        let Some(id) = transcript.get(head).map(Entry::id) else {
+            return;
+        };
+        let pane = self.panes.active();
+        let removed = self
+            .tool_groups
+            .get_mut(&pane)
+            .is_some_and(|groups| groups.remove(&id));
+        if removed {
+            if self
                 .tool_groups
-                .get_mut(&pane)
-                .is_some_and(|groups| groups.remove(&id));
-            if removed {
-                if self
-                    .tool_groups
-                    .get(&pane)
-                    .is_some_and(|groups| groups.is_empty())
-                {
-                    self.tool_groups.remove(&pane);
-                }
-            } else {
-                self.tool_groups.entry(pane).or_default().insert(id);
+                .get(&pane)
+                .is_some_and(|groups| groups.is_empty())
+            {
+                self.tool_groups.remove(&pane);
             }
-            self.invalidate_transcript_view();
+        } else {
+            self.tool_groups.entry(pane).or_default().insert(id);
         }
-        // The group's height is about to change; the group chunk's top is the
-        // same chunk the click landed on.
+        self.invalidate_transcript_view();
+        // Hold the chunk steady on the screen row it is on now: the group's
+        // height is about to change, and its chunk top is `head`.
         self.pending_scroll_entry = Some(head);
+        self.pending_scroll_row = Some(rect.y);
     }
 
     /// A click on one call inside a group (its preview, or its full body):
@@ -2552,7 +2556,11 @@ impl App {
         let running = self.running();
         self.registry
             .update(hrdr_agent::MAIN_KEY, |e| e.running = running);
+        let prev_active = self.panes.active();
         self.panes.sync(&self.registry);
+        if self.panes.active() != prev_active {
+            self.clear_transcript_hits();
+        }
     }
 
     /// Send `input` to the sub-agent whose pane is on screen.
@@ -2664,6 +2672,7 @@ impl App {
         // The pin follows the view: `sync` marks the newly active pane, so the
         // agent keeps it alive, and releases the one we just left.
         self.sync_panes();
+        self.clear_transcript_hits();
         crate::ui::clear_transcript_cache();
     }
 
@@ -2834,6 +2843,9 @@ impl App {
             self.tool_groups.remove(&hrdr_app::PaneId::MAIN);
         }
         self.panes.main_mut().prune_transcript(head..keep_start);
+        if self.panes.active().is_main() {
+            self.clear_transcript_hits();
+        }
 
         // Prune the render cache: any key with an entry_idx that has shifted
         // is stale.  Easiest way: clear the whole thread-local transcript cache
@@ -2893,6 +2905,15 @@ impl App {
         crate::ui::clear_transcript_cache();
     }
 
+    /// Drop cached click targets and any pending click scroll pin when the
+    /// active transcript's indices are invalidated or swapped before the next draw.
+    pub(super) fn clear_transcript_hits(&mut self) {
+        self.tool_hits.clear();
+        self.row_hits.clear();
+        self.pending_scroll_entry = None;
+        self.pending_scroll_row = None;
+    }
+
     /// Clear the transcript.
     fn clear_transcript(&mut self) {
         self.panes.main_mut().clear_transcript();
@@ -2900,6 +2921,7 @@ impl App {
         self.tool_groups.clear();
         self.tool_open.clear();
         self.thinking_open.clear();
+        self.clear_transcript_hits();
         crate::ui::clear_transcript_cache();
     }
 

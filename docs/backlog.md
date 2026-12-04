@@ -761,35 +761,7 @@ push each verified slice to `main` before proceeding to the next slice.
     Needs: the ops, an unknown-id refusal, idempotence, the rendered result and
     tool tests. Decide whether a paused goal can be cancelled or resumed by the
     same id, and whether `add` may replace one (it replaces active goals today).
-17. **A click on a tool block can panic on a stale hit — reported 2026-12-04.**
-    ```text
-    thread 'main' (882589) panicked at crates/hrdr-tui/src/app.rs:2239:57:
-    index out of bounds: the len is 500 but the index is 501
-    ```
-    On current `main` the only unchecked transcript indexing on that click path
-    is `toggle_tool_at`'s `transcript[hit]` (`app.rs`, just before
-    `tool_group_head`); the reported line refers to the binary that was running.
-    `tool_hits` is built during a draw, but the click is handled later, and an
-    entry can be removed in between — compaction replacing history, entry
-    ageing, a pane/session switch, or the transcript being rebuilt — leaving a
-    hit index one past the new length. Fix: `transcript.get(hit)` and return
-    when absent, clear `tool_hits` whenever the transcript is replaced, and add
-    a test that a stale hit is ignored rather than panicking. Not reproduced
-    locally; the report came from the installed binary. **Parked 2026-12-04 on
-    `wip/stale-tool-hit-panic` (`b7cfb2a3`):** coded (`toggle_tool_at` and
-    `tool_group_head` bounds-checked via `.get(...)`, `draw_transcript` takes
-    `pending_scroll_row` alongside `pending_scroll_entry`,
-    `clear_transcript_hits` wired into `prune_scrollback` when main is active,
-    `clear_transcript`, `focus_pane`, `adopt_state_inner`, and `sync_panes`
-    fallback, plus 7 regression tests verified red → green, `CHANGELOG.md` and
-    `docs/backlog.md` updated), independent review passed with zero blockers and
-    zero nits, `cargo fmt --all --check`, `prettier --check`,
-    `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`,
-    and `cargo test -p hrdr-tui` (459 passed) all green. **Left:** run the full
-    workspace test suite + doctests once `agent-lock` is free,
-    fast-forward/merge onto `main`, watch CI, and delete
-    `wip/stale-tool-hit-panic`.
-18. **Let a sub-agent be restarted from its persisted transcript, and expire
+17. **Let a sub-agent be restarted from its persisted transcript, and expire
     those transcripts after 7 days — requested 2026-12-04.** The persistence
     half already exists: `crates/hrdr-agent/src/transcript_log.rs` writes an
     append-only JSONL per delegated run at
@@ -958,7 +930,7 @@ push each verified slice to `main` before proceeding to the next slice.
         appending.
       - Keep the same rule as the `.json`: a purge removes whichever of
         `<id>.jsonl` / `<id>.jsonl.zst` exists.
-19. **A tool group has two expansion levels; collapse it to one — requested
+18. **A tool group has two expansion levels; collapse it to one — requested
     2026-12-04.** Clicking `ran N commands` fans the group out to each call's
     **preview** (the result capped at `TOOL_RESULT_PREVIEW_LINES`, head or
     tail), and a second click on a single call toggles that call between preview
@@ -983,7 +955,7 @@ push each verified slice to `main` before proceeding to the next slice.
       group fully, clicking anywhere inside it collapses it back to the summary.
     - `/verbose` stays the orthogonal override: it renders everything full
       regardless of group state.
-20. **Gemini provider and Google AI subscription support — ToS-compliant paths,
+19. **Gemini provider and Google AI subscription support — ToS-compliant paths,
     raised 2026-12-04.** Needs the owner's call on which path(s) to build.
     **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /
     `oauth.rs` consumer-OAuth pattern — extracting or reusing `~/.gemini`,

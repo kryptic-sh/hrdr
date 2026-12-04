@@ -6805,6 +6805,318 @@ async fn toggle_tool_call_pins_the_group_summary_row_not_the_click_row() {
     );
 }
 
+fn long_tool_entry(id: &str) -> Entry {
+    let long = (1..=12)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Entry::now(EntryKind::Tool {
+        id: id.into(),
+        name: "shell".into(),
+        args: "{}".into(),
+        result: long,
+        ok: true,
+        done: true,
+    })
+}
+
+fn register_subagent_with_tool(app: &mut App, key: u64, call_id: &str, result: &str) {
+    let sub = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
+    app.registry.register(hrdr_agent::AgentEntry {
+        key,
+        bg_id: None,
+        tool_id: Some(format!("parent-{call_id}")),
+        label: "sub".to_string(),
+        model: "model".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: Default::default(),
+        goals: Default::default(),
+        usage: hrdr_agent::AgentUsage::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub)),
+        steering: hrdr_agent::steering_queue(),
+        running: false,
+        compacting: false,
+        done: true,
+        delivered: false,
+        pinned: true,
+        transcript: None,
+    });
+    app.registry.record(
+        key,
+        &hrdr_agent::AgentEvent::ToolStart {
+            id: call_id.to_string(),
+            name: "shell".to_string(),
+            args: "{}".to_string(),
+        },
+    );
+    app.registry.record(
+        key,
+        &hrdr_agent::AgentEvent::ToolEnd {
+            id: call_id.to_string(),
+            name: "shell".to_string(),
+            result: result.to_string(),
+            ok: true,
+        },
+    );
+    app.registry.record(key, &hrdr_agent::AgentEvent::TurnDone);
+    app.sync_panes();
+}
+
+/// Clicking a stale out-of-bounds `tool_hits` entry, a stale `ToggleToolCall`,
+/// or a shifted non-tool entry must be ignored without panicking or leaving a
+/// pending scroll pin.
+#[tokio::test]
+async fn stale_out_of_bounds_hits_are_ignored_without_pinning_scroll() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::assistant("only entry"));
+    h.render();
+    let area = h.app.transcript_rect;
+    let col = area.x;
+    let row = area.y;
+    let hit_rect = super::HitRect {
+        x: area.x,
+        y: row,
+        w: area.w.max(10),
+        h: 1,
+    };
+
+    h.app.tool_hits = vec![(hit_rect, h.app.transcript().len() + 1)];
+    h.app.row_hits.clear();
+    h.app.pending_scroll_entry = None;
+    h.app.pending_scroll_row = None;
+    click_at(&mut h.app, col, row);
+    assert_eq!(h.app.pending_scroll_entry, None);
+    assert_eq!(h.app.pending_scroll_row, None);
+    assert!(h.app.tool_groups.is_empty());
+    assert!(h.app.thinking_open.is_empty());
+
+    h.app.tool_hits.clear();
+    h.app.row_hits = vec![(
+        hit_rect,
+        crate::ui::RowHit::ToggleToolCall(h.app.transcript().len() + 1),
+    )];
+    click_at(&mut h.app, col, row);
+    assert_eq!(h.app.pending_scroll_entry, None);
+    assert_eq!(h.app.pending_scroll_row, None);
+    assert!(h.app.tool_open.is_empty());
+
+    // Shifted index landing in-bounds on plain assistant text must not pin scroll either.
+    h.app.row_hits.clear();
+    h.app.tool_hits = vec![(hit_rect, 0)];
+    click_at(&mut h.app, col, row);
+    assert_eq!(h.app.pending_scroll_entry, None);
+    assert_eq!(h.app.pending_scroll_row, None);
+}
+
+/// Evicting entries from the main transcript invalidates prior hit coordinates
+/// when main is active, while leaving an active sub-agent pane's hits intact.
+#[tokio::test]
+async fn prune_scrollback_clears_hits_only_when_main_is_active() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::assistant("oldest"));
+    h.app.push_entry(long_tool_entry("first"));
+    h.app.push_entry(long_tool_entry("second"));
+    let first_id = h.app.active_tool_entry("first");
+    let second_id = h.app.active_tool_entry("second");
+    h.app.active_tool_groups_mut().insert(first_id);
+    h.render_h(50);
+
+    let (summary_rect, _) = h.app.tool_hits.first().copied().expect("summary hit");
+    let (call_rect, _) = h
+        .app
+        .row_hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::ToggleToolCall(_)))
+        .copied()
+        .expect("call hit");
+    let click_col = h.app.transcript_rect.x;
+
+    // Force `"oldest"` out so surviving indices shift down.
+    h.app.scrollback = 3;
+    h.app.push_entry(Entry::assistant("newest"));
+    assert!(h.app.tool_hits.is_empty());
+    assert!(h.app.row_hits.is_empty());
+
+    click_at(&mut h.app, click_col, call_rect.y);
+    assert!(!h.app.active_tool_is_open(second_id));
+    click_at(&mut h.app, click_col, summary_rect.y);
+    assert!(h.app.active_tool_group_is_open(first_id));
+    assert_eq!(h.app.pending_scroll_entry, None);
+
+    // Pruning main while a sub-agent pane is active must preserve the sub-agent's hits.
+    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "ok");
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+    h.render_h(50);
+    let sub_hits: Vec<_> = h
+        .app
+        .tool_hits
+        .iter()
+        .map(|(r, idx)| ((r.x, r.y, r.w, r.h), *idx))
+        .collect();
+    assert!(!sub_hits.is_empty());
+
+    h.app.scrollback = 1;
+    h.app.push_entry(Entry::assistant("main overflow"));
+    let after_hits: Vec<_> = h
+        .app
+        .tool_hits
+        .iter()
+        .map(|(r, idx)| ((r.x, r.y, r.w, r.h), *idx))
+        .collect();
+    assert_eq!(after_hits, sub_hits);
+}
+
+/// Clearing the main transcript drops hit maps and any pending scroll pin.
+#[tokio::test]
+async fn clear_transcript_clears_stale_hits_before_next_draw() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(long_tool_entry("first"));
+    let first_id = h.app.active_tool_entry("first");
+    h.app.active_tool_groups_mut().insert(first_id);
+    h.render_h(50);
+
+    let (summary_rect, _) = h.app.tool_hits.first().copied().expect("summary hit");
+    let (call_rect, _) = h
+        .app
+        .row_hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::ToggleToolCall(_)))
+        .copied()
+        .expect("call hit");
+    let click_col = h.app.transcript_rect.x;
+    click_at(&mut h.app, click_col, call_rect.y);
+    assert!(h.app.pending_scroll_entry.is_some());
+    assert!(h.app.pending_scroll_row.is_some());
+
+    h.app.clear_transcript();
+    assert!(h.app.tool_hits.is_empty());
+    assert!(h.app.row_hits.is_empty());
+    assert_eq!(h.app.pending_scroll_entry, None);
+    assert_eq!(h.app.pending_scroll_row, None);
+
+    click_at(&mut h.app, click_col, summary_rect.y);
+    assert_eq!(h.app.pending_scroll_entry, None);
+}
+
+/// Switching panes clears hit maps so a click before the next draw cannot hit
+/// an unrelated entry in the newly focused pane.
+#[tokio::test]
+async fn focus_pane_clears_stale_hits_before_next_draw() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(long_tool_entry("main-call"));
+    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "sub-out");
+
+    h.render_h(50);
+    let (summary_rect, _) = h.app.tool_hits.first().copied().expect("main summary hit");
+    let click_col = h.app.transcript_rect.x;
+    assert!(!h.app.row_hits.is_empty(), "switcher populates row_hits");
+
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+    assert!(h.app.tool_hits.is_empty());
+    assert!(h.app.row_hits.is_empty());
+
+    let sub_tool_id = h.app.active_tool_entry("sub-call");
+    click_at(&mut h.app, click_col, summary_rect.y);
+    assert!(!h.app.active_tool_group_is_open(sub_tool_id));
+    assert_eq!(h.app.pending_scroll_entry, None);
+
+    h.render_h(50);
+    assert!(!h.app.tool_hits.is_empty());
+    h.app.focus_pane(hrdr_app::PaneId::MAIN);
+    assert!(h.app.tool_hits.is_empty());
+    assert!(h.app.row_hits.is_empty());
+}
+
+/// Replacing the session via `apply_session` clears hit maps before the next draw.
+#[tokio::test]
+async fn apply_session_clears_stale_hits_before_next_draw() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(long_tool_entry("old-a"));
+    h.app.push_entry(long_tool_entry("old-b"));
+    let old_head = h.app.active_tool_entry("old-a");
+    h.app.active_tool_groups_mut().insert(old_head);
+    h.render_h(50);
+
+    let (summary_rect, _) = h.app.tool_hits.first().copied().expect("summary hit");
+    let click_col = h.app.transcript_rect.x;
+    assert!(!h.app.row_hits.is_empty());
+
+    let mut next_state = hrdr_app::SessionState {
+        model: "local://test-model".parse().unwrap(),
+        cwd: h.app.tools_cwd().display().to_string(),
+        ..Default::default()
+    };
+    next_state.transcript.push(long_tool_entry("new-a"));
+    let new_head = next_state.transcript[0].id();
+
+    h.app
+        .apply_session("resumed".to_string(), hrdr_app::Session::new(next_state));
+    assert!(h.app.tool_hits.is_empty());
+    assert!(h.app.row_hits.is_empty());
+
+    click_at(&mut h.app, click_col, summary_rect.y);
+    assert!(!h.app.active_tool_group_is_open(new_head));
+    assert_eq!(h.app.pending_scroll_entry, None);
+}
+
+/// Dropping the active sub-agent pane during `sync_panes` falls back to main
+/// and clears stale hits from the vanished pane.
+#[tokio::test]
+async fn sync_panes_clears_stale_hits_when_active_pane_falls_back_to_main() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(long_tool_entry("main-call"));
+    let main_tool_id = h.app.active_tool_entry("main-call");
+
+    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "sub-out");
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+    h.render_h(50);
+
+    let (summary_rect, _) = h.app.tool_hits.first().copied().expect("sub summary hit");
+    let click_col = h.app.transcript_rect.x;
+    assert!(!h.app.row_hits.is_empty());
+
+    h.app.registry.with(|v| v.retain(|e| e.key != sub_key));
+    h.app.sync_panes();
+    assert_eq!(h.app.panes.active(), hrdr_app::PaneId::MAIN);
+    assert!(h.app.tool_hits.is_empty());
+    assert!(h.app.row_hits.is_empty());
+
+    click_at(&mut h.app, click_col, summary_rect.y);
+    assert!(!h.app.active_tool_group_is_open(main_tool_id));
+    assert_eq!(h.app.pending_scroll_entry, None);
+}
+
 /// Tool-only turns leave an empty assistant marker in the transcript; the
 /// marker renders nothing, so the tool runs on either side of it merge into
 /// one group — 3 + 2 + 6 calls become a single `ran 7 commands · read 4
