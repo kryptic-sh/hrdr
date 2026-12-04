@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-05
+
 ### Added
 
 - **Background `shell` commands (`background: true` and `type`).** `shell` now
@@ -25,10 +27,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`SessionState::restored`), dangling tool calls from an interrupted turn are
   repaired with `RESTART_TOOL_RESULT` instead of bare `[interrupted]` (leaving
   Esc-cancelled turns untouched), open transcript tool entries are settled with
-  the same restart cause, and dead watches/tasks or mid-stream restarts are
-  surfaced as a single summary notice to both the transcript and model history;
-  idle resumes emit no notice. (`crates/hrdr-agent`, `crates/hrdr-app`,
-  `crates/hrdr-tui`).
+  the same restart cause, and dead background commands/tasks or mid-stream
+  restarts are surfaced as a single summary notice to both the transcript and
+  model history; idle resumes emit no notice. (`crates/hrdr-agent`,
+  `crates/hrdr-app`, `crates/hrdr-tui`).
 
 - **Transcript interaction timestamps, `.jsonl.zst` compression, and sub-agent
   transcript retention.** `Record::Start`, `Record::Error`, and `Record::End`
@@ -79,11 +81,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A TODO item can wait on another TODO item.** `waits_on_todo` names another
   item's `#N`; while that item is still `pending` or `in_progress`, the
   dependent is exempt from the turn-end nudge, exactly like an item blocked on a
-  running watch. Links are validated (the target must be in the list, no
-  self-link, no cycle), and a completed or cancelled prerequisite stops
-  blocking. Waiting items are no longer omitted from the nudge silently: they
-  are named in a separate "Waiting, not unfinished" block, so the model keeps
-  the chain in view. (`crates/hrdr-tools`, `crates/hrdr-agent`).
+  running background command or task. Links are validated (the target must be in
+  the list, no self-link, no cycle), and a completed or cancelled prerequisite
+  stops blocking. Waiting items are no longer omitted from the nudge silently:
+  they are named in a separate "Waiting, not unfinished" block, so the model
+  keeps the chain in view. (`crates/hrdr-tools`, `crates/hrdr-agent`).
 
 ### Changed
 
@@ -163,8 +165,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`hrdr-tools` no longer re-exports `parse_locations` or
   `parse_workspace_edit`.** Both are used only inside `lsp.rs` and its tests;
   the re-exports were left from the removed LSP-navigation tools, and the two
-  parsers are now `#[cfg(test)]`. A public-API break for the published crate,
-  taken at the next minor bump (0.22.0). (`crates/hrdr-tools`).
+  parsers are now `#[cfg(test)]`. A public-API break for the published crate.
+  (`crates/hrdr-tools`).
 
 ## [0.21.0] - 2026-12-03
 
@@ -8522,7 +8524,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/kryptic-sh/hrdr/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/kryptic-sh/hrdr/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/kryptic-sh/hrdr/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/kryptic-sh/hrdr/compare/v0.18.0...v0.19.0
