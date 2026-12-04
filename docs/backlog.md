@@ -675,30 +675,7 @@ push each verified slice to `main` before proceeding to the next slice.
     gate. Keep `git branch -d` allowed, and do not open a hole that makes an
     unapproved delete one flag away.
 
-13. **A harness restart is invisible to the model — requested 2026-12-03.** A
-    command or watch that was running when the hrdr process restarted is gone,
-    and nothing tells the model why. A foreground `shell`/`verify` call is
-    repaired on the next turn or resume by
-    `turn_loop::repair_dangling_tool_calls` into a bare `[interrupted]` result
-    with no cause, and the transcript's running entry is settled to
-    done-and-failed by `transcript::settle_restored_entries` without a word to
-    the model. A `watch` had already returned its ack, and its poller died with
-    the process: `BackgroundTask` rows live only in
-    `ToolContext::background_tasks` and are not part of `SessionState`, so an
-    item's `waits_on` becomes inert (`waits_on_running_watch` in
-    `hrdr-tools/src/tools/todo.rs`) with nothing saying it will never rule. A
-    detached `task` sub-agent's result likewise never arrives. Make the restart
-    explicit to the model — the command/watch stopped because the harness was
-    restarted. That needs a way to know the previous run did not shut down
-    cleanly: a clean-exit marker written on shutdown and checked at startup, or
-    a turn-in-progress flag written before each round, so the claim is only made
-    when it is true. Then surface it where the model reads it: a cause on the
-    repaired tool result in place of the `[interrupted]` stub (matching
-    `AgentRegistry::open_tool_ends`'s "(this call never returned — …)" shape),
-    and a system or notice entry naming each watch/task that died. Decide
-    whether that is one summary line per resume or one per orphaned call, and
-    what a resumed idle session with nothing in flight should say.
-14. **Replace `watch` with `shell background: true` — decided 2026-12-03.** The
+13. **Replace `watch` with `shell background: true` — decided 2026-12-03.** The
     `verify` half has shipped (`VerifyTool` removed; `gate.rs` preserves
     job/matrix → OS associations and `prompt.rs` renders the OS-grouped
     `Verification gate` section with the whole-gate rule; remaining open detail:
@@ -724,7 +701,7 @@ push each verified slice to `main` before proceeding to the next slice.
     background-task list, and a "Background commands" item counts the running
     ones and opens a panel to inspect them — see queue item 15. `waits_on` then
     names a background task id, not a watch id.
-15. **Background commands panel — requested 2026-12-03.** A status item shows
+14. **Background commands panel — requested 2026-12-03.** A status item shows
     how many background shell commands are running; activating it opens a popup
     or panel listing them, and selecting one shows its output. They join the
     existing background-task registry (`BackgroundTask`; the
@@ -735,7 +712,7 @@ push each verified slice to `main` before proceeding to the next slice.
     is the running ones. Open: the expiry window (proposal: 10 minutes), whether
     the output view tails live (the shell tool already streams) or shows the
     buffered result, and the keys for open/select/close.
-16. **Let a sub-agent be restarted from its persisted transcript — requested
+15. **Let a sub-agent be restarted from its persisted transcript — requested
     2026-12-04.** The persistence, retention sweep, `retention_*` config family,
     and TUI uptime/idleness worker gate halves have all shipped. What remains
     open:
@@ -752,7 +729,7 @@ push each verified slice to `main` before proceeding to the next slice.
       `session_compress_after` / `session_purge_after` (`HRDR_SESSION_*`,
       `--session-*-after`) remain as deprecated aliases of `retention_session_*`
       for now.
-17. **Gemini provider and Google AI subscription support — ToS-compliant paths,
+16. **Gemini provider and Google AI subscription support — ToS-compliant paths,
     raised 2026-12-04.** Needs the owner's call on which path(s) to build.
     **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /
     `oauth.rs` consumer-OAuth pattern — extracting or reusing `~/.gemini`,

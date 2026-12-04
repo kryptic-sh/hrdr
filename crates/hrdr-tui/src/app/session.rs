@@ -61,6 +61,66 @@ impl super::App {
         self.crons.lock().map(|c| c.clone()).unwrap_or_default()
     }
 
+    /// Whether the main agent's turn is actively in flight right now.
+    fn turn_in_progress(&self) -> bool {
+        self.turn_handle.is_some() || self.running()
+    }
+
+    /// Snapshot of currently running (`!done && !cancelled`) background tasks
+    /// for session persistence, so a resume after a restart can report which
+    /// background work died with the old process.
+    fn active_background_tasks_snapshot(&self) -> Vec<hrdr_agent::PersistedBackgroundTask> {
+        self.background_tasks
+            .lock()
+            .map(|tasks| {
+                tasks
+                    .iter()
+                    .filter(|t| !t.done && !t.cancelled)
+                    .map(|t| hrdr_agent::PersistedBackgroundTask {
+                        id: t.id,
+                        kind: match t.kind {
+                            hrdr_tools::BackgroundKind::Task => "task",
+                            hrdr_tools::BackgroundKind::Watch => "watch",
+                            hrdr_tools::BackgroundKind::Cron => "cron",
+                        }
+                        .to_string(),
+                        label: t.label.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Mark the session as having a turn in progress and enqueue a save when
+    /// the session already has an id, so even a restart mid-stream (before any
+    /// tool round completes) leaves `turn_in_progress: true` on disk.
+    pub(super) fn mark_turn_in_progress(&mut self) {
+        let active_background_tasks = self.active_background_tasks_snapshot();
+        let state = self.state_mut();
+        let changed =
+            !state.turn_in_progress || state.active_background_tasks != active_background_tasks;
+        state.turn_in_progress = true;
+        state.active_background_tasks = active_background_tasks;
+        if changed && self.state().id.is_some() {
+            self.enqueue_save();
+        }
+    }
+
+    /// Ensure `turn_in_progress` is cleared on `state` and persisted when a
+    /// preceding `autosave()` skipped because the agent lock was still busy
+    /// (e.g. an aborted turn whose task has not dropped the mutex yet).
+    pub(super) fn clear_turn_in_progress(&mut self) {
+        let active_background_tasks = self.active_background_tasks_snapshot();
+        let state = self.state_mut();
+        let changed =
+            state.turn_in_progress || state.active_background_tasks != active_background_tasks;
+        state.turn_in_progress = false;
+        state.active_background_tasks = active_background_tasks;
+        if changed && self.state().id.is_some() {
+            self.enqueue_save();
+        }
+    }
+
     /// Point the shared sub-agent transcript cell at the current session's dir,
     /// and attach the MAIN agent's own durable transcript writer at its sibling
     /// `<id>.jsonl`. Called after the session id is assigned; anything spawned or
@@ -209,11 +269,15 @@ impl super::App {
         let todos = self.todos_snapshot();
         let goals = self.goals_snapshot();
         let crons = self.crons_snapshot();
+        let turn_in_progress = self.turn_in_progress();
+        let active_background_tasks = self.active_background_tasks_snapshot();
         // `state.cwd` is only synced by the turn-end autosave; on the very
         // first turn it is still empty, which would file the session under the
         // wrong cwd slug.
         let cwd = self.current_cwd();
         let state = self.state_mut();
+        let in_flight_changed = state.turn_in_progress != turn_in_progress
+            || state.active_background_tasks != active_background_tasks;
         // A round only appends to the history: copy just what it added. A
         // history it rewrote (a compaction) is copied whole.
         let held = state.messages.len();
@@ -229,14 +293,16 @@ impl super::App {
         state.goals = goals;
         state.crons = crons;
         state.cwd = cwd;
+        state.turn_in_progress = turn_in_progress;
+        state.active_background_tasks = active_background_tasks;
         if self.state().id.is_some() {
             // The id (and its open-lock) was minted synchronously — at turn
             // start by `reserve_session_id`, or by the first sync save below.
             // Only the write goes off-thread, and it is a round-journal append
-            // when the history only grew (the owner's call: the full `.json` is
-            // rewritten at turn end, so a crash mid-turn keeps every committed
-            // round's messages but may lose that turn's todo/goal/cron changes).
-            self.enqueue_save_as(false);
+            // when the history only grew and the in-flight metadata is unchanged
+            // (a change to `turn_in_progress` or `active_background_tasks` forces
+            // a full `.json` write so a crash/restart sees the updated state).
+            self.enqueue_save_as(in_flight_changed);
             return;
         }
         // No id yet (near-unreachable — `reserve_session_id` runs at turn
@@ -285,6 +351,10 @@ impl super::App {
     ///
     /// [`unique_session_id`]: hrdr_app::unique_session_id
     pub(crate) fn reserve_session_id(&mut self, sent: &str) {
+        self.reserve_session_id_with_turn(sent, false);
+    }
+
+    pub(super) fn reserve_session_id_with_turn(&mut self, sent: &str, starting_turn: bool) {
         if self.state().id.is_some() {
             return;
         }
@@ -301,13 +371,16 @@ impl super::App {
         // turn it is still empty, which would mint the id — and file the first
         // save — under the wrong cwd slug. Set it from the agent before minting.
         let cwd = self.current_cwd();
-        self.state_mut().cwd = cwd;
+        let turn_in_progress = starting_turn || self.turn_in_progress();
+        let active_background_tasks = self.active_background_tasks_snapshot();
+        let state = self.state_mut();
+        state.cwd = cwd;
+        state.turn_in_progress = turn_in_progress;
+        state.active_background_tasks = active_background_tasks;
         // `save_session` skips a conversation with no user message, and the agent
         // does not push this one until the turn starts — so seed the mirror. The
         // next autosave replaces it with the agent's own history.
-        self.state_mut()
-            .messages
-            .push(hrdr_agent::Message::user(sent));
+        state.messages.push(hrdr_agent::Message::user(sent));
         // Mint the id + open-lock synchronously — cheap — but defer the serialize
         // and the two-fsync atomic write to the off-thread save task
         // (`enqueue_save` below). Running the full `save_session` here put the
@@ -421,8 +494,12 @@ impl super::App {
         let todos = self.todos_snapshot();
         let goals = self.goals_snapshot();
         let crons = self.crons_snapshot();
-        self.state_mut()
-            .sync_from(messages, todos, goals, crons, cwd);
+        let turn_in_progress = self.turn_in_progress();
+        let active_background_tasks = self.active_background_tasks_snapshot();
+        let state = self.state_mut();
+        state.sync_from(messages, todos, goals, crons, cwd);
+        state.turn_in_progress = turn_in_progress;
+        state.active_background_tasks = active_background_tasks;
         if self.state().id.is_none() {
             return false;
         }

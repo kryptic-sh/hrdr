@@ -46,11 +46,12 @@ pub use recovery::{Recovery, recover_refused};
 // hrdr-agent (the core crate). Re-export every moved public item so downstream
 // `hrdr_app::…` uses keep compiling.
 pub use hrdr_agent::{
-    MAX_SESSION_FILE_BYTES, OpenError, Reservation, RetentionPolicy, SaveOutcome, Session,
-    SessionBusy, SessionLock, SessionMeta, SessionState, SessionUsage, acquire_open_lock,
-    acquire_session_lock, child_transcript_dir, list_sessions, mint_session, resolve_session,
-    sanitize_name, save_session, session_file_path, session_name_from, session_transcript_path,
-    sessions_dir, sweep_sessions, sweep_sessions_with_policy, unique_session_id,
+    MAX_SESSION_FILE_BYTES, OpenError, PersistedBackgroundTask, RESTART_TOOL_RESULT, Reservation,
+    RetentionPolicy, SaveOutcome, Session, SessionBusy, SessionLock, SessionMeta, SessionState,
+    SessionUsage, acquire_open_lock, acquire_session_lock, child_transcript_dir, list_sessions,
+    mint_session, resolve_session, sanitize_name, save_session, session_file_path,
+    session_name_from, session_transcript_path, sessions_dir, sweep_sessions,
+    sweep_sessions_with_policy, unique_session_id,
 };
 pub use hrdr_agent::{Pane, PaneId, PaneSet, PaneStatus, PaneView};
 pub use sessions::*;

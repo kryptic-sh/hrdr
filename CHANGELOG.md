@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Harness restart visibility for interrupted turns, tool calls, and background
+  tasks.** `SessionState` now persists `turn_in_progress` and any active
+  background tasks (`PersistedBackgroundTask`) during active turns and clears
+  them on idle saves, clean shutdown, and `Session::fork`. On resume
+  (`SessionState::restored`), dangling tool calls from an interrupted turn are
+  repaired with `RESTART_TOOL_RESULT` instead of bare `[interrupted]` (leaving
+  Esc-cancelled turns untouched), open transcript tool entries are settled with
+  the same restart cause, and dead watches/tasks or mid-stream restarts are
+  surfaced as a single summary notice to both the transcript and model history;
+  idle resumes emit no notice. (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`).
+
 - **Transcript interaction timestamps, `.jsonl.zst` compression, and sub-agent
   transcript retention.** `Record::Start`, `Record::Error`, and `Record::End`
   now record a unix-second `ts` interaction timestamp (omitted when `0`,

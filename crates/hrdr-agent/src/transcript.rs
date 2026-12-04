@@ -263,12 +263,28 @@ impl Entry {
 /// `None` guard here then skips it, and this arm is left for the blocks whose
 /// duration genuinely cannot be recovered.
 pub fn settle_restored_entries(entries: &mut [Entry]) {
+    settle_restored_entries_with_reason(entries, None);
+}
+
+/// Settle every block a restored or cancelled transcript left open, returning
+/// how many open tool entries were settled. When `reason` is `Some(r)` and an
+/// open tool entry has an empty `result`, its `result` is populated with `r`.
+pub fn settle_restored_entries_with_reason(entries: &mut [Entry], reason: Option<&str>) -> usize {
+    let mut settled_tools = 0;
     for e in entries {
         match &mut e.kind {
-            EntryKind::Tool { ok, done, .. } if !*done => {
+            EntryKind::Tool {
+                result, ok, done, ..
+            } if !*done => {
                 *done = true;
                 *ok = false;
+                if let Some(r) = reason
+                    && result.is_empty()
+                {
+                    *result = r.to_string();
+                }
                 e.refresh_hash();
+                settled_tools += 1;
             }
             EntryKind::Reasoning {
                 took_ms: took @ None,
@@ -277,6 +293,7 @@ pub fn settle_restored_entries(entries: &mut [Entry]) {
             _ => {}
         }
     }
+    settled_tools
 }
 
 /// A unix-second timestamp as a local time, falling back to `fallback` for a

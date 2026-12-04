@@ -3062,6 +3062,10 @@ impl App {
         // checkpoint uses (skips if the agent lock is still busy; a later
         // save, or the one on quit, catches up).
         self.autosave();
+        // If `autosave` skipped because the aborted task had not yet released
+        // the agent mutex, make sure `turn_in_progress` is still cleared on
+        // disk so a subsequent crash while idle never claims a restart mid-turn.
+        self.clear_turn_in_progress();
         // Settle whatever the cancelled turn left open. The turn was aborted
         // before `finish_tool_call` could emit a `ToolEnd` event, so those
         // entries keep `done: false` and spin forever; a thought is in the same
@@ -3159,7 +3163,7 @@ impl App {
         // opener onto the agent's own queue — the same queue a mid-turn steer lands
         // on. `run` drains it, emits `Steered`, and the frontend folds that into the
         // user entry; nothing is pushed into the transcript here.
-        self.reserve_session_id(&steer.sent);
+        self.reserve_session_id_with_turn(&steer.sent, true);
         self.registry.enqueue(hrdr_agent::MAIN_KEY, steer);
         self.launch_turn();
     }
@@ -3219,7 +3223,10 @@ impl App {
             // The session's agent is registered before any input can reach here, so
             // this is unreachable in practice — but a silently dropped turn would
             // look like a hang, so say so.
+            self.clear_turn_in_progress();
             self.system("no agent to run this turn on".to_string());
+        } else {
+            self.mark_turn_in_progress();
         }
     }
 
@@ -4576,5 +4583,83 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(2), sender.drain())
             .await
             .expect("drain deadlocked after the receiver was dropped");
+    }
+
+    #[tokio::test]
+    async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() {
+        let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+
+        // Populate background tasks: one running watch, one running task, one done, one cancelled.
+        {
+            let mut tasks = app.background_tasks.lock().unwrap();
+            tasks.push(hrdr_tools::BackgroundTask {
+                id: 11,
+                kind: hrdr_tools::BackgroundKind::Watch,
+                label: "ci build".to_string(),
+                done: false,
+                cancelled: false,
+                ..Default::default()
+            });
+            tasks.push(hrdr_tools::BackgroundTask {
+                id: 12,
+                kind: hrdr_tools::BackgroundKind::Task,
+                label: "reviewer".to_string(),
+                done: false,
+                cancelled: false,
+                ..Default::default()
+            });
+            tasks.push(hrdr_tools::BackgroundTask {
+                id: 13,
+                kind: hrdr_tools::BackgroundKind::Task,
+                label: "already done".to_string(),
+                done: true,
+                cancelled: false,
+                ..Default::default()
+            });
+            tasks.push(hrdr_tools::BackgroundTask {
+                id: 14,
+                kind: hrdr_tools::BackgroundKind::Cron,
+                label: "cancelled cron".to_string(),
+                done: false,
+                cancelled: true,
+                ..Default::default()
+            });
+        }
+
+        // Busy state: simulate an active main turn and persist mid-turn.
+        app.turn_handle = Some(tokio::spawn(async {}));
+        let msgs = vec![hrdr_agent::Message::user("hello")];
+        app.persist_mid_turn(&msgs);
+        assert!(app.state().turn_in_progress);
+        assert_eq!(
+            app.state().active_background_tasks,
+            vec![
+                hrdr_agent::PersistedBackgroundTask {
+                    id: 11,
+                    kind: "watch".to_string(),
+                    label: "ci build".to_string(),
+                },
+                hrdr_agent::PersistedBackgroundTask {
+                    id: 12,
+                    kind: "task".to_string(),
+                    label: "reviewer".to_string(),
+                },
+            ]
+        );
+
+        // Idle state: clear the turn handle and mark background tasks done, then autosave.
+        if let Some(handle) = app.turn_handle.take() {
+            let _ = handle.await;
+        }
+        {
+            let mut tasks = app.background_tasks.lock().unwrap();
+            for t in tasks.iter_mut() {
+                t.done = true;
+            }
+        }
+        app.autosave();
+        app.await_saves().await;
+        assert!(!app.state().turn_in_progress);
+        assert!(app.state().active_background_tasks.is_empty());
     }
 }

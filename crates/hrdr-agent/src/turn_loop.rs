@@ -348,6 +348,14 @@ pub(crate) fn looks_like_unparsed_tool_call(text: &str) -> bool {
 }
 
 pub(crate) fn repair_dangling_tool_calls(messages: &mut Vec<ChatMessage>) {
+    repair_dangling_tool_calls_with_reason(messages, "[interrupted]");
+}
+
+pub(crate) fn repair_dangling_tool_calls_with_reason(
+    messages: &mut Vec<ChatMessage>,
+    reason: &str,
+) -> usize {
+    let mut repaired = 0;
     let mut idx = 0;
     while idx < messages.len() {
         if messages[idx].role != Role::Assistant || messages[idx].tool_calls.is_none() {
@@ -376,10 +384,12 @@ pub(crate) fn repair_dangling_tool_calls(messages: &mut Vec<ChatMessage>) {
             .collect();
         let inserted = missing.len();
         for (offset, id) in missing.into_iter().enumerate() {
-            messages.insert(end + offset, ChatMessage::tool_result(id, "[interrupted]"));
+            messages.insert(end + offset, ChatMessage::tool_result(id, reason));
         }
+        repaired += inserted;
         idx = end + inserted;
     }
+    repaired
 }
 
 /// Render the not-yet-`completed`/`cancelled` TODO items as `[ ] content` / `[~] content`

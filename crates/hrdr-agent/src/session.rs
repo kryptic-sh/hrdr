@@ -42,6 +42,23 @@ const OPEN_LOCK_ACQUIRE_ATTEMPTS: u32 = 600;
 /// opposite case, and is refused.
 const SESSION_VERSION: u32 = 2;
 
+/// Tool result text recorded for a tool call that was in flight when the
+/// harness restarted, matching [`crate::AgentRegistry::open_tool_ends`]'s
+/// `(this call never returned — …)` shape.
+pub const RESTART_TOOL_RESULT: &str =
+    "(this call never returned — the harness was restarted while it was running)";
+
+/// Snapshot of an in-flight background task (watch, sub-agent task, or cron)
+/// captured when a session is saved, so a resume after a harness restart can
+/// tell both the user and the model which background work died with the old
+/// process and will never report back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedBackgroundTask {
+    pub id: u64,
+    pub kind: String,
+    pub label: String,
+}
+
 /// The token counters the status bar shows, persisted so a resumed conversation
 /// picks up where it left off instead of restarting from zero.
 ///
@@ -143,6 +160,14 @@ pub struct SessionState {
     /// Token counters for the status bar (see [`SessionUsage`]).
     #[serde(default)]
     pub usage: SessionUsage,
+    /// Whether a turn was actively running when this snapshot was saved.
+    /// `false` when idle or after clean shutdown/cancellation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_in_progress: bool,
+    /// Snapshot of background tasks (`!done && !cancelled`) that were running
+    /// in the previous process at save time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_background_tasks: Vec<PersistedBackgroundTask>,
     /// Attachment references read out of the file, one entry per message that
     /// had any — the bytes themselves live in the blob store beside it
     /// ([`crate::attachment_store`]).
@@ -183,6 +208,8 @@ impl Default for SessionState {
             crons: Vec::new(),
             transcript: Vec::new(),
             usage: SessionUsage::default(),
+            turn_in_progress: false,
+            active_background_tasks: Vec::new(),
             attachment_refs: Vec::new(),
             attachment_losses: Vec::new(),
         }
@@ -236,6 +263,10 @@ impl<'de> Deserialize<'de> for SessionState {
             transcript: Vec<Entry>,
             #[serde(default)]
             usage: SessionUsage,
+            #[serde(default)]
+            turn_in_progress: bool,
+            #[serde(default)]
+            active_background_tasks: Vec<PersistedBackgroundTask>,
             /// Attachment references, one entry per message that has any.
             /// Absent on any file whose conversation had no attachments — which
             /// is every file written before the blob store existed.
@@ -298,6 +329,8 @@ impl<'de> Deserialize<'de> for SessionState {
             crons: raw.crons,
             transcript: raw.transcript,
             usage: raw.usage,
+            turn_in_progress: raw.turn_in_progress,
+            active_background_tasks: raw.active_background_tasks,
             attachment_refs: raw.attachments,
             attachment_losses: Vec::new(),
         })
@@ -424,8 +457,59 @@ impl SessionState {
     /// Adopt a loaded session, settling any tool call or thought that was
     /// mid-run when it was saved (nothing can finish it now, and a running
     /// block would spin its spinner forever).
+    ///
+    /// When the snapshot was saved while a turn or background work was in
+    /// flight, this also makes the harness restart explicit to both the user
+    /// (in `transcript`) and the model (in `messages`).
     pub fn restored(mut self) -> Self {
-        crate::settle_restored_entries(&mut self.transcript);
+        let was_in_progress = std::mem::take(&mut self.turn_in_progress);
+        let dead_tasks = std::mem::take(&mut self.active_background_tasks);
+
+        let repaired_tools = if was_in_progress {
+            let repaired = crate::turn_loop::repair_dangling_tool_calls_with_reason(
+                &mut self.messages,
+                RESTART_TOOL_RESULT,
+            );
+            crate::settle_restored_entries_with_reason(
+                &mut self.transcript,
+                Some(RESTART_TOOL_RESULT),
+            );
+            repaired
+        } else {
+            crate::settle_restored_entries(&mut self.transcript);
+            0
+        };
+
+        if !dead_tasks.is_empty() {
+            let items: Vec<String> = dead_tasks
+                .iter()
+                .map(|t| format!("#{} ({}): {}", t.id, t.kind, t.label))
+                .collect();
+            let summary = if was_in_progress && repaired_tools == 0 {
+                format!(
+                    "The previous turn was interrupted because the harness was restarted, and these background tasks stopped and will not report back: {}. Any TODO waits_on referencing them will never trigger.",
+                    items.join("; ")
+                )
+            } else {
+                format!(
+                    "Harness restarted while background work was running — these stopped and will not report back: {}. Any TODO waits_on referencing them will never trigger.",
+                    items.join("; ")
+                )
+            };
+            self.transcript.push(Entry::notice(summary.clone()));
+            self.messages.push(Message {
+                origin: crate::MessageOrigin::Nudge,
+                ..Message::user(format!("[Notice: {summary}]"))
+            });
+        } else if was_in_progress && repaired_tools == 0 {
+            let summary = "The previous turn was interrupted because the harness was restarted.";
+            self.transcript.push(Entry::notice(summary));
+            self.messages.push(Message {
+                origin: crate::MessageOrigin::Nudge,
+                ..Message::user(format!("[Notice: {summary}]"))
+            });
+        }
+
         // `Entry::content_hash` is not persisted (it is derived), so every restored
         // entry arrives with a zeroed one. Rebuild them.
         //
@@ -1463,6 +1547,11 @@ impl Session {
         state.name = format!("{base} (fork)");
         state.id = None;
         state.cwd = cwd.to_string();
+        // A fork copies a live busy session's snapshot; it is a fresh copy, not
+        // a crashed/restarted process, so clear in-flight restart markers before
+        // saving.
+        state.turn_in_progress = false;
+        state.active_background_tasks.clear();
         let outcome = crate::save_session(&state, unix_style_paths)?
             .context("forked session had no user message to persist")?;
         let lock = outcome
@@ -4542,6 +4631,53 @@ mod tests {
 
     // ── fork ──────────────────────────────────────────────────────────────────
 
+    #[test]
+    fn forking_a_busy_session_clears_restart_markers() {
+        with_test_env(|tmp| {
+            let cwd = tmp.path().join("busy-fork");
+            std::fs::create_dir(&cwd).unwrap();
+            let cwd = cwd.to_str().unwrap().to_string();
+
+            let mut busy = state("busy-parent", &cwd);
+            busy.messages = vec![Message::user("working on a build")];
+            busy.turn_in_progress = true;
+            busy.active_background_tasks = vec![PersistedBackgroundTask {
+                id: 9,
+                kind: "watch".to_string(),
+                label: "ci".to_string(),
+            }];
+            let saved = crate::save_session(&busy, false)
+                .expect("save busy session")
+                .expect("saveable");
+            let source_path = session_file_path(&cwd, &saved.id);
+
+            let (_fork_id, forked, _fork_lock) =
+                Session::fork(&cwd, &source_path, false).expect("fork busy session");
+            assert!(
+                !forked.state.turn_in_progress,
+                "fork must not inherit turn_in_progress"
+            );
+            assert!(
+                forked.state.active_background_tasks.is_empty(),
+                "fork must not inherit active_background_tasks"
+            );
+
+            let restored = forked.state.restored();
+            assert_eq!(
+                restored.messages.len(),
+                1,
+                "restoring a fork must not inject a false restart notice"
+            );
+            assert!(
+                !restored
+                    .transcript
+                    .iter()
+                    .any(|e| matches!(e.kind, crate::EntryKind::Notice(_))),
+                "restoring a fork must not append a false restart notice"
+            );
+        });
+    }
+
     /// Forking copies the source's on-disk snapshot into a NEW, independently
     /// locked session: a distinct id, a `" (fork)"` name, the content copied —
     /// while the SOURCE file and its held open-lock are left untouched.
@@ -5398,6 +5534,12 @@ mod roundtrip_audit {
                 context_window: Some(1000),
                 ..Default::default()
             },
+            turn_in_progress: true,
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 3,
+                kind: "watch".into(),
+                label: "ci".into(),
+            }],
             // Both are per-load scratch, not conversation state: a save describes
             // the attachments on the messages, and a load fills these in.
             attachment_refs: Vec::new(),
@@ -5413,6 +5555,8 @@ mod roundtrip_audit {
         assert_eq!(back.base_url, state.base_url);
         assert_eq!(back.cwd, state.cwd);
         assert_eq!(back.usage, state.usage);
+        assert_eq!(back.turn_in_progress, state.turn_in_progress);
+        assert_eq!(back.active_background_tasks, state.active_background_tasks);
         assert_eq!(back.todos.len(), 1);
         assert_eq!(back.todos[0].content, "task");
         assert_eq!(back.goals.len(), 1);
@@ -5890,5 +6034,307 @@ mod migration_tests {
             back.state.provider_unset,
             "a file with no model is flagged as provider_unset"
         );
+    }
+
+    fn assistant_with_tool_call(id: &str, name: &str) -> Message {
+        let mut msg = Message::assistant("");
+        msg.content = None;
+        msg.tool_calls = Some(vec![hrdr_llm::ToolCall {
+            id: id.to_string(),
+            kind: "function".to_string(),
+            function: hrdr_llm::FunctionCall {
+                name: name.to_string(),
+                arguments: "{}".to_string(),
+                parsed_arguments: None,
+            },
+        }]);
+        msg
+    }
+
+    #[test]
+    fn restored_with_turn_in_progress_repairs_dangling_tool_call_with_restart_reason() {
+        let state = SessionState {
+            messages: vec![
+                Message::user("run the build"),
+                assistant_with_tool_call("call-1", "shell"),
+            ],
+            transcript: vec![
+                Entry::user("run the build"),
+                Entry::tool_running("call-1", "shell", r#"{"command":"cargo build"}"#),
+            ],
+            turn_in_progress: true,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(!restored.turn_in_progress, "flag cleared after restore");
+
+        // Model sees RESTART_TOOL_RESULT on the repaired tool result (not bare `[interrupted]`).
+        let tool_msg = restored
+            .messages
+            .iter()
+            .find(|m| m.role == crate::MessageRole::Tool)
+            .expect("dangling tool call repaired");
+        assert_eq!(tool_msg.tool_call_id.as_deref(), Some("call-1"));
+        assert_eq!(tool_msg.content.as_deref(), Some(RESTART_TOOL_RESULT));
+
+        // Transcript tool entry is settled with RESTART_TOOL_RESULT.
+        let tool_entry = restored
+            .transcript
+            .iter()
+            .find(|e| matches!(e.kind, crate::EntryKind::Tool { .. }))
+            .expect("tool entry present");
+        match &tool_entry.kind {
+            crate::EntryKind::Tool {
+                result, ok, done, ..
+            } => {
+                assert!(*done);
+                assert!(!*ok);
+                assert_eq!(result, RESTART_TOOL_RESULT);
+            }
+            other => panic!("expected Tool entry, got {other:?}"),
+        }
+
+        // No redundant extra notice since the tool call itself carries the restart cause.
+        assert!(
+            !restored
+                .transcript
+                .iter()
+                .any(|e| matches!(e.kind, crate::EntryKind::Notice(_))),
+            "repaired tool call already surfaces the restart cause"
+        );
+    }
+
+    #[test]
+    fn restored_without_turn_in_progress_does_not_claim_harness_restart() {
+        let state = SessionState {
+            messages: vec![
+                Message::user("run the build"),
+                assistant_with_tool_call("call-1", "shell"),
+            ],
+            transcript: vec![
+                Entry::user("run the build"),
+                Entry::tool_running("call-1", "shell", r#"{"command":"cargo build"}"#),
+            ],
+            turn_in_progress: false,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(!restored.turn_in_progress);
+
+        // No restart tool result injected into messages when turn_in_progress was false.
+        assert!(
+            !restored
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some(RESTART_TOOL_RESULT)),
+            "must not claim harness restart when turn_in_progress was false"
+        );
+
+        // Transcript tool entry settles without claiming a harness restart.
+        let tool_entry = restored
+            .transcript
+            .iter()
+            .find(|e| matches!(e.kind, crate::EntryKind::Tool { .. }))
+            .expect("tool entry present");
+        match &tool_entry.kind {
+            crate::EntryKind::Tool {
+                result, ok, done, ..
+            } => {
+                assert!(*done);
+                assert!(!*ok);
+                assert!(result.is_empty());
+            }
+            other => panic!("expected Tool entry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn restored_with_active_background_tasks_surfaces_summary_notice() {
+        let state = SessionState {
+            messages: vec![Message::user("watch ci and review")],
+            transcript: vec![Entry::user("watch ci and review")],
+            active_background_tasks: vec![
+                PersistedBackgroundTask {
+                    id: 1,
+                    kind: "watch".to_string(),
+                    label: "ci run".to_string(),
+                },
+                PersistedBackgroundTask {
+                    id: 2,
+                    kind: "task".to_string(),
+                    label: "code review".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(
+            restored.active_background_tasks.is_empty(),
+            "dead background tasks cleared after restore"
+        );
+
+        let notices: Vec<&str> = restored
+            .transcript
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "one concise summary notice");
+        assert!(notices[0].contains("#1 (watch): ci run"), "{}", notices[0]);
+        assert!(
+            notices[0].contains("#2 (task): code review"),
+            "{}",
+            notices[0]
+        );
+        assert!(notices[0].contains("waits_on"), "{}", notices[0]);
+
+        let last_msg = restored.messages.last().expect("model notice appended");
+        assert_eq!(last_msg.role, crate::MessageRole::User);
+        assert_eq!(last_msg.origin, crate::MessageOrigin::Nudge);
+        let body = last_msg.content.as_deref().unwrap_or_default();
+        assert!(body.contains("#1 (watch): ci run"), "{body}");
+        assert!(body.contains("#2 (task): code review"), "{body}");
+    }
+
+    #[test]
+    fn restored_with_turn_in_progress_mid_stream_surfaces_restart_notice() {
+        let state = SessionState {
+            messages: vec![Message::user("explain this")],
+            transcript: vec![Entry::user("explain this")],
+            turn_in_progress: true,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(!restored.turn_in_progress);
+
+        let notices: Vec<&str> = restored
+            .transcript
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "one mid-stream restart notice");
+        assert!(notices[0].contains("restarted"), "{}", notices[0]);
+
+        let last_msg = restored.messages.last().expect("model notice appended");
+        assert_eq!(last_msg.role, crate::MessageRole::User);
+        assert_eq!(last_msg.origin, crate::MessageOrigin::Nudge);
+        let body = last_msg.content.as_deref().unwrap_or_default();
+        assert!(body.contains("restarted"), "{body}");
+    }
+
+    #[test]
+    fn restored_idle_session_adds_no_notices_or_messages() {
+        let state = SessionState {
+            messages: vec![Message::user("hi"), Message::assistant("hello")],
+            transcript: vec![Entry::user("hi"), Entry::assistant("hello")],
+            turn_in_progress: false,
+            active_background_tasks: Vec::new(),
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert_eq!(restored.messages.len(), 2);
+        assert_eq!(restored.transcript.len(), 2);
+        assert!(
+            !restored
+                .transcript
+                .iter()
+                .any(|e| matches!(e.kind, crate::EntryKind::Notice(_)))
+        );
+    }
+
+    #[test]
+    fn legacy_session_json_without_restart_fields_deserializes_with_defaults() {
+        let legacy =
+            r#"{"version":2,"created":0,"updated":0,"model":"zen://kimi-k2","name":"old"}"#;
+        let back: Session = serde_json::from_str(legacy).unwrap();
+        assert!(!back.state.turn_in_progress);
+        assert!(back.state.active_background_tasks.is_empty());
+
+        // Idle state omits both fields on serialization.
+        let idle_json = serde_json::to_string(&Session::new(SessionState {
+            model: "zen://kimi-k2".parse().unwrap(),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(!idle_json.contains("turn_in_progress"), "{idle_json}");
+        assert!(
+            !idle_json.contains("active_background_tasks"),
+            "{idle_json}"
+        );
+
+        // Busy state round-trips both fields.
+        let busy_state = SessionState {
+            model: "zen://kimi-k2".parse().unwrap(),
+            turn_in_progress: true,
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 7,
+                kind: "watch".to_string(),
+                label: "deploy".to_string(),
+            }],
+            ..Default::default()
+        };
+        let busy_json = serde_json::to_string(&Session::new(busy_state.clone())).unwrap();
+        let busy_back: Session = serde_json::from_str(&busy_json).unwrap();
+        assert!(busy_back.state.turn_in_progress);
+        assert_eq!(
+            busy_back.state.active_background_tasks,
+            busy_state.active_background_tasks
+        );
+    }
+
+    #[test]
+    fn restored_with_turn_in_progress_mid_stream_and_dead_tasks_mentions_both() {
+        let state = SessionState {
+            messages: vec![Message::user("check deploy")],
+            transcript: vec![Entry::user("check deploy")],
+            turn_in_progress: true,
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 4,
+                kind: "watch".to_string(),
+                label: "deploy pipeline".to_string(),
+            }],
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(!restored.turn_in_progress);
+        assert!(restored.active_background_tasks.is_empty());
+
+        let notices: Vec<&str> = restored
+            .transcript
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "one combined summary notice");
+        assert!(
+            notices[0].contains("previous turn was interrupted"),
+            "{}",
+            notices[0]
+        );
+        assert!(
+            notices[0].contains("#4 (watch): deploy pipeline"),
+            "{}",
+            notices[0]
+        );
+
+        let last_msg = restored.messages.last().expect("model notice appended");
+        assert_eq!(last_msg.role, crate::MessageRole::User);
+        assert_eq!(last_msg.origin, crate::MessageOrigin::Nudge);
+        let body = last_msg.content.as_deref().unwrap_or_default();
+        assert!(body.contains("previous turn was interrupted"), "{body}");
+        assert!(body.contains("#4 (watch): deploy pipeline"), "{body}");
     }
 }
