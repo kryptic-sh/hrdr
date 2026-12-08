@@ -80,6 +80,15 @@ fn fresh_render_cache_id() -> u64 {
     .expect("TUI render cache ID exhausted")
 }
 
+/// Modified time and byte length of the user config file from a single
+/// `metadata` call, used by hot-reload change detection.
+fn current_config_stamp() -> (Option<SystemTime>, Option<u64>) {
+    let Some(meta) = hrdr_agent::config_file_path().and_then(|p| std::fs::metadata(p).ok()) else {
+        return (None, None);
+    };
+    (meta.modified().ok(), Some(meta.len()))
+}
+
 use crate::theme::Theme;
 
 mod commands;
@@ -95,7 +104,6 @@ mod util;
 
 pub(crate) use completion::Completions;
 use hrdr_agent::display_dir_with_style;
-use hrdr_app::config_mtime as current_config_mtime;
 use hrdr_app::{git_branch, is_known_command, is_quit_command};
 pub(crate) use selector::{
     CommandSelector, EffortSelector, LoginProviderSelector, ModelSelector, Selector,
@@ -624,6 +632,9 @@ pub(crate) struct App {
     launch_overrides: hrdr_agent::LaunchOverrides,
     /// Last-seen mtime of the config file, for hot-reload polling.
     config_mtime: Option<SystemTime>,
+    /// Last-seen byte length of the config file, paired with `config_mtime` so
+    /// a truncate-then-write within one coarse mtime tick still triggers reload.
+    config_len: Option<u64>,
     /// OS clipboard for `/copy` (None if unavailable).
     clipboard: Option<Clipboard>,
     /// Images/PDFs the composer is holding for the message being written —
@@ -1033,6 +1044,7 @@ impl App {
             },
             ..Default::default()
         };
+        let (config_mtime, config_len) = current_config_stamp();
         let mut app = Self {
             agent: Arc::new(tokio::sync::Mutex::new(agent)),
             subagent_dir,
@@ -1064,7 +1076,8 @@ impl App {
             icon_mode,
             cfg,
             launch_overrides: hrdr_agent::LaunchOverrides::default(),
-            config_mtime: current_config_mtime(),
+            config_mtime,
+            config_len,
             clipboard: Clipboard::new().ok(),
             pending_attachments: Vec::new(),
             paste_seq: 0,
@@ -1292,13 +1305,13 @@ impl App {
     }
 
     /// Start the shared config-file watch, piping change pings into the UI
-    /// loop (dedup happens in [`Self::maybe_reload_config`]'s mtime guard).
+    /// loop (dedup happens in [`Self::maybe_reload_config`]'s stamp guard).
     /// The returned guard must be kept alive for the watch to stay active.
     pub(crate) fn start_config_watch(&self) -> hrdr_app::ConfigWatcherGuard {
         let tx = self.tx.clone();
         hrdr_app::watch_config(move || {
             // Sync watcher callback — can't await. A dropped ping (channel
-            // momentarily full) is harmless: the mtime guard in
+            // momentarily full) is harmless: the stamp guard in
             // `maybe_reload_config` re-checks on the next wake anyway.
             let _ = tx.try_send(TurnMsg::ConfigChanged);
         })
@@ -2999,6 +3012,10 @@ impl App {
     /// Re-load config and apply it. On an invalid file, keep the current
     /// settings and warn instead of resetting.
     fn apply_config_reload(&mut self, manual: bool) {
+        // Capture `(mtime, len)` BEFORE reading so a write that lands during or
+        // right after the read leaves a newer stamp on disk and is never
+        // swallowed by the dedup guard on the follow-up watcher ping.
+        let (mtime, len) = current_config_stamp();
         match AgentConfig::reload_checked(self.cfg.unix_style_paths) {
             Ok(mut cfg) => {
                 // A CLI flag is an explicit choice for this run: a config edit
@@ -3014,15 +3031,16 @@ impl App {
             }
             Err(e) => self.system(hrdr_app::reload_invalid_message(&e)),
         }
-        // Either way, stop re-triggering for this version of the file.
-        self.config_mtime = current_config_mtime();
+        // Either way, record the pre-read stamp so this version stops
+        // re-triggering while any concurrent write still triggers a reload.
+        self.config_mtime = mtime;
+        self.config_len = len;
     }
 
-    /// Hot-reload: poll the config file's mtime and apply changes when it's
-    /// edited (manually or by another session).
+    /// Hot-reload: poll the config file's `(mtime, len)` stamp and apply
+    /// changes when it's edited (manually or by another session).
     pub(crate) fn maybe_reload_config(&mut self) {
-        let mtime = current_config_mtime();
-        if mtime != self.config_mtime {
+        if current_config_stamp() != (self.config_mtime, self.config_len) {
             self.apply_config_reload(false);
         }
     }
@@ -3031,7 +3049,11 @@ impl App {
     /// resulting hot-reload (we already applied it in memory).
     fn persist_setting(&mut self, key: &str, value: hrdr_agent::ConfigValue) {
         match hrdr_agent::persist_setting(key, value, self.cfg.unix_style_paths) {
-            Ok(_) => self.config_mtime = current_config_mtime(),
+            Ok(_) => {
+                let (mtime, len) = current_config_stamp();
+                self.config_mtime = mtime;
+                self.config_len = len;
+            }
             Err(e) => self.system(format!("couldn't save '{key}' to config: {e}")),
         }
     }
@@ -3039,7 +3061,11 @@ impl App {
     /// Remove a setting from the user config file (e.g. resetting the theme).
     fn unpersist_setting(&mut self, key: &str) {
         match hrdr_agent::remove_setting(key, self.cfg.unix_style_paths) {
-            Ok(_) => self.config_mtime = current_config_mtime(),
+            Ok(_) => {
+                let (mtime, len) = current_config_stamp();
+                self.config_mtime = mtime;
+                self.config_len = len;
+            }
             Err(e) => self.system(format!("couldn't update config: {e}")),
         }
     }

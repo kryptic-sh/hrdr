@@ -2130,14 +2130,6 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
   timeout) is the place to look, and the gap should be closed by a re-run rather
   than by treating a cancelled job as a pass.
 
-- **`a_config_save_reaches_the_loop_through_the_watcher` flaked once under load
-  (2026-11-29, local Windows, full workspace run, its binary taking four times
-  its usual time).** It asserted the save was applied and found the old value;
-  it passed five times in a row alone. Likely cause, not confirmed: the first
-  `ConfigChanged` the watcher sends can come from the file's create or truncate,
-  before the write lands, so the reload reads an empty or partial file. A fix
-  would wait for the applied value across pings rather than take the first one.
-
 - **`a_timeout_fails_the_call_but_a_non_zero_exit_does_not` flaked once under
   load (2026-11-29, local Windows, full workspace run).** Its PowerShell case
   found no unfinished line in the output, only the timeout notice; it passed

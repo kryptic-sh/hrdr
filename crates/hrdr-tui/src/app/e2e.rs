@@ -11149,14 +11149,91 @@ async fn a_config_save_reaches_the_loop_through_the_watcher() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     std::fs::write(&path, format!("unix_style_paths = {}\n", !before)).unwrap();
-    h.wait_for("the watcher's reload ping", |m| {
-        matches!(m, TurnMsg::ConfigChanged)
-    })
-    .await;
+    let mut pings = 0usize;
+    let wait = async {
+        loop {
+            let msg = h.rx.recv().await.expect("turn channel closed");
+            let is_config_changed = matches!(msg, TurnMsg::ConfigChanged);
+            h.app.on_turn_msg(msg);
+            if is_config_changed {
+                pings += 1;
+                if h.app.cfg.unix_style_paths == !before {
+                    return;
+                }
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "timed out waiting for the watcher's reload ping to apply \
+                 unix_style_paths = {} (received {pings} ConfigChanged ping(s), \
+                 current unix_style_paths = {}, last toast = {:?})",
+                !before,
+                h.app.cfg.unix_style_paths,
+                h.app.toasts.last_body()
+            )
+        });
 
     assert_eq!(h.app.cfg.unix_style_paths, !before, "the save was applied");
     let expected = hrdr_app::reload_hot_message(!before);
     assert_eq!(h.app.toasts.last_body(), Some(expected.as_str()));
+}
+
+/// Regression: if a save creates/truncates the config file to 0 bytes and then
+/// writes the new body within the same coarse filesystem mtime tick, a reload
+/// that observed the empty file must NOT prevent the follow-up ping from
+/// reloading once the bytes land.
+#[tokio::test]
+async fn config_reload_detects_length_change_within_same_mtime_tick() {
+    let _home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let path = hrdr_agent::config_file_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let before = h.app.cfg.unix_style_paths;
+
+    // Step 1: simulate a create/truncate landing before any bytes are written.
+    std::fs::write(&path, "").unwrap();
+    let tick = std::fs::metadata(&path).unwrap().modified().unwrap();
+    h.app.maybe_reload_config();
+    assert_eq!(
+        h.app.cfg.unix_style_paths, before,
+        "empty file keeps default"
+    );
+    assert_eq!(h.app.config_mtime, Some(tick));
+    assert_eq!(h.app.config_len, Some(0));
+
+    // Step 2: write the body and pin mtime back to `tick`, simulating a write
+    // that finishes inside the same filesystem timestamp granularity.
+    let body = format!("unix_style_paths = {}\n", !before);
+    std::fs::write(&path, &body).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(tick)
+        .unwrap();
+    let meta = std::fs::metadata(&path).unwrap();
+    assert_eq!(meta.modified().unwrap(), tick);
+    assert_eq!(meta.len(), body.len() as u64);
+
+    // Step 3: follow-up watcher ping must still reload because length changed.
+    h.app.toasts = hjkl_holler::HollerBus::new();
+    h.app.maybe_reload_config();
+    assert_eq!(
+        h.app.cfg.unix_style_paths, !before,
+        "reload must fire when length changes within the same mtime tick"
+    );
+    assert_eq!(h.app.config_mtime, Some(tick));
+    assert_eq!(h.app.config_len, Some(body.len() as u64));
+    let expected = hrdr_app::reload_hot_message(!before);
+    assert_eq!(h.app.toasts.last_body(), Some(expected.as_str()));
+
+    // Step 4: once mtime and length both match, a duplicate ping is a no-op.
+    h.app.toasts = hjkl_holler::HollerBus::new();
+    h.app.maybe_reload_config();
+    assert_eq!(h.app.toasts.last_body(), None);
 }
 
 #[tokio::test]
@@ -11235,6 +11312,7 @@ async fn config_mutation_path_style_tui_forwarding_and_mtime() {
     for style in [true, false] {
         h.app.cfg.unix_style_paths = style;
         h.app.config_mtime = None;
+        h.app.config_len = None;
         std::fs::write(&path, b"\xffinvalid UTF-8").unwrap();
         let label = hrdr_tools::display_path(&path, style);
         h.app
@@ -11244,29 +11322,36 @@ async fn config_mutation_path_style_tui_forwarding_and_mtime() {
             Some(format!("couldn't save 'theme' to config: reading config file {label}").as_str())
         );
         assert_eq!(h.app.config_mtime, None);
+        assert_eq!(h.app.config_len, None);
         h.app.unpersist_setting("theme");
         assert_eq!(
             h.app.toasts.last_body(),
             Some(format!("couldn't update config: reading config file {label}").as_str())
         );
         assert_eq!(h.app.config_mtime, None);
+        assert_eq!(h.app.config_len, None);
         assert_eq!(std::fs::read(&path).unwrap(), b"\xffinvalid UTF-8");
 
         std::fs::write(&path, "# preserved\n").unwrap();
         h.app
             .persist_setting("theme", hrdr_agent::ConfigValue::Str(r"C:\value\unchanged"));
-        assert_eq!(
-            h.app.config_mtime,
-            Some(std::fs::metadata(&path).unwrap().modified().unwrap())
-        );
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!(h.app.config_mtime, Some(meta.modified().unwrap()));
+        assert_eq!(h.app.config_len, Some(meta.len()));
+        h.app.toasts = hjkl_holler::HollerBus::new();
+        h.app.maybe_reload_config();
+        assert_eq!(h.app.toasts.last_body(), None);
         let doc = hrdr_agent::read_config_file::<serde_json::Value>().unwrap();
         assert_eq!(doc["theme"].as_str(), Some(r"C:\value\unchanged"));
         h.app.config_mtime = None;
+        h.app.config_len = None;
         h.app.unpersist_setting("theme");
-        assert_eq!(
-            h.app.config_mtime,
-            Some(std::fs::metadata(&path).unwrap().modified().unwrap())
-        );
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!(h.app.config_mtime, Some(meta.modified().unwrap()));
+        assert_eq!(h.app.config_len, Some(meta.len()));
+        h.app.toasts = hjkl_holler::HollerBus::new();
+        h.app.maybe_reload_config();
+        assert_eq!(h.app.toasts.last_body(), None);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# preserved\n");
     }
 }

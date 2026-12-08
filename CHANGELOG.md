@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Config hot-reload no longer swallows saves that land during a reload or
+  within one mtime tick.** Previously, `App::apply_config_reload` recorded
+  `config_mtime` after reading `config.toml` and `App::maybe_reload_config`
+  compared only `mtime`, so a create/truncate followed by a write within the
+  same coarse filesystem timestamp tick (or completing mid-read) could cause the
+  follow-up watcher ping to be skipped. Reloads now capture `(mtime, len)` from
+  a single metadata lookup before reading, compare both fields to detect
+  changes, and update both in `persist_setting`/`unpersist_setting` so
+  self-writes remain suppressed. (`crates/hrdr-tui`).
+
 - **Linked worktree subdirectories now receive git metadata write roots.**
   `git_metadata_roots` (`crates/hrdr-tools/src/sandbox.rs`) previously checked
   only `<cwd>/.git`, so starting hrdr or scoping a write sub-agent to a
