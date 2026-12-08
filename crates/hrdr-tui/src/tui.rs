@@ -219,6 +219,11 @@ pub(crate) async fn run_loop(
     // The prompt cache has a minutes-long lifetime, so a several-second poll is
     // ample and keeps the idle path cheap.
     let mut next_cache_expiry_check = Instant::now() + Duration::from_secs(5);
+    let trace_messaging = App::messaging_trace_enabled();
+    let mut trace_next_wait = trace_messaging;
+    if trace_messaging {
+        App::trace_messaging_wake("run_loop started");
+    }
 
     // A command handed to hrdr on the command line (`hrdr /new`, `hrdr /model`,
     // `hrdr '!git status'`) runs here — after the session is up and any auto-resume
@@ -290,6 +295,9 @@ pub(crate) async fn run_loop(
             )?;
         }
         if app.should_quit {
+            if trace_messaging {
+                App::trace_messaging_wake("run_loop should_quit");
+            }
             retention_activity.set_busy(true);
             app.shutdown_messaging().await;
             // Reap a turn cancelled on the quit path first: awaiting the aborted
@@ -313,57 +321,107 @@ pub(crate) async fn run_loop(
         }
 
         retention_activity.set_busy(app.is_retention_busy());
+        let traced_wait = trace_next_wait;
+        if traced_wait {
+            App::trace_messaging_wake(format_args!(
+                "run_loop enter wait_for_event_until spinner_live={} deferred_frame={} running={} pending_peer={}",
+                app.spinner_live(),
+                deferred_frame.is_some(),
+                app.running(),
+                app.messaging_pending_count()
+            ));
+            trace_next_wait = false;
+        }
         let wake =
             wait_for_event_until(app, &mut events, &mut rx, &mut ticker, deferred_frame).await;
         woken_by_messages = matches!(wake, Wake::Message(_));
         match wake {
-            Wake::Input(maybe_ev) => match maybe_ev {
-                Some(Ok(Event::Key(key))) => {
-                    retention_activity.note_user_input();
-                    match app.on_key(key) {
-                        // Leaving the alt screen for `$EDITOR` resets the cursor
-                        // shape; forget ours so the next frame asks for it again.
-                        Action::OpenEditor => {
-                            retention_activity.set_busy(true);
-                            open_in_editor(app, terminal)?;
-                            retention_activity.note_user_input();
-                            cursor_insert = None;
-                            terminal_title_sent = None;
+            Wake::Input(maybe_ev) => {
+                if trace_messaging {
+                    match &maybe_ev {
+                        Some(Err(error)) => App::trace_messaging_wake(format_args!(
+                            "run_loop exit wait_for_event_until wake=Input(err: {error})"
+                        )),
+                        None => App::trace_messaging_wake(
+                            "run_loop exit wait_for_event_until wake=Input(eof)",
+                        ),
+                        Some(Ok(event)) if traced_wait => {
+                            let kind = match event {
+                                Event::Key(_) => "key",
+                                Event::Mouse(_) => "mouse",
+                                Event::Paste(_) => "paste",
+                                _ => "other",
+                            };
+                            App::trace_messaging_wake(format_args!(
+                                "run_loop exit wait_for_event_until wake=Input({kind})"
+                            ));
                         }
-                        Action::OpenFile(path) => {
-                            retention_activity.set_busy(true);
-                            open_file_in_editor(app, terminal, &path)?;
-                            retention_activity.note_user_input();
-                            cursor_insert = None;
-                            terminal_title_sent = None;
-                        }
-                        Action::Redraw => terminal.clear()?,
-                        Action::None => {}
+                        Some(Ok(_)) => {}
                     }
                 }
-                Some(Ok(Event::Mouse(m))) => {
-                    if m.kind != crossterm::event::MouseEventKind::Moved {
+                match maybe_ev {
+                    Some(Ok(Event::Key(key))) => {
                         retention_activity.note_user_input();
+                        match app.on_key(key) {
+                            // Leaving the alt screen for `$EDITOR` resets the cursor
+                            // shape; forget ours so the next frame asks for it again.
+                            Action::OpenEditor => {
+                                retention_activity.set_busy(true);
+                                open_in_editor(app, terminal)?;
+                                retention_activity.note_user_input();
+                                cursor_insert = None;
+                                terminal_title_sent = None;
+                            }
+                            Action::OpenFile(path) => {
+                                retention_activity.set_busy(true);
+                                open_file_in_editor(app, terminal, &path)?;
+                                retention_activity.note_user_input();
+                                cursor_insert = None;
+                                terminal_title_sent = None;
+                            }
+                            Action::Redraw => terminal.clear()?,
+                            Action::None => {}
+                        }
                     }
-                    app.on_mouse(m);
+                    Some(Ok(Event::Mouse(m))) => {
+                        if m.kind != crossterm::event::MouseEventKind::Moved {
+                            retention_activity.note_user_input();
+                        }
+                        app.on_mouse(m);
+                    }
+                    Some(Ok(Event::Paste(text))) => {
+                        retention_activity.note_user_input();
+                        app.on_paste(&text);
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => break,
                 }
-                Some(Ok(Event::Paste(text))) => {
-                    retention_activity.note_user_input();
-                    app.on_paste(&text);
-                }
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => break,
-            },
+            }
             Wake::Message(msg) => {
+                let mut saw_messaging = trace_messaging && app.trace_messaging_turn_msg(&msg);
                 app.on_turn_msg(msg);
                 // Drain any further messages that arrived in the same burst so
                 // fast-streaming endpoints don't cause 100+ full redraws/sec —
                 // all buffered tokens are folded into state before the next draw.
                 while let Ok(msg) = rx.try_recv() {
+                    if trace_messaging && app.trace_messaging_turn_msg(&msg) {
+                        saw_messaging = true;
+                    }
                     app.on_turn_msg(msg);
                 }
+                if saw_messaging {
+                    trace_next_wait = true;
+                } else if traced_wait {
+                    App::trace_messaging_wake(
+                        "run_loop exit wait_for_event_until wake=Message(other)",
+                    );
+                }
             }
-            Wake::Animation => {}
+            Wake::Animation => {
+                if traced_wait {
+                    App::trace_messaging_wake("run_loop exit wait_for_event_until wake=Animation");
+                }
+            }
         }
     }
     Ok(())

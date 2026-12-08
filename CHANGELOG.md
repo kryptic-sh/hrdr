@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Windows named-pipe local IPC no longer fails with `ERROR_NO_DATA` (os
+  error 232) when flushing after a fast server reply.**
+  `Connection::write_frame` (`crates/hrdr-tools/src/local_ipc/transport.rs`) now
+  packs the 4-byte length prefix and payload into a single buffer written in one
+  `write_all` call, and `Pipe::poll_flush`
+  (`crates/hrdr-tools/src/local_ipc/transport_windows.rs`) treats
+  `ERROR_NO_DATA` from `mio`'s 0-byte `WriteFile` probe as a completed
+  flush—matching Unix socket semantics when the peer already read the request,
+  wrote its reply, and closed its pipe handle before `flush()` ran, so the
+  buffered reply remains readable instead of failing `"sending the request"`.
+  (`crates/hrdr-tools`).
+
 - **Config hot-reload no longer swallows saves that land during a reload or
   within one mtime tick.** Previously, `App::apply_config_reload` recorded
   `config_mtime` after reading `config.toml` and `App::maybe_reload_config`

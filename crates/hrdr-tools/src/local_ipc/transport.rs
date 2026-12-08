@@ -187,10 +187,12 @@ impl Connection {
                 "IPC frame too large",
             ));
         }
+        let mut frame = Vec::with_capacity(4 + payload.len());
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(payload);
         let mut stream = self.stream.take().ok_or_else(closed)?;
         timeout(deadline, async {
-            stream.write_u32(payload.len() as u32).await?;
-            stream.write_all(payload).await?;
+            stream.write_all(&frame).await?;
             stream.flush().await
         })
         .await??;

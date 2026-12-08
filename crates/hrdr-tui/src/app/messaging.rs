@@ -9,6 +9,42 @@
 use super::messaging_tools::{MessageSessionTool, SessionsTool};
 use super::*;
 
+fn trace_origin() -> std::time::Instant {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *ORIGIN.get_or_init(std::time::Instant::now)
+}
+
+fn messaging_trace_path() -> Option<&'static std::path::Path> {
+    static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        std::env::var_os("HRDR_MESSAGING_TRACE_FILE")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+    })
+    .as_deref()
+}
+
+fn trace_wake_to(path: Option<&std::path::Path>, event: impl std::fmt::Display) {
+    let Some(path) = path else {
+        return;
+    };
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let elapsed_ms = trace_origin().elapsed().as_millis();
+        let _ = writeln!(file, "pid={} +{elapsed_ms}ms {event}", std::process::id());
+    }
+}
+
+/// Append a timestamped wake-loop diagnostic line when `HRDR_MESSAGING_TRACE_FILE`
+/// is set; zero-overhead no-op when unset.
+pub(crate) fn trace_wake(event: impl std::fmt::Display) {
+    trace_wake_to(messaging_trace_path(), event);
+}
+
 /// What a registration publishes: the session id peers address, and the name
 /// and working directory they are shown.
 #[derive(Clone, PartialEq, Eq)]
@@ -68,6 +104,10 @@ pub(crate) struct MessagingState {
     /// Peer messages dropped by the closing runtime at exit, reported once the
     /// terminal is restored.
     pub(crate) undelivered_on_exit: usize,
+    /// When wake tracing is enabled, log the next `maybe_deliver_peer` decision
+    /// even if the inbox appears empty (e.g. right after `PeerReady` or
+    /// `MessagingStarted`).
+    trace_next_delivery: bool,
 }
 
 impl MessagingState {
@@ -82,6 +122,7 @@ impl MessagingState {
             #[cfg(test)]
             fail_next_starts: 0,
             undelivered_on_exit: 0,
+            trace_next_delivery: false,
         }
     }
 
@@ -141,6 +182,54 @@ impl MessagingState {
 }
 
 impl App {
+    pub(crate) fn messaging_trace_enabled() -> bool {
+        messaging_trace_path().is_some()
+    }
+
+    pub(crate) fn trace_messaging_wake(event: impl std::fmt::Display) {
+        trace_wake(event);
+    }
+
+    pub(crate) fn messaging_pending_count(&self) -> usize {
+        self.messaging
+            .active
+            .as_ref()
+            .map_or(0, |active| active.runtime.pending())
+    }
+
+    pub(crate) fn trace_messaging_turn_msg(&mut self, msg: &TurnMsg) -> bool {
+        match msg {
+            TurnMsg::MessagingStarted(published, provisional, result) => {
+                self.messaging.trace_next_delivery = true;
+                trace_wake(format_args!(
+                    "run_loop wake MessagingStarted id={} provisional={provisional} ok={}",
+                    published.id,
+                    result.is_ok()
+                ));
+                true
+            }
+            TurnMsg::MessagingRefreshed(_, published, provisional, result) => {
+                trace_wake(format_args!(
+                    "run_loop wake MessagingRefreshed id={} provisional={provisional} ok={}",
+                    published.id,
+                    result.is_ok()
+                ));
+                true
+            }
+            TurnMsg::PeerReady => {
+                self.messaging.trace_next_delivery = true;
+                trace_wake("run_loop wake PeerReady");
+                true
+            }
+            TurnMsg::MessagingRetry => {
+                self.messaging.trace_next_delivery = true;
+                trace_wake("run_loop wake MessagingRetry");
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// What this session should be published as now, and whether that id is
     /// the provisional one.
     fn wanted_registration(&self) -> (Published, bool) {
@@ -176,6 +265,10 @@ impl App {
             .is_some_and(|active| !active.provisional && active.published.id != wanted.id)
         {
             let previous = self.messaging.take_active().expect("checked above");
+            trace_wake(format_args!(
+                "sync_messaging rotate old_id={} new_id={}",
+                previous.published.id, wanted.id
+            ));
             self.close_messaging(previous);
         }
         if let Some(active) = self.messaging.active.as_mut() {
@@ -183,6 +276,10 @@ impl App {
                 return;
             }
             active.refreshing = true;
+            trace_wake(format_args!(
+                "sync_messaging refresh id={} provisional={provisional}",
+                wanted.id
+            ));
             let runtime = active.runtime.clone();
             let tx = self.tx.clone();
             tokio::spawn(async move {
@@ -206,6 +303,10 @@ impl App {
             return;
         }
         self.messaging.starting = Some(wanted.id.clone());
+        trace_wake(format_args!(
+            "sync_messaging start id={} provisional={provisional}",
+            wanted.id
+        ));
         let tx = self.tx.clone();
         #[cfg(test)]
         if self.messaging.fail_next_starts > 0 {
@@ -247,6 +348,10 @@ impl App {
         if self.messaging.starting.as_ref() == Some(&published.id) {
             self.messaging.starting = None;
         }
+        let trace_enabled = messaging_trace_path().is_some();
+        if trace_enabled {
+            self.messaging.trace_next_delivery = true;
+        }
         match result {
             Ok(runtime) => {
                 let active = ActiveMessaging {
@@ -260,7 +365,15 @@ impl App {
                 // the next sync renames it.
                 let moved_on =
                     !provisional && self.state().id.as_ref() != Some(&active.published.id);
-                if moved_on || self.messaging.active.is_some() {
+                let had_active = self.messaging.active.is_some();
+                if trace_enabled {
+                    trace_wake(format_args!(
+                        "on_messaging_started ok id={} provisional={provisional} moved_on={moved_on} had_active={had_active} pending={}",
+                        active.published.id,
+                        active.runtime.pending()
+                    ));
+                }
+                if moved_on || had_active {
                     self.close_messaging(active);
                 } else {
                     self.forward_arrivals(active.runtime.clone());
@@ -268,6 +381,10 @@ impl App {
                 }
             }
             Err(error) => {
+                trace_wake(format_args!(
+                    "on_messaging_started err id={} provisional={provisional} error={error}",
+                    published.id
+                ));
                 // One notice per id: a retry that fails again backs off quietly.
                 let repeat = self
                     .messaging
@@ -333,11 +450,43 @@ impl App {
     fn forward_arrivals(&self, runtime: Arc<hrdr_agent::messaging::Messaging>) {
         let tx = self.tx.clone();
         tokio::spawn(async move {
+            let trace_enabled = messaging_trace_path().is_some();
+            if trace_enabled {
+                trace_wake(format_args!(
+                    "forward_arrivals spawned open={} pending={}",
+                    runtime.is_open(),
+                    runtime.pending()
+                ));
+            }
             while runtime.is_open() {
                 runtime.arrival().await;
-                if tx.send(TurnMsg::PeerReady).await.is_err() {
-                    break;
+                if trace_enabled {
+                    trace_wake(format_args!(
+                        "forward_arrivals arrival open={} pending={}",
+                        runtime.is_open(),
+                        runtime.pending()
+                    ));
                 }
+                if tx.send(TurnMsg::PeerReady).await.is_err() {
+                    if trace_enabled {
+                        trace_wake("forward_arrivals channel closed");
+                    }
+                    return;
+                }
+                if trace_enabled {
+                    trace_wake(format_args!(
+                        "forward_arrivals sent PeerReady open={} pending={}",
+                        runtime.is_open(),
+                        runtime.pending()
+                    ));
+                }
+            }
+            if trace_enabled {
+                trace_wake(format_args!(
+                    "forward_arrivals loop exited open={} pending={}",
+                    runtime.is_open(),
+                    runtime.pending()
+                ));
             }
         });
     }
@@ -370,17 +519,50 @@ impl App {
     /// Hand the agent the next peer message it can take: wake it when idle, or
     /// queue one behind its current turn when it holds none already.
     pub(crate) fn maybe_deliver_peer(&mut self) {
-        // Once quitting, what is left stays in the inbox for the exit report.
-        if self.should_quit
-            || self.compacting()
-            || self
-                .user_shell
+        let trace_enabled = messaging_trace_path().is_some();
+        let pending = if trace_enabled {
+            self.messaging
+                .active
                 .as_ref()
-                .is_some_and(|shell| !shell.handle.is_finished())
+                .map_or(0, |active| active.runtime.pending())
+        } else {
+            0
+        };
+        let trace = trace_enabled
+            && (std::mem::take(&mut self.messaging.trace_next_delivery) || pending > 0);
+        // Once quitting, what is left stays in the inbox for the exit report.
+        if self.should_quit {
+            if trace {
+                trace_wake(format_args!(
+                    "maybe_deliver_peer should_quit pending={pending}"
+                ));
+            }
+            return;
+        }
+        if self.compacting() {
+            if trace {
+                trace_wake(format_args!(
+                    "maybe_deliver_peer compacting pending={pending}"
+                ));
+            }
+            return;
+        }
+        if self
+            .user_shell
+            .as_ref()
+            .is_some_and(|shell| !shell.handle.is_finished())
         {
+            if trace {
+                trace_wake(format_args!(
+                    "maybe_deliver_peer user_shell pending={pending}"
+                ));
+            }
             return;
         }
         let Some(active) = self.messaging.active.as_ref() else {
+            if trace {
+                trace_wake("maybe_deliver_peer no_active");
+            }
             return;
         };
         // A turn whose `Done` is still in flight counts as running: the agent is
@@ -388,10 +570,27 @@ impl App {
         // which relaunches for anything left on the queue anyway.
         let running = self.running() || self.turn_handle.is_some();
         if running && self.registry.has_pending_peer(hrdr_agent::MAIN_KEY) {
+            if trace {
+                trace_wake(format_args!(
+                    "maybe_deliver_peer busy_with_pending_peer pending={pending} agent_running={} has_turn_handle={}",
+                    self.running(),
+                    self.turn_handle.is_some()
+                ));
+            }
             return;
         }
         let Some(steer) = active.runtime.dequeue() else {
+            if trace {
+                trace_wake(format_args!(
+                    "maybe_deliver_peer inbox_empty pending={pending} running={running}"
+                ));
+            }
             return;
+        };
+        let remaining = if trace_enabled {
+            active.runtime.pending()
+        } else {
+            0
         };
         if !running {
             // A message can now wake a session nobody has typed into yet. Claim its
@@ -401,7 +600,16 @@ impl App {
         }
         self.registry.enqueue(hrdr_agent::MAIN_KEY, steer);
         if !running {
+            if trace_enabled {
+                trace_wake(format_args!(
+                    "maybe_deliver_peer dequeued -> launch_turn remaining_pending={remaining}"
+                ));
+            }
             self.launch_turn();
+        } else if trace_enabled {
+            trace_wake(format_args!(
+                "maybe_deliver_peer dequeued -> queued behind running turn remaining_pending={remaining}"
+            ));
         }
     }
 }
@@ -422,7 +630,7 @@ pub(super) fn published_name(name: &str, id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::published_name;
+    use super::{published_name, trace_wake_to};
 
     #[test]
     fn an_unnamed_session_publishes_its_id_and_long_names_fit() {
@@ -433,5 +641,37 @@ mod tests {
         let published = published_name(&long, "id");
         assert!(published.len() <= max && published.len() > max - 2);
         assert!(published.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn wake_trace_writes_timestamped_lines_and_skips_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wake-trace.log");
+
+        trace_wake_to(None, "ignored event");
+        assert!(!path.exists());
+
+        trace_wake_to(Some(&path), "sync_messaging start id=new-1");
+        trace_wake_to(
+            Some(&path),
+            format_args!("maybe_deliver_peer pending={}", 1),
+        );
+
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 2, "trace contents:\n{contents}");
+        let pid_prefix = format!("pid={} +", std::process::id());
+        assert!(lines[0].starts_with(&pid_prefix), "line 0: {}", lines[0]);
+        assert!(
+            lines[0].ends_with("ms sync_messaging start id=new-1"),
+            "line 0: {}",
+            lines[0]
+        );
+        assert!(lines[1].starts_with(&pid_prefix), "line 1: {}", lines[1]);
+        assert!(
+            lines[1].ends_with("ms maybe_deliver_peer pending=1"),
+            "line 1: {}",
+            lines[1]
+        );
     }
 }

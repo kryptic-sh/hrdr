@@ -1222,7 +1222,13 @@ fn two_live_tuis_message_each_other() -> Result<(), String> {
     };
 
     let receiver_server = MockServer::start(vec![text("b1", "RECEIVER_WOKEN")]);
-    let mut receiver = Session::spawn(&receiver_server.base_url());
+    let trace_dir = tempfile::tempdir().expect("temp wake trace dir");
+    let trace_file = trace_dir.path().join("wake-trace.log");
+    let trace_path = trace_file.to_string_lossy().into_owned();
+    let mut receiver = Session::spawn_with_env(
+        &receiver_server.base_url(),
+        &[("HRDR_MESSAGING_TRACE_FILE", trace_path.as_str())],
+    );
     receiver.wait_for("mock-model", BOOT);
     let receiver_place = place(&receiver);
     let start = Instant::now();
@@ -1278,18 +1284,24 @@ fn two_live_tuis_message_each_other() -> Result<(), String> {
         // Whether the receiver still answers, and at which endpoint, says which
         // side lost the message: a runtime that closed or was replaced, or a
         // live TUI that never acted.
-        assert!(
-            start.elapsed() < EXIT,
-            "the message never woke the receiver (receiver now: {}). Screen:\n{}",
-            rt.block_on(observer.discover_detailed()).map_or_else(
-                |error| format!("discovery failed: {error}"),
-                |found| format!(
-                    "messaged {:?}; live: {:?}; unreachable: {:?}",
-                    target.endpoint, found.live, found.unreachable
-                )
-            ),
-            receiver.snapshot()
-        );
+        if start.elapsed() >= EXIT {
+            let wake_trace = match std::fs::read_to_string(&trace_file) {
+                Ok(text) if text.trim().is_empty() => "<empty>".to_string(),
+                Ok(text) => text,
+                Err(error) => format!("<unavailable: {error}>"),
+            };
+            panic!(
+                "the message never woke the receiver (receiver now: {}).\nWake trace:\n{wake_trace}\nScreen:\n{}",
+                rt.block_on(observer.discover_detailed()).map_or_else(
+                    |error| format!("discovery failed: {error}"),
+                    |found| format!(
+                        "messaged {:?}; live: {:?}; unreachable: {:?}",
+                        target.endpoint, found.live, found.unreachable
+                    )
+                ),
+                receiver.snapshot()
+            );
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     let woke = receiver_server.chat_bodies()[0].to_string();

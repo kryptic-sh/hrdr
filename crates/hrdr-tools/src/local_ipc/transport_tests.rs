@@ -346,3 +346,36 @@ async fn cancelled_frame_closes_connection() {
         io::ErrorKind::NotConnected
     );
 }
+
+#[tokio::test]
+async fn rapid_request_reply_when_server_drops_immediately() {
+    let root = test_root();
+    let directory = UserDirectory::open_in(root.path()).unwrap();
+    let mut listener = Listener::bind(&directory).unwrap();
+    let endpoint = listener.endpoint().clone();
+    for iteration in 0..20u32 {
+        let request = format!("probe-{iteration}").into_bytes();
+        let reply = format!("ack-{iteration}").into_bytes();
+        let (client, server) = tokio::join!(
+            Connection::connect(&directory, &endpoint, DEADLINE),
+            listener.accept(DEADLINE),
+        );
+        let mut client = client.unwrap();
+        let mut server = server.unwrap();
+        let (client_result, server_result) = tokio::join!(
+            async {
+                client.write_frame(&request, DEADLINE).await?;
+                client.read_frame(DEADLINE).await
+            },
+            async {
+                let received = server.read_frame(DEADLINE).await?;
+                assert_eq!(received, request);
+                server.write_frame(&reply, DEADLINE).await?;
+                drop(server);
+                Ok::<(), io::Error>(())
+            }
+        );
+        server_result.unwrap();
+        assert_eq!(client_result.unwrap(), reply);
+    }
+}

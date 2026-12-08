@@ -412,10 +412,26 @@ push each verified slice to `main` before proceeding to the next slice.
    is not the answer. The wake path (`forward_arrivals`, `maybe_deliver_peer`,
    the run loop that calls it) has already been read without finding an accepted
    message left unwoken, so the next step is instrumentation that says what the
-   receiver's loop was doing when the wake was due. Not reproduced locally (12
-   runs of the two messaging tests together, 6 of the full `tui_pty` suite,
-   Windows, pinned host). No test covers `stopped_by` being set: nothing can
-   make a pipe accept fail on demand. Same day, one parallel `local_ipc` run
+   receiver's loop was doing when the wake was due. **Update 2026-12-08:** The
+   `os error 232` (`ERROR_NO_DATA`) failure at `"sending the request"` is
+   root-caused and fixed: `Connection::write_frame` wrote the length prefix and
+   payload in two writes and then called `Pipe::poll_flush`, whose `mio` 0-byte
+   `WriteFile` probe returned `ERROR_NO_DATA` whenever the server had already
+   read the request, written its reply, and closed its pipe handle—dropping the
+   connection before the buffered reply could be read. `write_frame` now writes
+   a single length+payload buffer (`transport.rs`), `Pipe::poll_flush` maps
+   `ERROR_NO_DATA` to `Ok(())` to match Unix socket `flush()` semantics
+   (`transport_windows.rs`), and deterministic Windows
+   (`flush_after_peer_replies_and_closes_preserves_reply`) plus cross-platform
+   (`rapid_request_reply_when_server_drops_immediately`) tests cover it (pending
+   Windows CI verification). For `two_live_tuis_message_each_other`, opt-in
+   wake-loop tracing via `HRDR_MESSAGING_TRACE_FILE` is now wired across
+   `sync_messaging`, `on_messaging_started`, `forward_arrivals`,
+   `maybe_deliver_peer`, and `run_loop`, and attached to the receiver's failure
+   output so any recurrence pinpoints where the wake stopped. Not reproduced
+   locally (12 runs of the two messaging tests together, 6 of the full `tui_pty`
+   suite, Windows, pinned host). No test covers `stopped_by` being set: nothing
+   can make a pipe accept fail on demand. Same day, one parallel `local_ipc` run
    failed `native_cross_process_rejects_malformed_truncated_and_stalled_frames`
    after stalling for 43s; four reruns passed in ~5s. Again 2026-10-18, in a
    full Windows workspace run beside other sessions' builds: that test and

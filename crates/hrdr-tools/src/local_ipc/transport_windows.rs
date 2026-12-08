@@ -11,7 +11,7 @@ use tokio::{
     net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
 };
 use windows_sys::Win32::{
-    Foundation::ERROR_PIPE_BUSY,
+    Foundation::{ERROR_NO_DATA, ERROR_PIPE_BUSY},
     System::{
         Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
         Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
@@ -68,7 +68,22 @@ impl<T: AsRawHandle + AsyncWrite + Unpin> AsyncWrite for Pipe<T> {
         // previous write is outstanding, and delivers its completion error here.
         // Unlike readiness alone, this clears stale readiness and waits for IOCP.
         // The new empty write carries no frame bytes; drop cancels it if pending.
-        Pin::new(&mut self.0).poll_write(cx, &[]).map_ok(|_| ())
+        //
+        // Match Unix socket flush() semantics once the payload write itself has
+        // been accepted by write_all: if the peer already read the frame, wrote
+        // any reply, and closed its pipe handle before this empty write runs,
+        // mio's 0-byte WriteFile probe fails with ERROR_NO_DATA ("The pipe is
+        // being closed."). A peer that closed before write_all fails in
+        // write_all itself, and one that closed without replying surfaces on
+        // the next read_frame or write_frame.
+        match Pin::new(&mut self.0).poll_write(cx, &[]) {
+            Poll::Ready(Ok(_)) => Poll::Ready(Ok(())),
+            Poll::Ready(Err(error)) if error.raw_os_error() == Some(ERROR_NO_DATA as i32) => {
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => Poll::Pending,
+        }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -378,6 +393,63 @@ mod tests {
         })
         .await
         .expect("pending native write retained its pipe handle");
+    }
+
+    #[tokio::test]
+    async fn flush_after_peer_replies_and_closes_preserves_reply() {
+        use tokio::io::AsyncWriteExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let directory = UserDirectory::open_in(root.path()).unwrap();
+        let endpoint = EndpointId::fresh();
+        let mut listener = Listener::bind(
+            &directory,
+            &endpoint,
+            &crate::local_ipc::storage::MutationGuard::acquire(&directory).unwrap(),
+        )
+        .unwrap();
+        let client = ClientOptions::new().open(&listener.name).unwrap();
+        let mut accepted = listener.accept().await.unwrap();
+        let mut pipe = Pipe(client);
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+
+        let server = async {
+            assert_eq!(
+                accepted.read_frame(Duration::from_secs(2)).await.unwrap(),
+                b"probe"
+            );
+            accepted
+                .write_frame(b"reply", Duration::from_secs(2))
+                .await
+                .unwrap();
+            drop(accepted);
+            closed_tx.send(()).unwrap();
+        };
+
+        let client = async {
+            let payload = b"probe";
+            let mut frame = Vec::with_capacity(4 + payload.len());
+            frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            frame.extend_from_slice(payload);
+            pipe.write_all(&frame).await.unwrap();
+            closed_rx.await.unwrap();
+            pipe.flush().await.unwrap();
+            let mut connection = Connection::new(pipe, std::process::id());
+            assert_eq!(
+                connection.read_frame(Duration::from_secs(2)).await.unwrap(),
+                b"reply"
+            );
+            assert_eq!(
+                connection
+                    .write_frame(b"after close", Duration::from_secs(2))
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::BrokenPipe
+            );
+        };
+
+        tokio::join!(server, client);
     }
 
     #[tokio::test]
