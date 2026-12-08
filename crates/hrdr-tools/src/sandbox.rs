@@ -177,10 +177,11 @@ impl SandboxPolicy {
     /// Writable (mode `Write` only): `cwd`, [`std::env::temp_dir`],
     /// [`session_scratch_dir`], [`tool_output_dir`], the git metadata roots a
     /// linked worktree needs for git to work in it (see
-    /// [`git_metadata_roots`]), the package-manager caches
-    /// ([`package_cache_roots`]), then the caller's configured `extras`. Every
-    /// root is run through [`canonicalize_nearest`] and deduped (a root already
-    /// under an earlier root is dropped).
+    /// [`git_metadata_roots`]), an enclosing repository's `.git` directory when
+    /// `cwd` sits below a normal checkout root ([`enclosing_git_dir`]), the
+    /// package-manager caches ([`package_cache_roots`]), then the caller's
+    /// configured `extras`. Every root is run through [`canonicalize_nearest`]
+    /// and deduped (a root already under an earlier root is dropped).
     ///
     /// Readable roots (`cwd`, scratch, tool-output) are only ever CONSULTED in
     /// [`SandboxMode::Jail`] — the one mode that confines reads. `Read` and
@@ -470,31 +471,97 @@ fn dead_pid_dirs(parent: &Path, prefix: &str, keep: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Extra writable roots a linked git worktree needs for git to work in it.
-/// Empty when `<cwd>/.git` is a directory (a normal checkout: `.git` is under
-/// cwd, already writable) or absent (not a repo).
-///
-/// In a linked worktree `<cwd>/.git` is a *file* pointing at
-/// `<repo>/.git/worktrees/<name>/`, and git keeps nearly everything — objects,
-/// refs, reflogs, `packed-refs`, config, hooks — in the **parent** repo's
-/// `.git`. So the grant is that whole directory (and the worktree's private
-/// gitdir, normally inside it): what an agent in a plain checkout already has,
-/// its `.git` being under its cwd. Committing, tagging, stashing, fetching and
-/// git's own maintenance then work as they would there, in either ref format.
-/// That includes moving the branch the parent checkout is on, and writing the
-/// hooks and config (`core.fsmonitor`, filters, `diff.external`, …) that the
-/// user's next git command there runs, unconfined — accepted on purpose:
-/// isolating a worktree from its parent served the removed sub-agent
-/// worktrees, not a worktree the user made. The parent's working tree is not
-/// granted. `common` comes first, so the gitdir — normally inside it — is
-/// deduped away rather than listed twice.
-fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
-    let dot_git = cwd.join(".git");
-    if !dot_git.is_file() {
-        return Vec::new();
+/// Canonical starting path for repository-boundary walks, resolving relative
+/// paths against the process cwd so ancestor traversal never stops at `""`.
+fn canonical_walk_start(cwd: &Path) -> PathBuf {
+    if cwd.is_absolute() {
+        canonicalize_nearest(cwd)
+    } else if let Ok(cur) = std::env::current_dir() {
+        canonicalize_nearest(&cur.join(cwd))
+    } else {
+        canonicalize_nearest(cwd)
     }
-    // Malformed pointers fail open to "no extras": worse ergonomics for a
-    // broken worktree, never a wider boundary.
+}
+
+/// Classification of the nearest `.git` entry at or above `cwd`.
+enum NearestDotGit {
+    /// `<dir>/.git` is a directory (normal checkout). `strict_ancestor` is
+    /// true when `dir` is strictly above `cwd`, false when `dir` is `cwd`.
+    Dir {
+        dot_git: PathBuf,
+        strict_ancestor: bool,
+    },
+    /// `<dir>/.git` is a regular file (linked worktree or submodule pointer).
+    File {
+        repo_root: PathBuf,
+        dot_git: PathBuf,
+    },
+    /// `<dir>/.git` exists as a dangling symlink or special entry: marks a
+    /// boundary neither helper may climb past.
+    Other,
+}
+
+/// Find the nearest `.git` entry walking from `cwd` through its ancestors,
+/// stopping at the first one encountered regardless of kind.
+fn find_nearest_dot_git(cwd: &Path) -> Option<NearestDotGit> {
+    let start = canonical_walk_start(cwd);
+    for dir in start.ancestors() {
+        let dot_git = dir.join(".git");
+        match std::fs::metadata(&dot_git) {
+            Ok(meta) if meta.is_dir() => {
+                return Some(NearestDotGit::Dir {
+                    dot_git,
+                    strict_ancestor: dir != start.as_path(),
+                });
+            }
+            Ok(meta) if meta.is_file() => {
+                return Some(NearestDotGit::File {
+                    repo_root: dir.to_path_buf(),
+                    dot_git,
+                });
+            }
+            Ok(_) => return Some(NearestDotGit::Other),
+            Err(_) => {
+                // A dangling symlink or unreadable `.git` entry still marks a
+                // boundary: stop rather than climbing past it.
+                if std::fs::symlink_metadata(&dot_git).is_ok() {
+                    return Some(NearestDotGit::Other);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extra writable roots a linked git worktree needs for git to work in it.
+/// Walks `cwd` and its ancestors via [`find_nearest_dot_git`], stopping at the
+/// first `.git` entry found. Empty when the nearest `.git` is a directory (a
+/// normal checkout — either under `cwd` or handled by [`enclosing_git_dir`],
+/// never walking past it into an enclosing worktree), when no `.git` exists in
+/// any ancestor (not a repo), or when the `.git` file is malformed or lacks a
+/// valid `commondir`.
+///
+/// In a linked worktree `<root>/.git` is a *file* pointing at
+/// `<repo>/.git/worktrees/<name>/` (resolved relative to `<root>`, not `cwd`),
+/// and git keeps nearly everything — objects, refs, reflogs, `packed-refs`,
+/// config, hooks — in the **parent** repo's `.git`. So the grant is that whole
+/// directory (and the worktree's private gitdir, normally inside it): what an
+/// agent in a plain checkout already has, its `.git` being under its cwd.
+/// Committing, tagging, stashing, fetching and git's own maintenance then work
+/// as they would there, in either ref format. That includes moving the branch
+/// the parent checkout is on, and writing the hooks and config
+/// (`core.fsmonitor`, filters, `diff.external`, …) that the user's next git
+/// command there runs, unconfined — accepted on purpose: isolating a worktree
+/// from its parent served the removed sub-agent worktrees, not a worktree the
+/// user made. The parent's working tree is not granted. `common` comes first,
+/// so the gitdir — normally inside it — is deduped away rather than listed
+/// twice.
+fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
+    let Some(NearestDotGit::File { repo_root, dot_git }) = find_nearest_dot_git(cwd) else {
+        return Vec::new();
+    };
+    // Malformed pointers fail closed to "no extras": worse ergonomics for a
+    // broken worktree, never a wider boundary or climbing past this `.git`.
     let Ok(text) = std::fs::read_to_string(&dot_git) else {
         return Vec::new();
     };
@@ -507,14 +574,18 @@ fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
     else {
         return Vec::new();
     };
-    let gitdir = canonicalize_nearest(&crate::resolve_under(cwd, target));
+    let gitdir = canonicalize_nearest(&crate::resolve_under(&repo_root, target));
     if !gitdir.is_dir() {
         return Vec::new();
     }
     let Ok(commondir) = std::fs::read_to_string(gitdir.join("commondir")) else {
         return Vec::new();
     };
-    let common = canonicalize_nearest(&crate::resolve_under(&gitdir, commondir.trim()));
+    let commondir = commondir.trim();
+    if commondir.is_empty() {
+        return Vec::new();
+    }
+    let common = canonicalize_nearest(&crate::resolve_under(&gitdir, commondir));
     if !common.is_dir() {
         return Vec::new();
     }
@@ -534,23 +605,18 @@ fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
 /// is the entire point of scoping it.
 ///
 /// Deliberately not the enclosing repo's whole worktree, and deliberately the
-/// resolved `.git` — a linked worktree's `<cwd>/.git` is a *file*, handled by
-/// [`git_metadata_roots`] instead.
+/// resolved `.git` — shares [`find_nearest_dot_git`] with
+/// [`git_metadata_roots`], so a nested repo root, linked worktree `.git` file,
+/// or dangling `.git` symlink stops the walk rather than climbing to an outer
+/// checkout.
 fn enclosing_git_dir(cwd: &Path) -> Option<PathBuf> {
-    let mut dir = canonicalize_nearest(cwd).parent().map(Path::to_path_buf);
-    while let Some(d) = dir {
-        let dot_git = d.join(".git");
-        if dot_git.is_dir() {
-            return Some(dot_git);
-        }
-        // A `.git` *file* here is a linked worktree's pointer, and following it is
-        // `git_metadata_roots`'s job.
-        if dot_git.is_file() {
-            return None;
-        }
-        dir = d.parent().map(Path::to_path_buf);
+    match find_nearest_dot_git(cwd) {
+        Some(NearestDotGit::Dir {
+            dot_git,
+            strict_ancestor: true,
+        }) => Some(dot_git),
+        _ => None,
     }
-    None
 }
 
 /// Home directory, cross-platform (`$HOME`, else `%USERPROFILE%`). `None` in an
@@ -2317,6 +2383,273 @@ mod tests {
         check_write(&policy, &parent_checkout).expect_err("the parent's working tree");
     }
 
+    #[test]
+    fn git_metadata_roots_from_a_subdirectory_of_a_linked_worktree() {
+        if which::which("git").is_err() {
+            return; // best-effort: exercise the real backend when available
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, wt) = repo_with_linked_worktree(dir.path());
+        let scoped = wt.join("crates").join("foo");
+        std::fs::create_dir_all(scoped.join("src")).unwrap();
+
+        let roots = git_metadata_roots(&scoped);
+        let common = canonicalize_nearest(&repo.join(".git"));
+        let gitdir = canonicalize_nearest(&common.join("worktrees").join("wt"));
+        let got: Vec<PathBuf> = roots.iter().map(|r| canonicalize_nearest(r)).collect();
+        assert_eq!(got, vec![common.clone(), gitdir.clone()]);
+        assert_eq!(enclosing_git_dir(&scoped), None);
+
+        let policy = SandboxPolicy {
+            mode: SandboxMode::Write,
+            writable_roots: canonical_roots(
+                std::iter::once(scoped.clone())
+                    .chain(roots)
+                    .collect::<Vec<_>>(),
+            ),
+            readable_roots: Vec::new(),
+            cache_roots: Vec::new(),
+            wrap_tool_results: false,
+        };
+        for allowed in [
+            scoped.join("src").join("lib.rs"),
+            common.join("index"),
+            common.join("refs").join("heads").join("feature"),
+            common.join("objects").join("aa").join("bb"),
+            gitdir.join("index"),
+            gitdir.join("HEAD"),
+        ] {
+            check_write(&policy, &allowed)
+                .unwrap_or_else(|e| panic!("{} must be writable: {e}", allowed.display()));
+        }
+        // Neither the parent repo's working tree nor sibling directories in the
+        // linked worktree outside `scoped` are granted.
+        for denied in [
+            canonicalize_nearest(&repo).join("tracked.txt"),
+            wt.join("crates").join("bar").join("src").join("lib.rs"),
+            wt.join("top.txt"),
+        ] {
+            assert!(
+                check_write(&policy, &denied).is_err(),
+                "{} must stay read-only",
+                denied.display()
+            );
+        }
+    }
+
+    #[test]
+    fn git_metadata_roots_resolves_relative_gitdir_against_worktree_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_git = dir.path().join("repo").join(".git");
+        let worktree_gitdir = repo_git.join("worktrees").join("wt");
+        std::fs::create_dir_all(&worktree_gitdir).unwrap();
+        std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
+
+        let wt = dir.path().join("wt");
+        let scoped = wt.join("crates").join("foo");
+        std::fs::create_dir_all(&scoped).unwrap();
+        // Relative to `wt`, NOT to `wt/crates/foo`.
+        std::fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+
+        let expected = vec![
+            canonicalize_nearest(&repo_git),
+            canonicalize_nearest(&worktree_gitdir),
+        ];
+        assert_eq!(git_metadata_roots(&scoped), expected);
+        assert_eq!(
+            git_metadata_roots(&scoped.join("not_created_yet")),
+            expected
+        );
+    }
+
+    #[test]
+    fn git_metadata_roots_stops_at_nested_normal_checkout_inside_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_git = dir.path().join("repo").join(".git");
+        let worktree_gitdir = repo_git.join("worktrees").join("wt");
+        std::fs::create_dir_all(&worktree_gitdir).unwrap();
+        std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
+
+        let wt = dir.path().join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+        // Sanity check: the outer worktree and plain subdirectories resolve.
+        let plain_sub = wt.join("plain_sub");
+        std::fs::create_dir_all(&plain_sub).unwrap();
+        assert_eq!(git_metadata_roots(&wt).len(), 2);
+        assert_eq!(git_metadata_roots(&plain_sub).len(), 2);
+
+        // A normal checkout nested inside the linked worktree stops the walk.
+        let nested = wt.join("vendor").join("nested");
+        let nested_sub = nested.join("src");
+        std::fs::create_dir_all(nested.join(".git")).unwrap();
+        std::fs::create_dir_all(&nested_sub).unwrap();
+
+        assert!(git_metadata_roots(&nested).is_empty());
+        assert!(git_metadata_roots(&nested_sub).is_empty());
+        assert_eq!(
+            enclosing_git_dir(&nested_sub),
+            Some(canonicalize_nearest(&nested.join(".git")))
+        );
+    }
+
+    #[test]
+    fn git_metadata_roots_stops_at_malformed_dot_git_file_inside_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_git = dir.path().join("repo").join(".git");
+        let worktree_gitdir = repo_git.join("worktrees").join("wt");
+        std::fs::create_dir_all(&worktree_gitdir).unwrap();
+        std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
+
+        let wt = dir.path().join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+        // Sanity check: the outer worktree and plain subdirectories resolve.
+        let plain_sub = wt.join("plain_sub");
+        std::fs::create_dir_all(&plain_sub).unwrap();
+        assert_eq!(git_metadata_roots(&wt).len(), 2);
+        assert_eq!(git_metadata_roots(&plain_sub).len(), 2);
+
+        // 1. Unparseable `.git` file stops the walk.
+        let garbage = wt.join("garbage");
+        let garbage_sub = garbage.join("deep").join("sub");
+        std::fs::create_dir_all(&garbage_sub).unwrap();
+        std::fs::write(garbage.join(".git"), "not a gitdir pointer\n").unwrap();
+        assert!(git_metadata_roots(&garbage).is_empty());
+        assert!(git_metadata_roots(&garbage_sub).is_empty());
+
+        // 2. `.git` file pointing at a non-existent gitdir stops the walk.
+        let dangling = wt.join("dangling");
+        let dangling_sub = dangling.join("sub");
+        std::fs::create_dir_all(&dangling_sub).unwrap();
+        std::fs::write(dangling.join(".git"), "gitdir: ../does-not-exist\n").unwrap();
+        assert!(git_metadata_roots(&dangling_sub).is_empty());
+
+        // 3. Valid gitdir with no `commondir` (e.g. a submodule) stops the walk.
+        let submod_gitdir = repo_git.join("modules").join("submod");
+        std::fs::create_dir_all(&submod_gitdir).unwrap();
+        let submod = wt.join("submod");
+        let submod_sub = submod.join("sub");
+        std::fs::create_dir_all(&submod_sub).unwrap();
+        std::fs::write(
+            submod.join(".git"),
+            format!("gitdir: {}\n", submod_gitdir.display()),
+        )
+        .unwrap();
+        assert!(git_metadata_roots(&submod_sub).is_empty());
+
+        // 4. Valid gitdir with a blank `commondir` stops the walk.
+        let empty_common_gitdir = repo_git.join("worktrees").join("empty_common");
+        std::fs::create_dir_all(&empty_common_gitdir).unwrap();
+        std::fs::write(empty_common_gitdir.join("commondir"), "   \n").unwrap();
+        let empty_common = wt.join("empty_common");
+        let empty_common_sub = empty_common.join("sub");
+        std::fs::create_dir_all(&empty_common_sub).unwrap();
+        std::fs::write(
+            empty_common.join(".git"),
+            format!("gitdir: {}\n", empty_common_gitdir.display()),
+        )
+        .unwrap();
+        assert!(git_metadata_roots(&empty_common_sub).is_empty());
+    }
+
+    #[test]
+    fn enclosing_git_dir_stops_at_nested_repo_or_worktree_root_inside_outer_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        let plain_sub = outer.join("plain_sub");
+        std::fs::create_dir_all(outer.join(".git")).unwrap();
+        std::fs::create_dir_all(&plain_sub).unwrap();
+        // Sanity check: a plain subdirectory inside `outer` gets `outer/.git`.
+        assert_eq!(
+            enclosing_git_dir(&plain_sub),
+            Some(canonicalize_nearest(&outer.join(".git")))
+        );
+
+        // A nested normal repo root inside `outer` already owns its own `.git`
+        // under cwd; `enclosing_git_dir` must NOT climb past it to `outer/.git`.
+        let nested = outer.join("nested");
+        let nested_sub = nested.join("src");
+        std::fs::create_dir_all(nested.join(".git")).unwrap();
+        std::fs::create_dir_all(&nested_sub).unwrap();
+        assert_eq!(enclosing_git_dir(&nested), None);
+        assert_eq!(
+            enclosing_git_dir(&nested_sub),
+            Some(canonicalize_nearest(&nested.join(".git")))
+        );
+
+        // A linked worktree root nested inside `outer` has a `.git` file;
+        // `enclosing_git_dir` must stop there rather than granting `outer/.git`.
+        let repo_git = dir.path().join("repo").join(".git");
+        let wt_gitdir = repo_git.join("worktrees").join("wt");
+        std::fs::create_dir_all(&wt_gitdir).unwrap();
+        std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
+        let wt = outer.join("wt");
+        let wt_sub = wt.join("src");
+        std::fs::create_dir_all(&wt_sub).unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir.display()),
+        )
+        .unwrap();
+        assert_eq!(enclosing_git_dir(&wt), None);
+        assert_eq!(enclosing_git_dir(&wt_sub), None);
+        let expected = vec![
+            canonicalize_nearest(&repo_git),
+            canonicalize_nearest(&wt_gitdir),
+        ];
+        assert_eq!(git_metadata_roots(&wt), expected);
+        assert_eq!(git_metadata_roots(&wt_sub), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_dot_git_symlink_stops_both_git_root_resolvers() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Inside a normal checkout: a dangling `.git` symlink stops
+        //    `enclosing_git_dir` from climbing to the outer `.git/`.
+        let outer = dir.path().join("outer");
+        let outer_plain = outer.join("plain_sub");
+        std::fs::create_dir_all(outer.join(".git")).unwrap();
+        std::fs::create_dir_all(&outer_plain).unwrap();
+        assert_eq!(
+            enclosing_git_dir(&outer_plain),
+            Some(canonicalize_nearest(&outer.join(".git")))
+        );
+
+        let broken_in_outer = outer.join("broken");
+        let broken_in_outer_sub = broken_in_outer.join("sub");
+        std::fs::create_dir_all(&broken_in_outer_sub).unwrap();
+        std::os::unix::fs::symlink(
+            dir.path().join("no-such-target"),
+            broken_in_outer.join(".git"),
+        )
+        .unwrap();
+        assert_eq!(enclosing_git_dir(&broken_in_outer), None);
+        assert_eq!(enclosing_git_dir(&broken_in_outer_sub), None);
+
+        // 2. Inside a linked worktree: a dangling `.git` symlink stops
+        //    `git_metadata_roots` from climbing to the outer worktree's `.git`.
+        let repo_git = dir.path().join("repo").join(".git");
+        let wt_gitdir = repo_git.join("worktrees").join("wt");
+        std::fs::create_dir_all(&wt_gitdir).unwrap();
+        std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
+        let wt = dir.path().join("wt");
+        let wt_plain = wt.join("plain_sub");
+        std::fs::create_dir_all(&wt_plain).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+        assert_eq!(git_metadata_roots(&wt_plain).len(), 2);
+
+        let broken_in_wt = wt.join("broken");
+        let broken_in_wt_sub = broken_in_wt.join("sub");
+        std::fs::create_dir_all(&broken_in_wt_sub).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("no-such-target"), broken_in_wt.join(".git"))
+            .unwrap();
+        assert!(git_metadata_roots(&broken_in_wt).is_empty());
+        assert!(git_metadata_roots(&broken_in_wt_sub).is_empty());
+    }
+
     /// "Is it under a writable root" is the ONLY question a write has to answer.
     ///
     /// There used to be a second one: a `.git` component anywhere in the
@@ -2987,6 +3320,73 @@ mod tests {
             "the parent checkout was written: {out}"
         );
         assert!(!escaped.exists(), "a file landed in the parent checkout");
+    }
+
+    /// A confined shell rooted in a subdirectory of a linked worktree can
+    /// commit there while both the parent checkout and sibling directories in
+    /// the linked worktree stay read-only.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_linked_worktree_subdirectory_commits_while_parent_and_siblings_stay_blocked() {
+        let Some(shell) = confined_shell() else {
+            return;
+        };
+        if which::which("git").is_err() {
+            return; // best-effort: exercise the real backend when available
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, wt) = repo_with_linked_worktree(dir.path());
+        let scoped = wt.join("crates").join("foo");
+        let sibling = wt.join("crates").join("bar");
+        std::fs::create_dir_all(&scoped).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+
+        let mut roots = vec![canonicalize_nearest(&scoped)];
+        roots.extend(
+            git_metadata_roots(&scoped)
+                .iter()
+                .map(|r| canonicalize_nearest(r)),
+        );
+        let mut ctx = crate::ToolContext::new(scoped.clone());
+        ctx.sandbox = std::sync::Arc::new(SandboxPolicy {
+            mode: SandboxMode::Write,
+            writable_roots: roots,
+            readable_roots: Vec::new(),
+            cache_roots: Vec::new(),
+            wrap_tool_results: false,
+        });
+
+        std::fs::write(scoped.join("f.txt"), "hi").unwrap();
+        let ident = "-c user.email=t@example.com -c user.name=t";
+        let out = run_shell(
+            shell,
+            &ctx,
+            &format!("git add f.txt && git {ident} commit -q -m sub-mine"),
+        )
+        .await;
+        assert!(
+            !out.contains("[exit status"),
+            "the worktree subdirectory commit failed: {out}"
+        );
+        let log = std::process::Command::new("git")
+            .args(["log", "--oneline"])
+            .current_dir(&scoped)
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&log.stdout).contains("sub-mine"),
+            "the commit did not land: {log:?}"
+        );
+
+        for escaped in [repo.join("escaped.txt"), sibling.join("escaped.txt")] {
+            let out = run_shell(shell, &ctx, &format!("printf x > '{}'", escaped.display())).await;
+            assert!(
+                out.contains("[exit status"),
+                "{} was written: {out}",
+                escaped.display()
+            );
+            assert!(!escaped.exists(), "a file landed at {}", escaped.display());
+        }
     }
 
     /// **`jail`'s read confinement is in-process, and that is the whole of it.**

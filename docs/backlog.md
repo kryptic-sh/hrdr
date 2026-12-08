@@ -2408,11 +2408,6 @@ Not bugs; things whose surprise is worth having written down.
   — question for the owner; see the index at the top]** A judgment call, not
   your word. **Question:** keep the labelled partial, or add the discard event
   so a retried reply replaces it?
-- **A cwd below a linked worktree's root gets no git roots.**
-  `git_metadata_roots` needs `<cwd>/.git`, and `enclosing_git_dir` deliberately
-  returns `None` when it reaches a `.git` file, so hrdr started in a
-  subdirectory of a linked worktree cannot commit from the confined shell.
-  Predates the 2026-11-29 grant change; found by its review, not reproduced.
 - **Input-path unification UX.** Since "every user message is a queued `Steer`",
   a submitted message renders when its `Steered` event is pumped (a beat after
   submit) rather than synchronously, matching sub-agent behaviour. Intended and

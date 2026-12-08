@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Linked worktree subdirectories now receive git metadata write roots.**
+  `git_metadata_roots` (`crates/hrdr-tools/src/sandbox.rs`) previously checked
+  only `<cwd>/.git`, so starting hrdr or scoping a write sub-agent to a
+  subdirectory of a linked worktree left both `git_metadata_roots` and
+  `enclosing_git_dir` returning nothing and caused confined `git add`/`commit`
+  calls to fail. It now walks ancestors from `cwd` to the nearest `.git` entry,
+  resolves relative `gitdir:` pointers against the worktree root containing
+  `.git`, grants the parent repo's `commondir` and worktree gitdir without
+  widening access to sibling directories or the parent checkout, and stops at
+  nested `.git/` directories or malformed `.git` files rather than climbing past
+  them. (`crates/hrdr-tools`).
+
 ## [0.22.0] - 2026-12-05
 
 ### Added
