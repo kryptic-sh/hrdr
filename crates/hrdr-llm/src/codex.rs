@@ -2050,4 +2050,137 @@ mod tests {
             "the item is stored verbatim; the one with no encrypted state is dropped"
         );
     }
+
+    // ── deterministic property / fuzz-style stress tests ──────────────────────
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+    }
+
+    fn mutate_json_value(v: &mut Value, rng: &mut Rng, depth: usize) {
+        if depth > 4 {
+            return;
+        }
+        match rng.gen_range(8) {
+            0 => *v = Value::Null,
+            1 => *v = json!(rng.next_u64()),
+            2 => *v = json!(-((rng.next_u64() >> 1) as i64)),
+            3 => {
+                const STRINGS: &[&str] = &[
+                    "",
+                    "fc_1",
+                    "fc_2",
+                    "function_call",
+                    "reasoning",
+                    "max_output_tokens",
+                    "content_filter",
+                    "rate_limit_exceeded",
+                    "server_error",
+                    "insufficient_quota",
+                    "{\"path\":\"x.rs\"}",
+                    "🦀€\0\n",
+                ];
+                *v = json!(STRINGS[rng.gen_range(STRINGS.len())]);
+            }
+            4 => *v = json!([]),
+            5 => *v = json!({}),
+            _ => match v {
+                Value::Object(map) => {
+                    let keys: Vec<String> = map.keys().cloned().collect();
+                    if !keys.is_empty() {
+                        let k = &keys[rng.gen_range(keys.len())];
+                        if rng.gen_range(3) == 0 {
+                            map.remove(k);
+                        } else if let Some(child) = map.get_mut(k) {
+                            mutate_json_value(child, rng, depth + 1);
+                        }
+                    }
+                }
+                Value::Array(arr) if !arr.is_empty() => {
+                    let idx = rng.gen_range(arr.len());
+                    mutate_json_value(&mut arr[idx], rng, depth + 1);
+                }
+                _ => {}
+            },
+        }
+    }
+
+    #[test]
+    fn prop_codex_responses_event_json_fuzz() {
+        let seeds: Vec<Value> = vec![
+            json!({"type":"response.output_text.delta","delta":"hello"}),
+            json!({"type":"response.reasoning_text.delta","delta":"thinking"}),
+            json!({"type":"response.reasoning_summary_text.delta","delta":"summary"}),
+            json!({"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read"}}),
+            json!({"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"path\":"}),
+            json!({"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"\"a.rs\"}"}),
+            json!({"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":"{\"path\":\"a.rs\"}"}}),
+            json!({"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque-blob"}}),
+            json!({"type":"response.completed","response":{"usage":{"input_tokens":100,"output_tokens":25,"input_tokens_details":{"cached_tokens":50},"output_tokens_details":{"reasoning_tokens":10}}}}),
+            json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":10,"output_tokens":5}}}),
+            json!({"type":"response.failed","response":{"error":{"code":"server_error","message":"boom"}}}),
+            json!({"type":"error","code":"rate_limit_exceeded","message":"too fast"}),
+            json!({"type":"error","error":{"code":"server_is_overloaded","message":"retry"}}),
+            json!({"type":"error","code":"server_error","error":{"message":"hybrid"}}),
+        ];
+
+        // Valid seed sequence still decodes into expected text, reasoning, tool call, and usage.
+        {
+            let mut state = StreamState::default();
+            let mut acc = Accumulator::new();
+            for ev in &seeds[..9] {
+                if let Some(chunk) = map_event(&mut state, ev, None).unwrap() {
+                    acc.absorb(&chunk).unwrap();
+                }
+            }
+            assert!(state.terminal_seen);
+            assert_eq!(state.reasoning_items.len(), 1);
+            assert_eq!(acc.content, "hello");
+            assert_eq!(acc.reasoning, "thinkingsummary");
+            let u = acc.usage.as_ref().unwrap();
+            assert_eq!((u.prompt_tokens, u.completion_tokens), (100, 25));
+            assert_eq!(u.cached_tokens(), Some(50));
+            assert_eq!(u.reasoning_tokens(), Some(10));
+            let msg = acc.into_message();
+            let calls = msg.tool_calls.unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].function.arguments, r#"{"path":"a.rs"}"#);
+        }
+
+        // Empty/zero usage objects return None.
+        assert!(map_usage(Some(&json!({}))).is_none());
+        assert!(map_usage(Some(&json!({"input_tokens":0,"output_tokens":0}))).is_none());
+        assert!(map_usage(Some(&json!("not-an-object"))).is_none());
+
+        let mut rng = Rng(0xC0DE_5000_0000_0004);
+        for _ in 0..300 {
+            let mut state = StreamState::default();
+            let mut acc = Accumulator::with_budget(64 * 1024);
+            let count = 1 + rng.gen_range(10);
+            for _ in 0..count {
+                let mut ev = seeds[rng.gen_range(seeds.len())].clone();
+                if rng.gen_range(4) != 0 {
+                    mutate_json_value(&mut ev, &mut rng, 0);
+                }
+                if let Ok(Some(chunk)) = map_event(&mut state, &ev, None) {
+                    let _ = acc.absorb(&chunk);
+                }
+            }
+            assert!(state.tool_slot.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+            assert!(state.reasoning_items.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+            let _ = acc.into_message();
+        }
+    }
 }

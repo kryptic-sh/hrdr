@@ -3239,4 +3239,220 @@ mod tests {
             "index 0 (redacted) must precede index 1 (plain), as Anthropic sent them"
         );
     }
+
+    // ── deterministic property / fuzz-style stress tests ──────────────────────
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+    }
+
+    fn mutate_json_value(v: &mut Value, rng: &mut Rng, depth: usize) {
+        if depth > 4 {
+            return;
+        }
+        match rng.gen_range(8) {
+            0 => *v = Value::Null,
+            1 => *v = json!(rng.next_u64()),
+            2 => *v = json!(-((rng.next_u64() >> 1) as i64)),
+            3 => {
+                const STRINGS: &[&str] = &[
+                    "",
+                    "end_turn",
+                    "max_tokens",
+                    "tool_use",
+                    "refusal",
+                    "pause_turn",
+                    "rate_limit_error",
+                    "overloaded_error",
+                    "api_error",
+                    "insufficient_quota credit balance",
+                    "🦀€\0\n",
+                ];
+                *v = json!(STRINGS[rng.gen_range(STRINGS.len())]);
+            }
+            4 => *v = json!([]),
+            5 => *v = json!({}),
+            _ => match v {
+                Value::Object(map) => {
+                    let keys: Vec<String> = map.keys().cloned().collect();
+                    if !keys.is_empty() {
+                        let k = &keys[rng.gen_range(keys.len())];
+                        if rng.gen_range(3) == 0 {
+                            map.remove(k);
+                        } else if let Some(child) = map.get_mut(k) {
+                            mutate_json_value(child, rng, depth + 1);
+                        }
+                    }
+                }
+                Value::Array(arr) if !arr.is_empty() => {
+                    let idx = rng.gen_range(arr.len());
+                    mutate_json_value(&mut arr[idx], rng, depth + 1);
+                }
+                _ => {}
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn prop_anthropic_event_json_and_model_classifier_fuzz() {
+        // `map_event` writes the process-global warning slot on unrecognized
+        // `stop_reason`s; hold the slot lock and drain afterwards so this test
+        // never races sibling stop-reason warning assertions.
+        let _guard = WARNING_SLOT.lock().await;
+
+        let seeds: Vec<Value> = vec![
+            json!({"type":"message_start","message":{"usage":{"input_tokens":100,"cache_read_input_tokens":40,"cache_creation_input_tokens":20}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"abc123"}}),
+            json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"read"}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}),
+            json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a\"}"}}),
+            json!({"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"answer"}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":50,"output_tokens_details":{"thinking_tokens":12}}}),
+            json!({"type":"message_stop"}),
+            json!({"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}),
+            json!({"type":"error","error":{"type":"overloaded_error","message":"busy"}}),
+            json!({"type":"ping"}),
+        ];
+
+        // Valid seed sequence still decodes into expected usage + tool call + text.
+        {
+            let mut tool_slot = std::collections::HashMap::new();
+            let mut next_tool = 0;
+            let mut thinking_slot = std::collections::HashMap::new();
+            let mut redacted_order = Vec::new();
+            let mut captured_bytes = 0;
+            let mut message_stop_seen = false;
+            let mut acc = crate::types::Accumulator::new();
+            for ev in &seeds[..10] {
+                if let Some(chunk) = map_event(
+                    ev,
+                    &mut tool_slot,
+                    &mut next_tool,
+                    &mut thinking_slot,
+                    &mut redacted_order,
+                    &mut captured_bytes,
+                    &mut message_stop_seen,
+                    None,
+                )
+                .unwrap()
+                {
+                    acc.absorb(&chunk).unwrap();
+                }
+            }
+            assert!(message_stop_seen);
+            assert_eq!(acc.content, "answer");
+            assert_eq!(acc.reasoning, "plan");
+            let u = acc.usage.as_ref().unwrap();
+            assert_eq!(u.prompt_tokens, 160);
+            assert_eq!(u.completion_tokens, 50);
+            assert_eq!(u.reasoning_tokens(), Some(12));
+        }
+
+        let mut rng = Rng(0xA47B_091C_0000_0003);
+
+        // Mutated event streams fed into `map_event` + `Accumulator`.
+        for _ in 0..300 {
+            let mut tool_slot = std::collections::HashMap::new();
+            let mut next_tool = 0;
+            let mut thinking_slot = std::collections::HashMap::new();
+            let mut redacted_order = Vec::new();
+            let mut captured_bytes = 0;
+            let mut message_stop_seen = false;
+            let mut acc = crate::types::Accumulator::with_budget(64 * 1024);
+
+            let count = 1 + rng.gen_range(10);
+            for _ in 0..count {
+                let mut ev = seeds[rng.gen_range(seeds.len())].clone();
+                if rng.gen_range(4) != 0 {
+                    mutate_json_value(&mut ev, &mut rng, 0);
+                }
+                if let Ok(Some(chunk)) = map_event(
+                    &ev,
+                    &mut tool_slot,
+                    &mut next_tool,
+                    &mut thinking_slot,
+                    &mut redacted_order,
+                    &mut captured_bytes,
+                    &mut message_stop_seen,
+                    None,
+                ) {
+                    let _ = acc.absorb(&chunk);
+                }
+            }
+            assert!(tool_slot.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+            assert!(thinking_slot.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+            assert!(redacted_order.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+            let _ = acc.into_message();
+        }
+
+        // Model classifier & thinking budget properties under arbitrary model ids.
+        const PARTS: &[&str] = &[
+            "claude",
+            "anthropic/",
+            "opus",
+            "sonnet",
+            "haiku",
+            "fable",
+            "mythos",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "20250514",
+            "99999999999999999999",
+            "preview",
+            "-",
+            "/",
+            "€",
+        ];
+        const EFFORTS: &[Option<&str>] = &[
+            None,
+            Some(""),
+            Some("none"),
+            Some("minimal"),
+            Some("low"),
+            Some("medium"),
+            Some("high"),
+            Some("xhigh"),
+            Some("max"),
+            Some("bogus"),
+        ];
+        const MAX_TOKENS: &[u32] = &[0, 1, 512, 1024, 2047, 2048, 8192, 65536, u32::MAX];
+
+        for _ in 0..250 {
+            let n = 1 + rng.gen_range(7);
+            let mut id = String::new();
+            for i in 0..n {
+                if i > 0 && rng.gen_range(2) == 0 {
+                    id.push('-');
+                }
+                id.push_str(PARTS[rng.gen_range(PARTS.len())]);
+            }
+            let effort = EFFORTS[rng.gen_range(EFFORTS.len())];
+            let max_tokens = MAX_TOKENS[rng.gen_range(MAX_TOKENS.len())];
+            let shape = thinking_config(&id, effort, max_tokens);
+            if let ThinkingShape::Manual { budget, .. } = shape {
+                assert!(budget >= 1024);
+                assert!(budget < max_tokens);
+                assert!(budget <= MAX_THINKING_BUDGET);
+            }
+        }
+
+        drain_warning_slot();
+    }
 }

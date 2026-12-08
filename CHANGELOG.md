@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Windows VT-input parser no longer panics on zero-coordinate CSI/mouse
+  sequences or buffers unterminated sequences without bound.** In the vendored
+  VT input parser (`crates/hrdr-tui/src/vt_input/parse.rs`),
+  `parse_csi_cursor_position`, `parse_csi_rxvt_mouse`, `parse_csi_normal_mouse`,
+  and `parse_csi_sgr_mouse` previously performed unchecked `u16` `- 1`
+  subtractions that panicked on malformed zero coordinates (`\x1B[0;0R`,
+  `\x1B[32;0;0M`, `\x1B[M   `, `\x1B[<0;0;0M`); all four now use
+  `checked_sub(1)` and reject invalid coordinates as parse errors.
+  `Parser::advance` (`crates/hrdr-tui/src/vt_input/mod.rs`) now also caps
+  incomplete non-paste sequences at 1 KiB (`MAX_SEQUENCE_BYTES`) and unclosed
+  bracketed pastes at 16 MiB (`MAX_PASTE_BYTES`), discarding overflowed partial
+  buffers instead of growing unboundedly. (`crates/hrdr-tui`).
+
 - **Windows named-pipe local IPC no longer fails with `ERROR_NO_DATA` (os
   error 232) when flushing after a fast server reply.**
   `Connection::write_frame` (`crates/hrdr-tools/src/local_ipc/transport.rs`) now

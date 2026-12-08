@@ -698,4 +698,161 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].data.len() <= MAX_BUFFER_BYTES);
     }
+
+    // ── deterministic property / fuzz-style stress tests ──────────────────────
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+
+        fn next_byte(&mut self) -> u8 {
+            (self.next_u64() >> 56) as u8
+        }
+    }
+
+    fn decode_all_at_once(input: &[u8]) -> Vec<SseEvent> {
+        let mut dec = SseDecoder::new();
+        dec.push(input).unwrap();
+        let mut out = dec.drain();
+        out.extend(dec.finish().unwrap());
+        assert_eq!(dec.buffered_bytes(), 0);
+        out
+    }
+
+    fn decode_one_byte_at_a_time(input: &[u8]) -> Vec<SseEvent> {
+        let mut dec = SseDecoder::new();
+        let mut out = Vec::new();
+        for b in input {
+            dec.push(std::slice::from_ref(b)).unwrap();
+            assert!(dec.buffered_bytes() <= input.len());
+            out.extend(dec.drain());
+        }
+        out.extend(dec.finish().unwrap());
+        assert_eq!(dec.buffered_bytes(), 0);
+        out
+    }
+
+    fn decode_random_chunks(input: &[u8], rng: &mut Rng) -> Vec<SseEvent> {
+        let mut dec = SseDecoder::new();
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while pos < input.len() {
+            // Occasionally push an empty slice to ensure zero-length chunks are no-ops.
+            if rng.gen_range(8) == 0 {
+                dec.push(&[]).unwrap();
+            }
+            let step = 1 + rng.gen_range(17);
+            let end = (pos + step).min(input.len());
+            dec.push(&input[pos..end]).unwrap();
+            assert!(dec.buffered_bytes() <= input.len());
+            out.extend(dec.drain());
+            pos = end;
+        }
+        out.extend(dec.finish().unwrap());
+        assert_eq!(dec.buffered_bytes(), 0);
+        out
+    }
+
+    fn build_adversarial_sse_stream(rng: &mut Rng) -> Vec<u8> {
+        const FRAGMENTS: &[&[u8]] = &[
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n",
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"\xE2\x82\xAC\"}}]}\r\n",
+            b"data: \xF0\x9F\xA6\x80\n",
+            b"data:no-space\n",
+            b"data:  two-spaces\n",
+            b"data:\n",
+            b"data: [DONE]\n",
+            b"event: content_block_delta\n",
+            b"event: message_stop\r\n",
+            b"event:\r\n",
+            b": keep-alive comment\n",
+            b"id: 42\n",
+            b"retry: 5000\n",
+            b"unknown: field\n",
+            b"\n",
+            b"\r\n",
+            b"\r",
+            b"data: has\x00nul\n",
+            b"data: bad-utf8-\xFF\xFE\x80\xC0\n",
+            b"data: partial-utf8-\xE2\x82\n",
+            b"data: trailing-no-newline",
+        ];
+
+        let mut buf = Vec::new();
+        let count = 1 + rng.gen_range(18);
+        for _ in 0..count {
+            buf.extend_from_slice(FRAGMENTS[rng.gen_range(FRAGMENTS.len())]);
+        }
+        // Apply random byte mutations (flips, insertions, truncations).
+        let mutations = rng.gen_range(6);
+        for _ in 0..mutations {
+            if buf.is_empty() {
+                break;
+            }
+            match rng.gen_range(4) {
+                0 => {
+                    let idx = rng.gen_range(buf.len());
+                    buf[idx] = rng.next_byte();
+                }
+                1 => {
+                    let idx = rng.gen_range(buf.len());
+                    let b = match rng.gen_range(5) {
+                        0 => b'\n',
+                        1 => b'\r',
+                        2 => 0,
+                        3 => 0xFF,
+                        _ => rng.next_byte(),
+                    };
+                    buf.insert(idx, b);
+                }
+                2 => {
+                    let idx = rng.gen_range(buf.len());
+                    buf.remove(idx);
+                }
+                _ => {
+                    let new_len = rng.gen_range(buf.len() + 1);
+                    buf.truncate(new_len);
+                }
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn prop_sse_chunk_split_invariance_and_malformed_bytes() {
+        let mut rng = Rng(0x55E0_DEC0_DE00_0001);
+
+        // Structured + mutated SSE streams: 1-byte, random-chunk, and all-at-once
+        // must always produce the exact same decoded event sequence.
+        for case in 0..300 {
+            let input = build_adversarial_sse_stream(&mut rng);
+            let whole = decode_all_at_once(&input);
+            let by_byte = decode_one_byte_at_a_time(&input);
+            let by_rand = decode_random_chunks(&input, &mut rng);
+            assert_eq!(whole, by_byte, "case {case}: 1-byte split diverged");
+            assert_eq!(whole, by_rand, "case {case}: random split diverged");
+        }
+
+        // Pure random binary buffers (including NULs, invalid UTF-8, bare CRs).
+        for case in 0..200 {
+            let len = rng.gen_range(512);
+            let input: Vec<u8> = (0..len).map(|_| rng.next_byte()).collect();
+            let whole = decode_all_at_once(&input);
+            let by_byte = decode_one_byte_at_a_time(&input);
+            let by_rand = decode_random_chunks(&input, &mut rng);
+            assert_eq!(whole, by_byte, "random case {case}: 1-byte split diverged");
+            assert_eq!(whole, by_rand, "random case {case}: random split diverged");
+        }
+    }
 }

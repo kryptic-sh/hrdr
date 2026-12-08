@@ -1694,4 +1694,244 @@ mod tests {
             None
         );
     }
+
+    // ── deterministic property / fuzz-style stress tests ──────────────────────
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+
+        fn next_byte(&mut self) -> u8 {
+            (self.next_u64() >> 56) as u8
+        }
+    }
+
+    #[test]
+    fn prop_transcript_jsonl_and_zst_replay_fuzz() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rng = Rng(0x79A4_5C91_0000_000C);
+
+        let valid_records: Vec<Record> = vec![
+            Record::Start {
+                model: "zen://kimi-k2".into(),
+                label: "worker".into(),
+                prompt: "do task".into(),
+                ts: 1_700_000_000,
+            },
+            Record::Reasoning {
+                text: "step 1\nstep 2".into(),
+            },
+            Record::Text {
+                chunk: "hello 🦀 €".into(),
+            },
+            Record::ToolStart {
+                id: "call_1".into(),
+                name: "read".into(),
+                args: r#"{"path":"src/lib.rs"}"#.into(),
+            },
+            Record::ToolOutput {
+                id: "call_1".into(),
+                chunk: "line 1\n".into(),
+            },
+            Record::ToolEnd {
+                id: "call_1".into(),
+                name: "read".into(),
+                result: "ok".into(),
+                ok: true,
+            },
+            Record::Notice { msg: "note".into() },
+            Record::Steered {
+                text: "follow up".into(),
+            },
+            Record::Error {
+                msg: "failed".into(),
+                ts: 1_700_000_005,
+            },
+            Record::End {
+                status: EndStatus::Ok,
+                bytes: 42,
+                ts: 1_700_000_010,
+            },
+        ];
+        let valid_lines: Vec<String> = valid_records
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap())
+            .collect();
+
+        // 1) Mutated single-line Record JSON fuzzing + round-trip check.
+        const GARBAGE: &[&str] = &[
+            "{",
+            "{}",
+            "[]",
+            "null",
+            "{\"t\":\"unknown\"}",
+            "{\"t\":\"start\"}",
+            "{\"t\":\"end\",\"status\":\"bogus\",\"bytes\":-1}",
+            "{\"t\":\"end\",\"status\":\"ok\",\"bytes\":18446744073709551615,\"ts\":18446744073709551615}",
+            "{\"t\":\"text\",\"chunk\":123}",
+            "{\"t\":\"tool_end\",\"id\":\"1\",\"name\":\"x\",\"result\":\"y\",\"ok\":\"yes\"}",
+            "not json at all",
+            "\0\0\0",
+        ];
+
+        for _ in 0..300 {
+            let mut line = if rng.gen_range(2) == 0 {
+                valid_lines[rng.gen_range(valid_lines.len())].clone()
+            } else {
+                GARBAGE[rng.gen_range(GARBAGE.len())].to_string()
+            };
+            if rng.gen_range(3) != 0 && !line.is_empty() {
+                let mut cut = rng.gen_range(line.len() + 1);
+                while cut > 0 && !line.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                match rng.gen_range(3) {
+                    0 => line.truncate(cut),
+                    1 => line.insert_str(cut, "\"bad\":null,"),
+                    _ => line.push_str("trailing"),
+                }
+            }
+            if let Ok(rec) = serde_json::from_str::<Record>(&line) {
+                let reencoded = serde_json::to_string(&rec).unwrap();
+                assert_eq!(serde_json::from_str::<Record>(&reencoded).unwrap(), rec);
+                let _ = rec.as_event();
+                let _ = rec.timestamp();
+            }
+        }
+
+        // 2) Mixed valid + damaged + invalid-UTF-8 `.jsonl` replay contract:
+        //    damaged lines are skipped without panicking or truncating intact
+        //    records before or after them.
+        const DAMAGED_RAW: &[&[u8]] = &[
+            b"{\"t\":\"text\",\"chunk\":\"torn",
+            b"\xFF\xFE\x80not-utf8",
+            b"{\"t\":\"text\",\"chunk\":\"torn-mid-utf8-\xE2\x82",
+            b"{\"t\":\"unknown_kind\",\"x\":1}",
+            b"not json",
+            b"\x00\x01\x02",
+        ];
+
+        // Intact JSON carrying raw invalid UTF-8 bytes inside a string is decoded
+        // lossily by `text_lines` without panicking or dropping the record.
+        let lossy_path = dir.path().join("lossy.jsonl");
+        std::fs::write(&lossy_path, b"{\"t\":\"text\",\"chunk\":\"hi-\xE2\x82\"}\n").unwrap();
+        let (lossy_entries, lossy_skipped) = fold_transcript(&lossy_path);
+        assert_eq!(lossy_skipped, 0);
+        assert_eq!(lossy_entries.len(), 1);
+
+        let jsonl_path = dir.path().join("fuzz.jsonl");
+        for case in 0..60 {
+            let mut raw = Vec::new();
+            let mut expected_skipped = 0usize;
+            // Always place an intact record before and after the damaged middle.
+            raw.extend_from_slice(
+                serde_json::to_string(&Record::Text {
+                    chunk: format!("before-{case}"),
+                })
+                .unwrap()
+                .as_bytes(),
+            );
+            raw.push(b'\n');
+
+            let middle = 1 + rng.gen_range(12);
+            for _ in 0..middle {
+                match rng.gen_range(4) {
+                    0 => {
+                        let line = &valid_lines[rng.gen_range(valid_lines.len())];
+                        raw.extend_from_slice(line.as_bytes());
+                        raw.push(b'\n');
+                    }
+                    1 => {
+                        let bad = DAMAGED_RAW[rng.gen_range(DAMAGED_RAW.len())];
+                        raw.extend_from_slice(bad);
+                        raw.push(b'\n');
+                        expected_skipped += 1;
+                    }
+                    2 => {
+                        raw.extend_from_slice(b"   \n");
+                    }
+                    _ => {
+                        let line = &valid_lines[rng.gen_range(valid_lines.len())];
+                        let cut = 1 + rng.gen_range(line.len().saturating_sub(1).max(1));
+                        raw.extend_from_slice(&line.as_bytes()[..cut]);
+                        raw.push(b'\n');
+                        expected_skipped += 1;
+                    }
+                }
+            }
+
+            raw.extend_from_slice(
+                serde_json::to_string(&Record::Notice {
+                    msg: format!("after-{case}"),
+                })
+                .unwrap()
+                .as_bytes(),
+            );
+            raw.push(b'\n');
+
+            std::fs::write(&jsonl_path, &raw).unwrap();
+            let (entries, skipped) = fold_transcript(&jsonl_path);
+            assert_eq!(
+                skipped, expected_skipped,
+                "case {case}: skipped count mismatch"
+            );
+            assert!(
+                entries.iter().any(|e| matches!(
+                    &e.kind,
+                    crate::EntryKind::Assistant(t) if t.contains(&format!("before-{case}"))
+                )),
+                "case {case}: leading valid record lost"
+            );
+            assert!(
+                entries.iter().any(|e| matches!(
+                    &e.kind,
+                    crate::EntryKind::System(m) if m == &format!("after-{case}")
+                )),
+                "case {case}: trailing valid record lost after damaged lines"
+            );
+            assert!(inspect_transcript_retention(&jsonl_path).is_some());
+        }
+
+        // 3) Corrupted / truncated / random `.jsonl.zst` files never panic.
+        let zst_path = dir.path().join("corrupt.jsonl.zst");
+        let valid_zst = zstd::encode_all(
+            format!("{}\n{}\n", valid_lines[0], valid_lines[2]).as_bytes(),
+            3,
+        )
+        .unwrap();
+        for case in 0..40 {
+            let bytes: Vec<u8> = match case % 3 {
+                0 => {
+                    let cut = rng.gen_range(valid_zst.len() + 1);
+                    valid_zst[..cut].to_vec()
+                }
+                1 => {
+                    let len = rng.gen_range(256);
+                    (0..len).map(|_| rng.next_byte()).collect()
+                }
+                _ => {
+                    let mut mutated = valid_zst.clone();
+                    if !mutated.is_empty() {
+                        let idx = rng.gen_range(mutated.len());
+                        mutated[idx] ^= 0xFF;
+                    }
+                    mutated
+                }
+            };
+            std::fs::write(&zst_path, &bytes).unwrap();
+            let _ = read_transcript(&zst_path);
+            let _ = inspect_transcript_retention(&zst_path);
+        }
+    }
 }

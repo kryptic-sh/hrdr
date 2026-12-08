@@ -3944,3 +3944,243 @@ mod retention_config_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod parser_property_tests {
+    use super::*;
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+    }
+
+    fn mutate_toml(seed: &str, rng: &mut Rng) -> String {
+        const SNIPPETS: &[&str] = &[
+            "model = \"openrouter://deepseek/deepseek-chat\"\n",
+            "model = \"://\"\n",
+            "auto_compact = true\n",
+            "auto_compact = 0.85\n",
+            "auto_compact = -1\n",
+            "auto_compact_size = \"50%\"\n",
+            "auto_compact_size = 100000\n",
+            "auto_compact_size = 0\n",
+            "auto_compact_size = 1.5\n",
+            "context_window = 0\n",
+            "context_window = 999999999999999999\n",
+            "max_tokens = 0\n",
+            "request_timeout = 0\n",
+            "temperature = nan\n",
+            "temperature = inf\n",
+            "sandbox = \"write\"\n",
+            "sandbox = \"invalid\"\n",
+            "sandbox_writable_roots = [\"relative/path\", \"/abs/path\"]\n",
+            "unknown_key = 123\n",
+            "[providers.anthropic]\nbase_url = \"https://a.example\"\n",
+            "[providers.claude]\nbase_url = \"https://b.example\"\n",
+            "[[hooks]]\nrun = \"echo hi\"\ntimeout_ms = 5000\n",
+            "[lsp]\nenabled = true\nwait_ms = 2000\n",
+            "[tool_output]\nmax_lines = 0\nmax_bytes = 0\n",
+            "[[mcp]]\nname = \"s\"\ncommand = \"echo\"\n",
+            "[[subagent]]\nname = \"rev\"\nmodel = \"zen://kimi-k2\"\n",
+            "theme = \"dark\"\n",
+            "=",
+            "[",
+            "]",
+            "\"",
+            "\0",
+            "🦀",
+            "\r\n",
+        ];
+
+        let mut lines: Vec<String> = seed.lines().map(String::from).collect();
+        let ops = 1 + rng.gen_range(5);
+        for _ in 0..ops {
+            match rng.gen_range(4) {
+                0 => {
+                    let pos = rng.gen_range(lines.len() + 1);
+                    lines.insert(pos, SNIPPETS[rng.gen_range(SNIPPETS.len())].to_string());
+                }
+                1 if !lines.is_empty() => {
+                    let idx = rng.gen_range(lines.len());
+                    lines.remove(idx);
+                }
+                2 if !lines.is_empty() => {
+                    let idx = rng.gen_range(lines.len());
+                    let mut chars: Vec<char> = lines[idx].chars().collect();
+                    if !chars.is_empty() {
+                        let cut = rng.gen_range(chars.len());
+                        chars.truncate(cut);
+                        lines[idx] = chars.into_iter().collect();
+                    }
+                }
+                _ => {
+                    let idx = rng.gen_range(lines.len() + 1);
+                    let chunk = SNIPPETS[rng.gen_range(SNIPPETS.len())];
+                    if idx < lines.len() {
+                        lines[idx].push_str(chunk);
+                    } else {
+                        lines.push(chunk.to_string());
+                    }
+                }
+            }
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn prop_config_toml_and_env_parsers_fuzz() {
+        const VALID_SEEDS: &[&str] = &[
+            "",
+            r#"
+model = "openrouter://deepseek/deepseek-chat"
+temperature = 0.2
+context_window = 128000
+max_tokens = 4096
+auto_compact = true
+auto_compact_size = "75%"
+compaction_reserved = 16384
+sandbox = "write"
+vim = true
+theme = "default"
+[tool_output]
+max_lines = 500
+max_bytes = 32768
+[lsp]
+enabled = true
+wait_secs = 2
+"#,
+            r#"
+model = "zen://kimi-k2"
+auto_compact = 0.85
+auto_compact_size = 64000
+request_timeout = 0
+[providers.custom]
+base_url = "https://api.example.com/v1"
+key_env = "CUSTOM_KEY"
+remote = true
+[[guardrails]]
+pattern = "rm -rf"
+message = "blocked"
+[[hooks]]
+run = "rustfmt {path}"
+timeout_secs = 15
+[[mcp]]
+name = "docs"
+url = "https://mcp.example.com"
+transport = "http"
+"#,
+        ];
+
+        // Valid seed configs parse with zero validation or semantic errors.
+        for (i, seed) in VALID_SEEDS.iter().enumerate() {
+            let fc: FileConfig = toml::from_str(seed)
+                .unwrap_or_else(|e| panic!("valid seed {i} failed to parse: {e}"));
+            assert!(
+                fc.validate(true).is_empty(),
+                "valid seed {i} failed validation"
+            );
+            let mut cfg = AgentConfig::default();
+            cfg.apply_file(fc);
+            assert!(
+                cfg.validate_semantics().is_empty(),
+                "valid seed {i} failed semantics"
+            );
+        }
+
+        let mut rng = Rng(0xC04F_1600_0000_000B);
+
+        // Mutated TOML documents: FileConfig parse, validate, apply_file,
+        // validate_semantics, and alias-collision detection must never panic.
+        for _ in 0..320 {
+            let seed = VALID_SEEDS[rng.gen_range(VALID_SEEDS.len())];
+            let doc = mutate_toml(seed, &mut rng);
+            let _ = provider_alias_collision_error(&doc, std::path::Path::new("config.toml"));
+            if let Ok(fc) = toml::from_str::<FileConfig>(&doc) {
+                let _ = fc.validate(true);
+                let _ = fc.validate(false);
+                let mut cfg = AgentConfig::default();
+                cfg.apply_file(fc);
+                let _ = cfg.validate_semantics();
+            }
+        }
+
+        // Pure env/scalar parsers & all ENV_SETTERS under adversarial strings.
+        const VALUE_TOKENS: &[&str] = &[
+            "",
+            " ",
+            "0",
+            "1",
+            "-1",
+            "50%",
+            "0%",
+            "100%",
+            "101%",
+            "255%",
+            "256%",
+            "100000",
+            "4294967295",
+            "4294967296",
+            "18446744073709551615",
+            "true",
+            "FALSE",
+            "yes",
+            "no",
+            "on",
+            "off",
+            "0.0",
+            "0.85",
+            "NaN",
+            "inf",
+            "-inf",
+            "write",
+            "read",
+            "jail",
+            "none",
+            "zen://kimi-k2",
+            "://",
+            "opencode/x",
+            "%",
+            "🦀",
+            "\0",
+        ];
+
+        for _ in 0..320 {
+            let n = rng.gen_range(4);
+            let mut raw = String::new();
+            for _ in 0..n {
+                raw.push_str(VALUE_TOKENS[rng.gen_range(VALUE_TOKENS.len())]);
+            }
+
+            if let Ok(sz) = AutoCompactSize::parse(&raw) {
+                // Round-trip & bounds invariant on AutoCompactSize.
+                assert_eq!(AutoCompactSize::parse(&sz.as_str()), Ok(sz));
+                match sz {
+                    AutoCompactSize::Percent(p) => assert!((1..=100).contains(&p)),
+                    AutoCompactSize::Tokens(t) => assert!(t >= 1),
+                }
+                let _ = sz.tokens(Some(128_000));
+                let _ = sz.tokens(Some(u32::MAX));
+                let _ = sz.tokens(None);
+            }
+            let _ = parse_env_bool(&raw);
+            let _ = parse_toggle_or_num(&raw);
+            let _ = parse_env_model(Some(&raw));
+
+            let mut cfg = AgentConfig::default();
+            for (_, setter) in ENV_SETTERS {
+                let _ = setter(&mut cfg, &raw);
+            }
+        }
+    }
+}

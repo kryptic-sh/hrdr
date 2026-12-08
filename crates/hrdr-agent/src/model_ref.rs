@@ -919,4 +919,145 @@ mod tests {
             Some(200_000)
         );
     }
+
+    // ── deterministic property / fuzz-style stress tests ──────────────────────
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+    }
+
+    #[test]
+    fn prop_model_ref_spec_and_provider_name_fuzz_and_round_trip() {
+        const PIECES: &[&str] = &[
+            "",
+            " ",
+            "  ",
+            "\t",
+            "\n",
+            ":",
+            "://",
+            "/",
+            "//",
+            ":/:",
+            "zen",
+            "OPENCODE",
+            "opencode-zen",
+            "go",
+            "opencode-go",
+            "claude",
+            "anthropic",
+            "openai",
+            "chatgpt",
+            "codex",
+            "openai-oauth",
+            "local",
+            "infr",
+            "deepseek",
+            "openrouter",
+            "custom-prov",
+            "deepseek-chat",
+            "claude-sonnet-4-5",
+            "gpt-5.5",
+            "llama3:8b",
+            "model/with/slashes",
+            "€",
+            "🦀",
+            "\0",
+            "\x1b",
+        ];
+
+        let base: ModelRef = "zen://kimi-k2".parse().unwrap();
+        let mut rng = Rng(0x30DE_19EF_0000_000A);
+
+        // Explicit edge cases first, then 500 generated/mutated strings.
+        let mut inputs: Vec<String> = vec![
+            "".into(),
+            "   ".into(),
+            "://".into(),
+            "://model".into(),
+            "zen://".into(),
+            "zen://   ".into(),
+            "://://".into(),
+            "a://b://c".into(),
+            "a://b://".into(),
+            "opencode/x".into(),
+            "anthropic/claude-sonnet-4".into(),
+            "openai/gpt-5".into(),
+            "x".repeat(512),
+            format!("{}://{}", "p".repeat(256), "m".repeat(256)),
+        ];
+
+        for _ in 0..500 {
+            let parts = rng.gen_range(8);
+            let mut s = String::new();
+            for _ in 0..parts {
+                s.push_str(PIECES[rng.gen_range(PIECES.len())]);
+            }
+            inputs.push(s);
+        }
+
+        for (case, s) in inputs.iter().enumerate() {
+            // ProviderName: total and idempotent.
+            let pn = ProviderName::new(s);
+            assert_eq!(
+                ProviderName::new(pn.as_str()),
+                pn,
+                "case {case}: ProviderName::new not idempotent on {s:?}"
+            );
+            let _ = catalog_provider_key(Some(s));
+            let _ = has_provider_aliases(s);
+
+            // ModelRef: no panic; every Ok round-trips via Display and serde.
+            if let Ok(mr) = s.parse::<ModelRef>() {
+                assert!(!mr.provider().as_str().is_empty(), "case {case}: {s:?}");
+                assert!(!mr.model().is_empty(), "case {case}: {s:?}");
+                let rendered = mr.to_string();
+                assert_eq!(
+                    rendered.parse::<ModelRef>(),
+                    Ok(mr.clone()),
+                    "case {case}: ModelRef round-trip failed for {s:?} -> {rendered:?}"
+                );
+                let json = serde_json::to_string(&mr).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<ModelRef>(&json).unwrap(),
+                    mr,
+                    "case {case}: ModelRef serde round-trip failed for {s:?}"
+                );
+            }
+
+            // ModelSpec: no panic; every Ok round-trips via Display and serde.
+            if let Ok(ms) = s.parse::<ModelSpec>() {
+                let rendered = ms.to_string();
+                assert_eq!(
+                    rendered.parse::<ModelSpec>(),
+                    Ok(ms.clone()),
+                    "case {case}: ModelSpec round-trip failed for {s:?} -> {rendered:?}"
+                );
+                let json = serde_json::to_string(&ms).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<ModelSpec>(&json).unwrap(),
+                    ms,
+                    "case {case}: ModelSpec serde round-trip failed for {s:?}"
+                );
+                let applied = ms.apply(&base);
+                assert_eq!(
+                    applied.is_none(),
+                    matches!(ms, ModelSpec::ProviderOnly(_)),
+                    "case {case}: apply contract mismatch for {ms:?}"
+                );
+            }
+        }
+    }
 }

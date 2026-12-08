@@ -192,4 +192,113 @@ mod tests {
             "warning: unused\tsrc/a.rs"
         );
     }
+
+    // ── deterministic property / fuzz-style stress tests ──────────────────────
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+    }
+
+    #[test]
+    fn prop_ansi_clean_invariants_under_fuzz() {
+        const PIECES: &[&str] = &[
+            "plain text ",
+            "error[E0308]",
+            "\x1b",
+            "\x1b[",
+            "\x1b[31m",
+            "\x1b[0m",
+            "\x1b[38;5;208m",
+            "\x1b[38;2;255;0;128m",
+            "\x1b[?25l",
+            "\x1b[2K\x1b[1G",
+            "\x1b[12345;67890",
+            "\x1b]",
+            "\x1b]0;window title\x07",
+            "\x1b]8;;file:///tmp/a.rs\x1b\\a.rs\x1b]8;;\x1b\\",
+            "\x1b]52;c;unterminated",
+            "\x1bP+q544e\x1b\\",
+            "\x1b(B",
+            "\x1b)0",
+            "\x1b#8",
+            "\x1b=",
+            "\x1b>",
+            "\r",
+            "\r\n",
+            "\n",
+            "\t",
+            "\0",
+            "\x07",
+            "€",
+            "🦀",
+            "日本語",
+            "e\u{0301}",
+        ];
+
+        let mut rng = Rng(0xA451_C1EA_4000_0009);
+
+        for case in 0..500 {
+            let count = rng.gen_range(24);
+            let mut input = String::new();
+            for _ in 0..count {
+                input.push_str(PIECES[rng.gen_range(PIECES.len())]);
+            }
+            // Occasionally slice at a random char boundary to produce mid-sequence truncations.
+            if !input.is_empty() && rng.gen_range(3) == 0 {
+                let mut cut = rng.gen_range(input.len() + 1);
+                while cut > 0 && !input.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                input.truncate(cut);
+            }
+
+            let cleaned = clean(&input);
+            assert!(
+                cleaned.len() <= input.len(),
+                "case {case}: clean grew output ({} > {})",
+                cleaned.len(),
+                input.len()
+            );
+            assert!(
+                !cleaned.contains('\x1b'),
+                "case {case}: ESC survived clean: {cleaned:?}"
+            );
+            assert!(
+                !cleaned.contains('\r'),
+                "case {case}: CR survived clean: {cleaned:?}"
+            );
+            assert!(
+                !needs_clean(&cleaned),
+                "case {case}: cleaned output still reports needs_clean: {cleaned:?}"
+            );
+
+            // Idempotence and zero-allocation borrow on already-clean text.
+            let second = clean(&cleaned);
+            assert!(
+                matches!(second, Cow::Borrowed(_)),
+                "case {case}: second clean allocated"
+            );
+            assert_eq!(second, cleaned, "case {case}: clean is not idempotent");
+
+            if !needs_clean(&input) {
+                assert!(
+                    matches!(cleaned, Cow::Borrowed(_)),
+                    "case {case}: clean allocated when needs_clean was false"
+                );
+                assert_eq!(cleaned.as_ref(), input.as_str());
+            }
+        }
+    }
 }

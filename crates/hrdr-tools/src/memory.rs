@@ -3118,4 +3118,229 @@ mod tests {
             "a stale cache entry outlived the file it was parsed from"
         );
     }
+
+    // ── deterministic property / fuzz-style stress tests ──────────────────────
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+    }
+
+    fn gen_yaml_adversarial_str(rng: &mut Rng, max_parts: usize, allow_newlines: bool) -> String {
+        const TOKENS: &[&str] = &[
+            "plain",
+            ": ",
+            ":",
+            "# comment",
+            "\"quoted\"",
+            "'single'",
+            "[a, b]",
+            "{k: v}",
+            "---",
+            "...",
+            "  ---",
+            "|",
+            ">",
+            "true",
+            "false",
+            "null",
+            "12345",
+            "0x10",
+            " ",
+            "  ",
+            "\t",
+            "&anchor",
+            "*alias",
+            "!tag",
+            "%",
+            "@",
+            "`",
+            "\\",
+            "€",
+            "🦀",
+            "日本語",
+            "- item",
+        ];
+        let count = rng.gen_range(max_parts + 1);
+        let mut out = String::new();
+        for _ in 0..count {
+            if allow_newlines && rng.gen_range(6) == 0 {
+                out.push('\n');
+            } else {
+                out.push_str(TOKENS[rng.gen_range(TOKENS.len())]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn prop_memory_frontmatter_parse_and_safe_stem_fuzz() {
+        let mut rng = Rng(0x3E30_9700_0000_0005);
+
+        const RAW_SEEDS: &[&str] = &[
+            "",
+            "---",
+            "---\n",
+            "---\n---",
+            "---\nname: a\ndescription: repo: note\n---\nbody",
+            "---\n- a\n- b\n---\n",
+            "---\njust a scalar\n---\n",
+            "---\nnull\n---\n",
+            "---\nname: [1, 2]\ndescription: {a: b}\ntype: 42\n---\nbody",
+            "---\n\tname: bad-tab\n---\n",
+            "---\r\nname: win\r\ndescription: crlf\r\ntype: project\r\n---\r\nhello\r\n",
+            "---\nname: a\n---\n---\n",
+            "# Legacy heading\nbody line",
+            "- bullet legacy\nmore",
+        ];
+
+        for seed in RAW_SEEDS {
+            let _ = parse_frontmatter(seed);
+            let _ = parse_memory(seed, "fallback");
+        }
+
+        // Deeply nested YAML mapping/sequence must never panic.
+        let deep_seq = format!("---\n{}0{}\n---\n", "[".repeat(40), "]".repeat(40));
+        let _ = parse_frontmatter(&deep_seq);
+        let _ = parse_memory(&deep_seq, "deep");
+
+        // 300+ mutated / adversarial frontmatter & memory documents.
+        for _ in 0..320 {
+            let mut doc = String::new();
+            if rng.gen_range(5) != 0 {
+                doc.push_str("---");
+                doc.push_str(if rng.gen_range(2) == 0 { "\n" } else { "\r\n" });
+            }
+            let lines = rng.gen_range(8);
+            for _ in 0..lines {
+                match rng.gen_range(5) {
+                    0 => {
+                        doc.push_str("name: ");
+                        doc.push_str(&gen_yaml_adversarial_str(&mut rng, 5, false));
+                    }
+                    1 => {
+                        doc.push_str("description: ");
+                        doc.push_str(&gen_yaml_adversarial_str(&mut rng, 6, false));
+                    }
+                    2 => {
+                        doc.push_str("type: ");
+                        doc.push_str(&gen_yaml_adversarial_str(&mut rng, 3, false));
+                    }
+                    3 => {
+                        doc.push_str(&gen_yaml_adversarial_str(&mut rng, 6, false));
+                    }
+                    _ => {
+                        doc.push('\0');
+                        doc.push_str(&gen_yaml_adversarial_str(&mut rng, 4, false));
+                    }
+                }
+                doc.push_str(if rng.gen_range(3) == 0 { "\r\n" } else { "\n" });
+            }
+            if rng.gen_range(3) != 0 {
+                doc.push_str("---\n");
+                doc.push_str(&gen_yaml_adversarial_str(&mut rng, 8, true));
+            }
+            let _ = parse_frontmatter(&doc);
+            let _ = parse_memory(&doc, "stem");
+        }
+
+        // `safe_stem` invariants over arbitrary / hostile names.
+        const HOSTILE_NAMES: &[&str] = &[
+            "",
+            "   ",
+            "---",
+            "...",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "CON",
+            "prn",
+            "Aux",
+            "NUL",
+            "COM1",
+            "com9",
+            "LPT1",
+            "lpt9",
+            "index",
+            "INDEX",
+            "memory",
+            "MEMORY",
+            "🦀🦀🦀",
+        ];
+        for name in HOSTILE_NAMES {
+            assert!(
+                safe_stem(name).is_err(),
+                "hostile name must be refused: {name:?}"
+            );
+        }
+        let long_name = "a".repeat(MAX_SLUG_LEN + 50);
+        assert!(safe_stem(&long_name).is_err());
+
+        for _ in 0..250 {
+            let candidate = gen_yaml_adversarial_str(&mut rng, 10, true);
+            if let Ok(slug) = safe_stem(&candidate) {
+                assert!(!slug.is_empty());
+                assert!(slug.len() <= MAX_SLUG_LEN);
+                assert!(
+                    slug.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                );
+                assert!(!slug.starts_with('-') && !slug.ends_with('-'));
+                assert!(!is_windows_device_name(&slug));
+                assert!(!matches!(slug.as_str(), "index" | "memory"));
+            }
+        }
+    }
+
+    #[test]
+    fn prop_memory_emit_and_parse_round_trip() {
+        let mut rng = Rng(0x3E30_9700_0000_0006);
+
+        for case in 0..220 {
+            let name = format!("mem-{case}");
+            let description = gen_yaml_adversarial_str(&mut rng, 8, true);
+            let mem_type = TYPE_ORDER[rng.gen_range(TYPE_ORDER.len())];
+            let body = gen_yaml_adversarial_str(&mut rng, 10, true);
+            let mem = Memory {
+                name: name.clone(),
+                description: description.clone(),
+                mem_type,
+                body,
+            };
+
+            let emitted = emit_memory(&mem);
+            let parsed = parse_memory(&emitted, &name).unwrap_or_else(|e| {
+                panic!(
+                    "case {case}: emitted memory failed to parse: {e}\n--- emitted ---\n{emitted}"
+                )
+            });
+            assert_eq!(parsed.name, mem.name, "case {case}: name mismatch");
+            assert_eq!(
+                parsed.description, mem.description,
+                "case {case}: description mismatch\n--- emitted ---\n{emitted}"
+            );
+            assert_eq!(
+                parsed.mem_type, mem.mem_type,
+                "case {case}: mem_type mismatch"
+            );
+            // The drift-detection contract in `backup_if_drifted`: emitting a
+            // parsed memory must reproduce the emitted file verbatim.
+            assert_eq!(
+                emit_memory(&parsed),
+                emitted,
+                "case {case}: emit_memory not idempotent after parse"
+            );
+        }
+    }
 }

@@ -6337,4 +6337,169 @@ mod migration_tests {
         assert!(body.contains("previous turn was interrupted"), "{body}");
         assert!(body.contains("#4 (watch): deploy pipeline"), "{body}");
     }
+
+    // ── deterministic property / fuzz-style stress tests ──────────────────────
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+
+        fn next_byte(&mut self) -> u8 {
+            (self.next_u64() >> 56) as u8
+        }
+    }
+
+    fn mutate_session_json(seed: &str, rng: &mut Rng) -> String {
+        const PATCHES: &[&str] = &[
+            "null",
+            "true",
+            "false",
+            "0",
+            "-1",
+            "18446744073709551615",
+            "\"\"",
+            "\"://\"",
+            "\"zen://\"",
+            "\"opencode/x\"",
+            "\"openrouter://deepseek/deepseek-chat\"",
+            "[]",
+            "{}",
+            "\"🦀\\u0000\"",
+            ",",
+            ":",
+            "\"",
+        ];
+        let mut chars: Vec<char> = seed.chars().collect();
+        let ops = 1 + rng.gen_range(5);
+        for _ in 0..ops {
+            match rng.gen_range(4) {
+                0 if !chars.is_empty() => {
+                    let idx = rng.gen_range(chars.len());
+                    chars.remove(idx);
+                }
+                1 => {
+                    let pos = rng.gen_range(chars.len() + 1);
+                    let p = PATCHES[rng.gen_range(PATCHES.len())];
+                    chars.splice(pos..pos, p.chars());
+                }
+                2 if !chars.is_empty() => {
+                    let cut = rng.gen_range(chars.len() + 1);
+                    chars.truncate(cut);
+                }
+                _ if !chars.is_empty() => {
+                    let idx = rng.gen_range(chars.len());
+                    chars[idx] =
+                        ['{', '}', '[', ']', '"', ':', ',', '0', '9', '\n'][rng.gen_range(10)];
+                }
+                _ => {}
+            }
+        }
+        chars.into_iter().collect()
+    }
+
+    #[test]
+    fn prop_session_json_and_replay_fuzz() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rng = Rng(0x5E55_1040_0000_000D);
+
+        let valid_v2 = Session {
+            version: SESSION_VERSION,
+            created: 1_700_000_000,
+            updated: 1_700_000_100,
+            state: SessionState {
+                name: "demo".into(),
+                named_by_user: true,
+                model: "openrouter://deepseek/deepseek-chat".parse().unwrap(),
+                cwd: "/tmp/proj".into(),
+                messages: vec![Message::user("hi"), Message::assistant("hello")],
+                turn_in_progress: true,
+                active_background_tasks: vec![PersistedBackgroundTask {
+                    id: 1,
+                    kind: "task".into(),
+                    label: "sub".into(),
+                }],
+                ..Default::default()
+            },
+        };
+        let v2_json = serde_json::to_string(&valid_v2).unwrap();
+        let v1_json = r#"{"version":1,"created":100,"updated":200,"name":"legacy","model":"kimi-k2","provider":"opencode","messages":[{"role":"user","content":"hi"}]}"#;
+        let v1_no_provider = r#"{"version":1,"created":100,"model":"kimi-k2","messages":[]}"#;
+        let seeds = [v2_json.as_str(), v1_json, v1_no_provider, "{}"];
+
+        // Valid seeds deserialize and restore cleanly.
+        let parsed_v2: Session = serde_json::from_str(&v2_json).unwrap();
+        assert_eq!(
+            parsed_v2.state.model.to_string(),
+            "openrouter://deepseek/deepseek-chat"
+        );
+        let parsed_v1: Session = serde_json::from_str(v1_json).unwrap();
+        assert_eq!(parsed_v1.state.model.to_string(), "zen://kimi-k2");
+        assert!(!parsed_v1.state.provider_unset);
+        let parsed_v1_unset: Session = serde_json::from_str(v1_no_provider).unwrap();
+        assert!(parsed_v1_unset.state.provider_unset);
+
+        // 250 mutated Session / SessionState JSON payloads never panic.
+        for _ in 0..250 {
+            let base = seeds[rng.gen_range(seeds.len())];
+            let payload = mutate_session_json(base, &mut rng);
+            if let Ok(session) = serde_json::from_str::<Session>(&payload) {
+                let _ = session.state.restored();
+            }
+            if let Ok(state) = serde_json::from_str::<SessionState>(&payload) {
+                let _ = state.restored();
+            }
+        }
+
+        // `Session::load_path` on corrupted `.json`, `.json.zst`, and valid `.json`
+        // paired with mutated sibling `.jsonl` and `.rounds` files never panics.
+        let json_path = dir.path().join("fuzz-session.json");
+        let jsonl_path = dir.path().join("fuzz-session.jsonl");
+        let rounds_path = dir.path().join("fuzz-session.rounds");
+        let zst_path = dir.path().join("fuzz-session.json.zst");
+
+        for case in 0..40 {
+            match case % 3 {
+                0 => {
+                    let bad_json = mutate_session_json(&v2_json, &mut rng);
+                    std::fs::write(&json_path, bad_json.as_bytes()).unwrap();
+                    let _ = Session::load_path(&json_path, true);
+                }
+                1 => {
+                    std::fs::write(&json_path, v2_json.as_bytes()).unwrap();
+                    let mut raw_jsonl = Vec::new();
+                    let len = rng.gen_range(200);
+                    for _ in 0..len {
+                        raw_jsonl.push(rng.next_byte());
+                    }
+                    std::fs::write(&jsonl_path, &raw_jsonl).unwrap();
+                    let bad_rounds = mutate_session_json(
+                        r#"{"base":2,"anchor":"abc"}
+{"messages":[{"role":"user","content":"extra"}]}"#,
+                        &mut rng,
+                    );
+                    std::fs::write(&rounds_path, bad_rounds.as_bytes()).unwrap();
+                    let loaded = Session::load_path(&json_path, true)
+                        .expect("valid session json with corrupt sidecars must still load");
+                    let _ = loaded.state.restored();
+                }
+                _ => {
+                    let len = rng.gen_range(200);
+                    let raw: Vec<u8> = (0..len).map(|_| rng.next_byte()).collect();
+                    std::fs::write(&zst_path, &raw).unwrap();
+                    let _ = Session::load_path(&zst_path, true);
+                }
+            }
+        }
+    }
 }
