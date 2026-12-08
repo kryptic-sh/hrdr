@@ -109,9 +109,8 @@ only the list. Delete a line when its question is answered.
   _Provider divergences left open by decision._
 - **Drop the `apply_cache_breakpoints` re-export from `hrdr-llm`** — a
   public-API break for a published crate. _Tidy review 2026-08-04 #9._
-- **Manual smokes that need the owner's environment** — `watch` against a real
-  GitHub run, and the DeepSeek provider with a real `DEEPSEEK_API_KEY`. _Test
-  coverage gaps._
+- **Manual smoke that needs the owner's environment** — the DeepSeek provider
+  with a real `DEEPSEEK_API_KEY`. _Test coverage gaps._
 - **`cargo-fuzz` + nightly CI fuzzing job** — deterministic property/fuzz-style
   stress tests over every untrusted-input parser seam have shipped; decide
   whether to also add `cargo-fuzz` (`libfuzzer-sys`) targets and a nightly CI
@@ -135,7 +134,7 @@ only the list. Delete a line when its question is answered.
   `compaction_tail_start` and the trailing backslash (_Correctness review
   2026-08-14_); resumed `read_only` (_Security audit 2026-08-30_); the cron late
   fire (_Correctness review 2026-09-04_); the unix completion-identity red/green
-  (_Windows support review_); per-surface shell choice (queue item 5).
+  (_Windows support review_); hook shell selection (queue item 4).
 - **Added 2026-10-20, second pass — each tagged where it lives:** an endpoint
   override for testing the OAuth exchanges (_Session coordination →
   "Config-mutation path tests"_); measuring a head-only summarization request,
@@ -164,6 +163,52 @@ only the list. Delete a line when its question is answered.
 - **Should a blocking hook that cannot run fail closed?** A `pre_tool` or
   `user_prompt` hook that times out, cannot spawn or crashes only adds a note,
   so the call or message it guards goes ahead. _Known behaviour to revisit._
+- **CI action SHA and container digest pin refresh** — add a
+  `.github/dependabot.yml` for `github-actions` or refresh pins by hand at each
+  release cut. _Considered and declined 2026-11-29 — moving the publishing
+  secrets off the org._
+- **Four unused LSP re-exports in `hrdr-tools`** (`LspFileEdits`, `LspLocation`,
+  `LspTextEdit`, `apply_lsp_edits`) — delete them at the next cut (public-API
+  break) or document why they stay. _Owed right now._
+- **OpenAI OAuth usage-dashboard parity with Codex** (blocked while no OpenAI
+  subscription) — keep `originator: hrdr`, identify the dashboard discrepancy,
+  and decide whether to adopt `x-codex-turn-state` / `x-openai-subagent`.
+  _Session coordination and queued work → Queue item 6._
+- **Send a queued message now** — keybinding (`Ctrl+Enter` vs vim mode), what
+  "now" means (cancel in-flight stream vs wait for tool vs reorder), flushing
+  one message vs the whole queue, and whether waiting peer messages are
+  included. _Session coordination and queued work → Queue item 7._
+- **Detach a foreground task so a message can land** — which tools are
+  detachable (`shell` vs MCP), early-return tool result shape, and frontend
+  binding/display. _Session coordination and queued work → Queue item 8._
+- **One messaging seam — remaining open design questions** — queue ownership
+  (Q1), cross-session child discovery (Q2), sub-agent grant/revoke, DM
+  surfacing, child-to-main visibility and sub-agent caps (Q4), in-process
+  delivery rules (Q5), and `task_steer`/`drain_background` migration (Q6).
+  _Session coordination and queued work → Queue item 9 /
+  [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md)._
+- **`git branch -D` guard vs explicit user approval** — build a per-call
+  approval channel (and whether `git push origin --delete` gets the same gate)
+  or keep the current refusal telling the user to run `-D`. _Session
+  coordination and queued work → Queue item 11._
+- **Background commands panel** — expiry window for finished commands (proposal:
+  10 minutes), live tailing vs buffered result, and open/select/close keys.
+  _Session coordination and queued work → Queue item 12._
+- **Sub-agent transcript restart and deprecated `session_*` aliases** — how
+  restarting a finished/interrupted sub-agent from its persisted transcript
+  works (continue same agent vs fresh seeded run, id-counter append), and
+  dropping deprecated `session_compress_after` / `session_purge_after` aliases
+  at the next minor. _Session coordination and queued work → Queue item 13._
+- **Gemini provider and Google AI subscription support** — choose ToS-compliant
+  Path A (native Gemini API-key provider) and/or Path B (unmodified `agy` /
+  `gemini-cli` headless/ACP). _Session coordination and queued work → Queue
+  item 14._
+- **Forked session `named_by_user` pin** — whether `Session::fork` inherits
+  `named_by_user` or starts auto-named so `rename_session` can rename it. _Known
+  behaviour to revisit._
+- **Startup entitlement pre-flight beyond ChatGPT** — whether to probe
+  non-ChatGPT providers at startup to catch revoked keys / model `403`s in the
+  picker or keep startup network-free. _Known behaviour to revisit._
 
 ---
 
@@ -261,10 +306,10 @@ push each verified slice to `main` before proceeding to the next slice.
    SMS/email-shaped: the sender is told it was sent, a reply arrives as just
    another message (no read receipt, no blocking ask). That makes each sub-agent
    an addressable endpoint (`PeerIdentity.agent` is always `"main"` today); the
-   one-seam work and the authenticated envelope (queue items 10 and 11) carry
-   the identity. How the grant is represented and revoked, how the main agent
-   sees a DM — a message, a notice or a transcript entry — and whether a
-   sub-agent sees another's DM to the main agent are open in
+   one-seam work and the authenticated envelope (queue items 9 and 10) carry the
+   identity. How the grant is represented and revoked, how the main agent sees a
+   DM — a message, a notice or a transcript entry — and whether a sub-agent sees
+   another's DM to the main agent are open in
    [plan 01](plan/01-messaging-seam.md). Headless `hrdr run` (`apps/hrdr`'s
    `headless_messaging`) registers as `run-<pid>` during its prompt's turn,
    closes admission when that turn ends, and runs the accepted messages as
@@ -467,17 +512,13 @@ push each verified slice to `main` before proceeding to the next slice.
    alone does not establish macOS/Linux runtime correctness. Record any missing
    platform verification explicitly rather than treating it as passed.
 
-2. **Remaining actionable backlog — done 2026-10-20.** Every entry was
-   classified (405 entries, each read where no status word or section placed
-   it); what is left waits on an owner answer in the index or on evidence that
-   cannot be produced here.
-3. **Backlog pruning — first pass done 2026-10-14.** Two read-only audits
+2. **Backlog pruning — first pass done 2026-10-14.** Two read-only audits
    checked the entries after this queue against the code; only entries confirmed
    resolved (re-read at the cited symbol) were deleted, and shipped review
    findings were removed from their sections. Gaps: an audit judged by reading,
    so an entry it could not decide stayed; the queue above was not audited this
    way.
-4. **Terminal titles — Windows report unresolved.** The status/cwd/name title
+3. **Terminal titles — Windows report unresolved.** The status/cwd/name title
    shipped (`hrdr-tui`'s `app::title`), and `tests/tui_pty.rs` shows on Windows
    that the OSC title reaches a ConPTY client. The reported Windows symptom (the
    tab staying `PowerShell`) was not reproduced, so its cause is unknown: a
@@ -486,14 +527,14 @@ push each verified slice to `main` before proceeding to the next slice.
    has no further detail (2026-12-03); leave it here until it reproduces — the
    first datum needed is still which terminal and profile. The macOS and Linux
    pty runs are on CI only.
-5. **Selectable shells — macOS/Linux and hook/verify coverage.** Shipped: Git
-   Bash first on Windows (`Shell::resolved`, `git_bash`), every installed shell
-   offered through the `shell` tool's `shell` argument, and dialect sections for
-   each offered shell. Verified locally on Windows only; macOS/Linux rely on CI.
-   Hooks still run the default shell only. **Decided 2026-12-03:** the TUI's
-   `!command` uses the default shell; `verify` is replaced by a prompt section
-   (queue item 14); `watch` remains until `shell background: true` ships.
-6. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
+4. **Selectable shells — macOS/Linux and hook coverage.** Shipped: Git Bash
+   first on Windows (`Shell::resolved`, `git_bash`), every installed shell
+   offered through the `shell` tool's `shell` argument (foreground and
+   `background: true`), and dialect sections for each offered shell. Verified
+   locally on Windows only; macOS/Linux rely on CI. Hooks still run the default
+   shell only. **Decided 2026-12-03:** the TUI's `!command` uses the default
+   shell.
+5. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
    verified by hand: pasting and typing in a real Windows Terminal and in a
    classic console window (the pty tests run under ConPTY only). CI's Windows
    jobs pin Microsoft's ConPTY host (`scripts/pin-conpty.ps1`), so crossterm's
@@ -510,7 +551,7 @@ push each verified slice to `main` before proceeding to the next slice.
    `every_registered_command_is_recognized_by_dispatch`. What is still open is
    only the hand check: pasting and typing in a real Windows Terminal and in a
    classic console window, which needs your machine's terminals.
-7. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
+6. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
    **Blocked 2026-12-03:** the owner has no OpenAI subscription right now, so
    the dashboard look this needs cannot happen; revisit when there is one.
    Nothing has been implemented. The comparison below stands as the starting
@@ -554,7 +595,7 @@ push each verified slice to `main` before proceeding to the next slice.
    `x-codex-turn-state` sticky routing and `x-openai-subagent` on compaction
    requests may have functional effects (cache locality, request
    classification). Adopt them as Codex-private headers, or leave them?
-8. **Send a queued message now — requested 2026-12-02.** A user message
+7. **Send a queued message now — requested 2026-12-02.** A user message
    submitted while a turn runs goes to the steering queue and is delivered at
    the top of the next round (`Agent::run` calls `drain_steering` in
    `turn_loop.rs` before each model request), i.e. only after the current
@@ -569,78 +610,73 @@ push each verified slice to `main` before proceeding to the next slice.
    decide whether it flushes one message or the whole queue, whether peer
    messages waiting behind a busy agent are included, and what happens to the
    entry-time stamp and the `Steered` event on a forced delivery.
-9. **Detach a foreground task so a message can land — requested 2026-12-02.**
-   `shell` and `verify` run in the foreground of a tool call: the model waits
-   for the result, so a queued message cannot be delivered until the command
-   finishes or the turn is cancelled — and cancelling loses the work. Cancelling
-   is the only way out today. Let a running foreground command be moved to the
+8. **Detach a foreground task so a message can land — requested 2026-12-02.** A
+   foreground `shell` call (`background: false`, the default) blocks the tool
+   call until the command finishes or the turn is cancelled — and cancelling
+   loses the work. Let an already-running foreground command be moved to the
    background, by a binding in the tool panel (candidate Ctrl+B) or as part of
    the queued-message action, so the process keeps running, its output and exit
-   status arrive later as a background-task result (`Context::background_tasks`,
-   the registry `watch` and a detached `task` already use), and the next round
-   can take the user's message while the work continues. Decide which tools are
-   detachable (`shell` yes; `verify` runs several commands in sequence; an MCP
-   call is request/response on one pipe and should be refused), how the early
-   return is represented to the model (the tool result cannot be retracted, so
-   the call must end with a "moved to background, id N" result), and what the
-   frontend shows for the detached entry.
+   status arrive later as a background-task result
+   (`ToolContext::background_tasks`, `BackgroundKind::Command`), and the next
+   round can take the user's message while the work continues. Decide which
+   tools are detachable (`shell` yes; an MCP call is request/response on one
+   pipe and should be refused), how the early return is represented to the model
+   (the tool result cannot be retracted, so the call must end with a "moved to
+   background, id N" result), and what the frontend shows for the detached
+   entry.
 
-   **Surveyed 2026-12-02 — nothing runs a user command detached today.**
-   **Direction 2026-12-03:** this is the same mechanism as queue item 14's shell
-   background work, so settle the design once and share it rather than building
-   a detach for `watch` and a background mode for `shell` separately.
-   `ShellTool::execute` awaits `run_streamed_command`, and `VerifyTool::execute`
-   awaits each check in sequence; `watch` returns an ack immediately but its
-   poller awaits each check; `task` is always detached and its schema has no
-   `background` argument (`delegation.rs` states there is no foreground mode);
-   `!command` is spawned by the TUI outside the model's turn. The process tree
-   belongs to the tool future — stdout/stderr readers, the `ProcessGroup` guard
-   and the spool state are its locals — and dropping that future kills it:
-   `ToolBatchGuard::drop` aborts every in-flight tool task when the turn is
-   cancelled. So a detach needs a supervisor task that outlives the call and a
-   way for the batch to skip that abort. `BackgroundTask` (`hrdr-tools::lib`)
-   has no command kind (`BackgroundKind` is only task/watch/cron), no pid or job
-   handle, no exit code and no live output sink. `GroupKill::release` lets a
-   self-daemonising child survive but discards the pid, so nothing can kill it
-   later; on Windows every child is spawned into a kill-on-close Job Object and
-   the release path clears the limit while keeping no handle. The spooled-output
-   plumbing (`run_streamed_command`'s overflow file, `note_spooled_command`)
-   exists, but the live stream is call-scoped. There is no running-tools panel;
-   the only panel renders `BackgroundTask` rows (`hrdr-app::subagents`).
+   **Updated 2026-12-08:** `VerifyTool` (`e1532ef`) and `WatchTool` /
+   `BackgroundKind::Watch` (`adaefb4`) have been removed, and starting a command
+   detached from the outset (`shell` with `background: true`,
+   `type: "normal" | "watch" | "verify"`) shipped in `3ecfdac` with
+   `BackgroundKind::Command`, `BackgroundTask.cancel_notify`, and live output
+   streaming into `BackgroundTask.log` (`append_background_log` /
+   `run_background_command` in `crates/hrdr-tools/src/tools/shell.rs`). What
+   still does not exist is detaching an **already-running foreground** `shell`
+   call mid-execution: `ShellTool::execute` awaits `run_streamed_command` inside
+   the tool future, where the stdout/stderr readers, `ProcessGroup` guard, and
+   spool state live, and `ToolBatchGuard::drop`
+   (`crates/hrdr-agent/src/turn_loop.rs`) aborts every in-flight tool task on
+   cancellation. Moving a running foreground call into `BackgroundKind::Command`
+   still needs a supervisor task that outlives the tool call, a way for
+   `ToolBatchGuard` to hand off rather than abort that task, and a running-tools
+   panel (only `hrdr-app::subagents` renders `BackgroundTask` rows today).
 
-10. **One messaging seam — investigation started 2026-12-02.** Cross-session
-    messaging and main ↔ sub-agent messaging should be the same seam with a
-    different transport: in process for an agent and the sub-agent it started,
-    `local_ipc` for two sessions. Today only the final `Steer` delivery is
-    shared; identity, discovery, transport, wake and provenance live in the
-    session layer, and a sub-agent has none of them (no address, no tools to
-    speak, `task_steer` is parent-only and its result arrives as a
-    `drain_background` user message). Plan, open questions and current state:
-    [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md).
-11. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
+9. **One messaging seam — investigation started 2026-12-02.** Cross-session
+   messaging and main ↔ sub-agent messaging should be the same seam with a
+   different transport: in process for an agent and the sub-agent it started,
+   `local_ipc` for two sessions. Today only the final `Steer` delivery is
+   shared; identity, discovery, transport, wake and provenance live in the
+   session layer, and a sub-agent has none of them (no address, no tools to
+   speak, `task_steer` is parent-only and its result arrives as a
+   `drain_background` user message). Plan, code trace, open questions and
+   current state: [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md).
+10. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
     system needs one authenticated messaging layer that agents use to talk to
     each other, not authentication bolted onto whichever transport carries the
-    bytes. **Decided 2026-12-03:** each session holds its own keypair (Ed25519);
-    sub-agents share the session's key and send through the same seam, so they
-    get no key of their own and an agent id is authenticated at session level
-    rather than cryptographically per agent. Every message is an envelope signed
-    by the session key naming the sender — session id, **agent id** (`main`, or
-    the sub-agent's task id), machine and key fingerprint, with the recipient in
-    the signed data too so a valid message cannot be re-aimed. The receiver
-    verifies the signature before the message enters any queue, dedupes by
-    request id, and shows the verified identity as provenance rather than the
-    claimed `SessionRef`. The same envelope type is used at every boundary; the
-    check matters across a process or machine boundary, while in-process it is
-    provenance only (the process can read everything either way). Transports
-    (in-process, `local_ipc`, SSH, TCP) only move bytes. Order: after the
-    one-seam work ([plan 01](plan/01-messaging-seam.md)); the remote transports
-    are [plan 03](plan/03-remote-messaging.md). **Decided 2026-12-03:** the
-    install (machine) key is the trust anchor a peer pins once; it certifies
-    session keys, and a session key certifies each sub-agent's short-lived key.
-    It lives in a 0600 file in the config directory. **Decided 2026-12-03:**
-    signing starts on the local pipe too, so every transport uses the same
-    signed envelope from the first slice. A changed fingerprint refuses by
-    default, and an explicit re-pair — showing old and new — is the only way
+    bytes. **Decided 2026-12-03:** identity is a three-level Ed25519 trust chain
+    matching [plan 01](plan/01-messaging-seam.md) and
+    [plan 03](plan/03-remote-messaging.md): the install (machine) key — stored
+    in a `0600` file in the config directory — is the trust anchor a peer pins
+    once; it certifies each session key; and the session key certifies a
+    short-lived key for each sub-agent (expiring with its task). The main agent
+    signs envelopes with the session key, and a sub-agent signs with its
+    short-lived key and attaches its certificate. Every envelope names the
+    sender — session id, **agent id** (`main`, or the sub-agent's task id),
+    machine and key fingerprint — plus the recipient in the signed data so a
+    valid message cannot be re-aimed. The receiver verifies machine key →
+    session certificate → agent certificate → message signature (and checks the
+    certificate's agent id against `from.agent`) before the message enters any
+    queue, dedupes by request id, and shows the verified identity as provenance
+    rather than the claimed `SessionRef`. The same envelope type is used at
+    every boundary; the check matters across a process or machine boundary,
+    while in-process it is provenance only (the process can read everything
+    either way). Transports (in-process, `local_ipc`, SSH, TCP) only move bytes.
+    Order: after the one-seam work ([plan 01](plan/01-messaging-seam.md)); the
+    remote transports are [plan 03](plan/03-remote-messaging.md). **Decided
+    2026-12-03:** signing starts on the local pipe too, so every transport uses
+    the same signed envelope from the first slice. A changed fingerprint refuses
+    by default, and an explicit re-pair — showing old and new — is the only way
     through. **Decided 2026-12-03:** the first remote transport is a custom
     framed TCP protocol under Noise IK; transports stay behind the seam, so HTTP
     can be added later without changing the envelope. It runs over any routed
@@ -660,7 +696,7 @@ push each verified slice to `main` before proceeding to the next slice.
     entries expire 30 days after they were queued; there is no relay. The first
     remote slice is text only — any text format, `text/markdown` by default —
     and attachments come after it.
-12. **The `git branch -D` guard cannot be satisfied by an explicit user approval
+11. **The `git branch -D` guard cannot be satisfied by an explicit user approval
     — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
     (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
     rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After
@@ -695,18 +731,19 @@ push each verified slice to `main` before proceeding to the next slice.
     gate. Keep `git branch -d` allowed, and do not open a hole that makes an
     unapproved delete one flag away.
 
-13. **Background commands panel — requested 2026-12-03.** A status item shows
+12. **Background commands panel — requested 2026-12-03.** A status item shows
     how many background shell commands are running; activating it opens a popup
     or panel listing them, and selecting one shows its output. They join the
     existing background-task registry (`BackgroundTask`; the
     `hrdr-app::subagents` panel renders sub-agent rows today), so one panel
-    covers sub-agents, watches and commands once `watch` is folded in. **Decided
-    2026-12-03:** a finished command stays listed with its output for a while,
-    then expires and is removed; a running one never expires. The status count
-    is the running ones. Open: the expiry window (proposal: 10 minutes), whether
-    the output view tails live (the shell tool already streams) or shows the
-    buffered result, and the keys for open/select/close.
-14. **Let a sub-agent be restarted from its persisted transcript — requested
+    covers sub-agents, crons, and background `shell` commands (including
+    `type: "watch"` and `"verify"`). **Decided 2026-12-03:** a finished command
+    stays listed with its output for a while, then expires and is removed; a
+    running one never expires. The status count is the running ones. Open: the
+    expiry window (proposal: 10 minutes), whether the output view tails live
+    (the shell tool already streams) or shows the buffered result, and the keys
+    for open/select/close.
+13. **Let a sub-agent be restarted from its persisted transcript — requested
     2026-12-04.** The persistence, retention sweep, `retention_*` config family,
     and TUI uptime/idleness worker gate halves have all shipped. What remains
     open:
@@ -723,7 +760,7 @@ push each verified slice to `main` before proceeding to the next slice.
       `session_compress_after` / `session_purge_after` (`HRDR_SESSION_*`,
       `--session-*-after`) remain as deprecated aliases of `retention_session_*`
       for now.
-15. **Gemini provider and Google AI subscription support — ToS-compliant paths,
+14. **Gemini provider and Google AI subscription support — ToS-compliant paths,
     raised 2026-12-04.** Needs the owner's call on which path(s) to build.
     **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /
     `oauth.rs` consumer-OAuth pattern — extracting or reusing `~/.gemini`,
@@ -838,19 +875,7 @@ no caller in the tree — it survives only as a public re-export of a published
 crate (found 2026-10-16).
 
 Intermittent failures seen in runs during the messaging work and not
-root-caused: session-save timing. Watch-delivery timing was the tests' own
-waits: on 2026-10-20 a full `hrdr-tools` run failed
-`watch_delivers_after_the_condition_flips` (15s wait, 3 Git Bash rounds take
-~11s idle) in three consecutive runs, then
-`watch_one_second_timeout_gets_a_polling_opportunity` (10s), while the machine
-was shared with other sessions. Both now wait `ruling_deadline` — the ceiling
-plus one `CHECK_TIMEOUT` plus one interval, by which the watch must have ruled —
-and two full runs passed. The other `wait_done` callers keep fixed 10s/15s waits
-and have not failed. (The third,
-`a_coalesced_transcript_folds_exactly_like_the_event_stream`'s `took_ms`
-mismatch, was the two folds stamping a reasoning block's duration from the wall
-clock; the test compares that a duration was recorded, not its milliseconds,
-since 2026-10-16.)
+root-caused: session-save timing.
 
 **The pty tests read the screen by stripping escapes — needs a decision.**
 **[Deferred — question for the owner; see the index at the top]**
@@ -1267,15 +1292,20 @@ live here:
   public-API break; keeping them is a bet on a future navigation tool. Decide at
   the next cut: delete the four, or document why they stay.
 
-- **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-03.** Two
-  runs (`47121592609`, `47133988659`) each ended with only the macOS `clippy`
-  and `test` jobs cancelled at exactly 15 minutes while every other job was
-  green; a rerun passed. The next rerun then had `Build aarch64-apple-darwin`
-  cancelled; one more rerun passed. No code failure was ever reported, and
-  `CI result` was green once the cancelled jobs reran. Treat a lone cancelled
-  macOS job as infrastructure first, but check whether the job hangs before the
-  cancellation, and watch for an account spending limit or a runner policy if it
-  recurs.
+- **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-02 and
+  2026-12-03.** Repeated `main` runs ended red with macOS jobs `cancelled`
+  rather than failed, with no code failure reported and all non-cancelled jobs
+  green: on 2026-12-02, `Build aarch64-apple-darwin` (runs `46863385241`,
+  `46878169171`) and `no test writes real user state macos-latest`
+  (`46878169171`, after 15 minutes — leaving the macOS leak guard unrun for
+  `6c7ffee`); on 2026-12-03, runs `47121592609` and `47133988659` each ended
+  with only macOS `clippy` and `test` cancelled at exactly 15 minutes, then a
+  rerun had `Build aarch64-apple-darwin` cancelled before passing on the next
+  rerun. Treat a lone cancelled macOS job as infrastructure first, but check
+  whether the job hangs before the cancellation, watch `ci.yml` macOS
+  concurrency, runner capacity/policy, or account spending limits if it recurs,
+  and close any coverage gap with a rerun rather than treating a cancelled job
+  as a pass.
 
 ## Deferred 2026-08-05
 
@@ -1630,8 +1660,8 @@ What is left here needs a decision, not work.
    make it tolerable, and a false positive silently drops conventions the user
    asked for. **Wants evidence of a real attempt first.**
 2. **The test nudge has no teeth.** Fired 3/3 in one session, obeyed 1/3. With
-   `verify` in place it has somewhere to escalate to instead of staying
-   advisory.
+   the prompt's CI verification gate run through `shell` (`type: "verify"`) in
+   place, decide whether the nudge should escalate or stay advisory.
 3. **The evidence gate checks presence, not relevance.** A `verification` field
    containing "git log shows 3 commits" satisfies a claim it does not support.
    Weakest of the set — whether evidence _answers_ its claim is a semantic
@@ -2161,31 +2191,12 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
   CI time budget), or treat the deterministic property tests above as
   sufficient?
 
-- **macOS CI jobs are being cancelled by the runner (noted 2026-12-02).** Three
-  consecutive `main` runs ended red with macOS jobs `cancelled` rather than
-  failed: `Build aarch64-apple-darwin` (runs `46863385241`, `46878169171`) and
-  `no test writes real user state macos-latest` (`46878169171`) — the latter
-  after 15 minutes, with no failing sibling that could explain it. Every check
-  that actually ran was green, including both leak guards on ubuntu and windows.
-  Consequence: the leak guard has not run on macOS for `6c7ffee`, and the
-  `CI result` gate reports failure purely on the cancellations. Watch whether it
-  recurs; if it does, the macOS concurrency in `ci.yml` (or a runner-capacity
-  timeout) is the place to look, and the gap should be closed by a re-run rather
-  than by treating a cancelled job as a pass.
-
 - **`a_timeout_fails_the_call_but_a_non_zero_exit_does_not` flaked once under
   load (2026-11-29, local Windows, full workspace run).** Its PowerShell case
   found no unfinished line in the output, only the timeout notice; it passed
   three times in a row alone. Not investigated: the likely cause is PowerShell
   starting too slowly under load to print its line before the test's timeout
   kills it.
-
-- **`watch` against a real GitHub run: manual smoke never ran.** **[Deferred —
-  question for the owner; see the index at the top]** The watch-tool plan's last
-  item (watch an actual tag-run CI run through `gh`) needs a live GitHub run, so
-  it was not runnable in the automated suite; every automated slice shipped (the
-  poller lifecycle, guardrails, cancel, delivery, schema bounds, prompt
-  rewiring). Run it before trusting the release flow's watch step on a real run.
 
 - **DeepSeek built-in provider: manual smoke slice never ran.** **[Deferred —
   question for the owner; see the index at the top]** The provider plan's slice
@@ -2836,12 +2847,13 @@ with the reason, don't re-file the finding.
   in-process 60-second poll thread inside a long-lived gateway daemon under
   launchd/systemd. It presupposes a resident daemon hrdr does not have and does
   not want; scheduled work for a coding agent lives in CI, and the intra-session
-  case is the `watch` tool: start a check, end the turn, get woken when it
-  flips. Note the second-order cost hermes paid: cron sessions poisoned
-  session-search ranking badly enough to need a demotion tier. The one detail
-  worth stealing if hrdr ever ships anything scheduled is the _posture_ — cron
-  runs get `skip_memory=True` unconditionally because _"cron system prompts
-  would corrupt user representations"_, and approvals fail **closed** there.
+  case is `shell` with `background: true, type: "watch"`: start a check, end the
+  turn, get woken when it finishes. Note the second-order cost hermes paid: cron
+  sessions poisoned session-search ranking badly enough to need a demotion tier.
+  The one detail worth stealing if hrdr ever ships anything scheduled is the
+  _posture_ — cron runs get `skip_memory=True` unconditionally because _"cron
+  system prompts would corrupt user representations"_, and approvals fail
+  **closed** there.
 - **Code mode / V8 tool execution.** Codex ships it and makes it mandatory on
   its newest models (`gpt-5.6-{sol,terra,luna}` declare
   `"tool_mode": "code_mode_only"`, hiding every nested tool behind `exec` in a
@@ -3190,11 +3202,6 @@ Promoted here when the effort that taught them was deleted:
 - **Threading: the TUI stays the root task on the main thread**, blocking tool
   work belongs on `spawn_blocking`, and the whole-turn agent mutex stays (the UI
   works around it with `try_lock`).
-- **`watch` is a general check-command watcher, not a CI-specific one** — the
-  check runs under the same guardrails and sandbox as `shell`, and its result
-  wakes the agent's turn like a finished background sub-agent. It reports "the
-  run finished", never "the release is published": the confirmation (enumerate
-  the jobs, check the artifact landed) stays a model step on wake.
 - **A red tag run SKIPS its publish jobs rather than failing them.** The push
   succeeds, the tag exists, nothing is published — how two tags were cut with
   nothing behind them. Enumerate the run's jobs and confirm the artifact landed;
@@ -3267,7 +3274,7 @@ and **not** fixed.
 
 - **Multiline paste** — fixed for modern console hosts (`58b2c631`); the
   bracketed-paste pty regressions run ungated on Linux, macOS and Windows CI.
-  What is left is under queue item 6 at the top of this file.
+  What is left is under queue item 5 at the top of this file.
 - **`cwd_slug` keys session folders on the raw cwd string, through an unstable
   **[Deferred — question for the owner; see the index at the top]** hash — needs
   a decision.** Two problems in `hrdr-agent`'s `paths::cwd_slug`. (1) Windows
@@ -3998,13 +4005,10 @@ session/transcript 100 MiB caps; untrusted-content envelope nonce forgery —
 `wrap_untrusted` verifies the nonce absent from the body.
 
 **Hardening (correct today, fragile):** **[Deferred — question for the owner;
-see the index at the top]** `verify` executes gate commands parsed from repo CI
-YAML — keep out of `JAIL_ TOOLS` (already is). The `--dry-run` question is moot
-since `verify` is being replaced by a prompt section (queue item 14).
-Session-file `read_only` and identity are still trusted from disk at resume
-(same-user files; the `cwd` is re-checked against the trust store since
-2026-10-15). **Question:** re-derive `read_only` on resume rather than trusting
-the file?
+see the index at the top]** Session-file `read_only` and identity are still
+trusted from disk at resume (same-user files; the `cwd` is re-checked against
+the trust store since 2026-10-15). **Question:** re-derive `read_only` on resume
+rather than trusting the file?
 
 **Coverage:** hrdr-tools walked in full incl. `mcp/` and secret_diff; the
 platform-gated backends (Windows LowIntegrity, macOS Seatbelt) were only read —
