@@ -1,0 +1,7 @@
+{"t":"start","model":"zen://kimi-k2","label":"worker","prompt":"do task","ts":1700000000}
+{"t":"reasoning","text":"step 1"}
+{"t":"text","chunk":"hello"}
+{"t":"tool_start","id":"call_1","name":"read","args":"{\"path\":\"a.rs\"}"}
+{"t":"tool_output","id":"call_1","chunk":"line 1\n"}
+{"t":"tool_end","id":"call_1","name":"read","result":"ok","ok":true}
+{"t":"end","status":"ok","bytes":5,"ts":1700000010}

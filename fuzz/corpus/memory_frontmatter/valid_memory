@@ -1,0 +1,6 @@
+---
+name: repo-note
+description: Build uses cargo nextest
+type: project
+---
+Run `cargo nextest run --workspace`.

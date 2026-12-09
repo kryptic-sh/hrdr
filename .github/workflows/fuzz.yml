@@ -1,0 +1,79 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: '0 4 * * *' # Nightly 04:00 UTC
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: 'Per-target fuzz time budget in seconds'
+        required: false
+        default: '30'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: cargo-fuzz (nightly)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: nightly
+          cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: 'fuzz -> target'
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-fuzz
+      - name: Run fuzz targets
+        shell: bash
+        env:
+          MAX_TOTAL_TIME: ${{ inputs.max_total_time || '30' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$MAX_TOTAL_TIME" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::max_total_time must be a positive integer, got '$MAX_TOTAL_TIME'"
+            exit 1
+          fi
+          targets=(
+            sse_decoder
+            provider_json
+            memory_frontmatter
+            guardrails
+            ansi_clean
+            model_ref
+            config_toml
+            transcript_replay
+          )
+          failed=()
+          for target in "${targets[@]}"; do
+            echo "::group::fuzz $target (${MAX_TOTAL_TIME}s)"
+            if ! cargo +nightly fuzz run "$target" -- -max_total_time="$MAX_TOTAL_TIME"; then
+              failed+=("$target")
+            fi
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::Fuzz target(s) failed: ${failed[*]}"
+            exit 1
+          fi
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/**
+          if-no-files-found: ignore

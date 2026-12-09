@@ -1,0 +1,4 @@
+[providers.zen]
+base_url = "https://a.example/v1"
+[providers.opencode]
+base_url = "https://b.example/v1"

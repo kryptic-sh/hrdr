@@ -2720,6 +2720,40 @@ pub(crate) fn write_config_doc(
     })
 }
 
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_config_toml(doc: &str) {
+    let _ = provider_alias_collision_error(doc, std::path::Path::new("config.toml"));
+    if let Ok(fc) = toml::from_str::<FileConfig>(doc) {
+        let _ = fc.validate(true);
+        let _ = fc.validate(false);
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+        let _ = cfg.validate_semantics();
+    }
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_config_env_scalars(raw: &str) {
+    if let Ok(sz) = AutoCompactSize::parse(raw) {
+        assert_eq!(AutoCompactSize::parse(&sz.as_str()), Ok(sz));
+        match sz {
+            AutoCompactSize::Percent(p) => assert!((1..=100).contains(&p)),
+            AutoCompactSize::Tokens(t) => assert!(t >= 1),
+        }
+        let _ = sz.tokens(Some(128_000));
+        let _ = sz.tokens(Some(u32::MAX));
+        let _ = sz.tokens(None);
+    }
+    let _ = parse_env_bool(raw);
+    let _ = parse_toggle_or_num(raw);
+    let _ = parse_env_model(Some(raw));
+
+    let mut cfg = AgentConfig::default();
+    for (_, setter) in ENV_SETTERS {
+        let _ = setter(&mut cfg, raw);
+    }
+}
+
 /// Shorthand: a config with no `[providers.*]` entries — every provider name
 /// resolves to a built-in.
 #[cfg(test)]

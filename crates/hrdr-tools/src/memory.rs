@@ -1239,6 +1239,32 @@ pub fn recall(
     Some(trimmed.to_string())
 }
 
+#[cfg(feature = "fuzzing")]
+pub(crate) const FUZZ_MAX_SLUG_LEN: usize = MAX_SLUG_LEN;
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_is_windows_device_name(slug: &str) -> bool {
+    is_windows_device_name(slug)
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_safe_stem(name: &str) -> Result<String> {
+    safe_stem(name)
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_parse_frontmatter(doc: &str) {
+    let _ = parse_frontmatter(doc);
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_parse_and_reemit_memory(content: &str, stem: &str) {
+    if let Ok(mem) = parse_memory(content, stem) {
+        let emitted = emit_memory(&mem);
+        let _ = parse_memory(&emitted, &mem.name);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,29 @@
+model = "openrouter://deepseek/deepseek-chat"
+temperature = 0.2
+context_window = 128000
+max_tokens = 4096
+auto_compact = true
+auto_compact_size = "75%"
+compaction_reserved = 16384
+sandbox = "write"
+vim = true
+[tool_output]
+max_lines = 500
+max_bytes = 32768
+[lsp]
+enabled = true
+wait_secs = 2
+[providers.custom]
+base_url = "https://api.example.com/v1"
+key_env = "CUSTOM_KEY"
+remote = true
+[[guardrails]]
+pattern = "rm -rf"
+message = "blocked"
+[[hooks]]
+run = "rustfmt {path}"
+timeout_secs = 15
+[[mcp]]
+name = "docs"
+url = "https://mcp.example.com"
+transport = "http"

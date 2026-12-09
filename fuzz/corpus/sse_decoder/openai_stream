@@ -1,0 +1,6 @@
+data: {"choices":[{"delta":{"content":"hello"}}]}
+
+data: {"choices":[{"delta":{"content":" world"},"finish_reason":"stop"}]}
+
+data: [DONE]
+

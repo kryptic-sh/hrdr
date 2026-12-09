@@ -782,6 +782,31 @@ fn map_event(
     message_stop_seen: &mut bool,
     retry_after: Option<std::time::Duration>,
 ) -> Result<Option<ChatChunk>> {
+    map_event_with_warning(
+        ev,
+        tool_slot,
+        next_tool,
+        thinking_slot,
+        redacted_order,
+        captured_bytes,
+        message_stop_seen,
+        retry_after,
+        crate::client::set_client_warning,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn map_event_with_warning(
+    ev: &Value,
+    tool_slot: &mut std::collections::HashMap<u64, usize>,
+    next_tool: &mut usize,
+    thinking_slot: &mut std::collections::HashMap<u64, (String, String)>,
+    redacted_order: &mut Vec<(u64, Value)>,
+    captured_bytes: &mut usize,
+    message_stop_seen: &mut bool,
+    retry_after: Option<std::time::Duration>,
+    on_warning: impl FnOnce(String),
+) -> Result<Option<ChatChunk>> {
     let kind = ev.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
         "message_start" => {
@@ -931,7 +956,7 @@ fn map_event(
                         // no semantics), and the user is told by name that the
                         // reply may be incomplete. One-shot, through the same
                         // slot the turn loop already drains into a Notice.
-                        crate::client::set_client_warning(format!(
+                        on_warning(format!(
                             "hrdr does not recognize Anthropic stop_reason \
                              `{stop}`, and the reply may be incomplete"
                         ));
@@ -1082,6 +1107,47 @@ fn message_start_usage(usage: Option<&Value>) -> ChatChunk {
         usage: Some(u),
         anthropic_thinking_blocks: vec![],
         responses_reasoning_items: vec![],
+    }
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_events(events: &[Value]) {
+    let mut tool_slot = std::collections::HashMap::new();
+    let mut next_tool = 0;
+    let mut thinking_slot = std::collections::HashMap::new();
+    let mut redacted_order = Vec::new();
+    let mut captured_bytes = 0;
+    let mut message_stop_seen = false;
+    let mut acc = crate::types::Accumulator::new();
+
+    for ev in events {
+        if let Ok(Some(chunk)) = map_event_with_warning(
+            ev,
+            &mut tool_slot,
+            &mut next_tool,
+            &mut thinking_slot,
+            &mut redacted_order,
+            &mut captured_bytes,
+            &mut message_stop_seen,
+            None,
+            |_| {},
+        ) {
+            let _ = acc.absorb(&chunk);
+        }
+    }
+    assert!(tool_slot.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+    assert!(thinking_slot.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+    assert!(redacted_order.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+    let _ = acc.into_message();
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_thinking_config(model: &str, effort: Option<&str>, max_tokens: u32) {
+    let shape = thinking_config(model, effort, max_tokens);
+    if let ThinkingShape::Manual { budget, .. } = shape {
+        assert!(budget >= 1024);
+        assert!(budget < max_tokens);
+        assert!(budget <= MAX_THINKING_BUDGET);
     }
 }
 

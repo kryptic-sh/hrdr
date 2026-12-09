@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+fuzzing = []
+
 [dependencies]
 reqwest.workspace = true
 # Attachment payloads go on every provider wire base64-encoded (src/media.rs).

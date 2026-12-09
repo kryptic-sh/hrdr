@@ -1,0 +1,1 @@
+{"version":2,"created":1700000000,"updated":1700000100,"name":"demo","named_by_user":true,"model":"openrouter://deepseek/deepseek-chat","cwd":"/tmp/proj","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}],"turn_in_progress":true,"active_background_tasks":[{"id":1,"kind":"task","label":"sub"}]}

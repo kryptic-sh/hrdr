@@ -684,6 +684,14 @@ pub(crate) fn inspect_transcript_retention(path: &Path) -> Option<TranscriptRete
 /// bytes — the same cap the session `.json` load applies — so a transcript past
 /// the cap folds only its first 100 MiB. A file that large is pathological, and
 /// a partial resume beats unbounded memory.
+fn text_lines_from_reader<R: Read>(reader: R, max_bytes: u64) -> impl Iterator<Item = String> {
+    BufReader::new(reader)
+        .take(max_bytes.saturating_add(1))
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 fn text_lines(path: &Path) -> Option<impl Iterator<Item = String>> {
     let file = File::open(path).ok()?;
     let reader: Box<dyn Read> = if is_zst_path(path) {
@@ -692,13 +700,10 @@ fn text_lines(path: &Path) -> Option<impl Iterator<Item = String>> {
     } else {
         Box::new(file)
     };
-    Some(
-        BufReader::new(reader)
-            .take(crate::session::MAX_SESSION_FILE_BYTES + 1)
-            .split(b'\n')
-            .map_while(Result::ok)
-            .map(|b| String::from_utf8_lossy(&b).into_owned()),
-    )
+    Some(text_lines_from_reader(
+        reader,
+        crate::session::MAX_SESSION_FILE_BYTES,
+    ))
 }
 
 /// Read a sub-agent transcript file and fold it into a Vec<Entry> using the
@@ -711,17 +716,9 @@ pub fn read_transcript(path: &Path) -> Vec<crate::Entry> {
     fold_transcript(path).0
 }
 
-/// [`read_transcript`] plus how many non-empty lines had to be skipped because
-/// they did not parse (a line torn by a full disk or a crash mid-append). Every
-/// intact record before AND after the damage still folds: a resumed transcript is
-/// never truncated by one bad line. The count is not logged — it exists so a
-/// caller (and the tests) can see salvage happened.
-fn fold_transcript(path: &Path) -> (Vec<crate::Entry>, usize) {
+fn fold_lines(lines: impl Iterator<Item = String>) -> (Vec<crate::Entry>, usize) {
     let mut entries = Vec::new();
     let mut skipped = 0usize;
-    let Some(lines) = text_lines(path) else {
-        return (entries, skipped);
-    };
     for line in lines {
         if line.trim().is_empty() {
             continue;
@@ -736,6 +733,46 @@ fn fold_transcript(path: &Path) -> (Vec<crate::Entry>, usize) {
         }
     }
     (entries, skipped)
+}
+
+/// [`read_transcript`] plus how many non-empty lines had to be skipped because
+/// they did not parse (a line torn by a full disk or a crash mid-append). Every
+/// intact record before AND after the damage still folds: a resumed transcript is
+/// never truncated by one bad line. The count is not logged — it exists so a
+/// caller (and the tests) can see salvage happened.
+fn fold_transcript(path: &Path) -> (Vec<crate::Entry>, usize) {
+    let Some(lines) = text_lines(path) else {
+        return (Vec::new(), 0);
+    };
+    fold_lines(lines)
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_record_line(line: &str) {
+    if let Ok(rec) = serde_json::from_str::<Record>(line) {
+        let reencoded = serde_json::to_string(&rec).expect("Record must serialize back to JSON");
+        assert_eq!(
+            serde_json::from_str::<Record>(&reencoded).expect("re-encoded Record must deserialize"),
+            rec
+        );
+        let _ = rec.as_event();
+        let _ = rec.timestamp();
+    }
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_jsonl_bytes(bytes: &[u8], max_bytes: u64) {
+    let _ = fold_lines(text_lines_from_reader(
+        std::io::Cursor::new(bytes),
+        max_bytes,
+    ));
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_zst_bytes(bytes: &[u8], max_bytes: u64) {
+    if let Ok(dec) = zstd::stream::read::Decoder::new(std::io::Cursor::new(bytes)) {
+        let _ = fold_lines(text_lines_from_reader(dec, max_bytes));
+    }
 }
 
 #[cfg(test)]

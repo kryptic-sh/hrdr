@@ -212,6 +212,30 @@ pub use models::{
 };
 pub use usage::AgentUsage;
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzz {
+    pub fn fuzz_config_toml(doc: &str) {
+        crate::config::fuzz_config_toml(doc);
+    }
+
+    pub fn fuzz_config_env_scalars(raw: &str) {
+        crate::config::fuzz_config_env_scalars(raw);
+    }
+
+    pub fn fuzz_transcript_record_line(line: &str) {
+        crate::transcript_log::fuzz_record_line(line);
+    }
+
+    pub fn fuzz_transcript_jsonl_bytes(bytes: &[u8], max_bytes: u64) {
+        crate::transcript_log::fuzz_jsonl_bytes(bytes, max_bytes);
+    }
+
+    pub fn fuzz_transcript_zst_bytes(bytes: &[u8], max_bytes: u64) {
+        crate::transcript_log::fuzz_zst_bytes(bytes, max_bytes);
+    }
+}
+
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;

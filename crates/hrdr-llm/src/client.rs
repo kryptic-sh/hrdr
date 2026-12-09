@@ -1958,6 +1958,38 @@ fn json_u32(v: &serde_json::Value) -> Option<u32> {
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
 }
 
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_openai_chunks(payloads: &[&str]) {
+    let mut acc = crate::types::Accumulator::new();
+    for payload in payloads {
+        if let Ok(chunk) = serde_json::from_str::<ChatChunk>(payload) {
+            let _ = acc.absorb(&chunk);
+        }
+        let _ = truncate_error_text(payload);
+        let _ = crate::retry::is_usage_limit_text(payload);
+    }
+    let msg = acc.into_message();
+    if let Some(calls) = &msg.tool_calls {
+        assert!(calls.len() <= 1024);
+        for call in calls {
+            let _ = call.function.parsed_input();
+        }
+    }
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_openai_meta_and_headers(raw: &str) {
+    let _ = serde_json::from_str::<ModelsResponse>(raw);
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
+        && let Some(ctx) = context_field(&val)
+    {
+        assert!((1..=MAX_ADVERTISED_CONTEXT).contains(&ctx));
+    }
+    if let Some(d) = parse_imf_fixdate(raw) {
+        assert!(d <= crate::MAX_BACKOFF);
+    }
+}
+
 /// Minimal in-process HTTP server used to exercise the SSE decoding and error
 /// paths in the `chat_stream` implementations (mirrors the mock server in
 /// hrdr-agent's test module, trimmed to a single canned response).

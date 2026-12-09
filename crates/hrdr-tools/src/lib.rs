@@ -73,6 +73,30 @@ pub use tools::{
 pub use verification::{CheckKind, Scope, VerificationLedger};
 pub use web::{WebFetchTool, WebSearchTool};
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzz {
+    pub use crate::ansi::{clean as ansi_clean, needs_clean as ansi_needs_clean};
+
+    pub const MAX_MEMORY_SLUG_LEN: usize = crate::memory::FUZZ_MAX_SLUG_LEN;
+
+    pub fn is_windows_device_name(slug: &str) -> bool {
+        crate::memory::fuzz_is_windows_device_name(slug)
+    }
+
+    pub fn safe_stem(name: &str) -> anyhow::Result<String> {
+        crate::memory::fuzz_safe_stem(name)
+    }
+
+    pub fn parse_frontmatter(doc: &str) {
+        crate::memory::fuzz_parse_frontmatter(doc);
+    }
+
+    pub fn parse_and_reemit_memory(content: &str, stem: &str) {
+        crate::memory::fuzz_parse_and_reemit_memory(content, stem);
+    }
+}
+
 /// Default cap on a single tool's textual output, in bytes. Larger results are
 /// truncated (and, for `bash`/`grep`/`git`, saved to disk with a pointer) so
 /// the model's context is never blown by one call.

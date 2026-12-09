@@ -110,10 +110,6 @@ only the list. Delete a line when its question is answered.
   public-API break for a published crate. _Tidy review 2026-08-04 #9._
 - **Manual smoke that needs the owner's environment** — the DeepSeek provider
   with a real `DEEPSEEK_API_KEY`. _Test coverage gaps._
-- **`cargo-fuzz` + nightly CI fuzzing job** — deterministic property/fuzz-style
-  stress tests over every untrusted-input parser seam have shipped; decide
-  whether to also add `cargo-fuzz` (`libfuzzer-sys`) targets and a nightly CI
-  job with a fixed time budget. _Test coverage gaps._
 - **`CommandHost` text-fallback defaults; `gate_rank`/`kind_rank` merge;
   verbose-gating the session banner; `jail` write floor and read-only git.**
   Smaller calls recorded where each lives.
@@ -2132,43 +2128,6 @@ mode hrdr has no slot for, `PermissionProfile::External { network }` —
 ---
 
 ## Test coverage gaps
-
-- **No `cargo-fuzz` / nightly CI fuzzing for untrusted-input parsers (requested
-  2026-12-02).** **[Deferred — question for the owner; see the index at the
-  top]** Deterministic, zero-dependency property/fuzz-style stress tests now
-  cover every named untrusted-input parser seam:
-  - SSE/streaming decoder (`hrdr-llm/src/sse.rs`):
-    `prop_sse_chunk_split_invariance_and_malformed_bytes`
-  - Provider JSON — OpenAI-compatible, Anthropic, and Codex
-    (`hrdr-llm/src/{client,anthropic,codex}.rs`):
-    `prop_openai_provider_json_usage_tool_calls_and_headers_fuzz`,
-    `prop_anthropic_event_json_and_model_classifier_fuzz`,
-    `prop_codex_responses_event_json_fuzz`
-  - Memory frontmatter and slug parsing (`hrdr-tools/src/memory.rs`):
-    `prop_memory_frontmatter_parse_and_safe_stem_fuzz`,
-    `prop_memory_emit_and_parse_round_trip`
-  - Shell guardrails (`hrdr-tools/src/guardrails.rs`):
-    `prop_guardrails_arbitrary_commands_never_panic_or_backtrack`,
-    `prop_guardrails_wrapped_blocked_commands_stay_blocked`
-  - Terminal ANSI cleaning (`hrdr-tools/src/ansi.rs`):
-    `prop_ansi_clean_invariants_under_fuzz`
-  - `ModelSpec` / `ProviderName` / `ModelRef` (`hrdr-agent/src/model_ref.rs`):
-    `prop_model_ref_spec_and_provider_name_fuzz_and_round_trip`
-  - Config TOML and env/scalar parsing (`hrdr-agent/src/config.rs`):
-    `prop_config_toml_and_env_parsers_fuzz`
-  - Saved-session and `.jsonl` / `.jsonl.zst` transcript replay
-    (`hrdr-agent/src/{transcript_log,session}.rs`):
-    `prop_transcript_jsonl_and_zst_replay_fuzz`,
-    `prop_session_json_and_replay_fuzz`
-  - Windows VT terminal input (`hrdr-tui/src/vt_input/mod.rs`):
-    `prop_vt_input_parser_fuzz`
-
-  What remains open is the coverage-guided half: `cargo-fuzz` (`libfuzzer-sys`)
-  targets (seed corpus from existing fixtures, bounded runs per target,
-  artifacts kept on failure) plus a nightly CI job with a fixed time budget.
-  **Question:** add a `fuzz/` crate + nightly CI fuzzing job (and pick a per-run
-  CI time budget), or treat the deterministic property tests above as
-  sufficient?
 
 - **`a_timeout_fails_the_call_but_a_non_zero_exit_does_not` flaked once under
   load (2026-11-29, local Windows, full workspace run).** Its PowerShell case

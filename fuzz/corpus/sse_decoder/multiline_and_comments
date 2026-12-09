@@ -1,0 +1,7 @@
+: keepalive comment
+id: 42
+retry: 1000
+event: custom
+data: line one
+data: line two
+

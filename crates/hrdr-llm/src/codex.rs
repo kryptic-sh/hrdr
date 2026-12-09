@@ -892,6 +892,21 @@ fn map_usage(usage: Option<&Value>) -> Option<Usage> {
     Some(u)
 }
 
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_events(events: &[Value]) {
+    let mut state = StreamState::default();
+    let mut acc = crate::types::Accumulator::new();
+    for ev in events {
+        let _ = map_usage(Some(ev));
+        if let Ok(Some(chunk)) = map_event(&mut state, ev, None) {
+            let _ = acc.absorb(&chunk);
+        }
+    }
+    assert!(state.tool_slot.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+    assert!(state.reasoning_items.len() <= crate::types::MAX_CAPTURED_ENTRIES);
+    let _ = acc.into_message();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

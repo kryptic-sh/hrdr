@@ -1,0 +1,73 @@
+[package]
+name = "hrdr-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+hrdr-llm = { path = "../crates/hrdr-llm", features = ["fuzzing"] }
+hrdr-tools = { path = "../crates/hrdr-tools", features = ["fuzzing"] }
+hrdr-agent = { path = "../crates/hrdr-agent", features = ["fuzzing"] }
+libfuzzer-sys = "0.4.13"
+serde_json = "1.0.157"
+
+[workspace]
+
+[[bin]]
+name = "sse_decoder"
+path = "fuzz_targets/sse_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provider_json"
+path = "fuzz_targets/provider_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "memory_frontmatter"
+path = "fuzz_targets/memory_frontmatter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guardrails"
+path = "fuzz_targets/guardrails.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ansi_clean"
+path = "fuzz_targets/ansi_clean.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_ref"
+path = "fuzz_targets/model_ref.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_toml"
+path = "fuzz_targets/config_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcript_replay"
+path = "fuzz_targets/transcript_replay.rs"
+test = false
+doc = false
+bench = false

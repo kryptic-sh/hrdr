@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+fuzzing = []
+
 [dependencies]
 hrdr-llm.workspace = true
 hrdr-tools.workspace = true

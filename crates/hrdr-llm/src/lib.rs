@@ -44,3 +44,27 @@ pub use types::{
     Delta, FunctionCall, FunctionDef, FunctionDelta, MessageOrigin, RequestParams, Role, ToolCall,
     ToolCallDelta, ToolDef, Usage, apply_cache_breakpoints, normalize_effort,
 };
+
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzz {
+    pub fn fuzz_openai_chunks(payloads: &[&str]) {
+        crate::client::fuzz_openai_chunks(payloads);
+    }
+
+    pub fn fuzz_openai_meta_and_headers(raw: &str) {
+        crate::client::fuzz_openai_meta_and_headers(raw);
+    }
+
+    pub fn fuzz_anthropic_events(events: &[serde_json::Value]) {
+        crate::anthropic::fuzz_events(events);
+    }
+
+    pub fn fuzz_anthropic_thinking_config(model: &str, effort: Option<&str>, max_tokens: u32) {
+        crate::anthropic::fuzz_thinking_config(model, effort, max_tokens);
+    }
+
+    pub fn fuzz_codex_events(events: &[serde_json::Value]) {
+        crate::codex::fuzz_events(events);
+    }
+}
