@@ -52,12 +52,11 @@ Since 2026-11-29 every action in `ci.yml` and `cron.yml` is pinned by commit SHA
 (with its exact version as a comment) and both container images by digest, so a
 re-pointed tag cannot reach a job that holds a credential. The packages
 `aur-bin` and `alpine` install from their distributions' mirrors at run time are
-not pinned; those are signature-checked by `pacman` and `apk`. **Needs a
-decision:** nothing refreshes those pins — the repository has no Dependabot
-configuration. Options: add a `.github/dependabot.yml` for `github-actions`,
-which bumps `uses:` SHAs (whether it also covers the `container:` digests was
-not checked), or refresh everything by hand at each release cut. Until then the
-pins only move when someone moves them.
+not pinned; those are signature-checked by `pacman` and `apk`. Since 2026-12-09
+`.github/dependabot.yml` (`github-actions`, weekly on Monday) refreshes the
+SHA-pinned `uses:` actions; the two job `container:` image digests (`archlinux`
+and `alpine` in `ci.yml`) are not covered by Dependabot's `github-actions`
+ecosystem and stay manually refreshed at release cuts.
 
 ## Questions for the owner — index, 2026-10-15
 
@@ -137,18 +136,15 @@ only the list. Delete a line when its question is answered.
   (_Windows support review_); hook shell selection (queue item 4).
 - **Added 2026-10-20, second pass — each tagged where it lives:** an endpoint
   override for testing the OAuth exchanges (_Session coordination →
-  "Config-mutation path tests"_); measuring a head-only summarization request,
-  and a nightly live-cache CI job (_Compaction rewrite_); skill metadata's
-  surface, `skill` in the jail set, and cached sets on the `:` send path
-  (_Deferred 2026-08-09 — Agent Skills_); a `write`-mode read allow-list
-  (_Sandbox follow-ups_); what memory drift detection should flag (_Tooling /
-  agent capability_); the `enqueue_save_as` snapshot (_Performance review
-  2026-08-14_); the per-round base64 re-encode (_Performance review
-  2026-08-28_); a second OS account and a second machine for the foreign-user
-  and remote-client IPC rejection tests (_Session coordination →
-  "Resume/verification gaps"_); running the `xvfb-run`/headless-Sway guidance in
-  CI (_Session coordination → "GUI-testing prompt guidance"_); a live image
-  smoke per dialect (_Deferred 2026-08-11 — media attachments_).
+  "Config-mutation path tests"_); measuring a head-only summarization request
+  (_Compaction rewrite_); skill metadata's surface, `skill` in the jail set, and
+  cached sets on the `:` send path (_Deferred 2026-08-09 — Agent Skills_); a
+  `write`-mode read allow-list (_Sandbox follow-ups_); what memory drift
+  detection should flag (_Tooling / agent capability_); the `enqueue_save_as`
+  snapshot (_Performance review 2026-08-14_); the per-round base64 re-encode
+  (_Performance review 2026-08-28_); running the `xvfb-run`/headless-Sway
+  guidance in CI (_Session coordination → "GUI-testing prompt guidance"_); a
+  live image smoke per dialect (_Deferred 2026-08-11 — media attachments_).
 - **Declined by judgment 2026-10-20, yours to overrule — each tagged where it
   lives:** a real `fork` test and unlock-failure injection for the IPC lock
   (_Session coordination → "CI run `37922581404`" paragraph_); a second wrap-up
@@ -163,10 +159,6 @@ only the list. Delete a line when its question is answered.
 - **Should a blocking hook that cannot run fail closed?** A `pre_tool` or
   `user_prompt` hook that times out, cannot spawn or crashes only adds a note,
   so the call or message it guards goes ahead. _Known behaviour to revisit._
-- **CI action SHA and container digest pin refresh** — add a
-  `.github/dependabot.yml` for `github-actions` or refresh pins by hand at each
-  release cut. _Considered and declined 2026-11-29 — moving the publishing
-  secrets off the org._
 - **Four unused LSP re-exports in `hrdr-tools`** (`LspFileEdits`, `LspLocation`,
   `LspTextEdit`, `apply_lsp_edits`) — delete them at the next cut (public-API
   break) or document why they stay. _Owed right now._
@@ -797,15 +789,14 @@ unexecuted?
 runtime slice was deferred at the user's wrap-up request. The queue above stays
 open. Linux and macOS execution relies on CI (local testing is native Windows
 only). Native foreign-account access-denial and remote-machine pipe rejection
-were not exercised; retain those as security coverage gaps. **[Deferred —
-question for the owner; see the index at the top]** Both need something this
-machine does not have: a second local OS account (creating one needs
-administrator rights) and a second machine on the network for the pipe's
-remote-client rejection. **Question:** provision a second account (here or as a
-CI step that creates one and runs the client as it), or accept the reading of
-the ACL and the reject-remote-clients flag as the evidence? Transport CI run
-`37799426844` passed after rerunning its unprovisioned macOS Clippy job; that
-result does not cover later registration/runtime changes.
+for `local_ipc` were not exercised; retain those as security coverage gaps.
+**Decided 2026-12-09 (deferred):** provisioning a second local OS account or a
+second machine to exercise `local_ipc` foreign-user / remote-client rejection is
+deferred pending the planned migration of messaging onto the TCP + Noise IK
+network stack ([03-remote-messaging.md](plan/03-remote-messaging.md)), accepting
+reading of the ACL and the reject-remote-clients flag in the meantime. Transport
+CI run `37799426844` passed after rerunning its unprovisioned macOS Clippy job;
+that result does not cover later registration/runtime changes.
 
 CI run `37922581404` (`82f51778`) passed Windows/Linux/macOS nextest, ordinary
 tests under leak guards, Clippy, build/smoke, dependency checks, and
@@ -1226,18 +1217,6 @@ head-only if it still hits?
 
 ### Left open by the session-accounting work
 
-**There is still no check that the prompt cache actually hits.** The counters
-`AgentUsage::cache_hit_rate` feeds are reported, tested and readable, but every
-test drives them from mocked usage figures — nothing proves a real provider
-serves a real hit. `CompactionReport`'s own doc admits why: it needs a live key
-and two sequential requests. The right shape is an `#[ignore]`d integration test
-that runs a turn, compacts, and asserts `cached_tokens > 0` on the summarization
-call, wired into a nightly CI job with a secret. That is an infrastructure
-decision, not a code change. **[Deferred — question for the owner; see the index
-at the top]** **Question:** add a provider key as a CI secret and a nightly job
-running the ignored test? Until it exists, the session rate in `/cost` is the
-only thing standing between a silent cache regression and a billing period.
-
 **Cache counters start at zero on a resume.** `AgentUsage`'s three new fields
 are `#[serde(default)]`, so a resumed session's rate describes only the calls
 made since the resume — while `tokens_in`/`tokens_out`/`cost_usd` carry forward.
@@ -1246,6 +1225,17 @@ history, which nothing stores. Worth revisiting only if the split reads as a bug
 in practice.
 
 ### Audit items considered and declined
+
+**Nightly live prompt-cache CI job — declined 2026-12-09.** The counters
+`AgentUsage::cache_hit_rate` feeds are reported, tested and readable, but every
+test drives them from mocked usage figures — nothing in CI proves a real
+provider serves a real hit (`CompactionReport`'s own doc notes that proving it
+needs a live key and two sequential requests). Adding a provider API key as a CI
+secret and a nightly job running an `#[ignore]`d live integration test was
+declined by the owner on 2026-12-09: the owner will verify cached token counts
+locally against their own `hrdr` setup (with DeepSeek logged in). Until a live
+automated check exists, local verification and the session rate in `/cost` are
+what catch a prompt-cache regression.
 
 **The tool-call retry does not go through `RetryBudget`.** The plan's letter
 says it should; `compact` counts its own `tool_call_attempts` instead.
