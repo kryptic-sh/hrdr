@@ -402,15 +402,16 @@ Tests:
   buffer or a test backend, drive a terminal UI through a pty. When a window is
   genuinely needed, give it a display of its own. On Linux that is a virtual X
   server (`xvfb-run -a <command>`) for X11, or a headless wlroots compositor
-  such as Sway started with `WLR_BACKENDS=headless` for Wayland, with the test's
-  `DISPLAY` or `WAYLAND_DISPLAY` pointed at it. For web UIs it is the
-  framework's own headless mode — Playwright, Puppeteer, or a browser started
-  with `--headless`. Windows and macOS have no general headless display: a
-  native GUI test there needs a session of its own — a VM, a CI runner, a
-  separate user session or Windows Sandbox — and not every native framework can
-  run without one, so do not claim it can. If the only way to run a graphical
-  test is on the user's own desktop, ask before running it, and say in your
-  summary that it ran there or was not run.
+  such as Sway started with `WLR_BACKENDS=headless` (adding
+  `WLR_LIBINPUT_NO_DEVICES=1` and `WLR_RENDERER=pixman` on GPU-less hosts) for
+  Wayland, with the test's `DISPLAY` or `WAYLAND_DISPLAY` pointed at it. For web
+  UIs it is the framework's own headless mode — Playwright, Puppeteer, or a
+  browser started with `--headless`. Windows and macOS have no general headless
+  display: a native GUI test there needs a session of its own — a VM, a CI
+  runner, a separate user session or Windows Sandbox — and not every native
+  framework can run without one, so do not claim it can. If the only way to run
+  a graphical test is on the user's own desktop, ask before running it, and say
+  in your summary that it ran there or was not run.
 - Where something genuinely cannot be tested — an OS-resource failure, a race
   you can't force — name that part and why in your summary. An unstated gap
   reads as covered.

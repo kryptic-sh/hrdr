@@ -55,7 +55,7 @@ jobs:
           {
             echo "### Job groups for this $GITHUB_EVENT_NAME run"
             echo
-            echo '- `rust` (rustfmt, clippy, machete, test, leak-guard, smoke):' \
+            echo '- `rust` (rustfmt, clippy, machete, test, leak-guard, smoke, gui-guidance):' \
               "$(sed -n 's/^rust=//p' "$RUNNER_TEMP/selected")"
             echo '- `deps` (cargo-deny, cargo-audit):' \
               "$(sed -n 's/^deps=//p' "$RUNNER_TEMP/selected")"
@@ -257,6 +257,82 @@ jobs:
             cargo run --locked -q -p hrdr -- --completions "$s" > /dev/null
           done
           cargo run --locked -q -p hrdr -- --man > /dev/null
+
+  # Exercises the Linux GUI-testing recipes in `crates/hrdr-agent/src/templates/write.md`
+  # (`xvfb-run -a` for X11 and headless Sway for Wayland) on a real GPU-less runner.
+  gui-guidance:
+    name: gui guidance (xvfb + headless sway)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install headless X11 and Wayland packages
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils sway wayland-utils
+      - name: Verify X11 (xvfb-run -a)
+        shell: bash
+        run: |
+          xvfb-run -a sh -c 'test -n "$DISPLAY" && xdpyinfo -display "$DISPLAY" >/dev/null && echo "X11 ok on $DISPLAY"'
+      - name: Verify Wayland (headless Sway)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rt=$(mktemp -d)
+          cfg=$(mktemp)
+          log=$(mktemp)
+          chmod 700 "$rt"
+          : > "$cfg"
+          sway_pid=""
+          cleanup() {
+            if [ -n "$sway_pid" ]; then
+              kill "$sway_pid" 2>/dev/null || true
+              wait "$sway_pid" 2>/dev/null || true
+            fi
+            rm -rf "$rt" "$cfg" "$log"
+          }
+          trap cleanup EXIT
+
+          env -u DISPLAY -u WAYLAND_DISPLAY \
+            WLR_BACKENDS=headless \
+            WLR_RENDERER=pixman \
+            WLR_LIBINPUT_NO_DEVICES=1 \
+            XDG_RUNTIME_DIR="$rt" \
+            sway -c "$cfg" >"$log" 2>&1 &
+          sway_pid=$!
+
+          sock=""
+          for _ in $(seq 1 150); do
+            if ! kill -0 "$sway_pid" 2>/dev/null; then
+              echo "sway exited before creating a Wayland socket:" >&2
+              cat "$log" >&2
+              exit 1
+            fi
+            for candidate in "$rt"/wayland-*; do
+              if [ -S "$candidate" ]; then
+                sock=$(basename "$candidate")
+                break 2
+              fi
+            done
+            sleep 0.1
+          done
+
+          if [ -z "$sock" ]; then
+            echo "timed out waiting for sway Wayland socket in $rt:" >&2
+            cat "$log" >&2
+            exit 1
+          fi
+
+          info="$rt/wayland-info.out"
+          if ! WAYLAND_DISPLAY="$sock" XDG_RUNTIME_DIR="$rt" wayland-info >"$info" 2>&1 || ! grep -q 'wl_compositor' "$info"; then
+            echo "wayland-info failed on $sock:" >&2
+            cat "$info" >&2
+            echo "sway log:" >&2
+            cat "$log" >&2
+            exit 1
+          fi
+          echo "Wayland ok on $sock"
 
   # Runs on every main push (dry-run) and every v* tag / dispatch. Skips
   # PRs. Artifact upload happens always; publishing to the GitHub Release
@@ -460,7 +536,8 @@ jobs:
 
   publish-github-release:
     name: Publish GitHub Release
-    needs: [build, fmt, clippy, deny, audit, machete, leak-guard, smoke, test]
+    needs:
+      [build, fmt, clippy, deny, audit, machete, leak-guard, smoke, gui-guidance, test]
     # Only a release tag publishes, pushed or dispatched; a dispatch on a
     # branch builds its archives and stops. The `release` environment admits
     # `v*` tags only, and holds the publishing secrets, so this `if:` is not
@@ -823,6 +900,7 @@ jobs:
         test,
         leak-guard,
         smoke,
+        gui-guidance,
         build,
         publish-github-release,
         publish-crates,
@@ -851,7 +929,19 @@ jobs:
   # and the selector itself succeeded (a selector failure skips everything).
   ci-result:
     name: CI result
-    needs: [changes, fmt, clippy, machete, deny, audit, test, leak-guard, smoke]
+    needs:
+      [
+        changes,
+        fmt,
+        clippy,
+        machete,
+        deny,
+        audit,
+        test,
+        leak-guard,
+        smoke,
+        gui-guidance,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:

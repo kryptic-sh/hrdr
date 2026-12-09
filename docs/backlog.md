@@ -142,9 +142,8 @@ only the list. Delete a line when its question is answered.
   `write`-mode read allow-list (_Sandbox follow-ups_); what memory drift
   detection should flag (_Tooling / agent capability_); the `enqueue_save_as`
   snapshot (_Performance review 2026-08-14_); the per-round base64 re-encode
-  (_Performance review 2026-08-28_); running the `xvfb-run`/headless-Sway
-  guidance in CI (_Session coordination → "GUI-testing prompt guidance"_); a
-  live image smoke per dialect (_Deferred 2026-08-11 — media attachments_).
+  (_Performance review 2026-08-28_); a live image smoke per dialect (_Deferred
+  2026-08-11 — media attachments_).
 - **Declined by judgment 2026-10-20, yours to overrule — each tagged where it
   lives:** a real `fork` test and unlock-failure injection for the IPC lock
   (_Session coordination → "CI run `37922581404`" paragraph_); a second wrap-up
@@ -774,16 +773,6 @@ push each verified slice to `main` before proceeding to the next slice.
       `gemini -p`) or over ACP (`agy acp`) as an opaque external subagent/tool
       or ACP backend where the official binary owns its auth, session state, and
       internal agent loop (never reading or forwarding its OAuth tokens).
-
-**GUI-testing prompt guidance — not executed here (2026-10-14):** the `Tests`
-rule in `templates/write.md` names `xvfb-run -a` and a Sway compositor started
-with `WLR_BACKENDS=headless`. Neither was run: this machine's WSL has neither
-installed, and installing them needs the owner's sudo. The Windows and macOS
-statements say only that no general headless display exists there. **[Deferred —
-question for the owner; see the index at the top]** Local testing is native
-Windows only, so WSL is out. **Question:** verify the two commands in a CI step
-on the Linux runner (an extra job installing Sway), or leave the guidance
-unexecuted?
 
 **Resume/verification gaps — 2026-10-09:** Work after the current messaging
 runtime slice was deferred at the user's wrap-up request. The queue above stays

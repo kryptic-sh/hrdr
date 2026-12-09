@@ -2210,6 +2210,8 @@ mod tests {
             "without a window at all",
             "xvfb-run -a <command>",
             "WLR_BACKENDS=headless",
+            "WLR_LIBINPUT_NO_DEVICES=1",
+            "WLR_RENDERER=pixman",
             "framework's own headless mode",
             "Windows and macOS have no general headless display",
             "ask before running it",
