@@ -488,7 +488,7 @@ jobs:
           done
           ./hrdr --man > pkgext/hrdr.1
           tar -C pkgext -czf dist/hrdr-${TAG}-completions-man.tar.gz .
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: dist/*
           fail_on_unmatched_files: true
@@ -803,7 +803,7 @@ jobs:
           cp "$APK" .
           sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256"
       - name: Upload .apk to release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             hrdr-*.apk
