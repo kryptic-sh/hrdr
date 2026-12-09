@@ -59,9 +59,11 @@ jobs:
             transcript_replay
           )
           failed=()
+          # install-action ships a musl-built cargo-fuzz whose default target
+          # triple is musl, incompatible with ASan on ubuntu-latest.
           for target in "${targets[@]}"; do
             echo "::group::fuzz $target (${MAX_TOTAL_TIME}s)"
-            if ! cargo +nightly fuzz run "$target" -- -max_total_time="$MAX_TOTAL_TIME"; then
+            if ! cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time="$MAX_TOTAL_TIME"; then
               failed+=("$target")
             fi
             echo "::endgroup::"
