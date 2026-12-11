@@ -27,7 +27,7 @@ use crate::{canonicalize_nearest, tool_output_dir};
 /// How much of the filesystem an agent may touch. Enforced by the OS for
 /// shell children (see [`OsSandboxBackend`]) and by a software path-guard for
 /// the in-process file tools.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SandboxMode {
     /// No confinement — full read/write everywhere. The pre-sandbox behavior.

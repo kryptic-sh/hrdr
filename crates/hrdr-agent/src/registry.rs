@@ -304,6 +304,17 @@ pub struct AgentRegistry {
     /// agent had finished. The guard carries the generation it was born with and
     /// stands down when it no longer matches.
     turns: Arc<Mutex<std::collections::HashMap<u64, u64>>>,
+    /// The durable pointer of every sub-agent run this process spawned
+    /// ([`crate::PersistedSubagentRun`]) — what a frontend folds into the
+    /// session it saves so a resumed one can find the transcripts again.
+    ///
+    /// Beside the entries rather than on one: an entry is pruned once its answer
+    /// is delivered, and the pointer must outlive that — the panes it restores
+    /// are exactly the runs that are already finished.
+    ///
+    /// Replaced wholesale when a session is adopted ([`Self::set_subagent_runs`]):
+    /// the runs of the session just left are not the adopted one's.
+    runs: Arc<Mutex<Vec<crate::PersistedSubagentRun>>>,
 }
 
 impl AgentRegistry {
@@ -400,6 +411,66 @@ impl AgentRegistry {
                 transcript: None,
             });
         });
+    }
+
+    /// Record a spawned run's durable pointer.
+    ///
+    /// Keyed by `(transcript_dir, transcript_stem)`, the run's only identity that
+    /// survives a restart: `spawn_bg_id` restarts at zero in the next process, so
+    /// deduplicating on it would fold two different runs into one entry after a
+    /// resume — and the stem on its own is no better, because every session
+    /// numbers its runs from `000-` in a dir of its own.
+    pub fn record_subagent_run(&self, run: crate::PersistedSubagentRun) {
+        let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
+        match runs.iter_mut().find(|r| Self::same_run(r, &run)) {
+            Some(slot) => *slot = run,
+            None => runs.push(run),
+        }
+    }
+
+    /// Replace the whole run list — what adopting a session does, so the
+    /// pointers of the session just left are dropped rather than merged into the
+    /// adopted one's file.
+    pub fn set_subagent_runs(&self, runs: Vec<crate::PersistedSubagentRun>) {
+        *self.runs.lock().unwrap_or_else(|p| p.into_inner()) = runs;
+    }
+
+    /// Drop every recorded run — `/clear` starts a new session, whose sub-agent
+    /// dir is new and whose runs number from `000-` again.
+    pub fn clear_subagent_runs(&self) {
+        self.set_subagent_runs(Vec::new());
+    }
+
+    /// Whether two records name the same run: the durable location, never a
+    /// per-process id.
+    fn same_run(a: &crate::PersistedSubagentRun, b: &crate::PersistedSubagentRun) -> bool {
+        a.transcript_dir == b.transcript_dir && a.transcript_stem == b.transcript_stem
+    }
+
+    /// Stamp a run finished, so what is persisted says when. A run that already
+    /// has a time is left alone: a cancel and a settle can both race here, and
+    /// the first answer is the true one.
+    ///
+    /// `spawn_bg_id` names a run in **this** process only. A record adopted from
+    /// a previous session can carry the same number (both processes number from
+    /// zero), so the newest match wins: anything this process spawned was
+    /// appended after the adopted list, and an adopted record is never what a
+    /// settle here is stamping.
+    pub fn finish_subagent_run(&self, spawn_bg_id: u64, at: std::time::SystemTime) {
+        let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(run) = runs
+            .iter_mut()
+            .rev()
+            .find(|r| r.spawn_bg_id == spawn_bg_id && r.finished_at.is_none())
+        {
+            run.finished_at = Some(at);
+        }
+    }
+
+    /// Every run recorded this process, in spawn order — the list a session
+    /// save folds in beside its live background tasks.
+    pub fn subagent_runs(&self) -> Vec<crate::PersistedSubagentRun> {
+        self.runs.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Apply `f` to the entry with `key`, if it is still present.
@@ -1137,6 +1208,78 @@ mod tests {
         let a = AgentRegistry::next_key();
         let b = AgentRegistry::next_key();
         assert_ne!(a, b);
+    }
+
+    /// Every session numbers its sub-agent runs from `000-`, so the same stem in
+    /// two different dirs is two different runs — and both must survive a record.
+    /// The stem alone would fold them into one, losing a transcript pointer.
+    #[test]
+    fn runs_with_the_same_stem_in_different_dirs_are_both_kept() {
+        let live = AgentRegistry::new();
+        let run = |dir: &str, bg_id: u64| crate::PersistedSubagentRun {
+            spawn_bg_id: bg_id,
+            label: "sub-task".to_string(),
+            transcript_dir: std::path::PathBuf::from(dir),
+            transcript_stem: "000-sub-task".to_string(),
+            ..Default::default()
+        };
+        live.record_subagent_run(run("/data/sessions/a/subagents/one", 1));
+        live.record_subagent_run(run("/data/sessions/a/subagents/two", 2));
+
+        let runs = live.subagent_runs();
+        assert_eq!(runs.len(), 2, "same stem, different dir: two runs");
+        let dirs: Vec<_> = runs
+            .iter()
+            .map(|r| r.transcript_dir.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            dirs,
+            vec![
+                "/data/sessions/a/subagents/one",
+                "/data/sessions/a/subagents/two"
+            ]
+        );
+
+        // The pair is the key: re-recording the SAME run replaces it in place.
+        live.record_subagent_run(run("/data/sessions/a/subagents/one", 1));
+        assert_eq!(
+            live.subagent_runs().len(),
+            2,
+            "the same dir + stem is one run, replaced not appended"
+        );
+    }
+
+    /// `spawn_bg_id` names a run in this process only, so an adopted record can
+    /// carry the same number as a run spawned now. Finishing must stamp the run
+    /// this process spawned — the adopted one is history, not a live task.
+    #[test]
+    fn finishing_a_run_does_not_stamp_an_adopted_record_with_the_same_id() {
+        let live = AgentRegistry::new();
+        let run = |dir: &str| crate::PersistedSubagentRun {
+            spawn_bg_id: 1,
+            label: "sub-task".to_string(),
+            transcript_dir: std::path::PathBuf::from(dir),
+            transcript_stem: "000-sub-task".to_string(),
+            ..Default::default()
+        };
+        // Adopted from the previous session: same id, still open (it crashed).
+        live.set_subagent_runs(vec![run("/data/sessions/old/subagents/abc")]);
+        // Spawned now, and appended after the adopted list.
+        live.record_subagent_run(run("/data/sessions/new/subagents/abc"));
+
+        live.finish_subagent_run(1, std::time::SystemTime::UNIX_EPOCH);
+
+        let runs = live.subagent_runs();
+        assert!(
+            runs[0].finished_at.is_none(),
+            "the adopted record is left alone: {:?}",
+            runs[0]
+        );
+        assert_eq!(
+            runs[1].finished_at,
+            Some(std::time::SystemTime::UNIX_EPOCH),
+            "the run this process spawned is the one stamped"
+        );
     }
 
     #[test]

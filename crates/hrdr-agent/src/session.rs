@@ -59,6 +59,89 @@ pub struct PersistedBackgroundTask {
     pub label: String,
 }
 
+/// The durable pointer to one delegated sub-agent run: enough to find its
+/// transcript again after the process is gone.
+///
+/// `(transcript_dir, transcript_stem)` is the identity. Every id this process
+/// hands out — the model-facing `task#N`, the frontend's registry key, the
+/// file-id counter — restarts at zero in the next one, so the on-disk location
+/// is the only handle that still names this run tomorrow; a resumed session must
+/// never reuse an old `task#N` for a different run. The dir is half of it
+/// because the stem alone is not unique: every session numbers its runs from
+/// `000-`, so two sessions' first runs share a stem and only the dir tells them
+/// apart.
+///
+/// The snapshot is the run's settled [`Session`] (written once, when it
+/// finishes); the `.jsonl` beside it is the event trail either way, so a run
+/// that crashed before settling is still findable, just without its history.
+/// `snapshot` is best-effort, not authoritative: retention may compress or purge
+/// it, so a restore resolves the transcript at `transcript_dir`/`transcript_stem`
+/// (`<stem>.json`, or `<stem>.json.zst` when compressed) and reports it gone
+/// rather than trusting the recorded path.
+///
+/// `effort`, `max_steps` and `context_window` are deliberately absent: they are
+/// limits and display, not scope. A restored run re-derives them (or runs without
+/// them) — none of them widens what the run may touch, unlike `read_only`,
+/// `allowed_tools` and `sandbox`, which are recorded exactly and must match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedSubagentRun {
+    /// The `task#N` this process minted at spawn — **this process's id only**.
+    /// The next process numbers its own runs from scratch, so a restored record's
+    /// value names nothing there and must never be used as the dedup key (that is
+    /// the dir + stem) nor mistaken for a live run.
+    pub spawn_bg_id: u64,
+    pub label: String,
+    /// The session's sub-agent dir the transcript lives in — half of the run's
+    /// durable identity, beside the stem.
+    pub transcript_dir: PathBuf,
+    /// File stem of the run's transcript in [`Self::transcript_dir`]
+    /// (`NNN-<slug>`).
+    pub transcript_stem: String,
+    /// Path to the settled state snapshot, when one was written. A hint: see the
+    /// type doc for why a restore must resolve the transcript instead.
+    pub snapshot: Option<PathBuf>,
+    /// The model the run was spawned on.
+    pub model: ModelRef,
+    /// The endpoint that model was resolved against.
+    pub base_url: String,
+    /// The working directory the run was scoped to.
+    pub cwd: PathBuf,
+    /// Whether the run was spawned with the read-only tool set.
+    pub read_only: bool,
+    /// The exact allow-list the run was spawned with, when it had one —
+    /// recorded so a resume can rebuild the run's scope or refuse to.
+    pub allowed_tools: Option<Vec<String>>,
+    /// The filesystem confinement its tools enforced.
+    pub sandbox: hrdr_tools::SandboxMode,
+    /// The path style the run was spawned with, which a rebuilt run renders its
+    /// paths in.
+    pub unix_style_paths: bool,
+    /// When the run finished (settled or cancelled). `None` while it is running
+    /// or after a crash, which is what tells a resumed session the run was
+    /// interrupted.
+    pub finished_at: Option<SystemTime>,
+}
+
+impl Default for PersistedSubagentRun {
+    fn default() -> Self {
+        Self {
+            spawn_bg_id: 0,
+            label: String::new(),
+            transcript_dir: PathBuf::new(),
+            transcript_stem: String::new(),
+            snapshot: None,
+            model: DEFAULT_MODEL_REF.parse().expect("a valid default identity"),
+            base_url: String::new(),
+            cwd: PathBuf::new(),
+            read_only: false,
+            allowed_tools: None,
+            sandbox: hrdr_tools::SandboxMode::None,
+            unix_style_paths: true,
+            finished_at: None,
+        }
+    }
+}
+
 /// The token counters the status bar shows, persisted so a resumed conversation
 /// picks up where it left off instead of restarting from zero.
 ///
@@ -171,6 +254,15 @@ pub struct SessionState {
     /// in the previous process at save time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_background_tasks: Vec<PersistedBackgroundTask>,
+    /// The delegated runs this session has spawned, each with the pointer that
+    /// outlives the process ([`PersistedSubagentRun`]).
+    ///
+    /// Durable history, not a live list: a run stays here after it finishes, so
+    /// a resume can still find its transcript and (once one was written) its
+    /// snapshot. A run this process left no transcript for is not recorded —
+    /// the [`Self::active_background_tasks`] notice above is what covers it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagent_runs: Vec<PersistedSubagentRun>,
     /// Attachment references read out of the file, one entry per message that
     /// had any — the bytes themselves live in the blob store beside it
     /// ([`crate::attachment_store`]).
@@ -213,6 +305,7 @@ impl Default for SessionState {
             usage: SessionUsage::default(),
             turn_in_progress: false,
             active_background_tasks: Vec::new(),
+            subagent_runs: Vec::new(),
             attachment_refs: Vec::new(),
             attachment_losses: Vec::new(),
         }
@@ -270,6 +363,10 @@ impl<'de> Deserialize<'de> for SessionState {
             turn_in_progress: bool,
             #[serde(default)]
             active_background_tasks: Vec<PersistedBackgroundTask>,
+            /// The sub-agent runs recorded when the session was saved — absent
+            /// on any file written before runs were persisted.
+            #[serde(default)]
+            subagent_runs: Vec<PersistedSubagentRun>,
             /// Attachment references, one entry per message that has any.
             /// Absent on any file whose conversation had no attachments — which
             /// is every file written before the blob store existed.
@@ -334,6 +431,7 @@ impl<'de> Deserialize<'de> for SessionState {
             usage: raw.usage,
             turn_in_progress: raw.turn_in_progress,
             active_background_tasks: raw.active_background_tasks,
+            subagent_runs: raw.subagent_runs,
             attachment_refs: raw.attachments,
             attachment_losses: Vec::new(),
         })
@@ -1559,6 +1657,12 @@ impl Session {
         // saving.
         state.turn_in_progress = false;
         state.active_background_tasks.clear();
+        // The fork gets a NEW session id, and with it a new sub-agent dir: the
+        // pointers copied from the source name transcripts under the source's
+        // dir, and the fork's own runs will number from `000-` in a dir of their
+        // own. Copying them would leave the fork's `000-…` colliding with a
+        // pointer that is not it.
+        state.subagent_runs.clear();
         let outcome = crate::save_session(&state, unix_style_paths)?
             .context("forked session had no user message to persist")?;
         let lock = outcome
@@ -2542,6 +2646,31 @@ mod tests {
             messages: vec![Message::user("hi")],
             ..Default::default()
         }
+    }
+
+    /// A run recorded at spawn is still there after the session file is written
+    /// and read back — the pointer, not just a label, so a resume can find its
+    /// transcript.
+    #[test]
+    fn a_recorded_subagent_run_survives_a_save_and_load() {
+        with_test_env(|_tmp| {
+            let mut st = state("runs", "/home/me/proj");
+            st.subagent_runs = vec![PersistedSubagentRun {
+                spawn_bg_id: 2,
+                label: "sub-task".into(),
+                transcript_dir: PathBuf::from("/home/me/proj/subagents/abc"),
+                transcript_stem: "003-sub-task".into(),
+                cwd: PathBuf::from("/home/me/proj"),
+                ..Default::default()
+            }];
+            Session::new(st.clone()).save("runs", true).unwrap();
+            let loaded = Session::load_path(&session_dir("/home/me/proj").join("runs.json"), true)
+                .expect("the session file loads");
+            assert_eq!(
+                loaded.state.subagent_runs, st.subagent_runs,
+                "the run's pointer is in the file, not just in memory"
+            );
+        });
     }
 
     /// A session first named after a compaction must not take its name from the
@@ -4738,6 +4867,15 @@ mod tests {
                 kind: "watch".to_string(),
                 label: "ci".to_string(),
             }];
+            // And a delegated run, whose pointer names a transcript under the
+            // source's sub-agent dir — a dir the fork does not own.
+            busy.subagent_runs = vec![PersistedSubagentRun {
+                spawn_bg_id: 1,
+                label: "sub-task".to_string(),
+                transcript_dir: PathBuf::from("/tmp/subagents/busy"),
+                transcript_stem: "000-sub-task".to_string(),
+                ..Default::default()
+            }];
             let saved = crate::save_session(&busy, false)
                 .expect("save busy session")
                 .expect("saveable");
@@ -4752,6 +4890,11 @@ mod tests {
             assert!(
                 forked.state.active_background_tasks.is_empty(),
                 "fork must not inherit active_background_tasks"
+            );
+            assert!(
+                forked.state.subagent_runs.is_empty(),
+                "fork must not inherit sub-agent pointers: its dir is new, and its own \
+                 first run would reuse the 000- stem of the copied one"
             );
 
             let restored = forked.state.restored();
@@ -5632,6 +5775,25 @@ mod roundtrip_audit {
                 kind: "watch".into(),
                 label: "ci".into(),
             }],
+            // The durable pointer of a finished run: what a resume finds its
+            // transcript and snapshot by.
+            subagent_runs: vec![PersistedSubagentRun {
+                spawn_bg_id: 4,
+                label: "review the diff".into(),
+                transcript_dir: PathBuf::from("/tmp/p/sessions/subagents/abc"),
+                transcript_stem: "007-review-the-diff".into(),
+                snapshot: Some(PathBuf::from("/tmp/p/sessions/subagents/007.json")),
+                model: "go://m".parse().unwrap(),
+                base_url: "http://x/v1".into(),
+                cwd: PathBuf::from("/tmp/p"),
+                read_only: true,
+                allowed_tools: Some(vec!["read".into(), "grep".into()]),
+                sandbox: hrdr_tools::SandboxMode::Read,
+                unix_style_paths: false,
+                finished_at: Some(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                ),
+            }],
             // Both are per-load scratch, not conversation state: a save describes
             // the attachments on the messages, and a load fills these in.
             attachment_refs: Vec::new(),
@@ -5649,6 +5811,10 @@ mod roundtrip_audit {
         assert_eq!(back.usage, state.usage);
         assert_eq!(back.turn_in_progress, state.turn_in_progress);
         assert_eq!(back.active_background_tasks, state.active_background_tasks);
+        assert_eq!(
+            back.subagent_runs, state.subagent_runs,
+            "a finished run's pointer round-trips whole: stem, snapshot, scope and end time"
+        );
         assert_eq!(back.todos.len(), 1);
         assert_eq!(back.todos[0].content, "task");
         assert_eq!(back.goals.len(), 1);
@@ -6078,6 +6244,27 @@ mod migration_tests {
                 .apply(&in_force)
                 .unwrap(),
             "zen://kimi-k2".parse().unwrap()
+        );
+    }
+
+    /// A session file written before sub-agent runs were persisted has no such
+    /// key; it loads with none rather than failing, which is what keeps an old
+    /// conversation openable.
+    #[test]
+    fn a_session_from_before_subagent_runs_existed_loads_with_none() {
+        let old = serde_json::json!({
+            "version": 2,
+            "created": 1_700_000_000u64,
+            "updated": 1_700_000_000u64,
+            "name": "old chat",
+            "model": "zen://kimi-k2",
+            "cwd": "/tmp/p",
+            "messages": [{"role": "user", "content": "hi"}],
+        });
+        let back: Session = serde_json::from_value(old).expect("an old session still loads");
+        assert!(
+            back.state.subagent_runs.is_empty(),
+            "no runs were recorded, so none are invented"
         );
     }
 

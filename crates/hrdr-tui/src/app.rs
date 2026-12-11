@@ -4988,6 +4988,53 @@ mod tests {
             ]
         );
 
+        // A run the loaded session already carries survives the save — the
+        // registry is empty here, because this process has spawned nothing.
+        let loaded = hrdr_agent::PersistedSubagentRun {
+            spawn_bg_id: 3,
+            label: "loaded run".to_string(),
+            transcript_dir: _tmp.path().join("subagents/loaded"),
+            transcript_stem: "002-loaded".to_string(),
+            ..Default::default()
+        };
+        // Same stem as the run spawned below, in a different dir: it is a
+        // different run, so the two must not be folded into one.
+        let loaded_twin = hrdr_agent::PersistedSubagentRun {
+            spawn_bg_id: 4,
+            label: "reviewer".to_string(),
+            transcript_dir: _tmp.path().join("subagents/loaded"),
+            transcript_stem: "000-reviewer".to_string(),
+            ..Default::default()
+        };
+        app.state_mut().subagent_runs = vec![loaded.clone(), loaded_twin.clone()];
+        app.persist_mid_turn(&msgs);
+        assert!(
+            app.registry.subagent_runs().is_empty(),
+            "nothing was spawned in this process, so nothing is in the registry"
+        );
+        assert_eq!(
+            app.state().subagent_runs,
+            vec![loaded.clone(), loaded_twin.clone()],
+            "a run read back from the session file is not dropped by the next save"
+        );
+
+        // A run spawned after the load lands in the session beside it.
+        let spawned = hrdr_agent::PersistedSubagentRun {
+            spawn_bg_id: 1,
+            label: "reviewer".to_string(),
+            transcript_dir: _tmp.path().join("subagents/spawned"),
+            transcript_stem: "000-reviewer".to_string(),
+            ..Default::default()
+        };
+        app.registry.record_subagent_run(spawned.clone());
+        app.persist_mid_turn(&msgs);
+        assert_eq!(
+            app.state().subagent_runs,
+            vec![loaded, loaded_twin, spawned],
+            "the registry's run is folded in, the loaded ones kept, and the same \
+             stem in another dir is not mistaken for the same run"
+        );
+
         // Idle state: clear the turn handle and mark background tasks done, then autosave.
         if let Some(handle) = app.turn_handle.take() {
             let _ = handle.await;
@@ -5002,5 +5049,74 @@ mod tests {
         app.await_saves().await;
         assert!(!app.state().turn_in_progress);
         assert!(app.state().active_background_tasks.is_empty());
+    }
+
+    /// `/clear` starts a new session, whose sub-agent dir is new and whose runs
+    /// number from `000-` again. Neither the registry's copy of the old runs nor
+    /// the session's may survive into it.
+    #[tokio::test]
+    async fn clear_drops_the_subagent_runs_from_the_registry_and_the_session() {
+        let (mut app, _key, tmp) = app_viewing_a_sub_agent();
+        let run = hrdr_agent::PersistedSubagentRun {
+            spawn_bg_id: 1,
+            label: "sub-task".to_string(),
+            transcript_dir: tmp.path().join("subagents/old"),
+            transcript_stem: "000-sub-task".to_string(),
+            ..Default::default()
+        };
+        app.registry.record_subagent_run(run.clone());
+        app.state_mut().subagent_runs = vec![run];
+
+        app.clear_all();
+
+        assert!(
+            app.registry.subagent_runs().is_empty(),
+            "the session just left spawned no run of the new one"
+        );
+        assert!(
+            app.state().subagent_runs.is_empty(),
+            "and its pointers are not written into the new session either"
+        );
+    }
+
+    /// `/resume` adoption replaces the registry's run list with the adopted
+    /// session's: the pointers of the session just left name a different dir and
+    /// its own `000-` stems, so merging them into the adopted file would save
+    /// runs that session never had.
+    #[tokio::test]
+    async fn adopting_a_session_replaces_the_registrys_subagent_runs() {
+        let (mut app, _key, tmp) = app_viewing_a_sub_agent();
+        let run = |dir: &str, stem: &str, spawn_bg_id: u64| hrdr_agent::PersistedSubagentRun {
+            spawn_bg_id,
+            label: stem.to_string(),
+            transcript_dir: tmp.path().join(dir),
+            transcript_stem: stem.to_string(),
+            ..Default::default()
+        };
+        let outgoing = run("subagents/left", "000-left", 1);
+        app.registry.record_subagent_run(outgoing.clone());
+        app.state_mut().subagent_runs = vec![outgoing];
+
+        let adopted = run("subagents/adopted", "000-adopted", 2);
+        let state = hrdr_app::SessionState {
+            // The session's own identity wins on adoption; matching it here keeps
+            // the provider switch (a different concern) out of this test.
+            model: app.state().model.clone(),
+            messages: vec![hrdr_agent::Message::user("resumed")],
+            subagent_runs: vec![adopted.clone()],
+            ..Default::default()
+        };
+        app.adopt_state_inner(state, None, false);
+
+        assert_eq!(
+            app.registry.subagent_runs(),
+            vec![adopted.clone()],
+            "only the adopted session's runs are in the registry"
+        );
+        assert_eq!(
+            app.state().subagent_runs,
+            vec![adopted],
+            "and the adopted session's own list is what a save would write"
+        );
     }
 }

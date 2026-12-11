@@ -179,6 +179,12 @@ impl super::App {
         // land there too (`Agent::clear` zeroes the agent's own cost counter).
         self.publish_main_agent();
         self.state_mut().id = None; // detach; next message starts a new session
+        // A fresh session mints a fresh sub-agent dir, whose runs number from
+        // `000-` again. The pointers of the session we just left (and the
+        // registry's copies of them) must not survive into it, or an old run's
+        // stem would be read as the new session's own.
+        self.registry.clear_subagent_runs();
+        self.state_mut().subagent_runs.clear();
         // Release the current session's open-lock: we no longer own it. The next
         // message mints a fresh session and takes a new open-lock with it.
         self.active_lock = None;

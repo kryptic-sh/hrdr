@@ -91,16 +91,40 @@ impl super::App {
             .unwrap_or_default()
     }
 
+    /// The delegated sub-agent runs this session should record: the ones this
+    /// process spawned, laid over the runs the loaded session already carried.
+    ///
+    /// Keyed by `(transcript_dir, transcript_stem)` — a run's only identity that
+    /// survives a restart, since the stem alone repeats in every session's own
+    /// dir — so a run that settled since the last save replaces its own earlier
+    /// record instead of appearing twice, and the runs a resume loaded stay
+    /// recorded after the next save drops them from the live registry.
+    fn subagent_runs_snapshot(&self) -> Vec<hrdr_agent::PersistedSubagentRun> {
+        let mut runs = self.state().subagent_runs.clone();
+        for run in self.registry.subagent_runs() {
+            match runs.iter_mut().find(|r| {
+                r.transcript_dir == run.transcript_dir && r.transcript_stem == run.transcript_stem
+            }) {
+                Some(slot) => *slot = run,
+                None => runs.push(run),
+            }
+        }
+        runs
+    }
+
     /// Mark the session as having a turn in progress and enqueue a save when
     /// the session already has an id, so even a restart mid-stream (before any
     /// tool round completes) leaves `turn_in_progress: true` on disk.
     pub(super) fn mark_turn_in_progress(&mut self) {
         let active_background_tasks = self.active_background_tasks_snapshot();
+        let subagent_runs = self.subagent_runs_snapshot();
         let state = self.state_mut();
-        let changed =
-            !state.turn_in_progress || state.active_background_tasks != active_background_tasks;
+        let changed = !state.turn_in_progress
+            || state.active_background_tasks != active_background_tasks
+            || state.subagent_runs != subagent_runs;
         state.turn_in_progress = true;
         state.active_background_tasks = active_background_tasks;
+        state.subagent_runs = subagent_runs;
         if changed && self.state().id.is_some() {
             self.enqueue_save();
         }
@@ -111,11 +135,14 @@ impl super::App {
     /// (e.g. an aborted turn whose task has not dropped the mutex yet).
     pub(super) fn clear_turn_in_progress(&mut self) {
         let active_background_tasks = self.active_background_tasks_snapshot();
+        let subagent_runs = self.subagent_runs_snapshot();
         let state = self.state_mut();
-        let changed =
-            state.turn_in_progress || state.active_background_tasks != active_background_tasks;
+        let changed = state.turn_in_progress
+            || state.active_background_tasks != active_background_tasks
+            || state.subagent_runs != subagent_runs;
         state.turn_in_progress = false;
         state.active_background_tasks = active_background_tasks;
+        state.subagent_runs = subagent_runs;
         if changed && self.state().id.is_some() {
             self.enqueue_save();
         }
@@ -271,13 +298,15 @@ impl super::App {
         let crons = self.crons_snapshot();
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
+        let subagent_runs = self.subagent_runs_snapshot();
         // `state.cwd` is only synced by the turn-end autosave; on the very
         // first turn it is still empty, which would file the session under the
         // wrong cwd slug.
         let cwd = self.current_cwd();
         let state = self.state_mut();
         let in_flight_changed = state.turn_in_progress != turn_in_progress
-            || state.active_background_tasks != active_background_tasks;
+            || state.active_background_tasks != active_background_tasks
+            || state.subagent_runs != subagent_runs;
         // A round only appends to the history: copy just what it added. A
         // history it rewrote (a compaction) is copied whole.
         let held = state.messages.len();
@@ -295,6 +324,7 @@ impl super::App {
         state.cwd = cwd;
         state.turn_in_progress = turn_in_progress;
         state.active_background_tasks = active_background_tasks;
+        state.subagent_runs = subagent_runs;
         if self.state().id.is_some() {
             // The id (and its open-lock) was minted synchronously — at turn
             // start by `reserve_session_id`, or by the first sync save below.
@@ -373,10 +403,12 @@ impl super::App {
         let cwd = self.current_cwd();
         let turn_in_progress = starting_turn || self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
+        let subagent_runs = self.subagent_runs_snapshot();
         let state = self.state_mut();
         state.cwd = cwd;
         state.turn_in_progress = turn_in_progress;
         state.active_background_tasks = active_background_tasks;
+        state.subagent_runs = subagent_runs;
         // `save_session` skips a conversation with no user message, and the agent
         // does not push this one until the turn starts — so seed the mirror. The
         // next autosave replaces it with the agent's own history.
@@ -496,11 +528,13 @@ impl super::App {
         let crons = self.crons_snapshot();
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
+        let subagent_runs = self.subagent_runs_snapshot();
         let naming = self.cfg.session_naming;
         let state = self.state_mut();
         state.sync_from(messages, todos, goals, crons, cwd, naming);
         state.turn_in_progress = turn_in_progress;
         state.active_background_tasks = active_background_tasks;
+        state.subagent_runs = subagent_runs;
         if self.state().id.is_none() {
             return false;
         }
@@ -770,7 +804,7 @@ impl super::App {
         self.adopt_state_inner(state, id, true);
     }
 
-    fn adopt_state_inner(
+    pub(super) fn adopt_state_inner(
         &mut self,
         state: hrdr_app::SessionState,
         id: Option<String>,
@@ -814,6 +848,12 @@ impl super::App {
         let transcript = std::mem::take(&mut state.transcript);
         *self.state_mut() = state;
         self.panes.main_mut().replace_transcript(transcript);
+        // The run list belongs to the session being adopted, not to this process:
+        // the runs of the session just left would otherwise be merged into the
+        // adopted file by the next save (their pointers name a dir and stems that
+        // are not this session's).
+        self.registry
+            .set_subagent_runs(self.state().subagent_runs.clone());
         // A first-save reservation pending for the session we just left is
         // stale: `promote_pending_save`'s id guard drops that snapshot, so its
         // `.id.lock` must go too (dropping the reservation removes it).

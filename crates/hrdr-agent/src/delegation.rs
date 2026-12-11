@@ -413,6 +413,17 @@ async fn spawn_background(
     // Read before `cfg` is moved into `Agent::new`, for the acknowledgement's
     // closing line about where this sub-agent's edits will land.
     let cfg_read_only = cfg.read_only;
+    // The scope this run was spawned with, captured for its persisted pointer
+    // (below) before `cfg` is moved: a resumed session rebuilds the run from
+    // what it was actually given, never from a default.
+    let cfg_allowed_tools = cfg.allowed_tools.clone();
+    let cfg_cwd = cfg.cwd.clone();
+    // The confinement this run will actually have, decided the same way
+    // `Agent::new` decides it — from the config here, not read back off the built
+    // agent. A `try_lock` on that agent can fail, and its fallback is the
+    // unconfined default: a record that fails open describes a scope the run
+    // never had.
+    let cfg_sandbox = crate::config::effective_sandbox(cfg.sandbox, cfg.read_only);
     // This run's snapshot identity, captured before `cfg` is moved into
     // `Agent::new` below, for the one save when the run settles. Its `path` is
     // filled in below, once the transcript is open.
@@ -445,10 +456,11 @@ async fn spawn_background(
     // later steered turn) and its path can go onto the background-task row as a
     // `task_output` fallback. `None` when it could not be opened (no session dir
     // yet, or an unwritable one) — best-effort, like every transcript write.
-    let transcript: Option<Arc<Mutex<transcript_log::TranscriptLog>>> =
-        resolve_child_dir(&transcript_dir)
-            .and_then(|dir| open_next_subagent_transcript(&dir, &label))
-            .map(|t| Arc::new(Mutex::new(t)));
+    let child_dir = resolve_child_dir(&transcript_dir);
+    let transcript: Option<Arc<Mutex<transcript_log::TranscriptLog>>> = child_dir
+        .as_ref()
+        .and_then(|dir| open_next_subagent_transcript(dir, &label))
+        .map(|t| Arc::new(Mutex::new(t)));
     let transcript_path = transcript
         .as_ref()
         .and_then(|ts| ts.lock().ok().map(|g| g.path().to_path_buf()));
@@ -466,10 +478,7 @@ async fn spawn_background(
         auto_compact_at: None,
         // The sub-agent's own confinement — a jailed delegation is confined,
         // and the badge must say so rather than mirror the parent's mode.
-        sandbox: sub
-            .try_lock()
-            .map(|s| s.sandbox_policy().mode)
-            .unwrap_or(hrdr_tools::SandboxMode::None),
+        sandbox: cfg_sandbox,
         todos: Default::default(),
         goals: Default::default(),
         usage: usage_for_live,
@@ -509,6 +518,33 @@ async fn spawn_background(
         path: transcript_path.as_ref().map(|p| p.with_extension("json")),
         ..snapshot
     };
+    // Record the durable pointer for this run, so a save carries it and a resume
+    // can find the transcript again. The dir + stem is the run's identity across
+    // processes; a run with no transcript has no pointer to record, and the
+    // background-task row (whose notice still covers it) is all that describes it.
+    if let (Some(dir), Some(stem)) = (
+        child_dir.as_ref(),
+        transcript_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str()),
+    ) {
+        live.record_subagent_run(crate::PersistedSubagentRun {
+            spawn_bg_id: id,
+            label: label.clone(),
+            transcript_dir: dir.clone(),
+            transcript_stem: stem.to_string(),
+            snapshot: snapshot.path.clone(),
+            model: snapshot.model.clone(),
+            base_url: snapshot.base_url.clone(),
+            cwd: cfg_cwd,
+            read_only: cfg_read_only,
+            allowed_tools: cfg_allowed_tools,
+            sandbox: cfg_sandbox,
+            unix_style_paths: snapshot.unix_style_paths,
+            finished_at: None,
+        });
+    }
     // The run's opening message, whole: the brief plus whatever images or PDFs
     // the delegating agent attached to it, labelled so the sub-agent can tell
     // which file each one is. Built once here so the transcript's `Start` frame
@@ -755,6 +791,10 @@ async fn spawn_background(
             e.running = false;
             e.done = true;
         });
+        // The pointer this run was recorded under is done: stamp the settlement
+        // time so the persisted record says when, and a retention window has a
+        // reference even after the entry above is pruned.
+        live_done.finish_subagent_run(id, std::time::SystemTime::now());
     });
     publication.publish(id, handle);
     let isolation = if cfg_read_only {
@@ -828,6 +868,13 @@ pub(crate) fn open_next_subagent_transcript_from(
     dir: &std::path::Path,
     label: &str,
 ) -> Option<transcript_log::TranscriptLog> {
+    // Walk the counter past the ids already on disk before minting: a resumed
+    // session's dir holds the previous process's runs, and a counter starting at
+    // zero would spend its `SUBAGENT_ID_ATTEMPTS` budget walking `000-…` upwards
+    // past ids that are all taken — failing outright once the dir holds more runs
+    // than the budget allows. The read is cheap, and the collision check stays as
+    // the backstop for a concurrent spawn.
+    seq_source.fetch_max(next_subagent_seq(dir), std::sync::atomic::Ordering::Relaxed);
     for _ in 0..SUBAGENT_ID_ATTEMPTS {
         let seq = seq_source.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let id = child_transcript_id(seq, label);
@@ -840,6 +887,24 @@ pub(crate) fn open_next_subagent_transcript_from(
         }
     }
     None
+}
+
+/// One past the highest `NNN-` prefix in `dir`: `0` for a missing, empty, or
+/// unnumbered one.
+fn next_subagent_seq(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let (prefix, _) = name.split_once('-')?;
+            prefix.parse::<u64>().ok()
+        })
+        .max()
+        .map_or(0, |highest| highest.saturating_add(1))
 }
 
 /// The context window a delegated sub-agent should run against, given the window
@@ -2021,6 +2086,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
         // in the tree, and the caller is told so below rather than left to
         // assume a clean rollback. The kind field separates the kinds — never a
         // label sniff.
+        let cancelled_at = std::time::SystemTime::now();
         let (kind, cancel_notify) = {
             let mut v = ctx
                 .background_tasks
@@ -2030,7 +2096,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 Some(t) => {
                     t.cancelled = true;
                     t.done = true;
-                    t.finished_at = Some(std::time::SystemTime::now());
+                    t.finished_at = Some(cancelled_at);
                     (t.kind, t.cancel_notify.clone())
                 }
                 None if !aborted => anyhow::bail!(
@@ -2052,6 +2118,10 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 e.delivered = true;
             }
         });
+        // A cancelled run is never stamped by its own settle path — the abort
+        // above drops that future — so its persisted pointer records the cancel
+        // as the time it ended.
+        self.live.finish_subagent_run(id, cancelled_at);
         match kind {
             hrdr_tools::BackgroundKind::Command => {
                 let dependents = hrdr_tools::watch_dependents_note(
@@ -2646,6 +2716,137 @@ mod background_publication_tests {
             "the worker mutated after cancellation returned"
         );
         assert_eq!(mutations.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// The durable pointer a spawned run leaves behind: what the session file carries
+/// so a resumed one can find the transcript after the process that ran it is gone.
+#[cfg(test)]
+mod run_pointer_tests {
+    use super::*;
+    use hrdr_tools::Tool;
+
+    /// The id counter restarts at zero in every process while the transcript dir
+    /// survives a resume, so the first task after `/resume` must mint past the
+    /// ids already there rather than `create` onto one and walk forward from a
+    /// collision.
+    #[test]
+    fn the_file_id_counter_walks_past_the_runs_already_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("000-a.jsonl"), "").unwrap();
+        std::fs::write(dir.path().join("007-b.jsonl"), "").unwrap();
+        std::fs::write(dir.path().join("007-b.json"), "{}").unwrap();
+
+        let seq = std::sync::atomic::AtomicU64::new(0);
+        let log = open_next_subagent_transcript_from(&seq, dir.path(), "next")
+            .expect("a free id in a writable dir");
+        assert_eq!(
+            log.path().file_stem().and_then(|s| s.to_str()),
+            Some("008-next"),
+            "the id after the highest one on disk"
+        );
+    }
+
+    /// A background spawn records the run it just started, naming the very
+    /// transcript file it opened — the pointer a session save carries. Cancelling
+    /// it stamps the end time on that same record.
+    #[tokio::test]
+    async fn a_spawn_records_the_transcript_it_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let subagents = dir.path().join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let live = AgentRegistry::new();
+        let tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>> = Arc::new(Mutex::new(Vec::new()));
+        let handles = bg_handles();
+        let cfg = AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            // Nothing listens here. The run is cancelled before its first
+            // request, and a refused connection is not what this test is about.
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            read_only: true,
+            sandbox: hrdr_tools::SandboxMode::Read,
+            ..Default::default()
+        };
+        let slots = Arc::new(SubagentSlots::default());
+        let slot = slots.acquire(false, 1).expect("a free read-only slot");
+        let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
+
+        spawn_background(
+            cfg,
+            "look".to_string(),
+            Vec::new(),
+            "sub-task".to_string(),
+            None,
+            slot,
+            &tasks,
+            &handles,
+            Arc::new(std::sync::Mutex::new(0.0)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
+            cell,
+            live.clone(),
+        )
+        .await
+        .expect("the spawn returns its acknowledgement");
+
+        let runs = live.subagent_runs();
+        assert_eq!(runs.len(), 1, "the spawn recorded exactly one run");
+        let run = &runs[0];
+        assert_eq!(run.label, "sub-task");
+        assert_eq!(
+            run.transcript_dir, subagents,
+            "the recorded dir is the session sub-agent dir the file is in: {run:?}"
+        );
+        assert!(
+            subagents
+                .join(format!("{}.jsonl", run.transcript_stem))
+                .exists(),
+            "the recorded stem names the transcript the spawn opened: {run:?}"
+        );
+        assert_eq!(
+            run.snapshot,
+            Some(subagents.join(format!("{}.json", run.transcript_stem))),
+            "and the snapshot beside it"
+        );
+        assert_eq!(run.cwd, dir.path(), "scoped to the cwd it was spawned with");
+        assert!(run.read_only, "a read-only run is recorded as one");
+        assert_eq!(
+            run.sandbox,
+            hrdr_tools::SandboxMode::Read,
+            "the confinement the run was actually given, not the lock-free fallback"
+        );
+        assert!(
+            run.unix_style_paths,
+            "the path style the run renders in is recorded with it"
+        );
+        assert!(
+            run.finished_at.is_none(),
+            "nothing has settled yet: {run:?}"
+        );
+
+        // Cancelling records the end on the same pointer — the abort drops the
+        // run's own settle path, so this is the only place it could be stamped.
+        let cancel = TaskCancelTool {
+            bg_handles: Arc::clone(&handles),
+            live: live.clone(),
+        };
+        cancel
+            .execute(
+                serde_json::json!({"id": run.spawn_bg_id}),
+                &hrdr_tools::ToolContext {
+                    background_tasks: Arc::clone(&tasks),
+                    ..hrdr_tools::ToolContext::new(dir.path())
+                },
+            )
+            .await
+            .expect("the run cancels");
+        let runs = live.subagent_runs();
+        assert_eq!(runs.len(), 1, "still one run, not a second record");
+        assert!(
+            runs[0].finished_at.is_some(),
+            "the cancel time is on the persisted pointer: {:?}",
+            runs[0]
+        );
     }
 }
 
