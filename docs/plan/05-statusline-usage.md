@@ -1,0 +1,150 @@
+# 05 — Custom status line, usage stats and hudr
+
+Status: **planned** (requested 2026-12-12). The `hudr` library feature split is
+a prerequisite for the in-process path and is being done in that repo.
+
+## What is wanted
+
+Two capabilities, shipped together because they share one payload:
+
+1. **A custom status-line command**, like Claude Code's and Antigravity's
+   `statusLine`: hrdr writes a JSON state document to the command's stdin, reads
+   its stdout (ANSI) and renders that as the status line. The command owns
+   parsing, layout and colour.
+2. **Provider usage and cost**, surfaced in that payload: tokens in/out, cache
+   read/write, estimated USD and whether it is a floor, plus whatever the
+   provider reports beyond per-call usage (quota / rate-limit windows where the
+   API exposes them).
+
+`kryptic-sh/hudr` is the native implementation and the first consumer: its
+library already ingests this flat hrdr payload, and its `render` returns the
+ANSI bar.
+
+## What exists today (verified 2026-12-12)
+
+- **The status bar.** `StatusInputs` / `status_sections` / `StatusRole`
+  (`crates/hrdr-app/src/status.rs`) build the bar in-process; `draw_statusbar`
+  publishes hit rects (`bg N`, session group) that `App::on_mouse` dispatches.
+  Modes are `none | truncate | wrap` (`statusbar` / `--statusbar`).
+- **Usage.** `AgentUsage` (`crates/hrdr-agent/src/usage.rs`) already accumulates
+  `tokens_in`, `tokens_out`, `cache_read_tokens`, `cache_write_tokens`,
+  `cache_measured_tokens`, `cost_usd`, `cost_partial`, and last-call/context
+  figures. `hrdr-llm`'s backends map provider usage (Anthropic message deltas,
+  OpenAI `stream_options.include_usage`, Codex) into `hrdr_llm::Usage`, and
+  `hrdr-llm::catalog::ModelCost::call_cost` prices a call from the models.dev
+  catalog, flagging unpriced calls.
+- **hudr** (0.4.0, crates.io): `pub mod state/config/render/segments/theme`;
+  `state::ingest_bytes(&[u8]) -> HudState`, `config::Config::load_from`,
+  `render::render(&HudState, &Config, width) -> String` (ANSI, truncate/wrap,
+  priority drop), and public `segments::build_segments`/`StyledRun`/`Style`.
+  `HudState` already carries `tokens_in/out`, `ctx_used/window`, `cost_usd`,
+  `quota`, `subagents_*`, `task_count`, `sandbox`, `session_name`, `ttft_secs`,
+  `vim_mode`, `terminal_width`, and auto-compaction thresholds.
+- **hudr's dependency split** (in progress): clap/clap_complete/
+  clap_complete_nushell/clap_mangen/toml_edit move behind a default-on `cli`
+  feature, so hrdr can depend with `default-features = false`.
+
+## Payload
+
+One JSON document, the flat shape hudr's hrdr adapter already consumes, written
+identically for both paths:
+
+```json
+{
+  "product": "hrdr",
+  "dir": "/abs/cwd",
+  "branch": "main",
+  "session": "hrdr",
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-6",
+  "effort": "high",
+  "sandbox": "Write",
+  "vim_mode": "normal",
+  "tokens_in": 1200,
+  "tokens_out": 90,
+  "ctx_used": 900,
+  "context_window": 200000,
+  "auto_compact_enabled": true,
+  "compaction_reserved": 33000,
+  "cost_usd": 0.42,
+  "cost_partial": false,
+  "cache_read_tokens": 800,
+  "cache_write_tokens": 120,
+  "subagents_running": 1,
+  "subagents_total": 2,
+  "task_count": 3,
+  "ttft": 1.5,
+  "terminal_width": 120,
+  "agent_state": "working"
+}
+```
+
+Unknown keys are ignored by the consumer; the document is versioned implicitly
+by `product` and additive changes only.
+
+## Design
+
+### Custom command path
+
+- Config: `[ui] statusline_command = "hudr"` (a shell command string; `None`
+  keeps the built-in bar). `$HRDR_STATUSLINE_COMMAND` and `--statusline-command`
+  mirror it, like every other `UiConfig` knob.
+- `statusline_interval_secs` (default 1, `0` = refresh only on events).
+- Spawn through `sh -c` on Unix and `cmd /C` on Windows, stdin = payload, stdout
+  = the line, stderr ignored (a failing command shows its last successful line
+  plus a dim `status line failed` marker rather than breaking the TUI). Timeout:
+  2 s, then kill the process tree.
+- Refresh on: turn start/finish, usage change, sub-agent count change, cwd /
+  session rename, terminal resize, and the interval ticker while a turn runs. No
+  spawn while the app is not drawing (idle with nothing changed).
+- The output is ANSI text; parse SGR (16/256/truecolour, bold/dim/italic/
+  underline/reset; unknown sequences dropped) into ratatui `Span`s and render in
+  the status row. One tested parser shared with the native path.
+- **Interactivity is lost while a custom command renders the line** (no hit
+  rects for `bg N` / the session group). Document it; keep the built-in bar as
+  the default.
+
+### Native path (hudr in-process)
+
+- `hrdr` depends on `hudr` with `default-features = false` and, in a new
+  `statusbar = "hudr"` mode, builds the same payload, calls
+  `hudr::state::ingest_bytes` + `hudr::config::Config::load_from` +
+  `hudr::render::render`, and paints the ANSI result through the same parser.
+- This is the "native implementation" in the sense that the bundled renderer is
+  hudr's: no fork, no `~/.config/hrdr` layout duplication, one theme source
+  (`~/.config/hudr/config.toml`).
+- Open question for the owner: whether `hudr` becomes the **default** bar
+  (losing the clickable sections) or stays an opt-in `statusbar` mode next to
+  the current bar. The recommendation is opt-in first, then decide once the
+  interactive pieces (bg count) have a keyboard equivalent.
+
+### Usage stats
+
+- Feed the payload from `AgentUsage` plus the chrome's context window; no new
+  accounting for the per-call fields.
+- Provider-reported extras, only where the API exposes them:
+  - Anthropic `anthropic-ratelimit-*` response headers (5-hour / 7-day windows,
+    reset times) → `quota`/`rate_limits` in the payload.
+  - OpenAI: no account-usage endpoint is called today; the per-call `usage`
+    object is the source. Note the gap rather than scraping the dashboard.
+  - Codex: `map_usage` already normalises its usage.
+- `/cost` keeps its detailed view; the status line shows the compact form.
+
+## Order of work
+
+1. hudr: `cli` feature split (other repo; prerequisite).
+2. hrdr: ANSI→spans parser + the JSON payload builder, with tests.
+3. Custom command: config/env/flag, spawn/timeout/refresh, failure handling,
+   tests through a fake command script.
+4. `statusbar = "hudr"` in-process mode once hudr publishes the feature split.
+5. Provider quota/rate-limit fields, per provider, behind "reported" checks.
+
+## Traps
+
+- Never block the UI thread on the command: spawn off-thread, poll the latest
+  result, keep the previous line until a new one lands.
+- Never render while holding the background/todo registry locks.
+- A command that prints nothing or exits non-zero must not blank the bar.
+- Windows: `cmd /C` quoting, and no `sh` assumption anywhere.
+- ANSI parsing must be width-aware (`unicode-width`), matching how the rest of
+  the TUI measures cells.

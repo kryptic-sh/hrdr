@@ -9,3 +9,5 @@ phase file says what is intended, in what order, and what is still open; the
   starts after 01 lands
 - [04 — Background shell panel](04-background-panel.md) — in progress — slices 1
   and 2 shipped; presentation (keyboard selection, live popup, view scope) open
+- [05 — Custom status line, usage and hudr](05-statusline-usage.md) — planned
+  (requested 2026-12-12; hudr's `cli` feature split is the prerequisite)

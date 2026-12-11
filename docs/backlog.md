@@ -954,6 +954,14 @@ live here:
 
 ## Owed right now
 
+- **Custom status-line command and usage stats** — requested 2026-12-12; the
+  design is [plan 05](plan/05-statusline-usage.md). The custom command
+  (`[ui] statusline_command`, JSON on stdin, ANSI on stdout) is the first slice;
+  hudr's `cli`-feature split must publish before hrdr can depend on it with
+  `default-features = false`. Open decision: whether the in-process hudr bar
+  becomes the **default** status line (losing the clickable `bg N`/session hit
+  rectangles) or stays an opt-in `statusbar` mode next to today's bar.
+
 - **LSP diagnostics policy.** Today's `[lsp] enabled` toggle (off by default) is
   step one. The agreed future shape is `[lsp] mode = "off" | "auto" | "on"` with
   lazy start, plus `idle_secs` (proposed default 300) stopping the server after
