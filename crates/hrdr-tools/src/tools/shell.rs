@@ -2175,7 +2175,13 @@ mod tests {
             // deadline.
             let timeout_cmd = match shell {
                 Shell::Bash | Shell::Posix => "echo starting; sleep 30",
-                Shell::PowerShell => "Write-Output starting; Start-Sleep -Seconds 30",
+                // PowerShell buffers a pipeline's output until it finishes, so a
+                // killed `Write-Output` writes nothing at all; flush the line
+                // explicitly, as the unfinished-line case below already does.
+                Shell::PowerShell => {
+                    "[Console]::Out.Write('starting' + [Environment]::NewLine); \
+                     [Console]::Out.Flush(); Start-Sleep -Seconds 30"
+                }
             };
             let deadline = test_env::PRINT_THEN_SLEEP_TIMEOUT_SECS;
             let err = ShellTool::new(shell)
