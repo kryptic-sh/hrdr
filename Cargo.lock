@@ -1458,11 +1458,13 @@ dependencies = [
  "hrdr-editor",
  "hrdr-test-support",
  "hrdr-tools",
+ "hudr",
  "notify",
  "ratatui",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "unicode-width",
  "windows-sys 0.61.2",
 ]
@@ -1505,6 +1507,18 @@ name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+
+[[package]]
+name = "hudr"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ed0c1947bedd6685390ede0fbc874e73b30fb7c693614d76d33e5eb3c585508"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+ "unicode-width",
+]
 
 [[package]]
 name = "hybrid-array"

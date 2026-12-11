@@ -30,6 +30,8 @@ tempfile.workspace = true
 serde_json.workspace = true
 notify.workspace = true
 async-trait = "0.1"
+hudr = { version = "0.4.1", default-features = false }
+toml.workspace = true
 
 [dev-dependencies]
 # Sandboxes $HOME + the XDG roots before ANY test in this crate runs (ctor, no opt-in).
