@@ -418,7 +418,8 @@ push each verified slice to `main` before proceeding to the next slice.
     stays listed with its output for a while, then expires and is removed; a
     running one never expires. The status count is the running ones. The owner
     decides the expiry window (proposal 10 minutes), live tail vs buffered
-    output, and open/select/close keys. Item 7 needs the same panel.
+    output, and open/select/close keys. Item 7 needs the same panel. Plan:
+    [04-background-panel.md](plan/04-background-panel.md).
 12. **Let a sub-agent be restarted from its persisted transcript.** Only the
     main agent resumes; a sub-agent's transcript is never read back and the id
     counter restarts per process. Needs a way to re-open a finished/interrupted
@@ -918,6 +919,11 @@ live here:
   above).
 
 ## Owed right now
+
+- **Misplaced comment in `Agent::clear`.** The OpenCode-session comment in
+  `crates/hrdr-agent/src/agent_impl.rs` sits above
+  `self.suppress_goal_nudge_once = false`, but it describes the `session_id`
+  reassignment below it. Move it above that assignment.
 
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
