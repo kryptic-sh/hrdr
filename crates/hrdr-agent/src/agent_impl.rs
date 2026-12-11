@@ -792,10 +792,10 @@ impl Agent {
         // whatever made the summarizer fail belonged to the old history (or was
         // transient), not to this agent for the rest of the session.
         self.self_compact_failed_at = None;
+        self.suppress_goal_nudge_once = false;
         // A cleared conversation is a NEW conversation: it must not keep the
         // previous one's OpenCode session id, or the gateway would group two
         // unrelated conversations together.
-        self.suppress_goal_nudge_once = false;
         self.session_id = new_prompt_cache_key();
         self.client.set_session_id(Some(self.session_id.clone()));
     }
