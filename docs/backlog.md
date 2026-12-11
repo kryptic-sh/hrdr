@@ -180,11 +180,11 @@ only the list. Delete a line when its question is answered.
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
   coordination and queued work → Queue item 10._
-- **Background commands panel** — expiry window for finished commands (a
+- **Background commands panel** — retention window for finished commands (a
   finished one expires, a running one never does, and the count is the running
-  ones; proposal 10 minutes), live tailing vs buffered result, and
-  open/select/close keys. _Session coordination and queued work → Queue
-  item 11._
+  ones; proposal 10 minutes), and whether the list gains keyboard selection or a
+  live popup. Slice 1 (running count, panel, click/`/background` popup) shipped
+  2026-12-11. _Session coordination and queued work → Queue item 11._
 - **Sub-agent transcript restart** — how restarting a finished/interrupted
   sub-agent from its persisted transcript works (continue same agent vs fresh
   seeded run, id-counter append). _Session coordination and queued work → Queue
@@ -352,13 +352,12 @@ push each verified slice to `main` before proceeding to the next slice.
 7. **Detach a foreground task.** Detached-from-start shipped (`background: true`
    → `BackgroundKind::Command`, streaming log, cancel). Detaching an
    already-running foreground `shell` call still needs a supervisor task
-   outliving the tool call, a `ToolBatchGuard` handoff instead of abort
-   (`crates/hrdr-agent/src/turn_loop.rs:502`), and a running-tools panel:
-   `hrdr-app::subagents::panel_items` (`crates/hrdr-app/src/subagents.rs:92`) is
-   test-only and the TUI renders `pane_rows` (`crates/hrdr-tui/src/ui.rs:1551`),
-   so no frontend renders `BackgroundTask` rows today. Decide detachable tools
-   (`shell` yes, MCP no), the "moved to background, id N" result, and the UI
-   row.
+   outliving the tool call and a `ToolBatchGuard` handoff instead of abort
+   (`crates/hrdr-agent/src/turn_loop.rs:502`). The UI has somewhere for it to
+   land: the TUI renders running `BackgroundKind::Command` rows in the
+   background panel, with a clickable status-bar count. Decide detachable tools
+   (`shell` yes, MCP no), the "moved to background, id N" result, and how the
+   detached call joins the existing command panel.
 8. **One messaging seam.** Plan 01's code trace is complete (2026-12-08);
    nothing implemented. **Decided 2026-12-03:** every agent — main and sub-agent
    alike — gets the same peer chat interface (`sessions` / `message_session`),
@@ -411,14 +410,20 @@ push each verified slice to `main` before proceeding to the next slice.
     accept the user running `-D` themselves; and whether remote branch delete
     gets the same gate. Keep `git branch -d` allowed, and do not open a hole
     that makes an unapproved delete one flag away.
-11. **Background commands panel.** Not implemented: no panel or running-command
-    count, and the `panel_items` merge is unwired. Build on the existing
-    `BackgroundTask` registry (sub-agents, crons, background commands including
-    `type: "watch"`/`"verify"`). **Decided 2026-12-03:** a finished command
-    stays listed with its output for a while, then expires and is removed; a
-    running one never expires. The status count is the running ones. The owner
-    decides the expiry window (proposal 10 minutes), live tail vs buffered
-    output, and open/select/close keys. Item 7 needs the same panel. Plan:
+11. **Background commands panel — slice 2 (finished commands).** Slice 1 shipped
+    2026-12-11: a status-bar running count (`StatusRole::Background`, rendered
+    only while one runs, with its click rect computed from the laid-out bar), a
+    live panel of running `BackgroundKind::Command` rows (clicking a row opens
+    that command's detail), and `/background` (bare lists every command, `<id>`
+    opens one; the popup is a snapshot showing `log`, plus `result` when
+    finished). What remains: retention — add `finished_at: Option<SystemTime>`
+    set on completion and on cancel, stop `drain_background` pruning finished
+    commands, and expire them after the decided window (~10 minutes) while a
+    running one never expires; decide whether an idle auto-delivery turn still
+    fires for a finished command the panel already shows; decide how a retained,
+    already-delivered row ages out; optional keyboard selection or a live popup;
+    and whether the panel reads the session-wide registry or the viewed agent's
+    (sub-agent commands are invisible either way). Plan:
     [04-background-panel.md](plan/04-background-panel.md).
 12. **Let a sub-agent be restarted from its persisted transcript.** Only the
     main agent resumes; a sub-agent's transcript is never read back and the id

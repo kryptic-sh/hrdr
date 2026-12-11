@@ -1,6 +1,8 @@
 # 04 — Background shell panel
 
-Status: **planned — slice 1 defined** (2026-12-11). Nothing implemented.
+Status: **slice 1 shipped** (2026-12-11); slice 2 planned. Running commands show
+a status count and a live panel, with a click or `/background` opening a
+snapshot of the command's output. Finished-command retention is slice 2.
 
 ## Goal
 
@@ -37,19 +39,20 @@ available on demand.
   `panel()`, whose rows are pre-truncated to the panel's inner width and carry
   `RowHit`s. The loader does not go through `panel()`. Those hits land in
   `App::row_hits` and are dispatched by `App::click_transcript`
-  (`crates/hrdr-tui/src/app.rs`). `RowHit` today is `Agent(PaneId)`,
-  `ShowGoals`, `ToggleDoneTodos`.
+  (`crates/hrdr-tui/src/app.rs`). `RowHit` today carries `Agent(PaneId)`,
+  `ShowGoals`, `ToggleDoneTodos`, and — added by slice 1 — `Background(id)` for
+  a command row and `BackgroundList` for the panel's `… N more` row.
 - **Detail view.** `NoticePopup` is a snapshot (an owned `String`), not a live
   view: `RowHit::ShowGoals` routes to `hrdr_app::CommandHost::show_goals`, which
   builds the text and calls the host's `popup`. Esc / Ctrl+C close it
   (`App::popup_key` in `crates/hrdr-tui/src/app/commands.rs`).
 - **Status bar.** `StatusInputs` / `status_sections` / `StatusRole`
-  (`crates/hrdr-app/src/status.rs`) build the bar; there is no background
-  indicator. `draw_statusbar` publishes only the whole bar's rect
-  (`App::status_rect`, for select-to-copy), so there are no per-item hit rects;
-  a clickable count needs a new `HitRect` from `draw_statusbar` and a check in
-  the `MouseEventKind::Down(Left)` arm of `App::on_mouse`, where `end_button`
-  and `home_button` are handled.
+  (`crates/hrdr-app/src/status.rs`) build the bar; before slice 1 there was no
+  background indicator, and `draw_statusbar` published only the whole bar's rect
+  (`App::status_rect`, for select-to-copy), with no per-item hit rects. Slice 1
+  added the count's `HitRect` from `draw_statusbar` and the check in the
+  `MouseEventKind::Down(Left)` arm of `App::on_mouse`, where `end_button` and
+  `home_button` are handled.
 - **Keys.** The app's Ctrl block handles `c,q,l,s,],g,u,d`; the plain editor
   owns Ctrl+A/E/W/U; `hjkl-vim` 0.46 owns Ctrl+B (full-page up) and more. F1–F12
   have no app or editor binding (the vim engine does not model `KeyCode::F`).
@@ -59,17 +62,18 @@ available on demand.
   at the next request. A resume from `PersistedBackgroundTask`
   (`crates/hrdr-agent/src/session.rs`, keeping only `id`, `kind`, `label`)
   renders a "stopped and will not report back" notice in `restored()` without
-  re-adding rows. `App::spinner_live` does not read the registry, and the run
-  loop selects on input, messages and the ticker (`wait_for_event_until` in
-  `crates/hrdr-tui/src/tui.rs`), so a completion is neither shown nor
-  auto-delivered until the next wake. Every wake then runs
+  re-adding rows. Before slice 1 `App::spinner_live` did not read the registry,
+  and the run loop selects on input, messages and the ticker
+  (`wait_for_event_until` in `crates/hrdr-tui/src/tui.rs`), so a completion was
+  neither shown nor auto-delivered until the next wake. Every wake then runs
   `App::maybe_deliver_background` (`crates/hrdr-tui/src/app.rs`), which launches
   an empty turn whenever any entry is `done && !delivered && !cancelled`, with
   no kind filter; a finished command is therefore delivered (and pruned by
-  `drain_background`) as soon as the loop wakes. Including running commands in
-  `spinner_live` (slice 1) is what provides that wake: the ticker keeps firing
-  while one runs, and the first loop pass after it finishes reaches
-  `maybe_deliver_background`.
+  `drain_background`) as soon as the loop wakes. `spinner_live` now also reads
+  the registry (slice 1): it stays live while a command runs and while any entry
+  is `done && !delivered && !cancelled`. That is what provides the wake: the
+  ticker keeps firing while one runs, and the first loop pass after it finishes
+  reaches `maybe_deliver_background`.
 
 `hrdr_app::subagents::panel_items` is the intended merge of blocking agents and
 background rows but has **test-only callers** and no kind filter (it includes
@@ -79,8 +83,12 @@ background rows but has **test-only callers** and no kind filter (it includes
 
 - A status-bar section counting running `BackgroundKind::Command` entries only
   (not sub-agents), with a clickable hit rect that opens the panel.
-- A live panel listing the running commands: label, command type and status, and
-  the last line of `log` per row, with a click target per row.
+- A live panel listing the running commands: one row per command — the animated
+  marker, `#id`, and the label `ShellTool` writes as
+  `<command type>: <command preview>` — plus the last non-empty line of `log`
+  once output arrives, with a click target per row. At most
+  `BACKGROUND_PANEL_MAX_ROWS` rows; the rest fold into an `… N more` row that
+  opens the full list.
 - A click on a row, or `/background`, opens a `NoticePopup` snapshot of that
   command's `log` and `result`. `/background`'s contract: bare `/background`
   opens the panel/list — a snapshot list of every `BackgroundKind::Command`
@@ -92,13 +100,15 @@ background rows but has **test-only callers** and no kind filter (it includes
   entry, and the popup is a snapshot taken when it opens, so a running command
   (which has no `result`) shows `log` only while a finished one shows `log` and
   `result`.
-- Include running commands in `spinner_live`, so a completion wakes the loop and
-  is delivered (and the panel redraws) without a keypress.
+- Keep `spinner_live` true while a command is **running**, and while any entry
+  is `done && !delivered && !cancelled`: the ticker then stays armed until
+  delivery, so a completion cannot land in the draw/select race and wait for a
+  keypress before it is shown and delivered.
 
 Files: `crates/hrdr-app/src/lib.rs` (`SLASH_COMMANDS` and `HELP_GROUPS`),
-`crates/hrdr-app/src/status.rs`, `crates/hrdr-tui/src/ui.rs`,
-`crates/hrdr-tui/src/app.rs`, and `crates/hrdr-app/src/subagents.rs` or a new
-`background.rs` for the row/popup helpers. No retention change.
+`crates/hrdr-app/src/status.rs`, `crates/hrdr-app/src/background.rs` (the
+row/popup helpers), `crates/hrdr-tui/src/ui.rs`, and
+`crates/hrdr-tui/src/app.rs`. No retention change.
 
 ## Slice 2 — finished commands
 
@@ -154,7 +164,6 @@ Files: `crates/hrdr-app/src/lib.rs` (`SLASH_COMMANDS` and `HELP_GROUPS`),
 
 - Push a `BackgroundKind::Command` entry with `done: false` into the app's
   registry, render, and assert the panel row and the status count.
-- Flip `done`, render, and assert the finished marker.
 - `click_at` (the `crates/hrdr-tui/src/app/e2e.rs` helper) the row and assert
   the popup text contains the command's `log`.
 - Expiry through a pure prune function with a crafted `finished_at` — no

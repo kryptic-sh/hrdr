@@ -32,6 +32,8 @@ pub enum StatusRole {
     Ttft,
     /// The sandbox-confinement badge (inverted on the accent2 slot).
     Sandbox,
+    /// The running background-command count (warn, clickable in the TUI).
+    Background,
     /// Session name, right-aligned (dim).
     Session,
 }
@@ -100,6 +102,9 @@ pub fn status_role_style(role: StatusRole) -> RoleStyle {
             bg: Some(ThemeSlot::Accent2),
             bold: false,
         },
+        // Attention, not alarm: a command running detached is a thing you may
+        // want to look at, not a failure.
+        StatusRole::Background => RoleStyle::fg(ThemeSlot::Warn),
         // A badge: inverted (black) text on a filled accent background.
         StatusRole::Session => RoleStyle {
             fg: None,
@@ -216,6 +221,9 @@ pub struct StatusInputs<'a> {
     /// The sandbox-confinement badge label (`yolo` / `write` / `read only` /
     /// `jail`), shown next to the context gauge when set.
     pub sandbox: Option<&'a str>,
+    /// Detached background commands (`BackgroundKind::Command`) still running —
+    /// sub-agents and crons are not counted. No section is rendered when zero.
+    pub background_running: usize,
     pub effort: Option<&'a str>,
     /// Time-to-first-token of the latest turn, seconds.
     pub ttft: Option<f64>,
@@ -237,8 +245,8 @@ pub fn sandbox_label(mode: hrdr_tools::SandboxMode) -> &'static str {
 }
 
 /// Build the status sections in display order. Priorities (drop order under
-/// truncation, highest first): ttft 6, effort 5, tokens 4, branch 3, model 2,
-/// context 1, dir 0.
+/// truncation, highest first): ttft 6, effort 5, tokens 4, branch/background 3,
+/// model 2, context 1, dir 0.
 pub fn status_sections(i: &StatusInputs) -> Vec<StatusSeg> {
     let mut sections = Vec::new();
 
@@ -264,6 +272,15 @@ pub fn status_sections(i: &StatusInputs) -> Vec<StatusSeg> {
             3,
             format!("{branch_icon}{branch}"),
             StatusRole::Branch,
+        ));
+    }
+    // Only when something is running: a zero count would be one more thing to
+    // read on every bar, and its click target would open an empty panel.
+    if i.background_running > 0 {
+        sections.push(StatusSeg::one(
+            3,
+            format!(" bg {} ", i.background_running),
+            StatusRole::Background,
         ));
     }
     sections.push(StatusSeg::one(
@@ -400,6 +417,7 @@ mod tests {
             model: "qwen3",
             session: Some("my-session"),
             sandbox: Some("Write"),
+            background_running: 0,
             effort: None,
             ttft: Some(1.5),
             nerd_icons: false,
@@ -488,6 +506,27 @@ mod tests {
             ..inputs()
         };
         assert!(status_right_sections(&empty).is_empty());
+    }
+
+    /// The background count is a section only while something is running, so a
+    /// zero never renders a dead click target (or a stale count).
+    #[test]
+    fn the_background_count_appears_only_while_commands_run() {
+        let count = |n| {
+            let i = StatusInputs {
+                background_running: n,
+                ..inputs()
+            };
+            status_sections(&i)
+                .into_iter()
+                .find(|s| s.runs.iter().any(|r| r.role == StatusRole::Background))
+                .map(|s| {
+                    let text: String = s.runs.iter().map(|r| r.text.as_str()).collect();
+                    (s.priority, text)
+                })
+        };
+        assert_eq!(count(0), None);
+        assert_eq!(count(2), Some((3, " bg 2 ".to_string())));
     }
 
     #[test]

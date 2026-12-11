@@ -18,6 +18,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tail and applies to every agent's turn, sub-agents included.
   (`crates/hrdr-agent`).
 
+- **Background command panel.** Detached `shell` commands (`background: true`)
+  are now visible while they run: a `bg N` count on the status bar (only
+  `BackgroundKind::Command` entries, only while one is running, clickable), a
+  live panel row per running command with its label, animated marker and the
+  last line of its log, and a snapshot detail popup opened by clicking a row or
+  by `/background <id>` (the log, plus the result once the command has
+  finished); bare `/background` lists every command. A completion no longer
+  waits for a keypress: `spinner_live` now also keeps the ticker armed for a
+  `done && !delivered && !cancelled` entry. (`crates/hrdr-app`,
+  `crates/hrdr-tui`).
+
 ### Fixed
 
 - **Windows VT-input parser no longer panics on zero-coordinate CSI/mouse

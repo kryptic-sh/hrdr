@@ -1681,9 +1681,12 @@ mod tests {
         let mut host = TestHost::new(dir.path().to_path_buf());
 
         // Handled above `dispatch`, not by it: the TUI intercepts find/next/prev
-        // before falling through, and `/exit` is the caller's (the frontend
-        // quits rather than dispatching it). `dispatch` must NOT claim them.
-        const HANDLED_ABOVE_DISPATCH: &[&str] = &["/exit", "/find", "/next", "/prev"];
+        // and the background list before falling through — the registry those
+        // read belongs to the frontend, and `dispatch` has no way to reach it —
+        // and `/exit` is the caller's (the frontend quits rather than
+        // dispatching it). `dispatch` must NOT claim them.
+        const HANDLED_ABOVE_DISPATCH: &[&str] =
+            &["/exit", "/find", "/next", "/prev", "/background"];
 
         for (name, _) in crate::SLASH_COMMANDS {
             if *name == "/statusbar" {

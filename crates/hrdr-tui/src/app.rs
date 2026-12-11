@@ -128,18 +128,29 @@ pub(crate) struct UserShell {
 }
 
 /// A slash command's data output (`/status`, `/cost`, `/help`, …), shown in
-/// an Esc-dismissible popup rather than the transcript. Scrolls with Up/Down
-/// when the text is taller than the popup.
+/// an Esc-dismissible popup rather than the transcript. Scrolls with Up/Down and
+/// PgUp/PgDn when the text is taller than the popup, clamped to the content.
 pub(crate) struct NoticePopup {
     /// The command's output, as-is (the popup renders it as plain text).
     pub(crate) text: String,
     /// Scroll offset from the top, in rows.
     pub(crate) scroll: u16,
+    /// Furthest `scroll` can go — the wrapped content height minus the popup's
+    /// height. Set by `draw_notice_popup`, which is the only place that knows
+    /// the wrap width; zero until the first render.
+    pub(crate) max_scroll: u16,
+    /// One page: the popup's visible row count, for PgUp/PgDn.
+    pub(crate) page: u16,
 }
 
 impl NoticePopup {
     pub(crate) fn new(text: String) -> Self {
-        Self { text, scroll: 0 }
+        Self {
+            text,
+            scroll: 0,
+            max_scroll: 0,
+            page: 0,
+        }
     }
 }
 
@@ -851,6 +862,11 @@ pub(crate) struct App {
     /// session), the sibling of [`end_button`](Self::end_button). `None`
     /// when following.
     pub(crate) home_button: Option<HitRect>,
+    /// Screen rect of the status bar's running background-command count, set
+    /// during draw. A click opens the command list (the same snapshot as bare
+    /// `/background`). `None` when no command is running, or when the section was
+    /// dropped by truncation — the counts section is laid out, not assumed.
+    pub(crate) background_button: Option<HitRect>,
     /// Clickable screen rects for each visible tool block → the transcript
     /// entry it toggles, set during draw. A click anywhere on a tool group
     /// (its summary or any of its rendered calls) toggles the whole group;
@@ -1136,6 +1152,7 @@ impl App {
             turn_unseen: false,
             popup: None,
             end_button: None,
+            background_button: None,
             tool_hits: Vec::new(),
             tool_groups: HashMap::new(),
             thinking_open: std::collections::HashSet::new(),
@@ -2139,6 +2156,15 @@ impl App {
                     self.scroll_offset = self.max_scroll; // jump to the top
                     return;
                 }
+                // The status bar's running-command count opens the command list.
+                // Its rect is published from the laid-out bar, so this only fires
+                // while the count is actually on screen.
+                if let Some(rect) = self.background_button
+                    && rect.contains(m.column, m.row)
+                {
+                    self.background_cmd("");
+                    return;
+                }
                 // A button going down is the start of a drag, not yet a click:
                 // what it turns out to be is settled on the way up, once we know
                 // whether the pointer moved. Select-to-copy works over the
@@ -2222,6 +2248,14 @@ impl App {
                     // The panel's row and `/goal read` are one implementation.
                     let mut host = commands::TuiHost { app: self };
                     hrdr_app::CommandHost::show_goals(&mut host);
+                }
+                crate::ui::RowHit::Background(id) => {
+                    // The row and `/background <id>` are one implementation.
+                    self.open_background_detail(id);
+                }
+                crate::ui::RowHit::BackgroundList => {
+                    // The `… N more` row opens the full list, like the count.
+                    self.background_cmd("");
                 }
             }
             return;
@@ -2447,7 +2481,9 @@ impl App {
     /// visible pane's model is generating, or the agent is compacting), a turn
     /// in flight on any pane (running tool blocks, streaming reasoning, and the
     /// agent switcher's running rows), a running `!command` (its open tool
-    /// block), an in-progress todo row, or logo glyphs in the last viewport.
+    /// block), an in-progress todo row, a running detached `shell` command
+    /// (its live panel row and the status count), a finished background entry
+    /// that has not been delivered yet, or logo glyphs in the last viewport.
     /// The run loop polls its ticker only while this is true.
     pub(crate) fn spinner_live(&self) -> bool {
         if self.logo_visible {
@@ -2477,10 +2513,36 @@ impl App {
             return true;
         }
         // The todo panel's in-progress row.
-        pane.todos
+        if pane
+            .todos
             .lock()
             .map(|todos| todos.iter().any(|t| t.status == "in_progress"))
             .unwrap_or(false)
+        {
+            return true;
+        }
+        // A detached command still running paints an animated row and the status
+        // count. And a finished entry not yet delivered keeps the ticker armed
+        // even with nothing running: the wake is what runs
+        // [`Self::maybe_deliver_background`], and without it a completion landing
+        // between the draw and the select would sit there until the next keypress.
+        self.background_tasks
+            .lock()
+            .map(|tasks| {
+                tasks.iter().any(|task| {
+                    hrdr_app::is_running_command(task)
+                        || (task.done && !task.delivered && !task.cancelled)
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    /// How many detached `shell` commands are still running — what the status bar
+    /// counts. Sub-agents and crons are not counted: they have rows of their own,
+    /// and this number is the way into the command list. The predicate is
+    /// [`hrdr_app::running_count`] so the count and the panel cannot disagree.
+    pub(crate) fn running_background_commands(&self) -> usize {
+        hrdr_app::running_count(&self.background_tasks)
     }
 
     /// Invalidate the memoized completion set: any site that mutates what
@@ -3998,6 +4060,57 @@ mod tests {
         // The cwd goes back with it: an app whose working directory has been
         // deleted saves and reads nothing like a real one.
         (app, key, tmp)
+    }
+
+    // ---- background commands keep the ticker armed ----
+
+    /// A running detached command arms the ticker, and so does a finished entry
+    /// that has not been delivered yet — the wake from the ticker is what runs
+    /// `maybe_deliver_background`, so without the second half a completion landing
+    /// between the draw and the select waits for a keypress. A cancelled entry
+    /// arms nothing.
+    #[tokio::test]
+    async fn spinner_live_covers_running_and_undelivered_background_work() {
+        let (app, _key, _tmp) = app_viewing_a_sub_agent();
+        assert!(!app.spinner_live(), "nothing is running");
+
+        app.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 1,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: "shell: cargo test".to_string(),
+                ..Default::default()
+            });
+        assert!(
+            app.spinner_live(),
+            "a running command keeps the ticker armed"
+        );
+
+        {
+            let mut tasks = app.background_tasks.lock().unwrap();
+            tasks[0].done = true;
+            tasks[0].result = Some("ok".to_string());
+        }
+        assert!(
+            app.spinner_live(),
+            "an undelivered result keeps the ticker armed"
+        );
+
+        {
+            let mut tasks = app.background_tasks.lock().unwrap();
+            tasks[0].delivered = true;
+        }
+        assert!(!app.spinner_live(), "delivered and idle: the ticker rests");
+
+        {
+            let mut tasks = app.background_tasks.lock().unwrap();
+            tasks[0].done = false;
+            tasks[0].delivered = false;
+            tasks[0].cancelled = true;
+        }
+        assert!(!app.spinner_live(), "a cancelled command arms nothing");
     }
 
     #[tokio::test]

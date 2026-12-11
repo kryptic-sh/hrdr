@@ -100,7 +100,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     // renders as a block, so it carries the same padding as the transcript's —
     // two columns either side, and a blank row above and below. That top row is
     // what separates it from the tinted input pane above.
-    let (sb_left, sb_right) = build_status_sections(app);
+    let (sb_left, sb_right, sb_background) = build_status_sections(app);
     let sb_inner = inner_width(area.width as usize);
     let sb_rows: u16 = match app.statusbar_mode {
         StatusBarMode::None => 0,
@@ -108,7 +108,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         StatusBarMode::Wrap => {
             // Wrap packs both sides into the flow; size for the combined set.
             let combined: Vec<StatusSection> = sb_left.iter().chain(&sb_right).cloned().collect();
-            status_wrap_rows(&combined, sb_inner as usize).clamp(1, 4)
+            status_wrap_rows(&combined, sb_inner as usize, &app.theme).clamp(1, 4)
         }
     };
     let sb_height = if sb_rows > 0 { sb_rows + 2 } else { 0 };
@@ -127,7 +127,10 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     app.logo_visible = draw_transcript(f, app, chunks[0]);
     draw_input(f, app, chunks[input_idx]);
     if let Some(i) = statusbar_idx {
-        draw_statusbar(f, app, chunks[i], &sb_left, &sb_right);
+        draw_statusbar(f, app, chunks[i], &sb_left, &sb_right, sb_background);
+    } else {
+        // No bar to click: drop the previous frame's count rect.
+        app.background_button = None;
     }
 
     // The `/model` selector and `/resume` picker are full modals; when one is
@@ -146,7 +149,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         draw_command_selector(f, &app.theme, sel);
     } else if let Some(modal) = &app.login_modal {
         draw_login_modal(f, &app.theme, modal);
-    } else if let Some(popup) = &app.popup {
+    } else if let Some(popup) = &mut app.popup {
         // A slash command's data output (`/status`, `/cost`, `/help`, …).
         draw_notice_popup(f, &app.theme, popup);
     } else if let Some(comp) = app.active_completions() {
@@ -281,9 +284,11 @@ fn popup_bar(theme: &Theme, height: u16) -> Vec<Line<'static>> {
 
 /// A slash command's data output (`/status`, `/cost`, `/help`, …) in a
 /// centered, Esc-dismissible popup — the same modal chrome as the pickers,
-/// rendering the command's text as-is with a dim hint. Scrolls with Up/Down
-/// when the text is taller than the popup.
-fn draw_notice_popup(f: &mut Frame, theme: &Theme, popup: &crate::app::NoticePopup) {
+/// rendering the command's text as-is with a dim hint. Scrolls with Up/Down and
+/// PgUp/PgDn when the text is taller than the popup; the render pass is what
+/// knows the wrapped content height, so it records the furthest scroll for the
+/// key handler to clamp against.
+fn draw_notice_popup(f: &mut Frame, theme: &Theme, popup: &mut crate::app::NoticePopup) {
     let Some(inner) = modal_frame(f, theme, 92, 30, 3) else {
         return;
     };
@@ -300,10 +305,18 @@ fn draw_notice_popup(f: &mut Frame, theme: &Theme, popup: &crate::app::NoticePop
         .collect();
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Esc to dismiss · Up/Down to scroll",
+        "Esc to dismiss · Up/Down, PgUp/PgDn to scroll",
         Style::default().fg(theme.dim).bg(bg),
     )));
     let mut para = Paragraph::new(lines).wrap(Wrap { trim: false });
+    // Content height after wrapping; without a clamp, `scroll` runs past the end
+    // and the popup shows blank pages it can never scroll back from the top of.
+    let content = para.line_count(inner.width);
+    popup.max_scroll = content
+        .saturating_sub(inner.height as usize)
+        .min(u16::MAX as usize) as u16;
+    popup.page = inner.height;
+    popup.scroll = popup.scroll.min(popup.max_scroll);
     if popup.scroll > 0 {
         para = para.scroll((popup.scroll, 0));
     }
@@ -1595,6 +1608,64 @@ fn agent_row_title(marker: &str, title: &str, inner: usize) -> String {
     truncate_columns(&format!("{marker} {}", title.trim()), inner)
 }
 
+/// The background-command panel's rows — one per running detached `shell`
+/// command, and the command id each row opens. `None` while nothing is running.
+///
+/// The registry is snapshotted through [`hrdr_app::running_rows`], which copies
+/// only what a row shows (id, label and the log's last line) under the lock;
+/// formatting happens after it is released. This runs every frame, and a running
+/// command's log streams into that same lock from its spawned task. Sub-agents
+/// and crons are not here (they have their own panels, and their output is shown
+/// elsewhere); a finished command is not here either — slice 1 lists what is
+/// running, and a finished one is delivered and pruned by the agent's next drain.
+///
+/// Past [`hrdr_app::BACKGROUND_PANEL_MAX_ROWS`] the tail folds into one
+/// `… N more` row, which opens the full `/background` list.
+fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
+    let rows = hrdr_app::running_rows(&app.background_tasks);
+    if rows.is_empty() {
+        return None;
+    }
+    let bg = app.theme.user_bg;
+    // The same animated marker the loader and the agent rows use, driven off the
+    // header clock so it ticks even while nothing else is moving.
+    let frame = spinner_frame(app.header_anchor.elapsed());
+    let inner = inner_width(width) as usize;
+    let max = hrdr_app::BACKGROUND_PANEL_MAX_ROWS;
+    let shown = if rows.len() > max {
+        max - 1
+    } else {
+        rows.len()
+    };
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 1);
+    let mut hits: Vec<(usize, RowHit)> = Vec::with_capacity(shown + 1);
+    for (row, command) in rows.iter().take(shown).enumerate() {
+        // The label already carries the command type (`ShellTool` writes
+        // `<command type>: <preview>`), so the row renders marker + id + label.
+        let mut text = format!("{frame} #{} {}", command.id, command.label);
+        if let Some(last) = &command.last_line {
+            text.push_str(" — ");
+            text.push_str(last);
+        }
+        // Truncated, not wrapped: one command is one click target, and a
+        // wrapped row would shift every hit below it.
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&text, inner),
+            Style::default().fg(app.theme.warn).bg(bg),
+        )));
+        hits.push((row, RowHit::Background(command.id)));
+    }
+    if rows.len() > max {
+        let more = rows.len() - shown;
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&format!("… {more} more"), inner),
+            Style::default().fg(app.theme.dim).bg(bg),
+        )));
+        hits.push((shown, RowHit::BackgroundList));
+    }
+    Some((lines, hits))
+}
+
 /// The 4-of-8-dot braille spinner: a four-dot window sliding one dot at a time
 /// around the ring of all eight dots — light (half lit), not the heavy
 /// 7-of-8 disk of the earlier frames.
@@ -1798,6 +1869,13 @@ fn live_panel_chunks(app: &App, width: u16, above: Option<Color>) -> Vec<Chunk<'
             .map(|(i, id)| (i, RowHit::Agent(id)))
             .collect();
         out.extend(panel(body, w, app.theme.user_bg, app.theme.accent, hits));
+        spacer = true;
+    }
+    if let Some((body, hits)) = background_lines(app, w) {
+        if spacer {
+            out.push(separator());
+        }
+        out.extend(panel(body, w, app.theme.user_bg, app.theme.warn, hits));
     }
     out
 }
@@ -1991,6 +2069,17 @@ fn banner_row(f: &mut Frame, input: Rect, pills: &[(String, Style)]) -> Vec<Rect
 /// higher is dropped first in truncate mode.
 type StatusSection = (u8, Vec<Span<'static>>);
 
+/// Where one status section landed on the laid-out bar: which section it was,
+/// and the row/column range its spans occupy. Only the layout functions that
+/// actually place the spans can say this — before truncation and wrapping, a
+/// section's position is not known.
+struct PlacedSection {
+    section: usize,
+    row: usize,
+    col: usize,
+    width: usize,
+}
+
 fn status_section_width(s: &StatusSection) -> usize {
     s.1.iter().map(Span::width).sum()
 }
@@ -2000,8 +2089,10 @@ fn status_section_width(s: &StatusSection) -> usize {
 /// mapping each color role onto the terminal theme.
 /// Build the status bar's `(left, right)` sections. The left side carries the
 /// dir/branch/tokens/context/model chrome; the right side carries the session
-/// name, laid out flush-right by [`draw_statusbar`].
-fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>) {
+/// name, laid out flush-right by [`draw_statusbar`]. The third element is the
+/// left-side index of the running-command count section, when it exists at all,
+/// so the drawn bar can publish a click rect for it.
+fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>, Option<usize>) {
     let t = &app.theme;
     // The bar describes **the agent you are looking at**. Model, provider, context
     // gauge, tokens and cost all come off the active pane's state: a sub-agent on
@@ -2032,6 +2123,9 @@ fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>) 
         model: pane.model(),
         session: Some(session.as_str()),
         sandbox: Some(hrdr_app::sandbox_label(pane.sandbox)),
+        // A count of running detached commands only: sub-agents and crons have
+        // their own panels, and this one is the way into the command list.
+        background_running: app.running_background_commands(),
         // The effort in force: the agent's override, else the provider's
         // documented default — "Default" from the `/effort` picker must not
         // leave the bar without an effort section.
@@ -2054,9 +2148,18 @@ fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>) 
             })
             .collect()
     };
+    let left_segs = hrdr_app::status_sections(&inputs);
+    // Where the clickable count sits in the left group, before layout decides
+    // whether truncation or wrapping keeps it (and where it lands).
+    let background = left_segs.iter().position(|seg| {
+        seg.runs
+            .iter()
+            .any(|run| run.role == hrdr_app::StatusRole::Background)
+    });
     (
-        to_sections(hrdr_app::status_sections(&inputs)),
+        to_sections(left_segs),
         to_sections(hrdr_app::status_right_sections(&inputs)),
+        background,
     )
 }
 
@@ -2095,52 +2198,78 @@ fn status_role_style(role: hrdr_app::StatusRole, t: &Theme) -> Style {
 /// Separator width: " │ ".
 const STATUS_SEP_W: usize = 3;
 
-/// Rows the status bar needs in wrap mode at `width`.
-fn status_wrap_rows(sections: &[StatusSection], width: usize) -> u16 {
-    let mut rows: u16 = 1;
-    let mut cur_w = 0usize;
-    let mut empty = true;
-    for s in sections {
-        let w = status_section_width(s);
-        let needed = if empty { w } else { STATUS_SEP_W + w };
-        if !empty && cur_w + needed > width {
-            rows += 1;
-            cur_w = w; // section starts the new row
-        } else {
-            cur_w += needed;
-            empty = false;
-        }
-    }
-    rows
+/// Rows the status bar needs in wrap mode at `width`: each logical line's
+/// rendered height, measured with the same wrapper [`render_block`] uses. A
+/// line wider than the bar can wrap into more rows than its width alone
+/// predicts — a break at whitespace can end a row early — so counting one row
+/// per section under-sizes the block and clips the rows below it.
+fn status_wrap_rows(sections: &[StatusSection], width: usize, t: &Theme) -> u16 {
+    let width = width.max(1);
+    let (lines, _) = status_wrap_lines(sections, width, t);
+    lines
+        .iter()
+        .map(|line| wrap_spans(line.spans.clone(), width).len().max(1))
+        .sum::<usize>()
+        .max(1) as u16
 }
 
 /// Render the status bar into `area` according to the active mode (Truncate or
 /// Wrap; None is handled by the caller not allocating a row). The `left`
 /// sections flow from the left; the `right` sections (the session) sit flush
 /// against the right edge.
+///
+/// `background` is the index (into `left`) of the running-command count section,
+/// if it exists this frame. When the layout keeps it, its placed span range
+/// becomes the clickable [`App::background_button`] — computed from the laid-out
+/// spans, never from the pre-truncation sections, so a section dropped by
+/// priority or pushed onto another wrap row gets no (or the right) rect.
 fn draw_statusbar(
     f: &mut Frame,
     app: &mut App,
     area: Rect,
     left: &[StatusSection],
     right: &[StatusSection],
+    background: Option<usize>,
 ) {
     // Publish the block rect so a mouse press here starts a select-to-copy
     // drag; everything else this function does with the app is a read. Inset to
     // the content band like every other surface, so a copy doesn't lead with
     // the padding.
     app.status_rect = content_rect(area);
+    // Replaced below only if the count section survived layout.
+    app.background_button = None;
     let t = &app.theme;
     let width = area.width as usize;
     let inner = inner_width(width) as usize;
-    let lines = match app.statusbar_mode {
+    let (lines, placed) = match app.statusbar_mode {
         StatusBarMode::Wrap => {
             // Wrap has no right edge to pin to; pack both sides into the flow.
             let combined: Vec<StatusSection> = left.iter().chain(right).cloned().collect();
             status_wrap_lines(&combined, inner, t)
         }
-        _ => vec![status_truncate_line_split(left, right, inner, t)],
+        _ => {
+            let (line, placed) = status_truncate_line_split(left, right, inner, t);
+            (vec![line], placed)
+        }
     };
+    if let Some(section) = background
+        && let Some(spot) = placed.iter().find(|spot| spot.section == section)
+    {
+        // The block's body is its two padding rows short of `area`. Wrap mode
+        // clamps the bar's height, so a section that landed past the visible rows
+        // is not on screen — publishing a rect there would point at whatever is
+        // drawn on that row instead.
+        let body_rows = area.height.saturating_sub(2) as usize;
+        let w = spot.width.min(inner.saturating_sub(spot.col));
+        if w > 0 && spot.row < body_rows {
+            app.background_button = Some(HitRect {
+                x: area.x + BLOCK_PAD_X as u16 + spot.col as u16,
+                y: area.y + 1 + spot.row as u16,
+                w: w as u16,
+                h: 1,
+            });
+        }
+    }
     // The same chrome a transcript block wears: two columns either side, a blank
     // row above and below. No background of its own, and no bar.
     f.render_widget(
@@ -2157,7 +2286,7 @@ fn status_truncate_line_split(
     right: &[StatusSection],
     width: usize,
     t: &Theme,
-) -> Line<'static> {
+) -> (Line<'static>, Vec<PlacedSection>) {
     // Right group: joined verbatim (it's small — just the session).
     let mut right_spans: Vec<Span<'static>> = Vec::new();
     for (i, (_, ss)) in right.iter().enumerate() {
@@ -2169,7 +2298,7 @@ fn status_truncate_line_split(
     let right_w: usize = right_spans.iter().map(Span::width).sum();
     let gap = if right_w > 0 { 2 } else { 0 };
 
-    let left_line = status_truncate_line(left, width.saturating_sub(right_w + gap), t);
+    let (left_line, placed) = status_truncate_line(left, width.saturating_sub(right_w + gap), t);
     let left_w: usize = left_line.spans.iter().map(Span::width).sum();
 
     let mut spans = left_line.spans;
@@ -2178,11 +2307,16 @@ fn status_truncate_line_split(
         spans.push(Span::raw(" ".repeat(pad)));
         spans.extend(right_spans);
     }
-    Line::from(spans)
+    (Line::from(spans), placed)
 }
 
 /// One-row status bar that drops the least-important sections until it fits.
-fn status_truncate_line(sections: &[StatusSection], width: usize, t: &Theme) -> Line<'static> {
+/// Returns the line and where each kept section's spans landed.
+fn status_truncate_line(
+    sections: &[StatusSection],
+    width: usize,
+    t: &Theme,
+) -> (Line<'static>, Vec<PlacedSection>) {
     let widths: Vec<usize> = sections.iter().map(status_section_width).collect();
     let mut keep = vec![true; sections.len()];
     loop {
@@ -2200,6 +2334,8 @@ fn status_truncate_line(sections: &[StatusSection], width: usize, t: &Theme) -> 
     }
     let truncated = keep.iter().any(|k| !k);
     let mut spans: Vec<Span> = Vec::new();
+    let mut placed = Vec::new();
+    let mut col = 0usize;
     let mut first = true;
     for (i, (_, ss)) in sections.iter().enumerate() {
         if !keep[i] {
@@ -2207,8 +2343,16 @@ fn status_truncate_line(sections: &[StatusSection], width: usize, t: &Theme) -> 
         }
         if !first {
             spans.push(Span::styled(" │ ", Style::default().fg(t.dim)));
+            col += STATUS_SEP_W;
         }
+        placed.push(PlacedSection {
+            section: i,
+            row: 0,
+            col,
+            width: widths[i],
+        });
         spans.extend(ss.iter().cloned());
+        col += widths[i];
         first = false;
     }
     if truncated {
@@ -2217,18 +2361,30 @@ fn status_truncate_line(sections: &[StatusSection], width: usize, t: &Theme) -> 
             spans.push(Span::styled(" …", Style::default().fg(t.dim)));
         }
     }
-    Line::from(spans)
+    (Line::from(spans), placed)
 }
 
 /// Multi-row status bar that packs sections across rows so nothing is dropped.
-fn status_wrap_lines(sections: &[StatusSection], width: usize, t: &Theme) -> Vec<Line<'static>> {
+/// Returns the lines and where each section's spans landed (row and column).
+fn status_wrap_lines(
+    sections: &[StatusSection],
+    width: usize,
+    t: &Theme,
+) -> (Vec<Line<'static>>, Vec<PlacedSection>) {
+    let width = width.max(1);
     let mut lines: Vec<Line> = Vec::new();
+    let mut placed = Vec::new();
     let mut cur: Vec<Span> = Vec::new();
     let mut cur_w = 0usize;
-    for s in sections {
+    // First rendered row of the logical line `cur` is building. A line wider
+    // than the bar wraps into as many rows as [`render_block`] produces for it,
+    // so the next section starts below all of them.
+    let mut row = 0usize;
+    for (i, s) in sections.iter().enumerate() {
         let w = status_section_width(s);
         let needed = if cur.is_empty() { w } else { STATUS_SEP_W + w };
         if !cur.is_empty() && cur_w + needed > width {
+            row += wrap_spans(cur.clone(), width).len().max(1);
             lines.push(Line::from(std::mem::take(&mut cur)));
             cur_w = 0;
         }
@@ -2236,6 +2392,12 @@ fn status_wrap_lines(sections: &[StatusSection], width: usize, t: &Theme) -> Vec
             cur.push(Span::styled(" │ ", Style::default().fg(t.dim)));
             cur_w += STATUS_SEP_W;
         }
+        placed.push(PlacedSection {
+            section: i,
+            row,
+            col: cur_w,
+            width: w,
+        });
         cur.extend(s.1.iter().cloned());
         cur_w += w;
     }
@@ -2245,7 +2407,7 @@ fn status_wrap_lines(sections: &[StatusSection], width: usize, t: &Theme) -> Vec
     if lines.is_empty() {
         lines.push(Line::from(""));
     }
-    lines
+    (lines, placed)
 }
 
 /// Restyle every (ASCII case-insensitive) occurrence of `needle` within `line`
@@ -2902,6 +3064,10 @@ pub(crate) enum RowHit {
     ShowGoals,
     /// Unfold (or fold) the finished TODO items.
     ToggleDoneTodos,
+    /// Open background command `id`'s snapshot detail popup (`/background <id>`).
+    Background(u64),
+    /// The panel's `… N more` row: open the full `/background` list.
+    BackgroundList,
 }
 
 /// A chunk's rows — laid out already, or laid out only if they are looked at.
@@ -4676,6 +4842,60 @@ mod subagent_tests {
         assert_eq!(subagent_scroll(2, 4), 0, "content fits");
         assert_eq!(subagent_scroll(0, 4), 0, "empty");
         assert_eq!(subagent_scroll(6, 4), 2, "two oldest scrolled off");
+    }
+}
+
+#[cfg(test)]
+mod status_layout_tests {
+    use super::{status_truncate_line, status_wrap_lines};
+    use crate::theme::Theme;
+    use ratatui::text::Span;
+
+    /// `dir` (priority 0), the background count (priority 3), `ttft` (6).
+    fn sections() -> Vec<super::StatusSection> {
+        vec![
+            (0, vec![Span::raw("dir")]),
+            (3, vec![Span::raw(" bg 1 ")]),
+            (6, vec![Span::raw("ttft 1.00s")]),
+        ]
+    }
+
+    /// The click rect comes from the laid-out spans: a section truncation dropped
+    /// has no placement at all, and a kept one names the column its spans start at
+    /// (after the separator).
+    #[test]
+    fn truncation_reports_only_kept_sections_positions() {
+        let t = Theme::default();
+        let (_, placed) = status_truncate_line(&sections(), 6, &t);
+        assert!(
+            !placed.iter().any(|spot| spot.section == 1),
+            "a dropped count publishes no rect"
+        );
+
+        let (_, placed) = status_truncate_line(&sections(), 14, &t);
+        let spot = placed
+            .iter()
+            .find(|spot| spot.section == 1)
+            .expect("the count fits next to `dir`");
+        assert_eq!((spot.row, spot.col, spot.width), (0, 3 + 3, 6));
+        assert!(
+            !placed.iter().any(|spot| spot.section == 2),
+            "ttft is the first section dropped"
+        );
+    }
+
+    /// Wrap puts the count on whatever row it lands on, and says so — a rect that
+    /// assumed the first row would point at a different section.
+    #[test]
+    fn wrap_reports_the_row_a_section_landed_on() {
+        let t = Theme::default();
+        let (lines, placed) = status_wrap_lines(&sections(), 5, &t);
+        assert_eq!(lines.len(), 3, "one section per row at width 5");
+        let spot = placed
+            .iter()
+            .find(|spot| spot.section == 1)
+            .expect("the count is placed");
+        assert_eq!((spot.row, spot.col, spot.width), (1, 0, 6));
     }
 }
 

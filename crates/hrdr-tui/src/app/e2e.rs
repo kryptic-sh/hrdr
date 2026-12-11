@@ -14715,3 +14715,392 @@ async fn a_deferred_clear_reset_unpins_when_nothing_changed() {
         "the deferred reset must unpin an unchanged name and drop its pending rename"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Background command panel (slice 1)
+// ---------------------------------------------------------------------------
+
+/// Put one running detached command into the app's registry — the state the
+/// `shell` tool leaves right after `background: true`.
+fn push_background_command(h: &mut Harness, id: u64, label: &str, log: &str) {
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Normal,
+            label: label.to_string(),
+            log: log.to_string(),
+            ..Default::default()
+        });
+}
+
+/// A running command gets a panel row (label, marker, last log line) and the
+/// status-bar count, both clickable. With nothing in the registry neither the
+/// row nor the count renders — no dead click targets.
+#[tokio::test]
+async fn a_running_background_command_shows_a_panel_row_and_status_count() {
+    let mut h = Harness::new(vec![]).await;
+
+    let empty = h.render();
+    assert!(
+        !empty.contains("#41"),
+        "no command row with an empty registry: {empty}"
+    );
+    assert!(
+        !empty.contains(" bg 1 "),
+        "no running count with an empty registry: {empty}"
+    );
+    assert!(
+        h.app.background_button.is_none(),
+        "no status hit rect without a count"
+    );
+    assert!(
+        !h.app
+            .row_hits
+            .iter()
+            .any(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(_))),
+        "no background row hits with an empty registry"
+    );
+
+    push_background_command(
+        &mut h,
+        41,
+        "shell: cargo test --workspace",
+        "Compiling hrdr-tui\nstreaming line\n",
+    );
+    let screen = h.render_h(50);
+    assert!(
+        screen.contains("#41 shell: cargo test --workspace"),
+        "the panel row shows the command: {screen}"
+    );
+    assert!(
+        screen.contains("streaming line"),
+        "the panel row shows the log's last line: {screen}"
+    );
+    assert!(
+        screen.contains(" bg 1 "),
+        "the status bar counts the running command: {screen}"
+    );
+    assert!(
+        h.app.background_button.is_some(),
+        "the count publishes a click rect"
+    );
+}
+
+/// Clicking the panel row opens that command's detail popup with its log; the
+/// status-bar count opens the snapshot list.
+#[tokio::test]
+async fn clicking_a_background_row_or_the_count_opens_its_snapshot() {
+    let mut h = Harness::new(vec![]).await;
+    push_background_command(&mut h, 42, "watch: cargo watch -x test", "watching\n");
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .for_each(|task| task.log.push_str("tail of the log\n"));
+    h.render_h(50);
+
+    let (row, _) = h
+        .app
+        .row_hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(42)))
+        .copied()
+        .expect("the command's row is a click target");
+    click_at(&mut h.app, row.x + 2, row.y);
+    let popup = h.app.popup.as_ref().expect("the detail popup opened");
+    assert!(
+        popup.text.contains("tail of the log"),
+        "the popup shows the command's log: {}",
+        popup.text
+    );
+    assert!(
+        popup.text.contains("#42 (normal)"),
+        "the popup names the command: {}",
+        popup.text
+    );
+    h.press(KeyCode::Esc);
+
+    let count = h
+        .app
+        .background_button
+        .expect("the running count is a click target");
+    click_at(&mut h.app, count.x, count.y);
+    let popup = h.app.popup.as_ref().expect("the list popup opened");
+    assert!(
+        popup
+            .text
+            .contains("#42 watch: cargo watch -x test — running"),
+        "the list names every command: {}",
+        popup.text
+    );
+}
+
+/// `/background` is a frontend command, not a model turn: bare lists the
+/// commands, an id opens one's detail, and an unknown id says so without a popup
+/// or a request.
+#[tokio::test]
+async fn slash_background_lists_and_opens_a_command() {
+    let mut h = Harness::new(vec![]).await;
+
+    // Empty registry: an info line, not an empty popup.
+    h.submit("/background").await;
+    assert!(h.app.popup.is_none(), "nothing to list opens no popup");
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some("no background commands"),
+        "the empty list says so"
+    );
+    assert_eq!(
+        h._mock.request_count(),
+        0,
+        "/background is not a model turn"
+    );
+
+    push_background_command(&mut h, 7, "shell: sleep 30", "started\n");
+    h.submit("/background").await;
+    let popup = h.app.popup.as_ref().expect("the list popup opened");
+    assert!(
+        popup.text.contains("#7 shell: sleep 30 — running"),
+        "{}",
+        popup.text
+    );
+    h.press(KeyCode::Esc);
+
+    h.submit("/background #7").await;
+    let popup = h.app.popup.as_ref().expect("the detail popup opened");
+    assert!(popup.text.contains("started"), "{}", popup.text);
+    h.press(KeyCode::Esc);
+
+    h.submit("/background 999").await;
+    assert!(
+        h.app.popup.is_none(),
+        "an unknown id is an info line, not a popup"
+    );
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some("no background command '999'"),
+        "the unknown id says which one"
+    );
+    assert_eq!(h._mock.request_count(), 0);
+}
+
+/// A panel row can outlive its command: it finished, was delivered and was
+/// pruned between the frame that drew the row and the click. The click says so
+/// rather than opening a popup with nothing in it.
+#[tokio::test]
+async fn clicking_a_row_whose_command_vanished_says_so() {
+    let mut h = Harness::new(vec![]).await;
+    push_background_command(&mut h, 42, "shell: sleep 30", "");
+    h.render_h(50);
+    let (row, _) = h
+        .app
+        .row_hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(42)))
+        .copied()
+        .expect("the command's row is a click target");
+
+    h.app.background_tasks.lock().unwrap().clear();
+    click_at(&mut h.app, row.x + 2, row.y);
+    assert!(h.app.popup.is_none(), "a vanished command opens no popup");
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some("background command #42 is gone")
+    );
+}
+
+/// The published count rect must name the cells the bar actually painted — an
+/// off-by-one in `draw_statusbar` would keep the click working while aiming it
+/// at the separator. On a bar too narrow for the section, truncation drops it
+/// and no rect is published, so a click cannot open the panel.
+#[tokio::test]
+async fn the_status_count_rect_names_its_cells_and_drops_on_a_narrow_bar() {
+    let mut h = Harness::new(vec![]).await;
+    push_background_command(&mut h, 41, "shell: sleep 30", "");
+
+    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let rect = h.app.background_button.expect("the count publishes a rect");
+    let buf = term.backend().buffer();
+    let text: String = (rect.x..rect.x + rect.w)
+        .filter_map(|x| {
+            buf.cell(Position::new(x, rect.y))
+                .map(|cell| cell.symbol().to_string())
+        })
+        .collect();
+    assert_eq!(
+        text, " bg 1 ",
+        "the rect covers exactly the count's own cells"
+    );
+
+    // The command is still running, but this bar cannot show the section:
+    // truncation drops it, so there is nothing to click.
+    let mut narrow = Terminal::new(TestBackend::new(30, 30)).unwrap();
+    narrow.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        h.app.background_button.is_none(),
+        "a dropped count section publishes no rect"
+    );
+}
+
+/// A section wider than the bar is re-wrapped inside the block, so the count
+/// below it starts one row later than a one-row-per-section layout would place
+/// it. The published rect must follow the rendered height: an under-sized
+/// layout points it at the branch's overflow row instead of the count's cells.
+#[tokio::test]
+async fn a_wrapped_status_section_pushes_the_count_rect_to_its_real_row() {
+    let mut h = Harness::new(vec![]).await;
+    push_background_command(&mut h, 41, "shell: sleep 30", "");
+    h.app.statusbar_mode = StatusBarMode::Wrap;
+    // Nerd mode gives the branch an icon and a trailing space: wider than the
+    // bar's inner width, its whitespace breaks the first wrap row early, so the
+    // section takes two rendered rows where a per-section count assumes one.
+    h.app.icon_mode = hjkl_icons::IconMode::Nerd;
+    h.app.branch = Some(format!("feature/{}", "x".repeat(48)));
+
+    // 60 columns: the branch is wider than the bar's inner width and wraps.
+    let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let rect = h
+        .app
+        .background_button
+        .expect("the count survives the wrapped branch");
+    let buf = term.backend().buffer();
+    let text: String = (rect.x..rect.x + rect.w)
+        .filter_map(|x| {
+            buf.cell(Position::new(x, rect.y))
+                .map(|cell| cell.symbol().to_string())
+        })
+        .collect();
+    assert_eq!(
+        text, " bg 1 ",
+        "the rect covers exactly the count's own cells"
+    );
+
+    // The branch paints across more than one row; the count cannot be on the
+    // branch's first row, so the rect must sit below the row it starts on.
+    let branch_row = (0..buf.area.height)
+        .find(|&y| {
+            (0..buf.area.width)
+                .filter_map(|x| buf.cell(Position::new(x, y)))
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .contains("feature/")
+        })
+        .expect("the branch renders");
+    assert!(
+        rect.y > branch_row,
+        "the count's rect row {} sits below the wrapped branch's first row {branch_row}",
+        rect.y
+    );
+}
+
+/// Past the cap the panel keeps a handful of rows and folds the rest into one
+/// `… N more` row, which opens the full list — the panel never grows with the
+/// registry.
+#[tokio::test]
+async fn the_panel_caps_its_rows_and_the_more_row_opens_the_list() {
+    let mut h = Harness::new(vec![]).await;
+    for id in 1..=7 {
+        push_background_command(&mut h, id, &format!("shell: job {id}"), "");
+    }
+    let screen = h.render_h(50);
+    for id in 1..=4 {
+        assert!(
+            screen.contains(&format!("#{id} shell: job {id}")),
+            "row {id} is shown: {screen}"
+        );
+    }
+    assert!(
+        !screen.contains("#5 shell: job 5"),
+        "the fifth command is folded into the more row: {screen}"
+    );
+    assert!(
+        screen.contains("… 3 more"),
+        "the folded tail is counted: {screen}"
+    );
+
+    let (row, _) = h
+        .app
+        .row_hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::BackgroundList))
+        .copied()
+        .expect("the more row is a click target");
+    click_at(&mut h.app, row.x + 2, row.y);
+    let popup = h.app.popup.as_ref().expect("the full list opened");
+    assert!(
+        popup.text.contains("background commands (7)"),
+        "the more row opens the whole list: {}",
+        popup.text
+    );
+    assert!(
+        popup.text.contains("#7 shell: job 7 — running"),
+        "{}",
+        popup.text
+    );
+}
+
+/// A notice popup's scroll stops at the wrapped content's end: Down clamps to
+/// the render pass's `max_scroll`, and PgDn/PgUp move one visible page.
+#[tokio::test]
+async fn notice_popup_scroll_clamps_to_the_wrapped_content() {
+    let mut h = Harness::new(vec![]).await;
+    // The last line is far wider than the popup, so it re-wraps into several
+    // rows: the clamp has to count what the render actually wraps.
+    let tail = "TAIL-MARKER";
+    let log = (0..200)
+        .map(|line| format!("line {line}"))
+        .chain(std::iter::once(format!("{} {tail}", "wide ".repeat(120))))
+        .collect::<Vec<_>>()
+        .join("\n");
+    push_background_command(&mut h, 9, "shell: yes", &log);
+    h.submit("/background 9").await;
+    h.render_h(30);
+    let (max, page) = {
+        let p = h.app.popup.as_ref().unwrap();
+        (p.max_scroll, p.page)
+    };
+    assert!(max > 0, "the log is taller than the popup");
+    assert!(page > 0);
+
+    h.press(KeyCode::PageDown);
+    assert_eq!(
+        h.app.popup.as_ref().unwrap().scroll,
+        page.min(max),
+        "PgDn moves one page"
+    );
+
+    for _ in 0..(max as usize + 10) {
+        h.press(KeyCode::Down);
+    }
+    assert_eq!(
+        h.app.popup.as_ref().unwrap().scroll,
+        max,
+        "Down stops at the last page"
+    );
+
+    // At the clamp the last page is real content, not a blank page past the
+    // end: the wrapped tail and the popup's own hint are on screen.
+    let screen = h.render_h(30);
+    assert!(
+        screen.contains(tail),
+        "the last page shows the wrapped tail: {screen}"
+    );
+    assert!(
+        screen.contains("Esc to dismiss"),
+        "the last page is not blank: {screen}"
+    );
+
+    h.press(KeyCode::PageUp);
+    assert_eq!(
+        h.app.popup.as_ref().unwrap().scroll,
+        max.saturating_sub(page),
+        "PgUp moves one page back"
+    );
+}

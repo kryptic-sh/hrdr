@@ -25,6 +25,11 @@ impl super::App {
             "find" | "search" => self.find_cmd(arg),
             "next" => self.find_cycle(true),
             "prev" | "previous" => self.find_cycle(false),
+            // The shared dispatcher knows nothing about the registry, and an
+            // unknown name there returns `false` — which would turn the input into
+            // a model turn. The background list is a frontend view of state the
+            // frontend holds, so it is handled here.
+            "background" => self.background_cmd(arg),
             // help, clear, model, tools, diff, rename, thinking,
             // sessions, resume, export → shared dispatcher (TuiHost overrides
             // route /diff to the colored EntryKind::Diff rendering).
@@ -34,6 +39,51 @@ impl super::App {
             }
         }
         true
+    }
+
+    /// `/background`: bare opens the snapshot list of detached commands; an id
+    /// opens that command's detail popup (the same snapshot a panel row click
+    /// opens). An id matching nothing — or a bare call with an empty registry —
+    /// says so in a toast rather than opening a popup with nothing in it.
+    pub(super) fn background_cmd(&mut self, arg: &str) {
+        if arg.is_empty() {
+            let tasks = hrdr_app::command_tasks(&self.background_tasks);
+            if tasks.is_empty() {
+                // `background_list_text` owns the empty-list line, so the toast
+                // and the popup cannot drift.
+                self.toasts.info(hrdr_app::background_list_text(&tasks));
+            } else {
+                self.popup = Some(NoticePopup::new(hrdr_app::background_list_text(&tasks)));
+            }
+            return;
+        }
+        let id = arg.trim().trim_start_matches('#').parse::<u64>();
+        match id
+            .ok()
+            .and_then(|id| hrdr_app::background_command(&self.background_tasks, id))
+        {
+            Some(task) => {
+                self.popup = Some(NoticePopup::new(hrdr_app::background_detail_text(&task)))
+            }
+            None => {
+                self.toasts.info(format!("no background command '{arg}'"));
+            }
+        }
+    }
+
+    /// Open background command `id`'s snapshot detail — a click on its panel row.
+    /// The entry may have finished, delivered and been pruned since the frame that
+    /// drew the row; that says so instead of opening an empty popup.
+    pub(super) fn open_background_detail(&mut self, id: u64) {
+        match hrdr_app::background_command(&self.background_tasks, id) {
+            Some(task) => {
+                self.popup = Some(NoticePopup::new(hrdr_app::background_detail_text(&task)))
+            }
+            None => {
+                self.toasts
+                    .info(format!("background command #{id} is gone"));
+            }
+        }
     }
     /// Full reset — as if a fresh session just opened. `Agent::clear` drops
     /// history and re-reads `AGENTS.md`; this resets the view + interaction
@@ -163,8 +213,9 @@ impl super::App {
         self.verbose = false;
     }
     /// Route one key to the open notice popup (a slash command's data output):
-    /// Esc or Ctrl+C dismisses it, Up/Down scroll when the text overflows.
-    /// Caller checks `self.popup.is_some()` first.
+    /// Esc or Ctrl+C dismisses it, Up/Down and PgUp/PgDn scroll when the text
+    /// overflows, never past the last page. Caller checks `self.popup.is_some()`
+    /// first.
     pub(super) fn popup_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -178,7 +229,17 @@ impl super::App {
             }
             KeyCode::Down => {
                 if let Some(p) = &mut self.popup {
-                    p.scroll = p.scroll.saturating_add(1);
+                    p.scroll = p.scroll.saturating_add(1).min(p.max_scroll);
+                }
+            }
+            KeyCode::PageUp => {
+                if let Some(p) = &mut self.popup {
+                    p.scroll = p.scroll.saturating_sub(p.page.max(1));
+                }
+            }
+            KeyCode::PageDown => {
+                if let Some(p) = &mut self.popup {
+                    p.scroll = p.scroll.saturating_add(p.page.max(1)).min(p.max_scroll);
                 }
             }
             _ => {}

@@ -14,6 +14,7 @@
 #[cfg(test)]
 extern crate hrdr_test_support;
 
+mod background;
 mod commands;
 mod completion;
 mod config;
@@ -31,6 +32,7 @@ mod subagents;
 mod themes;
 mod transcript;
 mod util;
+pub use background::*;
 pub use commands::*;
 pub use completion::*;
 pub use config::*;
@@ -83,6 +85,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/init", "analyze the project and write an AGENTS.md"),
     ("/goal", "set, read or clear tracked goals"),
     ("/statusbar", "set status bar (none|truncate|wrap)"),
+    ("/background", "list background commands, or one's output"),
     ("/todo-ttl", "turns a finished todo stays shown"),
     ("/reload", "reload AGENTS.md + config"),
     ("/temp", "show or set temperature"),
@@ -123,7 +126,15 @@ pub const HELP_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Files & context",
-        &["/init", "/goal", "/cwd", "/tools", "/verbose", "/paste"],
+        &[
+            "/init",
+            "/goal",
+            "/cwd",
+            "/tools",
+            "/background",
+            "/verbose",
+            "/paste",
+        ],
     ),
     ("Reply", &["/export", "/cost"]),
     ("Appearance", &["/theme", "/statusbar", "/todo-ttl"]),
