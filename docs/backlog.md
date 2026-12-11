@@ -208,6 +208,34 @@ only the list. Delete a line when its question is answered.
 
 ---
 
+## Terminal migration to ttyr — requested 2026-12-11
+
+The TUI still runs on crossterm 0.29 (`CrosstermBackend`, `EventStream`, raw
+mode, alternate screen, titles, the PTY tests); ttyr 0.3 is used only by
+`hrdr-editor` to convert crossterm key events for hjkl-engine 0.46. tmxr and
+hjkl have already moved: tmxr uses ttyr 0.2 for events, terminal modes,
+cursor/style and the reader/waker (crossterm remains only as the
+`kryptic-sh/crossterm` fork on the server side), and hjkl's engine, keymap,
+picker, vim TUI crates and the app are on ttyr 0.2 (`hjkl-kitty` still uses
+crossterm).
+
+ttyr 0.3 ships a `TtyrBackend` that replaces `CrosstermBackend` (`ratatui`
+feature), plus events, terminal modes (including synchronized output, mode 2026,
+with a support query), cursor and style commands, and a reader/waker. Scope for
+hrdr: swap the backend; replace `EventStream`, `crossterm_winapi` and the
+Windows VT reader where ttyr covers them; move raw mode, alternate screen,
+bracketed paste, mouse capture, keyboard enhancement, the title and the cursor
+backend onto ttyr; port the PTY tests (`apps/hrdr/tests/tui_pty.rs`,
+`headless_tty.rs`); then the `hrdr-editor` crossterm→ttyr key adapter can go
+away (the editor receives ttyr events directly). Align on ttyr 0.3 (tmxr/hjkl
+pin 0.2). Not started.
+
+**Decided 2026-12-11:** the cursor-flicker fix waits for this migration; ttyr's
+backend and cursor handling may remove the issue outright, so re-check then
+before writing any crossterm-specific fix.
+
+---
+
 ## Vim mode — proper support, requested 2026-10-18
 
 The owner asked for vim mode to work "properly/nicely". A read-only
@@ -2933,16 +2961,23 @@ and **not** fixed.
   on old code. (The backslash-as-separator ranking regression the equal-length
   fixture could not catch is now pinned on every platform by
   `rank_file_matches_splits_basenames_on_slash_only`.)
-- **Cursor rendering verification gaps — reported 2026-10-09.** The user saw
-  transcript-to-input cursor flicker in both Alacritty and Windows 11 Terminal.
-  `cursor_backend::draw_frame` now hides before frame output and reveals only
-  after final positioning and flushing; recording-backend tests cover the real
-  Ratatui drawing seam, failures, and unwind cleanup. Visual confirmation in
-  either terminal remains outstanding. Ordered writes do not make frames atomic
-  or guarantee terminal blink timing; restoration after output failure is best
-  effort. `Write` forwarding and short writes, autoresize `size()`/clear
-  failures, and a failing or panicking restoration on drop are covered since
-  2026-10-16 (`cursor_backend/tests.rs`).
+- **Cursor flicker — cause identified 2026-12-11; fix deferred to the ttyr
+  migration.** The user sees transcript-to-input cursor flicker in Alacritty and
+  Windows 11 Terminal. Cause: `cursor_backend::draw_frame` hid the cursor before
+  every frame and re-showed it after, while the TUI draws on every key/message
+  and every 120 ms spinner tick (`SPINNER_FRAME_MS`) — up to ~8 hide/show
+  toggles a second; each show restarts the terminal blink phase, and the
+  hide-to-show gap spans the diff write. Ratatui's
+  show-before-`set_cursor_position` order was already neutralized by the
+  backend's deferred show, so it was not the cause. Two fixes were prototyped
+  and reverted: a 250 ms reveal debounce hides the caret for the whole duration
+  of an animated turn (a blocker), and a no-toggle model with
+  synchronized-output frames fixes it on crossterm but is deferred with the
+  migration. The
+  [ttyr terminal migration](#terminal-migration-to-ttyr--requested-2026-12-11)
+  may remove the issue outright; re-check after it before reinventing the
+  crossterm fix. Recording-backend tests cover the frame seam, failures and
+  unwind cleanup; visual confirmation in either terminal remains outstanding.
 - **Parallel config-mutation test failure:** During cursor-adapter verification,
   the ordinary parallel workspace suite failed in
   `config_mutation_path_style_host_forwarding` at
