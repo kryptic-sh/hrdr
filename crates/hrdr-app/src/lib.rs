@@ -28,6 +28,7 @@ mod pane;
 mod recovery;
 mod sessions;
 mod status;
+mod statusline;
 mod subagents;
 mod themes;
 mod transcript;
@@ -58,6 +59,11 @@ pub use hrdr_agent::{
 pub use hrdr_agent::{Pane, PaneId, PaneSet, PaneStatus, PaneView};
 pub use sessions::*;
 pub use status::*;
+// Named at the root: `payload` and `to_json` are far too generic to sit next to
+// every other `hrdr_app` export.
+pub use statusline::{
+    StatusLinePayload, UsageExtras, payload as statusline_payload, to_json as statusline_json,
+};
 pub use subagents::*;
 pub use themes::*;
 pub use transcript::*;

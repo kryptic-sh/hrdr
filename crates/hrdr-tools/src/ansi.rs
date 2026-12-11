@@ -21,6 +21,127 @@
 
 use std::borrow::Cow;
 
+/// One escape sequence, as [`scan_escape`] measured it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Escape<'a> {
+    /// The byte offset just past the sequence — `text.len()` when the sequence
+    /// is cut off by the end of `text`.
+    pub end: usize,
+    /// The parameter bytes of a `CSI … m` (SGR), and `None` for every other
+    /// sequence. Empty for a bare `ESC [ m`, which is a reset.
+    pub sgr: Option<&'a str>,
+}
+
+/// Measure the escape sequence that starts at `start`, the index of its `ESC`
+/// byte.
+///
+/// This is the one scanner behind both consumers — [`clean`] here, and
+/// `hrdr-tui`'s SGR-to-spans parser — so the two cannot disagree about where a
+/// sequence ends. It walks `char`s rather than bytes, so no offset it returns
+/// can land inside a multi-byte character, and no `start` inside the text can
+/// panic it:
+///
+/// * **CSI** (`ESC [ … final`) — parameter and intermediate bytes run
+///   `0x20..=0x3f`, and only the next ASCII byte in `0x40..=0x7e` ends the
+///   sequence. Anything else (a multi-byte char, a control byte, the end of the
+///   text) is *not* taken as the final: the sequence stops in front of it, so it
+///   stays text. `ESC [ 1 ; 2 🦀` therefore drops the parameters and keeps the
+///   crab, where reading bytes would have eaten half of it. `sgr` is set only
+///   for a final `m` with no intermediate bytes — the shape SGR actually has.
+/// * **OSC** (`ESC ] … BEL` or `ESC ] … ESC \`) — window titles, and the
+///   hyperlinks tools now wrap file paths in.
+/// * **DCS / APC / PM / SOS** (`ESC P` / `X` / `^` / `_ … ESC \`) — string
+///   sequences, whose payload would otherwise leak out as text.
+/// * **Charset designation** (`ESC ( ) * + % #`) — exactly one more char.
+/// * **Anything else** — a two-byte escape (`ESC =`, `ESC c`, and a mangled
+///   `ESC` + non-ASCII char that could never be a real sequence's second byte):
+///   the `ESC` and that one char, nothing more.
+///
+/// A string sequence reached by an `ESC` that is not followed by `\` ends in
+/// front of it, so the scan resumes at that `ESC` instead of swallowing the rest
+/// of the text; one with no terminator at all ends at `text.len()`.
+pub fn scan_escape(text: &str, start: usize) -> Escape<'_> {
+    let truncated = Escape {
+        end: text.len(),
+        sgr: None,
+    };
+    // `get` rather than slicing: a `start` at the last byte, past the end, or
+    // (from a public caller) `usize::MAX` is answered with a truncation, not a
+    // panic.
+    let Some(rest) = start.checked_add(1).and_then(|i| text.get(i..)) else {
+        return truncated;
+    };
+    let Some(lead) = rest.chars().next() else {
+        // A lone `ESC` at the end of the text.
+        return truncated;
+    };
+    let after_lead = start + 1 + lead.len_utf8();
+    match lead {
+        '[' => {
+            let mut i = after_lead;
+            let mut intermediate = false;
+            while let Some(c) = text[i..].chars().next() {
+                match c {
+                    '\x20'..='\x2f' => {
+                        intermediate = true;
+                        i += 1;
+                    }
+                    '\x30'..='\x3f' => i += 1,
+                    _ => break,
+                }
+            }
+            match text[i..].chars().next() {
+                Some(c) if ('\x40'..='\x7e').contains(&c) => Escape {
+                    end: i + 1,
+                    sgr: (c == 'm' && !intermediate).then(|| &text[after_lead..i]),
+                },
+                _ => Escape { end: i, sgr: None },
+            }
+        }
+        ']' => Escape {
+            end: scan_string(text, after_lead, true),
+            sgr: None,
+        },
+        'P' | 'X' | '^' | '_' => Escape {
+            end: scan_string(text, after_lead, false),
+            sgr: None,
+        },
+        '(' | ')' | '*' | '+' | '%' | '#' => {
+            let end = match text[after_lead..].chars().next() {
+                Some(c) => after_lead + c.len_utf8(),
+                None => text.len(),
+            };
+            Escape { end, sgr: None }
+        }
+        _ => Escape {
+            end: after_lead,
+            sgr: None,
+        },
+    }
+}
+
+/// Where the body of a string sequence starting at `from` ends: past the `BEL`
+/// that terminates an OSC (when `bel` — a `BEL` inside a DCS payload is just a
+/// control byte), past an `ESC \`, in front of any other `ESC`, or at the end of
+/// the text.
+fn scan_string(text: &str, from: usize, bel: bool) -> usize {
+    let mut i = from;
+    while let Some(c) = text[i..].chars().next() {
+        match c {
+            '\x07' if bel => return i + 1,
+            '\x1b' => {
+                return if text[i + 1..].starts_with('\\') {
+                    i + 2
+                } else {
+                    i
+                };
+            }
+            _ => i += c.len_utf8(),
+        }
+    }
+    text.len()
+}
+
 /// Clean one chunk of captured terminal output — typically a single line.
 ///
 /// Returns a borrow when there is nothing to strip, which is the common case: a
@@ -43,10 +164,18 @@ pub fn needs_clean(text: &str) -> bool {
 
 fn clean_owned(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => skip_escape(&mut chars),
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        let Some(offset) = rest.find(['\x1b', '\r']) else {
+            out.push_str(rest);
+            break;
+        };
+        if offset > 0 {
+            out.push_str(&rest[..offset]);
+            i += offset;
+        }
+        if text.as_bytes()[i] == b'\r' {
             // A carriage return returns the cursor to the start of the line, and
             // what follows overwrites what came before it — that is how a progress
             // bar redraws in place. What a reader would see is the LAST thing
@@ -55,67 +184,17 @@ fn clean_owned(text: &str) -> String {
             // Only mid-line. A trailing `\r` is a CRLF line ending with its `\n`
             // already consumed by the line reader, and dropping the line's whole
             // content for that would delete every line on Windows.
-            '\r' => {
-                if chars.peek().is_some() {
-                    out.clear();
-                }
+            if i + 1 < text.len() {
+                out.clear();
             }
-            _ => out.push(c),
+            i += 1;
+        } else {
+            // [`scan_escape`] always advances past the `ESC`, so a sequence
+            // truncated at the end of the chunk simply ends it.
+            i = scan_escape(text, i).end;
         }
     }
     out
-}
-
-/// Consume the rest of one escape sequence, having already taken the `ESC`.
-///
-/// Covers what a program writes to a pipe in practice:
-///
-/// * **CSI** (`ESC [ … final`) — colour, cursor movement, line erase. Parameter
-///   and intermediate bytes run `0x20..=0x3f`; the first byte outside that range
-///   ends the sequence.
-/// * **OSC** (`ESC ] … BEL` or `… ESC \`) — window titles, and the hyperlinks
-///   `cargo`-adjacent tools now emit around file paths.
-/// * **Two-byte** escapes (`ESC (B`, `ESC =`, …) — charset and keypad selection.
-///
-/// An `ESC` at the very end of the chunk, or one whose sequence is cut off by the
-/// line boundary, simply disappears: it is presentation either way, and a
-/// half-sequence is exactly what should not reach a reader.
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    match chars.next() {
-        Some('[') => {
-            // CSI: parameters/intermediates, then one final byte that ends it.
-            while let Some(&c) = chars.peek() {
-                chars.next();
-                if !('\x20'..='\x3f').contains(&c) {
-                    break;
-                }
-            }
-        }
-        Some(']') => {
-            // OSC: terminated by BEL, or by ST (`ESC \`).
-            while let Some(c) = chars.next() {
-                match c {
-                    '\x07' => break,
-                    '\x1b' => {
-                        // `ESC \` ends it; anything else starts a fresh sequence,
-                        // so let the outer loop see it.
-                        if chars.peek() == Some(&'\\') {
-                            chars.next();
-                        }
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // `ESC (B`, `ESC )0`, … take one more byte; `ESC =`, `ESC >`, `ESC c` and
-        // friends take none. Peeking for the pair keeps a following printable
-        // character from being eaten.
-        Some('(') | Some(')') | Some('*') | Some('+') | Some('%') | Some('#') => {
-            chars.next();
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]
@@ -180,6 +259,70 @@ mod tests {
         assert_eq!(clean("done\x1b["), "done");
         // Charset selection takes exactly one more byte — not the word after it.
         assert_eq!(clean("\x1b(Bplain"), "plain");
+    }
+
+    /// An `ESC` followed by a multi-byte char is a mangled two-byte escape: the
+    /// `ESC` and that one char are dropped, the char is never half-read, and
+    /// nothing panics.
+    #[test]
+    fn a_multibyte_char_after_esc_is_dropped_not_sliced() {
+        assert_eq!(clean("\x1bé"), "");
+        assert_eq!(clean("\x1b\u{fffd}tail"), "tail");
+        assert_eq!(clean("a\x1béb"), "ab");
+    }
+
+    /// A CSI that runs into a non-ASCII char: the char cannot be a final byte, so
+    /// the sequence stops in front of it and the char stays — it used to be
+    /// dropped out of the sequence and then printed as `1;2🦀`.
+    #[test]
+    fn a_csi_never_consumes_a_multibyte_char() {
+        assert_eq!(clean("\x1b[1;2🦀"), "🦀");
+        assert_eq!(clean("\x1b[31mred\x1b[🦀"), "red🦀");
+    }
+
+    /// String sequences whose payload is not text: DCS/APC/PM/SOS run to `ESC \`
+    /// and their body never reaches the reader, where the old catch-all dropped
+    /// only the introducer and printed the rest.
+    #[test]
+    fn string_sequences_do_not_leak_their_payload() {
+        assert_eq!(clean("\x1bP+q544e\x1b\\x"), "x");
+        assert_eq!(clean("\x1b_some apc\x1b\\after"), "after");
+        assert_eq!(clean("\x1b^pm\x1b\\!"), "!");
+        assert_eq!(clean("\x1bXunterminated"), "");
+        // A BEL is only a terminator for OSC; inside DCS it is payload.
+        assert_eq!(clean("\x1bPq\x07still payload\x1b\\ok"), "ok");
+        // A non-ST `ESC` ends a string sequence in front of itself, so scanning
+        // resumes there and the SGR after it still applies.
+        assert_eq!(clean("\x1b]0;x\x1b[31mred"), "red");
+        // A CSI stops in front of a control byte: the byte is text, not a final.
+        assert_eq!(clean("\x1b[1\x08x"), "\x08x");
+    }
+
+    /// The scanner both consumers share: where each sequence ends, and which ones
+    /// carry SGR parameters.
+    #[test]
+    fn scan_escape_measures_every_sequence_shape() {
+        let scan = |text: &str| {
+            let e = scan_escape(text, 0);
+            (e.end, e.sgr.map(str::to_string))
+        };
+        assert_eq!(scan("\x1b[1;31mrest"), (7, Some("1;31".to_string())));
+        assert_eq!(scan("\x1b[mrest"), (3, Some(String::new())));
+        assert_eq!(scan("\x1b[2Krest"), (4, None));
+        // Intermediates are not SGR parameters, even with a final `m`.
+        assert_eq!(scan("\x1b[1 qrest"), (5, None));
+        assert_eq!(scan("\x1b[1;2🦀rest"), (5, None));
+        assert_eq!(scan("\x1b]0;t\x07rest"), (6, None));
+        assert_eq!(scan("\x1b]8;;u\x1b\\rest"), (8, None));
+        assert_eq!(scan("\x1bPq\x1b\\rest"), (5, None));
+        assert_eq!(scan("\x1b(Brest"), (3, None));
+        assert_eq!(scan("\x1b=rest"), (2, None));
+        assert_eq!(scan("\x1bérest"), (3, None));
+        // Truncated sequences end at the end of the text.
+        assert_eq!(scan("\x1b"), (1, None));
+        assert_eq!(scan("\x1b["), (2, None));
+        assert_eq!(scan("\x1b[1;2"), (5, None));
+        assert_eq!(scan("\x1b]0;unterminated"), (16, None));
     }
 
     /// What is NOT presentation stays: tabs and newlines are layout a reader

@@ -15,6 +15,7 @@
 #[cfg(test)]
 extern crate hrdr_test_support;
 
+mod ansi;
 mod app;
 mod cursor_backend;
 mod theme;

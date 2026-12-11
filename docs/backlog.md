@@ -962,6 +962,12 @@ live here:
   becomes the **default** status line (losing the clickable `bg N`/session hit
   rectangles) or stays an opt-in `statusbar` mode next to today's bar.
 
+- **A multi-line ANSI string sequence leaks its continuation lines.**
+  `hrdr_tools::ansi::clean` runs per line, so a DCS/OSC payload that spans lines
+  drops only the introducer's line and the rest prints as text. Rare in shell
+  output; fixing it needs the cleaner to run over a chunk before lines are
+  split, or to carry an "inside a string sequence" state between lines.
+
 - **LSP diagnostics policy.** Today's `[lsp] enabled` toggle (off by default) is
   step one. The agreed future shape is `[lsp] mode = "off" | "auto" | "on"` with
   lazy start, plus `idle_secs` (proposed default 300) stopping the server after

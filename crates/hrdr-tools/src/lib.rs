@@ -22,7 +22,7 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use hrdr_llm::ToolDef;
 
-mod ansi;
+pub mod ansi;
 mod gate;
 mod guardrails;
 mod hooks;

@@ -82,6 +82,14 @@ identically for both paths:
 Unknown keys are ignored by the consumer; the document is versioned implicitly
 by `product` and additive changes only.
 
+**The flat shape is not quite what hudr reads today** (verified 2026-12-12
+against its checked-in hrdr adapter): its ingester looks for `cost.total_usd`,
+`vim.mode` and `subagents`, not this document's flat `cost_usd`, `vim_mode` and
+`subagents_running`/`subagents_total`, and it takes no `cache_*` keys at all. So
+slice B must emit **both shapes** — the flat keys above and the nested objects
+hudr consumes now — or hudr has to learn the flat keys first. Either way the two
+sides land together; shipping only one renders a bar full of zeros.
+
 ## Design
 
 ### Custom command path
