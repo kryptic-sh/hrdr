@@ -2687,6 +2687,15 @@ impl App {
     /// attachments back, so a refused message can be redirected or edited rather
     /// than vanishing with the keystroke.
     fn send_to_subagent(&mut self, key: u64, input: String) {
+        // A run restored from a saved session is a view of its history, not an
+        // agent: there is nothing to steer and no turn to start. Refuse before the
+        // message is built, and hand the composer back whole.
+        if self.registry.restored(key) {
+            let attachments = std::mem::take(&mut self.pending_attachments);
+            self.restore_composer(&input, attachments);
+            self.system(hrdr_app::VIEW_ONLY_PANE_MSG.to_string());
+            return;
+        }
         // Expanded with the main agent's cwd/names, but delivered to the
         // sub-agent — so no `@file` read-state marking on this handle. The
         // composer's pasted images go wherever the message goes, which on this
@@ -2779,19 +2788,44 @@ impl App {
     /// on *a conversation* uses this, so it acts on the one you are looking at —
     /// the same rule as the input box. (Session-scoped commands still use the main
     /// agent: `self.agent`.)
-    pub(crate) fn active_agent(&self) -> Arc<tokio::sync::Mutex<Agent>> {
+    ///
+    /// `None` when the pane has no agent behind it: a run **restored** from a
+    /// saved session is view-only history. Callers refuse rather than act, and
+    /// none may fall back to the session's agent — that is a different
+    /// conversation.
+    pub(crate) fn active_agent(&self) -> Option<Arc<tokio::sync::Mutex<Agent>>> {
         self.agent_for(self.panes.active())
     }
 
-    /// The agent behind a given pane.
-    pub(crate) fn agent_for(&self, id: hrdr_app::PaneId) -> Arc<tokio::sync::Mutex<Agent>> {
-        // Every agent is in the registry, the session's own included, so this is
-        // one lookup with no pane-kind branch in it.
-        self.registry
-            .handle(id.key())
-            .map(|(a, _)| a)
-            // Released while being viewed — fall back rather than do nothing.
-            .unwrap_or_else(|| self.agent.clone())
+    /// The agent behind a given pane, when there is one.
+    ///
+    /// Every agent is in the registry, the session's own included, so this is one
+    /// lookup with no pane-kind branch in it. A restored row has no `Agent` at all
+    /// ([`hrdr_agent::AgentEntry::agent`] is `None`) and a released one is gone
+    /// from the registry: both answer `None`, and the caller says so instead of
+    /// substituting another conversation's agent.
+    pub(crate) fn agent_for(&self, id: hrdr_app::PaneId) -> Option<Arc<tokio::sync::Mutex<Agent>>> {
+        self.registry.handle(id.key()).map(|(a, _)| a)
+    }
+
+    /// The line a conversation-scoped action says when `id`'s pane has no agent
+    /// behind it.
+    ///
+    /// Two things make a pane agentless, and they are different stories: a run
+    /// **restored** from a saved session is history shown view-only, while a live
+    /// agent can be released while it is being read (its work finished and was
+    /// delivered, and the prune got there before the next sync dropped the pane).
+    pub(crate) fn no_agent_notice_for(&self, id: hrdr_app::PaneId) -> String {
+        if self.registry.restored(id.key()) {
+            hrdr_app::VIEW_ONLY_PANE_MSG.to_string()
+        } else {
+            "that agent has finished and been released, so there is nothing to act on".to_string()
+        }
+    }
+
+    /// [`Self::no_agent_notice_for`] the pane on screen.
+    pub(crate) fn no_agent_notice(&self) -> String {
+        self.no_agent_notice_for(self.panes.active())
     }
 
     /// Repoint the **active** agent's chrome — the model/provider/endpoint/window
@@ -3442,8 +3476,17 @@ impl App {
     /// The queued-`/compact` entry point: remember the request (and the pane it
     /// was made on) and announce it. The turn-end handler runs it via
     /// [`Self::drain_pending_compaction`] once the agent is idle.
+    ///
+    /// Refused on a pane with no agent behind it (a run restored from a saved
+    /// session, or one released while being read): there is no conversation to
+    /// summarize, and queueing it would run the pass on the wrong agent later.
     fn queue_compaction(&mut self, instructions: Option<String>) {
         let pane = self.panes.active();
+        if self.agent_for(pane).is_none() {
+            let notice = self.no_agent_notice_for(pane);
+            self.system(notice);
+            return;
+        }
         self.pending_compaction = Some((pane, instructions));
         self.system("compact queued — runs after the current turn ends".to_string());
     }
@@ -3464,6 +3507,11 @@ impl App {
 
     /// Run a compaction pass on the background task for a specific pane,
     /// reporting via `TurnMsg`.
+    ///
+    /// Refused when the pane has no agent behind it: a run restored from a saved
+    /// session is view-only history. The registry is checked *before*
+    /// `begin_turn`, so a refused pass records no turn (and no events) against a
+    /// row it never ran.
     fn spawn_compaction_for(&mut self, id: hrdr_app::PaneId, instructions: Option<String>) {
         // Compaction acts on the conversation you are looking at. `run_compaction`
         // takes any agent — a sub-agent's history fills a context window like any
@@ -3472,8 +3520,12 @@ impl App {
         // doing the work, so the pane that shows busy is the one being summarized.
         // Keyed to main regardless, this said a sub-agent's `/compact` was the main
         // conversation working.
+        let Some(agent) = self.agent_for(id) else {
+            let notice = self.no_agent_notice_for(id);
+            self.system(notice);
+            return;
+        };
         self.registry.begin_turn(id.key());
-        let agent = self.agent_for(id);
         let tx = self.tx.clone();
         // Compaction's model calls are recorded on the agent's own registry
         // entry, exactly as a turn's are (see `AgentRegistry::start_turn`) —
@@ -3803,12 +3855,19 @@ impl App {
                 // A model/provider switch re-probed the endpoint; honor the new
                 // advertised max (drives "X of Y" + the auto-compaction trigger)
                 // for the agent that was actually switched.
+                //
+                // A pane with no agent behind it — a run restored from a saved
+                // session — has nothing to hand it to, and its chrome is the saved
+                // record's: the probe's answer would describe a conversation that
+                // no longer exists.
+                let Some(agent) = self.agent_for(id) else {
+                    return;
+                };
                 self.set_pane_context_window(id, Some(tokens));
                 // Hand it to that agent as well. The probe is the only place this
                 // figure exists, and keeping it in frontend state is what left the
                 // agent unable to tell how full it was — so it could never compact
                 // itself, and nor could any sub-agent that inherited from it.
-                let agent = self.agent_for(id);
                 tokio::spawn(async move {
                     agent.lock().await.set_context_window(Some(tokens));
                 });
@@ -4103,7 +4162,7 @@ mod tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: hrdr_agent::TurnStats::default(),
-            agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub)),
+            agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
             steering: hrdr_agent::steering_queue(),
             running: false,
             compacting: false,
@@ -4111,6 +4170,9 @@ mod tests {
             delivered: false,
             pinned: true,
             transcript: None,
+            transcript_dir: None,
+            transcript_stem: None,
+            restored: None,
         });
         // The pane only exists once the registry has been folded in.
         app.sync_panes();

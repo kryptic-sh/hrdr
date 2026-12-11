@@ -62,8 +62,8 @@ pub use provider_catalog::{
 };
 mod registry;
 pub use registry::{
-    AgentEntry, AgentRegistry, EventLog, MAIN_KEY, PromptDelivery, RunGuard, age_completed_todos,
-    event_log,
+    AgentEntry, AgentRegistry, EventLog, MAIN_KEY, PromptDelivery, RestoredRun, RunGuard,
+    age_completed_todos, event_log,
 };
 mod transcript;
 mod transcript_log;
@@ -6770,9 +6770,9 @@ mod tests {
                     reasoning_open: false,
                     pending_notices: Vec::new(),
                     turn: TurnStats::default(),
-                    agent: Arc::new(tokio::sync::Mutex::new(
+                    agent: Some(Arc::new(tokio::sync::Mutex::new(
                         Agent::new(AgentConfig::default()).unwrap(),
-                    )),
+                    ))),
                     steering: steering_queue(),
                     running: true,
                     compacting: false,
@@ -6780,6 +6780,9 @@ mod tests {
                     delivered: false,
                     pinned: false,
                     transcript: None,
+                    transcript_dir: None,
+                    transcript_stem: None,
+                    restored: None,
                 });
             });
             // Also register the main entry so we can verify it survives.
@@ -6890,9 +6893,9 @@ mod tests {
                     reasoning_open: false,
                     pending_notices: Vec::new(),
                     turn: TurnStats::default(),
-                    agent: Arc::new(tokio::sync::Mutex::new(
+                    agent: Some(Arc::new(tokio::sync::Mutex::new(
                         Agent::new(AgentConfig::default()).unwrap(),
-                    )),
+                    ))),
                     steering: steering_queue(),
                     running: bg_id == id1,
                     compacting: false,
@@ -6900,6 +6903,9 @@ mod tests {
                     delivered: false,
                     pinned: false,
                     transcript: None,
+                    transcript_dir: None,
+                    transcript_stem: None,
+                    restored: None,
                 });
             };
             agent.registry.with(|v| {

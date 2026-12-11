@@ -7782,7 +7782,7 @@ async fn path_style_new_child_inherits_invocation_not_startup() {
         await_background(&tool, &ctx).await;
         let child = live.with(|entries| {
             assert_eq!(entries.len(), 1);
-            entries[0].agent.clone()
+            entries[0].agent.clone().expect("a spawned run is live")
         });
         // Later parent changes do not rewrite a retained child's settings.
         ctx.unix_style_paths = !style;

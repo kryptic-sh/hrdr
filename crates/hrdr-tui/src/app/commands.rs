@@ -185,6 +185,9 @@ impl super::App {
         // stem would be read as the new session's own.
         self.registry.clear_subagent_runs();
         self.state_mut().subagent_runs.clear();
+        // The rows those pointers restored are the same session's history: a new
+        // session must not show them beside its own runs.
+        self.registry.clear_restored();
         // Release the current session's open-lock: we no longer own it. The next
         // message mints a fresh session and takes a new open-lock with it.
         self.active_lock = None;
@@ -349,6 +352,22 @@ impl TuiHost<'_> {
         }
         changed
     }
+
+    /// The agent behind the pane on screen, refusing with the reason when there is
+    /// none — a run **restored** from a saved session is view-only history, and a
+    /// live agent can be released while it is being read.
+    ///
+    /// Every conversation-scoped command a frontend can reach from a focused pane
+    /// goes through this: the agent you are looking at is the only one it may act
+    /// on, so there is no fallback to substitute.
+    fn agent_or_refuse(&mut self) -> Option<std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>> {
+        let agent = self.app.active_agent();
+        if agent.is_none() {
+            let notice = self.app.no_agent_notice();
+            self.info(notice);
+        }
+        agent
+    }
 }
 
 impl hrdr_app::CommandHost for TuiHost<'_> {
@@ -434,11 +453,21 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             }
         })
     }
-    fn agent(&self) -> std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>> {
+    fn agent(&self) -> Option<std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>> {
         // Commands act on the agent you are looking at — the same rule as the
         // input box. A sub-agent is an agent: `/compact`, `/tools`, `/prompt`,
         // `/status`, `/doctor` and friends all mean *this conversation*.
+        //
+        // `None` is a pane with nothing behind it — a run restored from a saved
+        // session. The shared dispatcher refuses a conversation-scoped command
+        // there, because the session's own agent is a different conversation.
         self.app.active_agent()
+    }
+
+    fn no_agent_notice(&self) -> String {
+        // A restored (view-only) pane and one whose agent was released are
+        // different reasons for the same absence; the app knows which it is.
+        self.app.no_agent_notice()
     }
 
     fn cwd(&self) -> std::path::PathBuf {
@@ -464,6 +493,12 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.active_model_ref()
     }
     fn set_model_ref(&mut self, reference: hrdr_agent::ModelRef) {
+        // Chrome describes the agent on screen. A pane with no agent behind it —
+        // a run restored from a saved session — shows the identity its record
+        // carries, which nothing here may overwrite.
+        if self.agent_or_refuse().is_none() {
+            return;
+        }
         self.app.set_active_model_ref(reference);
     }
     fn tool_expansion_on(&self) -> bool {
@@ -610,8 +645,12 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.panes.active_pane().state().usage.cost_partial
     }
     fn set_effort(&mut self, label: Option<String>) {
-        // Effort is the agent's; it publishes the change back into the chrome.
-        let agent = self.app.active_agent();
+        // Effort is the agent's; it publishes the change back into the chrome. A
+        // pane with no agent behind it — a run restored from a saved session —
+        // has no conversation to set it on.
+        let Some(agent) = self.agent_or_refuse() else {
+            return;
+        };
         tokio::spawn(async move {
             agent.lock().await.set_effort(label);
         });
@@ -643,10 +682,18 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.cfg.resolve_provider(name)
     }
     fn set_base_url(&mut self, url: String) {
+        if self.agent_or_refuse().is_none() {
+            return;
+        }
         self.app.set_active_base_url(url);
     }
     fn set_context_window(&mut self, tokens: Option<u32>) {
         if tokens.is_some() {
+            // The window describes the conversation on screen; a restored pane has
+            // none, and its chrome is the saved record's.
+            if self.agent_or_refuse().is_none() {
+                return;
+            }
             self.app.set_active_context_window(tokens);
         }
     }
@@ -670,6 +717,12 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.command_selector = Some(super::command_selector(entries));
     }
     fn begin_model_selector(&mut self) {
+        // `/model` switches the conversation on screen, and a run restored from a
+        // saved session has none: refuse before opening a picker whose pick would
+        // have to be thrown away.
+        if self.agent_or_refuse().is_none() {
+            return;
+        }
         let choices = hrdr_agent::model_choices(
             &self.app.cfg,
             Some(self.app.state().model.provider().as_str()),
@@ -698,6 +751,10 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     /// Naming a provider is a question ("which of its models?"), and this is the
     /// UI asking it, rather than reporting an error the user can't act on.
     fn begin_model_selector_for(&mut self, provider: &str) {
+        // Same rule as `begin_model_selector`: no agent on screen, no picker.
+        if self.agent_or_refuse().is_none() {
+            return;
+        }
         let name = hrdr_agent::ProviderName::new(provider);
         let mut choices = hrdr_agent::model_choices(&self.app.cfg, Some(name.as_str()));
         choices.retain(|c| hrdr_agent::ProviderName::new(&c.provider) == name);
@@ -729,6 +786,11 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.session_rows = None;
     }
     fn begin_effort_selector(&mut self) {
+        // Effort belongs to the conversation on screen; a restored transcript has
+        // none to set it on.
+        if self.agent_or_refuse().is_none() {
+            return;
+        }
         let reference = self.app.state().model.clone();
         let choices =
             hrdr_app::effort_choices(Some(reference.provider().as_str()), reference.model());
@@ -1387,7 +1449,13 @@ impl super::App {
         }
         // The agent you are looking at, like every other command — and the agent
         // publishes the new effort itself, so the chrome follows without a copy.
-        let agent = self.active_agent();
+        // A restored (view-only) pane has no agent to set it on; the picker was
+        // already refused at open, so this is the belt to that brace.
+        let Some(agent) = self.active_agent() else {
+            let notice = self.no_agent_notice();
+            self.system(notice);
+            return;
+        };
         let value = c.value.clone();
         tokio::spawn(async move {
             agent.lock().await.set_effort(value);

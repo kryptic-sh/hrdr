@@ -73,7 +73,8 @@ pub struct PersistedBackgroundTask {
 ///
 /// The snapshot is the run's settled [`Session`] (written once, when it
 /// finishes); the `.jsonl` beside it is the event trail either way, so a run
-/// that crashed before settling is still findable, just without its history.
+/// that crashed before settling still shows everything it had emitted — see
+/// [`Self::load`], which folds the jsonl when there is no snapshot.
 /// `snapshot` is best-effort, not authoritative: retention may compress or purge
 /// it, so a restore resolves the transcript at `transcript_dir`/`transcript_stem`
 /// (`<stem>.json`, or `<stem>.json.zst` when compressed) and reports it gone
@@ -138,6 +139,65 @@ impl Default for PersistedSubagentRun {
             sandbox: hrdr_tools::SandboxMode::None,
             unix_style_paths: true,
             finished_at: None,
+        }
+    }
+}
+
+impl PersistedSubagentRun {
+    /// Resolve this run's saved state file: `<transcript_dir>/<transcript_stem>.json`,
+    /// or the `<…>.json.zst` retention compresses an idle one to.
+    ///
+    /// Resolved from the dir + stem, **never** from [`Self::snapshot`]: that path is
+    /// a hint, and a run whose snapshot was purged or recompressed still resolves
+    /// here as long as anything of it survives.
+    pub fn resolve_transcript(&self) -> Option<PathBuf> {
+        let json = self
+            .transcript_dir
+            .join(format!("{}.json", self.transcript_stem));
+        crate::transcript_log::resolve_transcript_path(&json)
+    }
+
+    /// Load the run's saved state — its messages and the jsonl-folded display
+    /// transcript — through the same reader a resumed session uses.
+    ///
+    /// A run that crashed mid-run never wrote its `.json` (`RunSnapshot::save` in
+    /// this crate saves only when the run settles), but its `.jsonl` is appended
+    /// as the run goes. With no snapshot the transcript is folded straight from
+    /// that, on default usage: nothing settled, so there are no counters to show.
+    ///
+    /// `Ok(None)` means the run's history is gone: no snapshot and no `.jsonl`
+    /// (never written, or purged by retention), or a snapshot whose folded
+    /// transcript is empty with no `.jsonl` beside it. An `Err` means a file is
+    /// there and cannot be read. A restore treats gone and unreadable the same
+    /// way: the row survives, its history does not.
+    pub fn load(&self, unix_style_paths: bool) -> Result<Option<Session>> {
+        let jsonl = self
+            .transcript_dir
+            .join(format!("{}.jsonl", self.transcript_stem));
+        if let Some(path) = self.resolve_transcript() {
+            let session = Session::load_path(&path, unix_style_paths)?;
+            // The snapshot carries the counters; the history is the sibling jsonl
+            // `load_path` folds. A snapshot with neither is a row that would open
+            // onto an empty pane claiming a history — say it is gone instead.
+            if session.state.transcript.is_empty()
+                && crate::transcript_log::resolve_transcript_path(&jsonl).is_none()
+            {
+                return Ok(None);
+            }
+            return Ok(Some(session));
+        }
+        match crate::transcript_log::resolve_transcript_path(&jsonl) {
+            Some(path) => {
+                let transcript = crate::transcript_log::read_transcript(&path);
+                if transcript.is_empty() {
+                    return Ok(None);
+                }
+                Ok(Some(Session::new(SessionState {
+                    transcript,
+                    ..Default::default()
+                })))
+            }
+            None => Ok(None),
         }
     }
 }
@@ -2669,6 +2729,115 @@ mod tests {
             assert_eq!(
                 loaded.state.subagent_runs, st.subagent_runs,
                 "the run's pointer is in the file, not just in memory"
+            );
+        });
+    }
+
+    /// A run's transcript is resolved from its **dir + stem**, so a `.json` and the
+    /// `.json.zst` retention may have compressed it to both resolve, and a purged
+    /// one resolves to nothing rather than to a path that is not there.
+    #[test]
+    fn a_runs_transcript_resolves_plain_compressed_or_not_at_all() {
+        with_test_env(|tmp| {
+            let dir = tmp.path().join("subagents/session-id");
+            std::fs::create_dir_all(&dir).unwrap();
+            let run = PersistedSubagentRun {
+                transcript_dir: dir.clone(),
+                transcript_stem: "000-explore".into(),
+                // A hint that names nothing on disk: resolution must not use it.
+                snapshot: Some(dir.join("somewhere-else.json")),
+                ..Default::default()
+            };
+            assert_eq!(run.resolve_transcript(), None, "nothing written yet");
+
+            let json = dir.join("000-explore.json");
+            std::fs::write(&json, b"{}").unwrap();
+            assert_eq!(run.resolve_transcript(), Some(json.clone()));
+
+            // Retention compressed it: the plain file is gone, the `.zst` is it.
+            let zst = dir.join("000-explore.json.zst");
+            std::fs::write(&zst, b"not really zstd").unwrap();
+            std::fs::remove_file(&json).unwrap();
+            assert_eq!(
+                run.resolve_transcript(),
+                Some(zst),
+                "a compressed transcript is still the run's transcript"
+            );
+
+            // Both gone: purged, and the row must say so rather than point at air.
+            std::fs::remove_file(dir.join("000-explore.json.zst")).unwrap();
+            assert_eq!(run.resolve_transcript(), None);
+            assert!(
+                matches!(run.load(true), Ok(None)),
+                "a purged run loads as gone, not as an error"
+            );
+        });
+    }
+
+    /// A run that crashed mid-run never wrote its `.json` — the snapshot is
+    /// saved only when a run settles — but its `.jsonl` is appended as it goes.
+    /// The restore folds that and shows what the run had emitted; "gone" is kept
+    /// for a run with neither file, and for a snapshot whose jsonl is missing and
+    /// whose folded transcript is empty.
+    #[test]
+    fn a_run_that_crashed_mid_run_restores_from_its_jsonl() {
+        with_test_env(|tmp| {
+            let dir = tmp.path().join("subagents/session-id");
+            std::fs::create_dir_all(&dir).unwrap();
+            let run = PersistedSubagentRun {
+                transcript_dir: dir.clone(),
+                transcript_stem: "000-explore".into(),
+                ..Default::default()
+            };
+            assert!(
+                matches!(run.load(true), Ok(None)),
+                "no file at all is gone, not an error"
+            );
+
+            // The crash trail: a start frame and one text record, and no snapshot.
+            let jsonl = dir.join("000-explore.jsonl");
+            let mut body = String::new();
+            for record in [
+                crate::transcript_log::Record::Start {
+                    model: "local://model".into(),
+                    label: "explore".into(),
+                    prompt: "audit the auth module".into(),
+                    ts: 0,
+                },
+                crate::transcript_log::Record::Text {
+                    chunk: "the token leak is in auth.rs:42".into(),
+                },
+            ] {
+                body.push_str(&serde_json::to_string(&record).unwrap());
+                body.push('\n');
+            }
+            std::fs::write(&jsonl, body).unwrap();
+
+            let restored = run
+                .load(true)
+                .expect("the jsonl reads")
+                .expect("a crashed run keeps the history it emitted");
+            assert!(
+                restored.state.transcript.iter().any(|e| matches!(
+                    &e.kind,
+                    crate::EntryKind::Assistant(t) if t.contains("auth.rs:42")
+                )),
+                "the run's own output is shown: {:?}",
+                restored.state.transcript
+            );
+
+            // A snapshot whose jsonl is gone and whose transcript is empty shows
+            // nothing: that is gone, not an empty pane claiming a history.
+            std::fs::remove_file(&jsonl).unwrap();
+            Session::new(SessionState {
+                name: "explore".into(),
+                ..Default::default()
+            })
+            .save_to_path(&dir.join("000-explore.json"), true)
+            .unwrap();
+            assert!(
+                matches!(run.load(true), Ok(None)),
+                "a history-less snapshot is gone"
             );
         });
     }

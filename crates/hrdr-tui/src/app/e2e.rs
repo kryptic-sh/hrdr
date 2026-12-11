@@ -6775,7 +6775,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
         steering: hrdr_agent::steering_queue(),
         running: true,
         compacting: false,
@@ -6783,6 +6783,9 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
     h.app.registry.record(
         1,
@@ -6912,7 +6915,7 @@ fn register_subagent_with_tool(app: &mut App, key: u64, call_id: &str, result: &
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
         steering: hrdr_agent::steering_queue(),
         running: false,
         compacting: false,
@@ -6920,6 +6923,9 @@ fn register_subagent_with_tool(app: &mut App, key: u64, call_id: &str, result: &
         delivered: false,
         pinned: true,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
     app.registry.record(
         key,
@@ -7460,7 +7466,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
         steering: hrdr_agent::steering_queue(),
         running: true,
         compacting: false,
@@ -7468,6 +7474,9 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
     h.app.sync_panes();
 
@@ -7534,7 +7543,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
         steering: steering.clone(),
         // Mid-turn: a message must be delivered as steering, not a new turn.
         running: true,
@@ -7543,6 +7552,9 @@ async fn the_input_box_routes_to_the_focused_agent() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(1));
@@ -7636,7 +7648,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
         steering: hrdr_agent::steering_queue(),
         running: true,
         compacting: false,
@@ -7644,6 +7656,9 @@ async fn the_agent_list_switches_the_focused_agent() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
 
     // Its output arrives as ToolOutput on the `task` call that spawned it.
@@ -7788,7 +7803,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
         steering: hrdr_agent::steering_queue(),
         running: false,
         compacting: false,
@@ -7796,6 +7811,9 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
 
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -9196,7 +9214,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
         steering: hrdr_agent::steering_queue(),
         running: true,
         compacting: false,
@@ -9204,6 +9222,9 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
 
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -13803,7 +13824,7 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
         steering: hrdr_agent::steering_queue(),
         running: false,
         compacting: false,
@@ -13811,6 +13832,9 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
     h.app.sync_panes();
 
@@ -13887,7 +13911,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
         steering: hrdr_agent::steering_queue(),
         running: true,
         compacting: false,
@@ -13895,6 +13919,9 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
     h.app.sync_panes();
 
@@ -14333,7 +14360,7 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
         steering: hrdr_agent::steering_queue(),
         running: false,
         compacting: false,
@@ -14341,6 +14368,9 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
 
     // The finished sub-agent's `✓` row is the switcher panel's last body row;
@@ -14522,7 +14552,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
         steering: hrdr_agent::steering_queue(),
         running: true,
         compacting: false,
@@ -14530,6 +14560,9 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         delivered: false,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
@@ -14609,7 +14642,7 @@ async fn a_finished_sub_agent_is_not_steered_and_the_draft_comes_back() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent)),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
         steering: hrdr_agent::steering_queue(),
         running: false,
         compacting: false,
@@ -14617,6 +14650,9 @@ async fn a_finished_sub_agent_is_not_steered_and_the_draft_comes_back() {
         delivered: true,
         pinned: false,
         transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
@@ -14656,6 +14692,326 @@ async fn a_finished_sub_agent_is_not_steered_and_the_draft_comes_back() {
     );
     assert_eq!(h.app.pending_attachments.len(), 1, "and so is the image");
     assert_eq!(h.app.pending_attachments[0].filename(), "pasted-1.png");
+}
+
+// ---------------------------------------------------------------------------
+// Sub-agent lifecycle: a run that outlived the process comes back as a row
+// ---------------------------------------------------------------------------
+
+/// **The slice's point.** A session saved with two delegated runs — one whose
+/// transcript is still on disk, one whose pointer dangles — comes back with both
+/// rows: the first opens onto its saved history, the second says the transcript is
+/// gone. Neither is re-delivered as a completion, because neither was ever owed to
+/// a main agent that has already read the answer.
+#[tokio::test]
+async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
+    let _data_home = isolated_data_home();
+
+    let mut a = Harness::new(vec![MockReply::Text("ready".to_string())]).await;
+    a.submit("hello").await;
+    a.save_drain().await;
+    let id = a
+        .app
+        .state()
+        .id
+        .clone()
+        .expect("the turn autosaved a session");
+    let cwd = a.app.current_cwd();
+    let path = hrdr_app::session_file_path(&cwd, &id);
+    a.app.active_lock = None;
+
+    // The run whose saved state survives. Its `.jsonl` is the event trail every
+    // session keeps; `Session::load_path` folds it back into a transcript.
+    let dir = hrdr_app::child_transcript_dir(&cwd, &id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stem = "000-explore";
+    std::fs::write(
+        dir.join(format!("{stem}.jsonl")),
+        concat!(
+            r#"{"t":"start","model":"model","label":"explore","prompt":"audit the auth module"}"#,
+            "\n",
+            r#"{"t":"text","chunk":"the token leak is in auth.rs:42"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    // The run's settled state snapshot: a real session file, which is what a
+    // restore loads (its transcript folds from the `.jsonl` beside it).
+    hrdr_app::Session::new(hrdr_app::SessionState {
+        name: "explore".to_string(),
+        ..Default::default()
+    })
+    .save_to_path(&dir.join(format!("{stem}.json")), true)
+    .unwrap();
+
+    let run = hrdr_agent::PersistedSubagentRun {
+        spawn_bg_id: 3,
+        label: "explore".to_string(),
+        transcript_dir: dir.clone(),
+        transcript_stem: stem.to_string(),
+        snapshot: Some(dir.join(format!("{stem}.json"))),
+        model: "local://model".parse().expect("a valid identity"),
+        base_url: "http://local/v1".to_string(),
+        cwd: std::path::PathBuf::from(&cwd),
+        read_only: true,
+        allowed_tools: Some(vec!["read".to_string()]),
+        sandbox: hrdr_tools::SandboxMode::Read,
+        unix_style_paths: true,
+        finished_at: Some(std::time::SystemTime::now()),
+    };
+    // Retention purged this one — or the run died before it settled. The pointer is
+    // in the session file either way.
+    let gone = hrdr_agent::PersistedSubagentRun {
+        spawn_bg_id: 4,
+        label: "gone".to_string(),
+        transcript_stem: "001-gone".to_string(),
+        snapshot: Some(dir.join("001-gone.json")),
+        ..run.clone()
+    };
+
+    let mut session = hrdr_app::Session::load_path(&path, true).unwrap();
+    let saved_messages = session.state.messages.len();
+    session.state.subagent_runs = vec![run, gone];
+    session.save_to_path(&path, true).unwrap();
+
+    let mut b = Harness::new(vec![]).await;
+    b.app.resume_locked_path(id.clone(), &path);
+    b.app.sync_panes();
+
+    let rows: Vec<String> = b
+        .app
+        .panes
+        .subs()
+        .iter()
+        .map(|p| p.title().to_string())
+        .collect();
+    assert_eq!(
+        rows,
+        vec!["explore".to_string(), "gone".to_string()],
+        "both runs come back as rows — a dangling pointer is not a missing run"
+    );
+
+    // The healthy row opens onto the history it left, not an empty pane.
+    let healthy = b.app.panes.subs()[0].id.key();
+    b.app.focus_pane(hrdr_app::PaneId(healthy));
+    let screen = b.render();
+    assert!(
+        screen.contains("the token leak is in auth.rs:42"),
+        "the saved transcript is what the pane shows:\n{screen}"
+    );
+
+    // The dangling one says so, rather than rendering blank.
+    let gone_key = b.app.panes.subs()[1].id.key();
+    b.app.focus_pane(hrdr_app::PaneId(gone_key));
+    let screen = b.render();
+    assert!(
+        screen.contains("transcript gone"),
+        "a row whose transcript is gone says so:\n{screen}"
+    );
+
+    // Neither is delivered as a new completion: the main transcript mentions no
+    // finished task, and the main agent's history gained no result.
+    let texts: Vec<String> = b
+        .app
+        .panes
+        .main()
+        .transcript()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::User(t)
+            | EntryKind::Assistant(t)
+            | EntryKind::System(t)
+            | EntryKind::Notice(t)
+            | EntryKind::Stats(t)
+            | EntryKind::Diff(t) => Some(t.clone()),
+            EntryKind::Reasoning { text, .. } => Some(text.clone()),
+            EntryKind::Tool { result, .. } => Some(result.clone()),
+            EntryKind::Header => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .all(|t| !t.contains("finished") && !t.contains("will not report back")),
+        "a restored run is history, not a completion: {texts:?}"
+    );
+    assert!(
+        b.app.state().active_background_tasks.is_empty(),
+        "and it is not queued as dead background work either"
+    );
+    assert_eq!(
+        b.app.agent.lock().await.messages().len(),
+        saved_messages,
+        "no sub-agent report was injected into the main agent's history"
+    );
+}
+
+/// A session that delegated nothing gets no rows: a resume must not invent one, and
+/// the switcher stays down.
+#[tokio::test]
+async fn a_resumed_session_with_no_subagent_runs_shows_no_rows() {
+    let _data_home = isolated_data_home();
+
+    let mut a = Harness::new(vec![MockReply::Text("ready".to_string())]).await;
+    a.submit("hello").await;
+    a.save_drain().await;
+    let id = a
+        .app
+        .state()
+        .id
+        .clone()
+        .expect("the turn autosaved a session");
+    let cwd = a.app.current_cwd();
+    let path = hrdr_app::session_file_path(&cwd, &id);
+    a.app.active_lock = None;
+
+    let mut b = Harness::new(vec![]).await;
+    b.app.resume_locked_path(id, &path);
+    b.app.sync_panes();
+
+    assert!(
+        b.app.panes.subs().is_empty(),
+        "nothing was delegated, so there is nothing to restore"
+    );
+    assert!(
+        !b.app.panes.show_switcher(),
+        "and no agent list for a list of one"
+    );
+    assert!(
+        b.app
+            .registry
+            .with(|v| v.iter().all(|e| e.key == hrdr_agent::MAIN_KEY)),
+        "the registry holds only the session's own agent"
+    );
+}
+
+/// A restored row is history, not an agent. Every conversation-scoped command
+/// refuses on it and says so — none of them may act on the session's own
+/// conversation instead — and typing into the pane hands the message back rather
+/// than sending it somewhere else.
+#[tokio::test]
+async fn conversation_commands_are_refused_on_a_restored_row() {
+    let mut h = Harness::new(vec![MockReply::Text("ready".to_string())]).await;
+    h.submit("hello").await;
+    let main_messages = h.app.agent.lock().await.messages().len();
+    let main_model = h.app.state().model.clone();
+
+    let key = h
+        .app
+        .registry
+        .register_restored_run(
+            hrdr_agent::PersistedSubagentRun {
+                label: "explore".to_string(),
+                ..Default::default()
+            },
+            vec![hrdr_agent::Entry::assistant(
+                "the token leak is in auth.rs:42",
+            )],
+            hrdr_agent::AgentUsage::default(),
+        )
+        .expect("a run this process never spawned restores");
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(key));
+
+    // `/compact` starts no pass, queues none, and records no turn on the row.
+    h.submit("/compact").await;
+    assert!(h.app.turn_handle.is_none(), "no compaction was started");
+    assert!(h.app.pending_compaction.is_none(), "none was queued");
+    assert_eq!(h.app.toasts.last_body(), Some(hrdr_app::VIEW_ONLY_PANE_MSG));
+
+    // `/model` opens no picker — its pick would switch the session's agent.
+    h.submit("/model").await;
+    assert!(h.app.model_selector.is_none(), "no model picker opened");
+    assert_eq!(h.app.toasts.last_body(), Some(hrdr_app::VIEW_ONLY_PANE_MSG));
+
+    // `/tools` describes no tool set at all.
+    h.submit("/tools").await;
+    assert!(h.app.popup.is_none(), "no tool list popup");
+    assert_eq!(h.app.toasts.last_body(), Some(hrdr_app::VIEW_ONLY_PANE_MSG));
+
+    // Typing goes nowhere, and the words stay in the composer.
+    h.type_str("one more thing");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.editor.content(), "one more thing");
+    assert_eq!(h.app.toasts.last_body(), Some(hrdr_app::VIEW_ONLY_PANE_MSG));
+
+    // The main conversation is exactly where it was.
+    assert_eq!(h.app.agent.lock().await.messages().len(), main_messages);
+    assert_eq!(h.app.state().model, main_model);
+}
+
+/// The same session adopted again — the run list unchanged — shows the same rows,
+/// not two of each: a restore clears the rows of the session just left, and the
+/// registry refuses a pointer naming a run it still has live.
+#[tokio::test]
+async fn restoring_the_same_run_list_twice_does_not_duplicate_rows() {
+    let _data_home = isolated_data_home();
+
+    let mut a = Harness::new(vec![MockReply::Text("ready".to_string())]).await;
+    a.submit("hello").await;
+    a.save_drain().await;
+    let id = a
+        .app
+        .state()
+        .id
+        .clone()
+        .expect("the turn autosaved a session");
+    let cwd = a.app.current_cwd();
+    let path = hrdr_app::session_file_path(&cwd, &id);
+    a.app.active_lock = None;
+
+    // A run that crashed mid-run: its `.jsonl` is there, its snapshot never was.
+    let dir = hrdr_app::child_transcript_dir(&cwd, &id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("000-explore.jsonl"),
+        concat!(
+            r#"{"t":"start","model":"model","label":"explore","prompt":"audit the auth module"}"#,
+            "\n",
+            r#"{"t":"text","chunk":"the token leak is in auth.rs:42"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let run = hrdr_agent::PersistedSubagentRun {
+        label: "explore".to_string(),
+        transcript_dir: dir,
+        transcript_stem: "000-explore".to_string(),
+        ..Default::default()
+    };
+    let mut session = hrdr_app::Session::load_path(&path, true).unwrap();
+    session.state.subagent_runs = vec![run];
+    session.save_to_path(&path, true).unwrap();
+
+    let mut b = Harness::new(vec![]).await;
+    b.app.resume_locked_path(id.clone(), &path);
+    b.app.sync_panes();
+    let titles = |app: &App| -> Vec<String> {
+        app.panes
+            .subs()
+            .iter()
+            .map(|p| p.title().to_string())
+            .collect()
+    };
+    assert_eq!(
+        titles(&b.app),
+        vec!["explore".to_string()],
+        "the resumed run comes back once"
+    );
+
+    // The adopt runs again on an unchanged run list.
+    b.app.restore_subagent_rows();
+    b.app.sync_panes();
+    assert_eq!(
+        titles(&b.app),
+        vec!["explore".to_string()],
+        "an unchanged run list restores the same one row"
+    );
+    assert_eq!(
+        b.app.registry.len(),
+        2,
+        "the session's agent and one restored run — nothing else"
+    );
 }
 
 /// Ctrl+] with an image on the clipboard attaches it to the message being

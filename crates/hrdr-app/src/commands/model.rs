@@ -19,6 +19,9 @@ pub enum ProviderSwitchError {
     Unknown(String),
     /// A turn is running.
     Busy(String),
+    /// The pane on screen has no agent behind it — a run restored from a saved
+    /// session is history, so there is no conversation to switch.
+    Unavailable(String),
     /// The provider declares no model, and none was ever used on it.
     NeedsModel { provider: String, message: String },
 }
@@ -26,7 +29,7 @@ pub enum ProviderSwitchError {
 impl std::fmt::Display for ProviderSwitchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unknown(m) | Self::Busy(m) => f.write_str(m),
+            Self::Unknown(m) | Self::Busy(m) | Self::Unavailable(m) => f.write_str(m),
             Self::NeedsModel { message, .. } => f.write_str(message),
         }
     }
@@ -53,6 +56,11 @@ pub fn apply_provider(
     if host.is_busy() {
         return Err(ProviderSwitchError::Busy(busy_generic()));
     }
+    // The conversation being switched is the one on screen, and a pane showing a
+    // run restored from a saved session has none.
+    let Some(agent) = host.agent() else {
+        return Err(ProviderSwitchError::Unavailable(host.no_agent_notice()));
+    };
     let provider = ProviderName::new(name);
     let reference = hrdr_agent::model_for_resolved_provider(&provider, &p).map_err(|e| {
         ProviderSwitchError::NeedsModel {
@@ -60,7 +68,7 @@ pub fn apply_provider(
             message: format!("{e:#}"),
         }
     })?;
-    apply_reference(host, reference.clone(), p.context_window, true, true);
+    apply_reference(host, agent, reference.clone(), p.context_window, true, true);
     // Hand the resolved `provider://model` identity back so callers persist it as
     // the default in that single form — never a separate, now-defunct `provider`
     // key (config rejects the old split provider/model layout).
@@ -95,6 +103,7 @@ pub fn apply_provider_or_pick(
 /// messages already belong to the incoming provider.
 fn apply_reference(
     host: &mut dyn CommandHost,
+    agent: Arc<Mutex<Agent>>,
     reference: ModelRef,
     window: Option<u32>,
     remember: bool,
@@ -105,7 +114,6 @@ fn apply_reference(
     // cannot have moved. Same rule as the agent's.
     let moving_provider = host.model_ref().provider() != reference.provider();
 
-    let agent = host.agent();
     let show = host.identity_poster();
     let post_event = host.agent_event_poster();
     let post_completion = host.switch_completion_poster();
@@ -272,12 +280,18 @@ fn repoint(
     if host.is_busy() {
         return Err(busy_generic());
     }
+    // The agent on screen is the one to repoint; a pane showing a run restored
+    // from a saved session has none, and switching the session's agent instead
+    // would repoint a conversation the user is not looking at.
+    let Some(agent) = host.agent() else {
+        return Err(host.no_agent_notice());
+    };
     let reference = ModelRef::new(ProviderName::new(provider_name), &model)
         .map_err(|e| format!("{provider_name}://{model}: {e}"))?;
     // Prefer the chosen model's own context window (e.g. an entitled ChatGPT
     // row) over the provider's; probe the endpoint only when neither is known.
     let window = choice_context_window.or(p.context_window);
-    apply_reference(host, reference, window, remember, protect_context);
+    apply_reference(host, agent, reference, window, remember, protect_context);
     Ok(())
 }
 

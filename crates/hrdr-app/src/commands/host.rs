@@ -31,6 +31,12 @@ pub struct SwitchCompletion {
 /// Completion sink for switch preparation, successful or failed.
 pub type SwitchCompletionPoster = Box<dyn Fn(SwitchCompletion) + Send + Sync>;
 
+/// What a command that acts on a conversation says when
+/// [`CommandHost::agent`] returns `None`: the pane is showing a run **restored**
+/// from a saved session — readable history with no agent behind it to act on.
+pub const VIEW_ONLY_PANE_MSG: &str = "this is a restored transcript — it is view-only; that command applies to the agent \
+     you are looking at";
+
 /// The capabilities a frontend exposes so the shared commands can drive it.
 pub trait CommandHost {
     /// Emit a system line immediately (on the UI thread).
@@ -54,7 +60,24 @@ pub trait CommandHost {
     /// `/tools`, `/prompt`, `/status`, `/temp`, `/doctor` — acts on the agent on
     /// screen, exactly as the input box does. A frontend that shows only one agent
     /// simply returns it.
-    fn agent(&self) -> Arc<Mutex<Agent>>;
+    ///
+    /// `None` when the pane on screen has no agent behind it: a run **restored**
+    /// from a saved session is that session's history, shown view-only. There is
+    /// no right agent to substitute — the session's own is a different
+    /// conversation — so a command that needs one refuses with
+    /// [`VIEW_ONLY_PANE_MSG`] instead of acting on the wrong agent.
+    fn agent(&self) -> Option<Arc<Mutex<Agent>>>;
+
+    /// Why [`Self::agent`] answered `None` — the line a conversation-scoped
+    /// command says instead of acting on some other agent.
+    ///
+    /// The default is the view-only case: a pane showing a run restored from a
+    /// saved session. A frontend whose panes can also be released mid-read (the
+    /// TUI) distinguishes the two, so the message never claims a cause it does
+    /// not know.
+    fn no_agent_notice(&self) -> String {
+        VIEW_ONLY_PANE_MSG.to_string()
+    }
 
     /// Working directory the tools operate in.
     fn cwd(&self) -> PathBuf;

@@ -786,7 +786,7 @@ mod retention_tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: hrdr_agent::TurnStats::default(),
-            agent: Arc::new(tokio::sync::Mutex::new(sub)),
+            agent: Some(Arc::new(tokio::sync::Mutex::new(sub))),
             steering: hrdr_agent::steering_queue(),
             running: false,
             compacting: false,
@@ -794,6 +794,9 @@ mod retention_tests {
             delivered: false,
             pinned: false,
             transcript: None,
+            transcript_dir: None,
+            transcript_stem: None,
+            restored: None,
         });
         assert!(app.is_retention_busy());
         app.registry.update(sub_key, |e| e.done = true);

@@ -467,7 +467,17 @@ impl PaneSet {
                         dirty_from: None,
                         view: PaneView::default(),
                     });
-                    self.panes.last_mut().expect("just pushed")
+                    let pane = self.panes.last_mut().expect("just pushed");
+                    // A run restored from a saved session has no live events to
+                    // replay, so its transcript is the one the session kept —
+                    // installed here, when its pane is first built. That is the
+                    // whole rule: the row is registered once and nothing rewrites
+                    // its history afterwards, so no per-frame diff has to watch
+                    // for it, and no later sync can append it twice.
+                    if let Some(restored) = &s.restored {
+                        pane.replace_transcript(restored.history.clone());
+                    }
+                    pane
                 }
             };
             pane.status = status;
@@ -559,6 +569,9 @@ struct LiveSnapshot {
     /// How that `task` block should read once it finishes: what was delegated, and
     /// which provider/model answered. `None` for the main agent.
     delegation: Option<String>,
+    /// The saved run this entry was restored from, when it was — the history
+    /// [`PaneSet::sync`] installs when it builds that row's pane.
+    restored: Option<std::sync::Arc<crate::RestoredRun>>,
 }
 
 #[cfg(test)]
@@ -608,6 +621,7 @@ impl From<&AgentEntry> for LiveSnapshot {
                 .unwrap_or_default(),
             tool_id: e.tool_id.clone(),
             delegation: delegation_of(e),
+            restored: e.restored.as_ref().map(std::sync::Arc::clone),
         }
     }
 }
@@ -1153,6 +1167,61 @@ mod tests {
         );
     }
 
+    /// A run restored from a saved session has no live events to replay, so its
+    /// pane's transcript is the history the session kept — installed when the pane
+    /// is built, which is the only time it is installed.
+    ///
+    /// The invariant is "built once, installed once": a restored row is
+    /// registered once and nothing rewrites its history, so a later sync has
+    /// nothing to install and cannot append the transcript twice. That is why
+    /// there is no per-frame restored diff to test — the removal proof is the
+    /// content assertion below, which fails if the install is dropped.
+    #[test]
+    fn a_restored_rows_history_is_installed_into_its_pane() {
+        let live = AgentRegistry::new();
+        let key = live
+            .register_restored_run(
+                crate::PersistedSubagentRun {
+                    label: "explore".to_string(),
+                    ..Default::default()
+                },
+                vec![
+                    Entry::user("audit the auth module"),
+                    Entry::assistant("the token leak is in auth.rs:42"),
+                ],
+                crate::AgentUsage::default(),
+            )
+            .expect("a run this process never spawned registers");
+
+        let mut panes = PaneSet::new();
+        panes.sync(&live);
+        panes.focus(PaneId(key));
+        let t = panes.active_transcript();
+        assert_eq!(t.len(), 2, "the saved history is the pane's transcript");
+        assert!(matches!(&t[0].kind, EntryKind::User(s) if s == "audit the auth module"));
+        assert!(
+            matches!(&t[1].kind, EntryKind::Assistant(s) if s == "the token leak is in auth.rs:42"),
+            "the run's own output, not a summary of it"
+        );
+
+        // However many times it is synced, and even when the row changes enough
+        // to be rebuilt, the history is already the pane's own: the rebuild path
+        // never touches a transcript.
+        live.update(key, |e| e.usage.tokens_in = 7);
+        for _ in 0..3 {
+            panes.sync(&live);
+            assert_eq!(
+                panes.active_transcript().len(),
+                2,
+                "the history is never appended to twice"
+            );
+        }
+        assert!(matches!(
+            &panes.active_transcript()[1].kind,
+            EntryKind::Assistant(s) if s == "the token leak is in auth.rs:42"
+        ));
+    }
+
     /// The status bar's sandbox badge is the session agent's REAL confinement,
     /// tracked from the registry like every other per-agent field — the main
     /// pane's `Default` value must not survive the first sync.
@@ -1188,7 +1257,7 @@ mod tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
-            agent: std::sync::Arc::new(tokio::sync::Mutex::new(agent)),
+            agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
             steering: crate::steering_queue(),
             running: false,
             compacting: false,
@@ -1196,6 +1265,9 @@ mod tests {
             delivered: false,
             pinned: true,
             transcript: None,
+            transcript_dir: None,
+            transcript_stem: None,
+            restored: None,
         });
 
         let mut panes = PaneSet::new();
@@ -1243,7 +1315,7 @@ mod tests {
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),
-                agent: std::sync::Arc::new(tokio::sync::Mutex::new(agent)),
+                agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
                 steering: crate::steering_queue(),
                 running: false,
                 compacting: false,
@@ -1251,6 +1323,9 @@ mod tests {
                 delivered: true,
                 pinned: false,
                 transcript: None,
+                transcript_dir: None,
+                transcript_stem: None,
+                restored: None,
             });
         }
         live

@@ -464,6 +464,14 @@ async fn spawn_background(
     let transcript_path = transcript
         .as_ref()
         .and_then(|ts| ts.lock().ok().map(|g| g.path().to_path_buf()));
+    // The run's durable identity, taken before the entry is registered: this is
+    // what `register_restored_run` matches a saved pointer against, so a session
+    // adopted away and back does not restore a run this process still has live.
+    let transcript_stem = transcript_path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .map(str::to_string);
     live.register(AgentEntry {
         key: live_key,
         bg_id: Some(id),
@@ -486,7 +494,7 @@ async fn spawn_background(
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
-        agent: Arc::clone(&sub),
+        agent: Some(Arc::clone(&sub)),
         steering: Arc::clone(&steering),
         running: true,
         compacting: false,
@@ -498,6 +506,12 @@ async fn spawn_background(
         // `send_prompt`, which also goes through `record`. The framing
         // (`Start`/`End`/`Error`) is written directly, from this scope.
         transcript: transcript.clone(),
+        // The run's durable identity, so a saved pointer for this same run is not
+        // restored beside it after an adopt.
+        transcript_dir: child_dir.clone(),
+        transcript_stem: transcript_stem.clone(),
+        // A spawned run is live, not restored.
+        restored: None,
     });
     // Now that its entry exists, let the agent publish into it: the model,
     // provider, endpoint, effort and context window it is *actually* on, from the
@@ -522,13 +536,7 @@ async fn spawn_background(
     // can find the transcript again. The dir + stem is the run's identity across
     // processes; a run with no transcript has no pointer to record, and the
     // background-task row (whose notice still covers it) is all that describes it.
-    if let (Some(dir), Some(stem)) = (
-        child_dir.as_ref(),
-        transcript_path
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .and_then(|s| s.to_str()),
-    ) {
+    if let (Some(dir), Some(stem)) = (child_dir.as_ref(), transcript_stem.as_deref()) {
         live.record_subagent_run(crate::PersistedSubagentRun {
             spawn_bg_id: id,
             label: label.clone(),
@@ -1962,7 +1970,8 @@ impl hrdr_tools::Tool for SteerTool {
         });
         let Some((key, model)) = target else {
             anyhow::bail!(
-                "no background task #{id}. Ids come from `task`'s own return value. {}",
+                "no background task #{id}. Ids come from `task`'s own return value. \
+                 {RESTORED_RUNS_ARE_VIEW_ONLY} {}",
                 running_tasks_hint(&self.live)
             );
         };
@@ -1985,12 +1994,19 @@ impl hrdr_tools::Tool for SteerTool {
             ),
             // Released between the lookup above and the send: gone, not finished.
             None => anyhow::bail!(
-                "no background task #{id}. Ids come from `task`'s own return value. {}",
+                "no background task #{id}. Ids come from `task`'s own return value. \
+                 {RESTORED_RUNS_ARE_VIEW_ONLY} {}",
                 running_tasks_hint(&self.live)
             ),
         }
     }
 }
+
+/// What `task_steer` says about the rows a resumed session shows: they are the
+/// saved session's history, they carry no `task#N` in this process, and there is
+/// nothing behind them to steer — the same view-only rule the frontend applies.
+const RESTORED_RUNS_ARE_VIEW_ONLY: &str =
+    "Runs restored from a saved session are view-only and have no task id.";
 
 /// What is still running, for an error path that has to answer "then which id?".
 ///
@@ -3289,9 +3305,9 @@ mod attachment_tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: TurnStats::default(),
-            agent: Arc::new(tokio::sync::Mutex::new(
+            agent: Some(Arc::new(tokio::sync::Mutex::new(
                 Agent::new(AgentConfig::default()).unwrap(),
-            )),
+            ))),
             steering: steering_queue(),
             running,
             compacting: false,
@@ -3301,6 +3317,9 @@ mod attachment_tests {
             delivered: !running,
             pinned: false,
             transcript: None,
+            transcript_dir: None,
+            transcript_stem: None,
+            restored: None,
         });
         key
     }

@@ -6,6 +6,24 @@ use super::host::CommandHost;
 use super::model::endpoint_health_warning;
 use super::types::ExpandMode;
 
+/// The agent on screen, or a refusal when there is none behind the pane.
+///
+/// Every command that acts on a conversation goes through this. The agent the
+/// user is looking at is the only one such a command may act on, and a pane
+/// showing a run **restored** from a saved session has none
+/// ([`CommandHost::agent`]) — substituting the session's own would act on a
+/// different conversation, so the command refuses and says why.
+fn screen_agent(
+    host: &mut dyn CommandHost,
+) -> Option<std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>> {
+    let agent = host.agent();
+    if agent.is_none() {
+        let notice = host.no_agent_notice();
+        host.info(notice);
+    }
+    agent
+}
+
 /// Handle a `/…` command, independent of renderer. Returns `true` if it was a
 /// recognized command (and thus shouldn't be sent to the model). Unknown input
 /// returns `false` so the caller can pass it to the model or handle it locally.
@@ -47,7 +65,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             host.begin_model_selector();
         }
         "tools" => {
-            let agent = host.agent();
+            let Some(agent) = screen_agent(host) else {
+                return true;
+            };
             host.spawn_popup(Box::pin(async move {
                 let tools = agent.lock().await.tools();
                 let mut msg = format!("{} tools:", tools.len());
@@ -58,7 +78,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             }));
         }
         "prompt" | "system" => {
-            let agent = host.agent();
+            let Some(agent) = screen_agent(host) else {
+                return true;
+            };
             host.spawn_popup(Box::pin(async move {
                 match agent.lock().await.system_prompt() {
                     Some(p) => format!("system prompt ({} chars):\n{p}", p.chars().count()),
@@ -67,7 +89,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             }));
         }
         "guardrails" | "rails" => {
-            let agent = host.agent();
+            let Some(agent) = screen_agent(host) else {
+                return true;
+            };
             host.spawn_popup(Box::pin(async move {
                 let specs = agent.lock().await.guardrail_specs();
                 let mut msg = format!(
@@ -81,7 +105,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             }));
         }
         "status" => {
-            let agent = host.agent();
+            let Some(agent) = screen_agent(host) else {
+                return true;
+            };
             let model = host.model();
             let base_url = host.base_url();
             let unix_style_paths = host.unix_style_paths();
@@ -146,7 +172,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             }));
         }
         "export" => {
-            let agent = host.agent();
+            let Some(agent) = screen_agent(host) else {
+                return true;
+            };
             let cwd = host.cwd();
             let unix_style_paths = host.unix_style_paths();
             let arg = arg.clone();
@@ -181,7 +209,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
         }
         "temp" | "temperature" => {
             if arg.is_empty() {
-                let agent = host.agent();
+                let Some(agent) = screen_agent(host) else {
+                    return true;
+                };
                 host.spawn_line(Box::pin(async move {
                     let t = agent.lock().await.temperature();
                     format!(
@@ -190,7 +220,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                     )
                 }));
             } else if matches!(arg.to_ascii_lowercase().as_str(), "default" | "reset") {
-                let agent = host.agent();
+                let Some(agent) = screen_agent(host) else {
+                    return true;
+                };
                 host.spawn_line(Box::pin(async move {
                     agent.lock().await.set_temperature(None);
                     String::new()
@@ -200,7 +232,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             } else {
                 match arg.parse::<f32>() {
                     Ok(t) if t.is_finite() && (0.0..=2.0).contains(&t) => {
-                        let agent = host.agent();
+                        let Some(agent) = screen_agent(host) else {
+                            return true;
+                        };
                         host.spawn_line(Box::pin(async move {
                             agent.lock().await.set_temperature(Some(t));
                             String::new()
@@ -271,7 +305,10 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             // main agent — so it is refused there rather than half-applied.
             let viewing_sub_agent = host.viewing_sub_agent();
             let cur = if viewing_sub_agent {
-                crate::agent_cwd(&host.agent())
+                let Some(agent) = screen_agent(host) else {
+                    return true;
+                };
+                crate::agent_cwd(&agent)
             } else {
                 host.cwd()
             };
@@ -319,7 +356,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 ));
                 return true;
             }
-            let agent = host.agent();
+            let Some(agent) = screen_agent(host) else {
+                return true;
+            };
             let target = new.clone();
             host.spawn_line(Box::pin(async move {
                 agent.lock().await.set_cwd(target);
@@ -564,7 +603,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             host.popup(line);
         }
         "doctor" => {
-            let agent = host.agent();
+            let Some(agent) = screen_agent(host) else {
+                return true;
+            };
             let model = host.model();
             let base_url = host.base_url();
             let cwd = host.cwd();
@@ -783,6 +824,9 @@ mod tests {
         clipboard: Option<String>,
         /// Whether the agent on screen is a sub-agent (`viewing_sub_agent`).
         sub_agent: Option<Arc<Mutex<Agent>>>,
+        /// Whether the pane on screen is a **restored** transcript — history with
+        /// no agent behind it, the TUI's view-only row.
+        view_only: bool,
         /// The goal list a bare `/goal` and `/goal clear` act on.
         goals: Vec<hrdr_agent::Goal>,
         resumed: Option<(String, Session)>,
@@ -817,6 +861,7 @@ mod tests {
                 resumed: None,
                 goals: Vec::new(),
                 sub_agent: None,
+                view_only: false,
             }
         }
     }
@@ -831,9 +876,14 @@ mod tests {
         fn session_cache(&self) -> Option<(f64, usize, usize)> {
             self.cache
         }
-        fn agent(&self) -> Arc<Mutex<Agent>> {
-            // The agent on screen, as the TUI's host returns it.
-            self.sub_agent.clone().unwrap_or_else(|| self.agent.clone())
+        fn agent(&self) -> Option<Arc<Mutex<Agent>>> {
+            // The agent on screen, as the TUI's host returns it. A `None` here
+            // stands for the TUI's restored (view-only) pane, which this host
+            // models with `sub_agent: None` and a flag below.
+            if self.view_only {
+                return None;
+            }
+            Some(self.sub_agent.clone().unwrap_or_else(|| self.agent.clone()))
         }
         fn cwd(&self) -> std::path::PathBuf {
             self.cwd.clone()

@@ -176,6 +176,54 @@ impl super::App {
         }
     }
 
+    /// Register the delegated runs a resumed session carried as **view-only** rows,
+    /// so a run that finished before this process started is still openable with the
+    /// transcript it left ([`hrdr_agent::RestoredRun`]).
+    ///
+    /// Runs after the adopted session's run list and sub-agent dir are in place: a
+    /// row names a transcript in *this* session's sub-agent dir, and one registered
+    /// before the swap would point at the session just left.
+    ///
+    /// A row survives whatever becomes of its transcript. A run whose saved state is
+    /// missing (never written, purged by retention) or unreadable opens onto a line
+    /// saying so; dropping the row instead would read as "this run never happened",
+    /// which is a different story — and a false one, since its pointer is right
+    /// there in the session file.
+    ///
+    /// Idempotent: it clears the previous rows first and the registry refuses a
+    /// pointer for a run it still has live, so adopting the same session twice
+    /// shows the same rows rather than two of each.
+    pub(super) fn restore_subagent_rows(&self) {
+        // The rows of the session just left are not this one's.
+        self.registry.clear_restored();
+        let runs = self.state().subagent_runs.clone();
+        if runs.is_empty() {
+            return;
+        }
+        let unix_style_paths = self.unix_style_paths();
+        for run in runs {
+            let (history, usage) = match run.load(unix_style_paths) {
+                Ok(Some(saved)) => (saved.state.transcript, saved.state.usage),
+                // Gone and unreadable open the same way; the reason is kept because
+                // a purged file and a corrupt one are different problems.
+                Ok(None) => (
+                    vec![hrdr_agent::Entry::system(
+                        "transcript gone — this run's saved state is no longer on disk, so its \
+                         history cannot be shown",
+                    )],
+                    hrdr_agent::AgentUsage::default(),
+                ),
+                Err(e) => (
+                    vec![hrdr_agent::Entry::system(format!(
+                        "transcript gone — this run's saved state could not be read: {e:#}"
+                    ))],
+                    hrdr_agent::AgentUsage::default(),
+                ),
+            };
+            self.registry.register_restored_run(run, history, usage);
+        }
+    }
+
     /// Reassert the durable session id on the main agent when it is idle.
     ///
     /// This deliberately only updates the live agent: it neither persists state
@@ -888,6 +936,9 @@ impl super::App {
         // just left.
         self.registry.detach_transcript(hrdr_agent::MAIN_KEY);
         self.refresh_subagent_dir();
+        // …and the runs it carried come back as rows, now that the dir and the run
+        // list both name *this* session.
+        self.restore_subagent_rows();
         // The pane is rebuilt from the registry every frame, main agent included —
         // so a resumed session's model/endpoint/counters have to land there too, or
         // the next draw quietly restores the ones we just replaced.

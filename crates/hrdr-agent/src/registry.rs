@@ -19,8 +19,10 @@
 //! (because the user is looking at it). Once it is finished, delivered, and
 //! unpinned, it is pruned — see [`AgentRegistry::prune`]. The prune runs inside
 //! the agent, so a frontend that never pins (the headless CLI, a test) cannot
-//! leak agents by simply not participating. The session's own agent is never
-//! pruned: [`AgentEntry::owns_session`] is what says so, in one place.
+//! leak agents by simply not participating. Two entries are never pruned: the
+//! session's own agent ([`AgentEntry::owns_session`]) and a run restored from a
+//! saved session ([`AgentEntry::restored`]), which is history rather than work
+//! and would not be re-registered by anything until the next adopt.
 //!
 //! [`pinned`]: AgentEntry::pinned
 
@@ -168,6 +170,21 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// A sub-agent run that came back from a saved session: the durable record it was
+/// spawned with, and the transcript it was showing when the process ended.
+///
+/// Shared behind an `Arc` between the registry entry and the pane displaying it, so
+/// the pane's per-frame diff is a pointer comparison and the history is installed
+/// once rather than rebuilt (or re-cloned) every frame.
+pub struct RestoredRun {
+    /// The persisted pointer and scope, exactly as recorded at spawn. Slice 2
+    /// rebuilds the run's `Agent` from this — never from defaults.
+    pub record: crate::PersistedSubagentRun,
+    /// What the run's saved state folded to: its messages' display transcript, or
+    /// the one line that says the transcript is gone.
+    pub history: Vec<crate::Entry>,
+}
+
 /// One agent the frontend can address — the session's own, or a delegated one.
 ///
 /// Deliberately not `Debug`: it holds an `Agent`, whose config carries an API
@@ -246,7 +263,15 @@ pub struct AgentEntry {
     pub turn: crate::TurnStats,
     /// The agent itself, retained so a frontend can drive a further turn on it
     /// once its delegated task has landed.
-    pub agent: Arc<tokio::sync::Mutex<Agent>>,
+    ///
+    /// `None` for a run **restored** from a saved session ([`AgentEntry::restored`]):
+    /// nothing builds an `Agent` for it until slice 2 rebuilds one from the scope
+    /// that run was spawned with. A restored entry that held a default-built agent
+    /// would carry the full write-capable tool set a read-only run never had — the
+    /// tool set is decided at construction, so "we only hold it, never run it" is
+    /// not a guarantee, and the run is view-only until the scope can be rebuilt
+    /// exactly.
+    pub agent: Option<Arc<tokio::sync::Mutex<Agent>>>,
     /// The steering queue its `run` is draining. Push here to inject a message
     /// into the turn already in flight.
     pub steering: SteeringQueue,
@@ -271,6 +296,28 @@ pub struct AgentEntry {
     /// steered turn — is appended here, so the on-disk transcript is complete
     /// regardless of which path drove the turn.
     pub transcript: Option<std::sync::Arc<std::sync::Mutex<crate::transcript_log::TranscriptLog>>>,
+    /// The directory this run's transcript is written to, when it has one — half
+    /// of the run's durable identity ([`AgentEntry::transcript_stem`] is the
+    /// other). `None` for the session's own agent and for a run that never got a
+    /// transcript.
+    ///
+    /// Here so [`AgentRegistry::register_restored_run`] can tell "a run this
+    /// process still has live" from "a pointer from the saved session" without
+    /// asking the transcript file, which may not have opened.
+    pub transcript_dir: Option<std::path::PathBuf>,
+    /// The file stem of this run's transcript in
+    /// [`AgentEntry::transcript_dir`] (`NNN-<slug>`).
+    pub transcript_stem: Option<String>,
+    /// The saved session this row was **restored** from, when it did not come from
+    /// a run spawned in this process. `None` for every live agent.
+    ///
+    /// A restored run has no live events — its own `Agent`, its steering queue and
+    /// its event log all died with the process that ran it — so its pane's
+    /// transcript comes from [`RestoredRun::history`] instead of a replay. Slice 2
+    /// is what gives it an `Agent` again: it rebuilds one from
+    /// [`RestoredRun::record`]'s scope (`read_only`, `allowed_tools`, `sandbox`,
+    /// model, endpoint) and **never** from a default. Until then it is view-only.
+    pub restored: Option<Arc<RestoredRun>>,
 }
 
 impl AgentEntry {
@@ -285,7 +332,18 @@ impl AgentEntry {
     /// Whether this entry may be dropped: its work is done, its caller has its
     /// result, and nobody is looking at it.
     fn disposable(&self) -> bool {
-        !self.owns_session() && !self.running && self.done && self.delivered && !self.pinned
+        // A restored row is not work — it is the session's own durable history of a
+        // run that finished before this process started, and pruning it would
+        // delete the only view of a transcript that still exists on disk (nothing
+        // re-registers it until the next adopt). Retention for restored runs is
+        // slice 2's `finished_at` window; until then they live as long as the
+        // session does.
+        !self.owns_session()
+            && self.restored.is_none()
+            && !self.running
+            && self.done
+            && self.delivered
+            && !self.pinned
     }
 }
 
@@ -395,7 +453,7 @@ impl AgentRegistry {
                 turn: crate::TurnStats::default(),
                 // Nobody delegated to it and nothing waits on its answer — the
                 // reason `done`/`delivered` below are meaningless for it.
-                agent,
+                agent: Some(agent),
                 steering,
                 running: false,
                 compacting: false,
@@ -409,8 +467,135 @@ impl AgentRegistry {
                 // event-fold transcript every delegated agent gets. `None` until
                 // then (a brand-new session before its first save has no id yet).
                 transcript: None,
+                // The session's own transcript is not a delegated run's: nothing
+                // restores it from a run pointer, so it has no durable run dir +
+                // stem to be matched against one.
+                transcript_dir: None,
+                transcript_stem: None,
+                // It is the live conversation.
+                restored: None,
             });
         });
+    }
+
+    /// Register a run restored from a saved session as a **view-only** row.
+    ///
+    /// It is an [`AgentEntry`] like any other — same key space, same pane, same
+    /// chrome — with three differences, each of which exists because nothing about
+    /// it is live:
+    ///
+    /// * `agent` is `None`. No `Agent` is built for it: that would mean choosing a
+    ///   tool set, and the default one is the full write-capable set the run may
+    ///   never have had. Slice 2 rebuilds it from `record`'s recorded scope or not
+    ///   at all — until then the row cannot be steered
+    ///   ([`Self::send_prompt`] refuses an entry that is not running, and
+    ///   [`Self::start_turn`] finds no agent).
+    /// * `bg_id` is `None`. The record's `spawn_bg_id` names a `task#N` in the
+    ///   process that spawned it; this process numbers its own from zero, so
+    ///   writing it here would let an old run answer for a new one — the alias the
+    ///   persisted pointer exists to prevent. The durable id is the transcript's
+    ///   dir + stem, which `record` carries.
+    /// * `running: false`, `done: true`, `delivered: true` — it is history, not
+    ///   work owed to anyone. `delivered: false` would make a main agent that never
+    ///   asked for this run owe it a completion.
+    ///
+    /// `history` is the transcript its saved state folded to (a gone one carries the
+    /// line that says so — see [`RestoredRun::history`]); `usage` its saved token
+    /// counters, so the pane it opens shows what the run actually spent.
+    ///
+    /// **`None` when the run is already here, live.** A session adopted away and
+    /// back keeps the registry entries of the runs this process spawned (they are
+    /// not work from a previous process, and killing them would stop real work),
+    /// while the adopted session file still carries their pointers — so registering
+    /// the pointer would show the same run twice: once live and once restored.
+    /// `(transcript_dir, transcript_stem)` is the run's durable identity
+    /// (the key [`Self::record_subagent_run`] dedups on), so a live entry holding
+    /// it means this record names a run already on screen, and the live row is
+    /// the better one.
+    pub fn register_restored_run(
+        &self,
+        record: crate::PersistedSubagentRun,
+        history: Vec<crate::Entry>,
+        usage: crate::AgentUsage,
+    ) -> Option<u64> {
+        let already_live = self.with(|v| {
+            v.iter().any(|e| {
+                e.restored.is_none()
+                    && e.transcript_dir.as_deref() == Some(record.transcript_dir.as_path())
+                    && e.transcript_stem.as_deref() == Some(record.transcript_stem.as_str())
+            })
+        });
+        if already_live {
+            return None;
+        }
+        let key = Self::next_key();
+        self.register(AgentEntry {
+            key,
+            bg_id: None,
+            tool_id: None,
+            label: record.label.clone(),
+            model: record.model.model().to_string(),
+            provider: Some(record.model.provider().to_string()),
+            base_url: record.base_url.clone(),
+            // Reasoning effort is a limit, not scope, and is deliberately not part
+            // of the persisted record: it re-derives in slice 2, or the run goes
+            // without.
+            effort: None,
+            // Auto-compaction is the live agent's own policy, published by the
+            // agent itself once it attaches — there is none here to publish it.
+            auto_compact: true,
+            compaction_reserved: 0,
+            auto_compact_at: None,
+            sandbox: record.sandbox,
+            todos: Default::default(),
+            goals: Default::default(),
+            usage,
+            events: event_log(),
+            reasoning_open: false,
+            pending_notices: Vec::new(),
+            turn: crate::TurnStats::default(),
+            agent: None,
+            steering: crate::steering_queue(),
+            running: false,
+            compacting: false,
+            done: true,
+            delivered: true,
+            // The pane the user opens pins it; nothing else does.
+            pinned: false,
+            // Nothing more will be appended to this run's transcript from here:
+            // the row is a view of what was already written.
+            transcript: None,
+            // The durable identity, kept for the same dedup on a later adopt and
+            // for slice 2's rebuild. A restored row never writes a transcript.
+            transcript_dir: Some(record.transcript_dir.clone()),
+            transcript_stem: Some(record.transcript_stem.clone()),
+            restored: Some(Arc::new(RestoredRun { record, history })),
+        });
+        Some(key)
+    }
+
+    /// Whether `key` names a run **restored** from a saved session — a row a
+    /// frontend can read and cannot drive.
+    ///
+    /// Callers use this to refuse a conversation-scoped action rather than run it
+    /// against an agent that is not the one on screen: [`Self::handle`] already
+    /// answers `None` for such a key, and a frontend that substitutes its session
+    /// agent for that `None` would act on the wrong conversation.
+    pub fn restored(&self, key: u64) -> bool {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .is_some_and(|e| e.restored.is_some())
+        })
+    }
+
+    /// Drop every row restored from a session other than the current one.
+    ///
+    /// Run pointers are per-session, so the rows of the session just left are not
+    /// the adopted one's — and a row that outlived its session would show one
+    /// conversation's runs beside another's.
+    pub fn clear_restored(&self) {
+        self.with(|v| v.retain(|e| e.restored.is_none()));
     }
 
     /// Record a spawned run's durable pointer.
@@ -875,11 +1060,16 @@ impl AgentRegistry {
     }
 
     /// The steering queue and agent handle for `key`, if it is still live.
+    ///
+    /// `None` when the key names no entry **and** when it names a restored
+    /// (view-only) row: such a row has no `Agent` of its own, and handing out
+    /// anything else — the session's agent, a freshly built one — would run a turn
+    /// on the wrong agent, or on one with a tool scope the restored run never had.
     pub fn handle(&self, key: u64) -> Option<(Arc<tokio::sync::Mutex<Agent>>, SteeringQueue)> {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .map(|e| (Arc::clone(&e.agent), Arc::clone(&e.steering)))
+                .and_then(|e| Some((Arc::clone(e.agent.as_ref()?), Arc::clone(&e.steering))))
         })
     }
 
@@ -900,6 +1090,10 @@ impl AgentRegistry {
     ///   idle by its delegated run ending, which is the same moment its report is
     ///   captured for the main agent — so a fresh turn started here would answer
     ///   nobody, whoever sent the message.
+    ///
+    /// A run restored from a saved session is refused here too: it is registered
+    /// idle and has no `Agent` to run, which is what keeps a restore view-only
+    /// until slice 2 rebuilds one from its recorded scope.
     ///
     /// `None` when the sub-agent has already been released (finished, delivered and
     /// pruned), so a caller can say so rather than swallow the prompt.
@@ -1015,8 +1209,13 @@ impl AgentRegistry {
         Some(handle)
     }
 
-    /// Drop every entry that is finished, delivered, and unpinned. Called by the
-    /// agent at turn end, so a frontend that never pins cannot leak sub-agents.
+    /// Drop every entry whose work is over and that nobody is reading: a **live**
+    /// agent that is finished, delivered and unpinned. Called by the agent at turn
+    /// end, so a frontend that never pins cannot leak sub-agents.
+    ///
+    /// A row restored from a saved session is never dropped: it is history, not
+    /// work (`AgentEntry::disposable`), and nothing re-registers it until the
+    /// next adopt.
     pub fn prune(&self) {
         self.with(|v| v.retain(|e| !e.disposable()));
     }
@@ -1153,7 +1352,7 @@ mod tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
-            agent: Arc::new(tokio::sync::Mutex::new(agent)),
+            agent: Some(Arc::new(tokio::sync::Mutex::new(agent))),
             steering: steering_queue(),
             running: true,
             compacting: false,
@@ -1161,6 +1360,9 @@ mod tests {
             delivered: false,
             pinned: false,
             transcript: None,
+            transcript_dir: None,
+            transcript_stem: None,
+            restored: None,
         }
     }
 
@@ -1208,6 +1410,138 @@ mod tests {
         let a = AgentRegistry::next_key();
         let b = AgentRegistry::next_key();
         assert_ne!(a, b);
+    }
+
+    /// A run restored from a saved session is a row you can **read**, not one you
+    /// can drive: it carries the record's chrome, scope and history, has no `Agent`
+    /// at all, refuses a prompt, and outlives the prune that collects every finished
+    /// live agent (its transcript is still on disk; nothing re-registers it).
+    #[test]
+    fn a_restored_run_is_a_view_only_row() {
+        let live = AgentRegistry::new();
+        let usage = crate::AgentUsage {
+            tokens_in: 1_200,
+            tokens_out: 90,
+            ..Default::default()
+        };
+        let record = crate::PersistedSubagentRun {
+            // A `task#N` from the process that spawned it — not this one's.
+            spawn_bg_id: 4,
+            label: "explore".to_string(),
+            transcript_dir: "/data/sessions/x/subagents/s".into(),
+            transcript_stem: "000-explore".to_string(),
+            model: "claude://haiku".parse().unwrap(),
+            base_url: "https://api.anthropic.com/v1".to_string(),
+            cwd: "/repo".into(),
+            read_only: true,
+            allowed_tools: Some(vec!["read".to_string()]),
+            sandbox: hrdr_tools::SandboxMode::Read,
+            ..Default::default()
+        };
+        let key = live
+            .register_restored_run(
+                record,
+                vec![crate::Entry::assistant("the token leak is in auth.rs:42")],
+                usage,
+            )
+            .expect("a run this process never spawned registers");
+
+        assert_ne!(key, MAIN_KEY, "a restored row is not the session's agent");
+        assert!(
+            live.restored(key),
+            "the registry says the row has nothing behind it"
+        );
+        live.with(|v| {
+            let e = v.iter().find(|e| e.key == key).expect("the row exists");
+            assert_eq!(e.label, "explore");
+            assert_eq!(e.model, "haiku");
+            assert_eq!(e.provider.as_deref(), Some("claude"));
+            assert_eq!(e.base_url, "https://api.anthropic.com/v1");
+            assert_eq!(
+                e.sandbox,
+                hrdr_tools::SandboxMode::Read,
+                "the confinement it ran under, not a default"
+            );
+            assert!(
+                e.agent.is_none(),
+                "no Agent is built for a restored run — a default one would carry \
+                 the full write-capable tool set"
+            );
+            assert_eq!(
+                e.bg_id, None,
+                "the stale task#N must not be able to answer for a new run"
+            );
+            assert!(
+                !e.running && e.done && e.delivered,
+                "it is history, and it is not owed to anyone"
+            );
+            let restored = e.restored.as_ref().expect("it knows what it came from");
+            assert_eq!(
+                restored.record.allowed_tools,
+                Some(vec!["read".to_string()]),
+                "the allow-list a resume rebuilds from"
+            );
+            assert_eq!(restored.history.len(), 1);
+        });
+        assert_eq!(
+            live.usage(key),
+            Some(usage),
+            "the pane shows what the run actually spent"
+        );
+
+        // Nothing can run a turn on it, and a prompt is refused.
+        assert!(live.handle(key).is_none());
+        assert!(matches!(
+            live.send_prompt(key, crate::Steer::plain("keep going")),
+            Some(PromptDelivery::Declined)
+        ));
+
+        // Pruning collects a finished live agent; this is not one.
+        live.prune();
+        assert_eq!(live.len(), 1, "the restored row survives the prune");
+    }
+
+    /// Resuming away and back must not show the same run twice. The registry
+    /// keeps the entries of runs this process spawned (they are real work, not a
+    /// previous process's history), while the adopted session file still carries
+    /// their pointers — so the pointer has to be recognised as naming a run that
+    /// is already here, live, and not registered a second time as history.
+    #[test]
+    fn a_live_runs_saved_pointer_is_not_restored_beside_it() {
+        let live = AgentRegistry::new();
+        let dir = std::path::PathBuf::from("/data/sessions/x/subagents/s");
+        let stem = "000-explore".to_string();
+        // The live entry, as a spawn registers it: same dir + stem as the pointer
+        // the adopted session carries.
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.transcript_dir = Some(dir.clone());
+            e.transcript_stem = Some(stem.clone());
+        });
+
+        let record = crate::PersistedSubagentRun {
+            transcript_dir: dir,
+            transcript_stem: stem,
+            ..Default::default()
+        };
+        assert_eq!(
+            live.register_restored_run(record.clone(), Vec::new(), crate::AgentUsage::default()),
+            None,
+            "a pointer for a run this process still has live is not a second row"
+        );
+        assert_eq!(live.len(), 1, "one live row, no duplicate beside it");
+
+        // A different run — another stem — is history, and does get a row.
+        let other = crate::PersistedSubagentRun {
+            transcript_stem: "001-other".to_string(),
+            ..record
+        };
+        assert!(
+            live.register_restored_run(other, Vec::new(), crate::AgentUsage::default())
+                .is_some(),
+            "a run this process never spawned is restored"
+        );
+        assert_eq!(live.len(), 2);
     }
 
     /// Every session numbers its sub-agent runs from `000-`, so the same stem in

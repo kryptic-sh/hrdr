@@ -1359,8 +1359,8 @@ mod tests {
         }
         // Never write to the real user config from a test.
         fn persist_setting(&mut self, _key: &str, _value: hrdr_agent::ConfigValue) {}
-        fn agent(&self) -> std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>> {
-            self.agent.clone()
+        fn agent(&self) -> Option<std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>> {
+            Some(self.agent.clone())
         }
         fn cwd(&self) -> std::path::PathBuf {
             std::env::temp_dir()
