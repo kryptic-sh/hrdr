@@ -158,15 +158,47 @@ only the list. Delete a line when its question is answered.
   subscription) — keep `originator: hrdr`, identify the dashboard discrepancy,
   and decide whether to adopt `x-codex-turn-state` / `x-openai-subagent`.
   _Session coordination and queued work → Queue item 5._
-- **Send a queued message now** — keybinding (`Ctrl+Enter` is not free: plain
-  mode's `PlainEngine::wants_submit` accepts it without checking `key.ctrl`, so
-  a new chord needs `!key.ctrl` there or a different binding, and vim mode
-  excludes Ctrl), what "now" means (cancel in-flight stream vs wait for tool vs
-  reorder), flushing one message vs the whole queue, and whether waiting peer
-  messages are included. _Session coordination and queued work → Queue item 6._
-- **Detach a foreground task so a message can land** — which tools are
-  detachable (`shell` vs MCP), early-return tool result shape, and frontend
-  binding/display. _Session coordination and queued work → Queue item 7._
+- **Send the queued messages now (Ctrl+Enter).** Decided 2026-12-12: Ctrl+Enter
+  submits the composer (if anything is typed, so it rides in the flush) and then
+  flushes **every** queued human message immediately — it interrupts the
+  in-flight model stream rather than waiting for a tool boundary. A **fast tool
+  call** (read/write/edit) is allowed to finish; a **long one** (shell, MCP) is
+  detached to the background and its output delivered when it finishes — the
+  detachability seam in the item below, ideally the same `BackgroundTask`
+  registration `shell background: true` already uses. A tool that can be neither
+  detached nor interrupted is **waited out**, and the flush fires as soon as it
+  finishes (before the next model request). That is what makes the interrupt
+  safe for a long build or command. Peer messages are not swept in; they follow
+  the normal queue. The queue already merges adjacent human steers, so the flush
+  delivers what that merge produced. Plain mode's `wants_submit` must exclude
+  `key.ctrl` so the chord is distinguishable (it currently accepts Ctrl+Enter as
+  a submit). The same chord works in vim Insert by intercepting `Enter` + `CTRL`
+  at the app level **before** the editor, not inside the engine (vim excludes
+  Ctrl and would insert a newline). Where the terminal does not report
+  modifiers, Ctrl+Enter arrives as plain Enter and cannot be distinguished — the
+  same limitation as Shift+Enter. The interrupted turn must relaunch with the
+  drained messages and lose none of them, and an empty queue plus empty composer
+  is a no-op, not an interrupt; an idle turn with a non-empty queue launches a
+  turn with it. It applies to the focused pane (main or a live sub-agent) and is
+  a no-op while compacting or running a `!command`. Depends on detachable
+  in-flight tool calls; land that first or split the feature. _Session
+  coordination and queued work → Queue item 6._
+- **Detach a foreground task so a message can land** — explored 2026-12-12
+  (design in the conversation): `Tool::detachable()` default false with `shell`
+  and MCP true, a generic park in `ToolBatchGuard::drop` (park vs abort driven
+  by an `Arc<AtomicU8>` intent the frontend sets before aborting), a
+  `BackgroundKind::Tool` collector writing `done`/`result`/`finished_at`, and
+  the dangling-call repair learning "moved to background task #N". Fast tools
+  (read/write/edit) stay kill-on-abort; a non-detachable tool is waited out and
+  the flush fires after it. Live log routing for an already-running call is the
+  optional last slice (the final result is complete; the live tail is not).
+  Ctrl+Enter's safe interrupt depends on this. _Session coordination and queued
+  work → Queue item 7._
+- **`!command` should always run in the background.** Decided 2026-12-12: a
+  user-typed `!command` behaves like `shell` with `background: true` — it
+  returns immediately, streams into a background row, and its output reaches the
+  agent as a normal background delivery when it finishes, instead of blocking
+  the input.
 - **One messaging seam — remaining open design questions** — queue ownership
   (Q1), cross-session child discovery (Q2), sub-agent grant/revoke, DM
   surfacing, child-to-main visibility and sub-agent caps (Q4), in-process
@@ -954,6 +986,20 @@ live here:
   above).
 
 ## Owed right now
+
+- **A restart's background notice is thin and is not crash-only.** `restored()`
+  tells the agent that active background tasks died and that TODO `waits_on`
+  references will never fire, but a command is identified by `{id, kind, label}`
+  only: no command type, no last log line, and the affected TODO items are not
+  named. It also fires on every load that finds active tasks, including a clean
+  exit, so it can claim a command died when hrdr shut it down properly. Record a
+  `clean_shutdown` marker on a graceful exit (cleared at start and on each
+  save), emit the notice only when it is missing/false, and include the command
+  type, the tail of the log and the items whose `waits_on` pointed at the dead
+  id so the agent can continue (re-run or drop). A manual stop (`/exit`, Ctrl+C
+  twice, Ctrl+Q) writes the marker and produces **no notice and no model nudge**
+  — the user chose to stop; only a kill, crash or reboot tells the agent the
+  work was interrupted.
 
 - **Popups become full-screen pages with a clickable close.** Requested
   2026-12-12: the notice popup (goals, `/background <id>`, tool output) and the
