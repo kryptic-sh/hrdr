@@ -3957,7 +3957,7 @@ mod retention_config_tests {
         assert_eq!(cfg.retention_keep_recent, 25);
     }
 
-    /// Deprecated in 0.22.0 and removed for the next minor, so
+    /// Deprecated in 0.22.0 and removed in 0.23.0, so
     /// `deny_unknown_fields` now refuses them as unknown keys — a config still
     /// carrying one is a parse error, not a silent no-op.
     #[test]

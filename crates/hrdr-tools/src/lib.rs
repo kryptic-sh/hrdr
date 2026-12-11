@@ -48,9 +48,8 @@ pub use hooks::{
 /// crate can hold what [`read_attach_media`] returns.
 pub use hrdr_llm::media::{Attachment, MediaType};
 pub use lsp::{
-    DEFAULT_LSP_WAIT_SECS, LspFileEdits, LspLocation, LspRegistry, LspServerConfig,
-    LspServerReport, LspServerStatus, LspTextEdit, apply_lsp_edits, default_lsp_servers,
-    uri_to_path,
+    DEFAULT_LSP_WAIT_SECS, LspRegistry, LspServerConfig, LspServerReport, LspServerStatus,
+    default_lsp_servers, uri_to_path,
 };
 pub use mcp::McpClient;
 pub use memory::MemoryTool;

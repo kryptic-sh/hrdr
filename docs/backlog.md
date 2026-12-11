@@ -154,9 +154,6 @@ only the list. Delete a line when its question is answered.
 - **Should a blocking hook that cannot run fail closed?** A `pre_tool` or
   `user_prompt` hook that times out, cannot spawn or crashes only adds a note,
   so the call or message it guards goes ahead. _Known behaviour to revisit._
-- **Four unused LSP re-exports in `hrdr-tools`** (`LspFileEdits`, `LspLocation`,
-  `LspTextEdit`, `apply_lsp_edits`) — delete them at the next cut (public-API
-  break) or document why they stay. _Owed right now._
 - **OpenAI OAuth usage-dashboard parity with Codex** (blocked while no OpenAI
   subscription) — keep `originator: hrdr`, identify the dashboard discrepancy,
   and decide whether to adopt `x-codex-turn-state` / `x-openai-subagent`.
@@ -974,13 +971,6 @@ live here:
   Pre-existing for the older flags and newly inherited by the panel cap; fix by
   carrying the UI overrides through the same mechanism (or documenting that CLI
   display flags are start-up only).
-
-- **`hrdr-tools` re-exports four LSP names nothing calls.** `LspFileEdits`,
-  `LspLocation`, `LspTextEdit` and `apply_lsp_edits` are re-exported next to the
-  dead `parse_*` uses removed in 0.22, but nothing outside `lsp.rs` names them —
-  they were the removed navigation tool's surface. Dropping them is another
-  public-API break; keeping them is a bet on a future navigation tool. Decide at
-  the next cut: delete the four, or document why they stay.
 
 - **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-02 and
   2026-12-03.** Repeated `main` runs ended red with macOS jobs `cancelled`
