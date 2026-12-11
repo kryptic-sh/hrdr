@@ -1311,6 +1311,258 @@ async fn agent_run_no_nudge_when_goals_all_cancelled() {
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
 
+/// A tool that sleeps past a one-second `goal_nudge_timeout_secs`, so a
+/// tool-calling turn is guaranteed to cross the reminder deadline at least once.
+/// The sleep is a lower bound on elapsed monotonic time, not an upper one: a
+/// loaded machine can stretch the round far enough to cross the deadline again,
+/// which is why the tests below assert at least the first reminder rather than an
+/// exact count.
+struct SlowTool;
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for SlowTool {
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+    fn description(&self) -> &'static str {
+        "wait, then return"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({"type": "object", "properties": {}})
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        Ok("done".to_string())
+    }
+}
+
+/// A long tool-calling turn with an active goal gets the goal reminder
+/// *mid-turn*, on its own wall-clock timer — naming the goal and asking for a
+/// two-sentence progress update. That is the case the turn-end nudge can never
+/// reach.
+#[tokio::test]
+async fn agent_run_reminds_mid_turn_when_a_goal_is_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = bodies.clone();
+    let server = MockServer::start_with_body_hook(
+        vec![
+            // Round 1: one tool call that outlasts the 1s reminder interval.
+            MockResp::Sse(vec![
+                tool_start_chunk("c1", "call_1", "slow"),
+                tool_args_chunk("c1", "{}"),
+                tool_calls_stop_chunk("c1"),
+                "[DONE]".to_string(),
+            ]),
+            // Round 2 (after the mid-turn reminder): text-only, which triggers
+            // the ordinary turn-end nudge.
+            MockResp::Sse(vec![
+                text_chunk("c2", "Progress: half done."),
+                stop_chunk("c2"),
+                "[DONE]".to_string(),
+            ]),
+            // Round 3: text-only again — the turn-end nudge already fired once.
+            MockResp::Sse(vec![
+                text_chunk("c3", "Still working."),
+                stop_chunk("c3"),
+                "[DONE]".to_string(),
+            ]),
+        ],
+        move |_, body| captured.lock().unwrap().push(body.to_string()),
+    )
+    .await;
+
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.goal_nudge_timeout_secs = Some(1);
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(agent.register_tool(Arc::new(SlowTool)));
+    *agent.goals().lock().unwrap() = vec![GoalItem {
+        content: "ship the release".to_string(),
+        id: 1,
+        status: "pending".to_string(),
+    }];
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("do the thing", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    let nudges: Vec<&ChatMessage> = agent
+        .messages()
+        .iter()
+        .filter(|m| m.origin == MessageOrigin::Nudge)
+        .collect();
+    assert!(
+        nudges.len() >= 2,
+        "at least one mid-turn and one turn-end nudge: {nudges:?}"
+    );
+    let mid_turn = nudges[0].content.as_deref().unwrap();
+    assert!(
+        mid_turn.contains("still running"),
+        "the first nudge is the mid-turn one: {mid_turn}"
+    );
+    assert!(
+        mid_turn.contains("ship the release"),
+        "it names the active goal: {mid_turn}"
+    );
+    assert!(
+        mid_turn.contains("two-sentence") && mid_turn.contains("progress update"),
+        "it asks for a two-sentence progress update: {mid_turn}"
+    );
+    // A loaded machine can cross the 1s deadline again at the top of round 3,
+    // after the round-2 turn-end nudge — so identify the turn-end nudge by its
+    // text rather than by position, and require it to be the only one.
+    let contents: Vec<&str> = nudges
+        .iter()
+        .map(|n| n.content.as_deref().unwrap())
+        .collect();
+    let turn_ends = contents
+        .iter()
+        .filter(|c| c.contains("Your turn was about to end"))
+        .count();
+    assert_eq!(turn_ends, 1, "exactly one turn-end nudge: {contents:?}");
+    let turn_end = contents
+        .iter()
+        .find(|c| c.contains("Your turn was about to end"))
+        .unwrap();
+    assert!(
+        !turn_end.contains("still running"),
+        "the turn-end nudge is not a mid-turn one: {turn_end}"
+    );
+    assert!(
+        contents
+            .iter()
+            .all(|c| c.contains("still running") || c.contains("Your turn was about to end")),
+        "every nudge is one or the other: {contents:?}"
+    );
+
+    // The reminder must have reached the model, not merely been pushed after the
+    // last request: request 1 is the first one issued after it, so its body
+    // carries the text.
+    let bodies = bodies.lock().unwrap();
+    assert!(
+        bodies.len() >= 2,
+        "the reminder needs a request to travel on: {bodies:?}"
+    );
+    assert!(
+        bodies[1].contains("Goal reminder while this turn is still running"),
+        "the mid-turn reminder is in the second request body: {}",
+        bodies[1]
+    );
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("mid-turn goal reminder"))),
+        "a Notice explains the mid-turn reminder: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+}
+
+/// Without an active goal the same long tool round is silent: no mid-turn
+/// reminder, and the text-only reply ends the turn on its own.
+#[tokio::test]
+async fn agent_run_no_mid_turn_reminder_without_a_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_1", "slow"),
+            tool_args_chunk("c1", "{}"),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Done."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.goal_nudge_timeout_secs = Some(1);
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(agent.register_tool(Arc::new(SlowTool)));
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("do the thing", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|m| m.origin == MessageOrigin::Nudge),
+        "no goal, no reminder"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("goal reminder"))),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+}
+
+/// A paused goal is not active, so it must not draw a mid-turn reminder either
+/// — the same exclusion the turn-end nudge applies.
+#[tokio::test]
+async fn agent_run_no_mid_turn_reminder_for_a_paused_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_1", "slow"),
+            tool_args_chunk("c1", "{}"),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Done."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.goal_nudge_timeout_secs = Some(1);
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(agent.register_tool(Arc::new(SlowTool)));
+    *agent.goals().lock().unwrap() = vec![GoalItem {
+        content: "later".to_string(),
+        id: 1,
+        status: "paused".to_string(),
+    }];
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("do the thing", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|m| m.origin == MessageOrigin::Nudge),
+        "a paused goal must not nudge"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("goal reminder"))),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+}
+
 /// The `goal` tool works through the model's own tool call: the model
 /// adds a goal, and when it then tries to end the turn text-only, the
 /// turn-end nudge names the goal it just set. Three rounds: the tool

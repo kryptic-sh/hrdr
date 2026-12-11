@@ -199,8 +199,9 @@ pub struct GoalItem {
 }
 
 impl GoalItem {
-    /// Whether this goal drives the turn-end nudge — `pending` only. A paused
-    /// goal is still the current intention but is not standing right now.
+    /// Whether this goal drives the goal reminders — turn-end and mid-turn —
+    /// `pending` only. A paused goal is still the current intention but is not
+    /// standing right now.
     pub fn is_active(&self) -> bool {
         self.status == "pending"
     }
@@ -372,9 +373,9 @@ pub struct ToolContext {
     pub unix_style_paths: bool,
     /// Shared TODO list, mutated by `todo`, surfaced to the UI.
     pub todos: Arc<Mutex<Vec<TodoItem>>>,
-    /// Shared goal list, mutated by `goal`, read by the turn-end nudge (a turn
-    /// that would end with pending goals gets reminded of them, mirroring the
-    /// TODO nudge).
+    /// Shared goal list, mutated by `goal`, read by the goal reminders (a turn
+    /// that would end with pending goals, or keeps running past the nudge
+    /// timeout, gets reminded of them, mirroring the TODO nudge).
     pub goals: Arc<Mutex<Vec<GoalItem>>>,
     /// Shared recurring-reminder list, mutated by `cron`; the per-cron
     /// scheduler task reads it each cycle (to know the schedule and whether

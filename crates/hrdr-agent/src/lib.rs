@@ -140,6 +140,7 @@ pub use config::{
     DEFAULT_BASE_URL,
     DEFAULT_COMPACTION_RESERVED,
     // Constants
+    DEFAULT_GOAL_NUDGE_TIMEOUT_SECS,
     DEFAULT_MAX_READONLY_SUBAGENTS,
     DEFAULT_MAX_WRITE_SUBAGENTS,
     DEFAULT_MODEL,
@@ -1057,6 +1058,9 @@ pub struct Agent {
     ctx: ToolContext,
     messages: Arc<Vec<ChatMessage>>,
     max_steps: usize,
+    /// Seconds between mid-turn goal reminders
+    /// ([`AgentConfig::goal_nudge_timeout_secs`]). `None`/`0` disables them.
+    goal_nudge_timeout_secs: Option<u64>,
     /// How hard this agent retries a failing model call
     /// ([`AgentConfig::retry`]). One [`RetryBudget`] is minted from it per
     /// logical operation — see [`Agent::connect_and_drain`].
@@ -1711,6 +1715,12 @@ mod tests {
     use crate::model_ref::{r, spec};
     use hrdr_tools::Tool;
 
+    /// Serializes every test that mutates process-global environment variables:
+    /// `std::env::set_var`/`remove_var` are `unsafe` because a concurrent reader
+    /// is undefined behaviour, and a lock private to each test would not
+    /// serialize the tests against one another.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A new conversation starts from the `AGENTS.md` that is on disk *now*, and
     /// says so when that differs from what was in the prompt.
     ///
@@ -1912,15 +1922,16 @@ mod tests {
     use super::ChildDirCell;
     use super::{
         Agent, AgentConfig, AgentEvent, ConfigDiagnostics, DEFAULT_BASE_URL,
-        DEFAULT_MAX_READONLY_SUBAGENTS, DEFAULT_MAX_WRITE_SUBAGENTS,
-        DEFAULT_PRESERVE_RECENT_TOKENS, DEFAULT_TAIL_TURNS, ELIDE_TOOL_RESULT_BYTES, ENV_SETTERS,
-        FileConfig, LspFileConfig, LspServerEntry, ProviderConfig, SubagentSlots, ToolOutputConfig,
-        builtin_provider, child_transcript_id, compaction_tail_start, elide_tool_results,
-        ensure_assistant_has_content, estimate_tokens, estimate_tokens_in_messages,
-        estimate_tokens_in_tools, flatten_tool_protocol, format_duration, in_git_repo,
-        mega_turn_tail_start, parse_env_bool, provider_alias_collision_error,
-        repair_dangling_tool_calls, resolve, resolve_child_dir, steering_queue,
-        strip_user_timestamp, subagent_base_config, tail_window, timestamped_user_message,
+        DEFAULT_GOAL_NUDGE_TIMEOUT_SECS, DEFAULT_MAX_READONLY_SUBAGENTS,
+        DEFAULT_MAX_WRITE_SUBAGENTS, DEFAULT_PRESERVE_RECENT_TOKENS, DEFAULT_TAIL_TURNS,
+        ELIDE_TOOL_RESULT_BYTES, ENV_SETTERS, FileConfig, LspFileConfig, LspServerEntry,
+        ProviderConfig, SubagentSlots, ToolOutputConfig, builtin_provider, child_transcript_id,
+        compaction_tail_start, elide_tool_results, ensure_assistant_has_content, estimate_tokens,
+        estimate_tokens_in_messages, estimate_tokens_in_tools, flatten_tool_protocol,
+        format_duration, in_git_repo, mega_turn_tail_start, parse_env_bool,
+        provider_alias_collision_error, repair_dangling_tool_calls, resolve, resolve_child_dir,
+        steering_queue, strip_user_timestamp, subagent_base_config, tail_window,
+        timestamped_user_message,
     };
     use crate::cwd_slug;
     use crate::registry;
@@ -6885,7 +6896,9 @@ mod tests {
             "no env var may set the endpoint"
         );
         // And `apply_env` — the only reader of the table — leaves the derived endpoint
-        // exactly where the provider put it.
+        // exactly where the provider put it. It reads every `ENV_SETTERS` variable, so
+        // it takes `ENV_LOCK` to keep that read off a concurrent `set_var`.
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let mut cfg = AgentConfig::default();
         cfg.apply_env();
         assert_eq!(cfg.base_url, DEFAULT_BASE_URL);
@@ -7057,6 +7070,73 @@ mod tests {
         assert_eq!(cfg.request_timeout, Some(0));
     }
 
+    /// `goal_nudge_timeout_secs` walks the whole ladder in one pass: the shipped
+    /// 30-minute default, then `config.toml`, then
+    /// `$HRDR_GOAL_NUDGE_TIMEOUT_SECS` over the file — and `0` is the documented
+    /// "disable mid-turn reminders" sentinel, accepted by both the file and the
+    /// env var.
+    #[test]
+    fn goal_nudge_timeout_walks_default_then_config_then_env() {
+        const VAR: &str = "HRDR_GOAL_NUDGE_TIMEOUT_SECS";
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let previous = std::env::var_os(VAR);
+        // SAFETY: the lock serializes the tests that mutate or read this
+        // module's variables. Under nextest's process-per-test model that makes
+        // it airtight; under plain `cargo test` another module's
+        // `AgentConfig::load_diagnosed()` can still call `apply_env()` and read
+        // VAR without taking the lock (as with the other env tests here).
+        unsafe { std::env::remove_var(VAR) };
+        let warning_for = |warnings: Vec<String>| -> Option<String> {
+            warnings.into_iter().find(|w| w.contains(VAR))
+        };
+
+        // Rung 1 — nothing set: the shipped 30-minute default.
+        assert_eq!(DEFAULT_GOAL_NUDGE_TIMEOUT_SECS, 1800);
+        let mut cfg = AgentConfig::default();
+        assert_eq!(cfg.goal_nudge_timeout_secs, Some(1800));
+
+        // Rung 2 — config.toml, and `0` accepted as the documented sentinel.
+        let fc: FileConfig = toml::from_str("goal_nudge_timeout_secs = 60\n").unwrap();
+        assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+        cfg.apply_file(fc);
+        assert_eq!(cfg.goal_nudge_timeout_secs, Some(60));
+        let fc: FileConfig = toml::from_str("goal_nudge_timeout_secs = 0\n").unwrap();
+        assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+        cfg.apply_file(fc);
+        assert_eq!(cfg.goal_nudge_timeout_secs, Some(0));
+
+        // Rung 3 — the env var, over the file.
+        unsafe { std::env::set_var(VAR, "45") };
+        assert_eq!(warning_for(cfg.apply_env()), None);
+        assert_eq!(cfg.goal_nudge_timeout_secs, Some(45));
+
+        // `0` from the env is the same documented sentinel.
+        unsafe { std::env::set_var(VAR, "0") };
+        assert_eq!(warning_for(cfg.apply_env()), None);
+        assert_eq!(cfg.goal_nudge_timeout_secs, Some(0));
+
+        // Not a number: warned about by name, and the value already resolved
+        // stays — an env typo must not brick a session.
+        unsafe { std::env::set_var(VAR, "soon") };
+        let warning = warning_for(cfg.apply_env()).expect("an unparseable value must warn");
+        assert!(
+            warning.contains("\"soon\"")
+                && warning.contains("expected a whole number of seconds (0 disables)")
+                && warning.contains("keeping the current value"),
+            "{warning}"
+        );
+        assert_eq!(
+            cfg.goal_nudge_timeout_secs,
+            Some(0),
+            "an unparseable value keeps the current one"
+        );
+
+        match previous {
+            Some(v) => unsafe { std::env::set_var(VAR, v) },
+            None => unsafe { std::env::remove_var(VAR) },
+        }
+    }
+
     /// `max_attachment_bytes` walks the whole ladder in one pass: unset by
     /// default (each media type keeps its provider cap), then `config.toml`, then
     /// `$HRDR_MAX_ATTACHMENT_BYTES` over the file — and a value the env cannot
@@ -7070,7 +7150,6 @@ mod tests {
     /// found.
     #[test]
     fn max_attachment_bytes_walks_default_then_config_then_env() {
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         const VAR: &str = "HRDR_MAX_ATTACHMENT_BYTES";
         let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let previous = std::env::var_os(VAR);
@@ -7185,6 +7264,7 @@ mod tests {
             stop: vec!["<END>".to_string()],
             stream_usage: Some(false),
             request_timeout: Some(30),
+            goal_nudge_timeout_secs: Some(900),
             retention_session_compress_after: Some(111),
             retention_session_purge_after: Some(222),
             retention_subagent_compress_after: Some(333),
@@ -7256,6 +7336,7 @@ mod tests {
         assert_eq!(cfg.stop, vec!["<END>".to_string()]);
         assert!(!cfg.stream_usage);
         assert_eq!(cfg.request_timeout, Some(30));
+        assert_eq!(cfg.goal_nudge_timeout_secs, Some(900));
         assert_eq!(cfg.retention_session_compress_after, Some(111));
         assert_eq!(cfg.retention_session_purge_after, Some(222));
         assert_eq!(cfg.retention_subagent_compress_after, Some(333));

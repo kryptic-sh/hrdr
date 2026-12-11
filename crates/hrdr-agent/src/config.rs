@@ -30,12 +30,13 @@
 //!   is reported and the current value is kept. These are collected by
 //!   [`AgentConfig::apply_env`].
 //!
-//! Two deliberate exceptions to "zero is nonsense": `request_timeout = 0` is the
+//! Deliberate exceptions to "zero is nonsense": `request_timeout = 0` is the
 //! documented sentinel for *disable the timeout* (see
-//! [`AgentConfig::request_timeout`]), and `compaction_reserved = 0` /
-//! `preserve_recent_tokens = 0` mean *no buffer / no verbatim tail* — all valid
-//! choices, so they are accepted. The semantic check only fires when a reserve
-//! exceeds the window it is carved out of.
+//! [`AgentConfig::request_timeout`]), `goal_nudge_timeout_secs = 0` disables
+//! mid-turn goal reminders (see [`AgentConfig::goal_nudge_timeout_secs`]), and
+//! `compaction_reserved = 0` / `preserve_recent_tokens = 0` mean *no buffer /
+//! no verbatim tail* — all valid choices, so they are accepted. The semantic
+//! check only fires when a reserve exceeds the window it is carved out of.
 //!
 //! (Typed non-zero fields like `NonZeroUsize` were considered, but the caps and
 //! limits are plain `usize`/`u32` threaded through many call sites; converting
@@ -81,6 +82,10 @@ pub const DEFAULT_MAX_WRITE_SUBAGENTS: usize = 1;
 
 /// Turns a completed TODO stays in the agent's list before it ages out.
 pub const DEFAULT_TODO_TTL_TURNS: u64 = 5;
+
+/// Seconds between mid-turn goal reminders: how often a long tool-calling turn
+/// is prompted to report progress toward the active goal(s).
+pub const DEFAULT_GOAL_NUDGE_TIMEOUT_SECS: u64 = 1800;
 
 /// Session-retention defaults (seconds): compress idle sessions after a week,
 /// purge eligible sessions after a month (see
@@ -464,6 +469,16 @@ pub struct AgentConfig {
     /// five minutes; each received stream chunk resets the idle deadline.
     /// Configure `0` to disable the timeout explicitly.
     pub request_timeout: Option<u64>,
+    /// Seconds between mid-turn goal reminders (`goal_nudge_timeout_secs`,
+    /// `HRDR_GOAL_NUDGE_TIMEOUT_SECS`). While a turn is still running and a goal
+    /// is active, the model is reminded of the goal(s) and asked for a
+    /// two-sentence progress update once this much wall-clock time has passed
+    /// since the turn started or the last reminder. The check runs between
+    /// rounds (before each request), so a turn blocked inside one long tool call
+    /// is not reminded until that round returns. `None` or `0` disables the
+    /// mid-turn reminder; the turn-end goal nudge is unaffected. Default 30
+    /// minutes ([`DEFAULT_GOAL_NUDGE_TIMEOUT_SECS`]).
+    pub goal_nudge_timeout_secs: Option<u64>,
     /// Session retention: compress a session file whose stored `updated`
     /// timestamp is older than this many seconds (zstd). `None` or `0`
     /// disables compression. Default one week.
@@ -1016,6 +1031,7 @@ pub(crate) struct FileConfig {
     pub(crate) stop: Vec<String>,
     pub(crate) stream_usage: Option<bool>,
     pub(crate) request_timeout: Option<u64>,
+    pub(crate) goal_nudge_timeout_secs: Option<u64>,
     pub(crate) retention_session_compress_after: Option<u64>,
     pub(crate) retention_session_purge_after: Option<u64>,
     pub(crate) retention_subagent_compress_after: Option<u64>,
@@ -1109,8 +1125,9 @@ impl FileConfig {
     ///
     /// Only the *nonsense* boundaries are rejected — a zero that silently
     /// disables a whole subsystem. Documented sentinels (`request_timeout = 0`
-    /// disables the timeout; a zero compaction reserve / preserve budget) are
-    /// left to [`AgentConfig::validate_semantics`] or accepted outright.
+    /// disables the timeout; `goal_nudge_timeout_secs = 0` disables mid-turn
+    /// reminders; a zero compaction reserve / preserve budget) are left to
+    /// [`AgentConfig::validate_semantics`] or accepted outright.
     pub(crate) fn validate(&self, unix_style_paths: bool) -> Vec<String> {
         let mut errors = Vec::new();
         let mut require_min1 = |value: Option<u64>, field: &str, what: &str| {
@@ -1279,6 +1296,7 @@ impl Default for AgentConfig {
             stop: Vec::new(),
             stream_usage: true,
             request_timeout: Some(300),
+            goal_nudge_timeout_secs: Some(DEFAULT_GOAL_NUDGE_TIMEOUT_SECS),
             retention_session_compress_after: Some(DEFAULT_RETENTION_SESSION_COMPRESS_AFTER),
             retention_session_purge_after: Some(DEFAULT_RETENTION_SESSION_PURGE_AFTER),
             retention_subagent_compress_after: Some(DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER),
@@ -1997,6 +2015,9 @@ impl AgentConfig {
         if let Some(v) = fc.request_timeout {
             self.request_timeout = Some(v);
         }
+        if let Some(v) = fc.goal_nudge_timeout_secs {
+            self.goal_nudge_timeout_secs = Some(v);
+        }
         if let Some(v) = fc.retention_session_compress_after {
             self.retention_session_compress_after = Some(v);
         }
@@ -2381,6 +2402,11 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
     ("HRDR_REQUEST_TIMEOUT", |c, v| {
         // 0 is the documented "disable the timeout" sentinel — accepted.
         c.request_timeout = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_GOAL_NUDGE_TIMEOUT_SECS", |c, v| {
+        // 0 is the documented "disable mid-turn reminders" sentinel — accepted.
+        c.goal_nudge_timeout_secs = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
         Ok(())
     }),
     ("HRDR_RETENTION_SESSION_COMPRESS_AFTER", |c, v| {

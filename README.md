@@ -697,6 +697,21 @@ allowance covers one assistant round, connection and stream together.
 `$HRDR_RETRY_ATTEMPTS=<n>` changes the count (`1` disables retrying); the
 schedule itself is fixed.
 
+### Goal reminders
+
+`goal_nudge_timeout_secs` (env `$HRDR_GOAL_NUDGE_TIMEOUT_SECS`; default 30
+minutes; `0` disables) is how long a turn can keep calling tools before the
+model is reminded of the active goal(s) and asked for a two-sentence progress
+update. The timer is checked between rounds, before each model request, so a
+turn blocked inside one long tool call is not reminded until that round returns.
+It applies to every agent's turn, sub-agents included, and each agent's reminder
+names only its own active goal(s): a sub-agent does not see the goals of the
+session that delegated to it.
+
+```toml
+goal_nudge_timeout_secs = 1800  # seconds between mid-turn goal reminders (0 disables)
+```
+
 ### MCP servers
 
 Connect [Model Context Protocol](https://modelcontextprotocol.io) servers to add

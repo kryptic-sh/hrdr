@@ -595,6 +595,7 @@ impl Agent {
             ctx,
             messages: Arc::new(vec![ChatMessage::system(system)]),
             max_steps: config.max_steps,
+            goal_nudge_timeout_secs: config.goal_nudge_timeout_secs,
             retry_policy: config.retry,
             auto_compact: config.auto_compact,
             auto_compact_size: config.auto_compact_size,
@@ -1546,10 +1547,23 @@ impl Agent {
         self.ctx.todos.clone()
     }
 
-    /// Shared goal list, mutated by the `goal` tool, read by the turn-end
-    /// nudge.
+    /// Shared goal list, mutated by the `goal` tool, read by the goal
+    /// reminders.
     pub fn goals(&self) -> Arc<Mutex<Vec<GoalItem>>> {
         self.ctx.goals.clone()
+    }
+
+    /// The goals currently driving the goal reminders — the `pending` ones,
+    /// cloned out of the shared list.
+    pub(crate) fn active_goals(&self) -> Vec<GoalItem> {
+        self.ctx
+            .goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|g| g.is_active())
+            .cloned()
+            .collect()
     }
 
     /// Shared recurring-reminder list, mutated by the `cron` tool.

@@ -6,13 +6,14 @@ use crate::{GoalItem, Tool, ToolContext};
 
 // ---- goal ----
 
-/// A longer-horizon objective the model sets for itself and is reminded of at
-/// turn end while it stays pending. The list holds **only the current goal**:
-/// `add` replaces whatever was set before, `pause` sets the goal aside so it
-/// stops driving the turn-end nudge, `resume` returns a paused goal to pending,
-/// `cancel` removes the goal, and `list` shows what is left. Where `todo` is
-/// the replace-whole-list task tracker, a goal is the one standing intention
-/// the harness nags about at turn end.
+/// A longer-horizon objective the model sets for itself and is reminded of
+/// while it stays pending — when it tries to end a turn without having resolved
+/// it, and again mid-turn once the reminder timeout elapses. The list holds
+/// **only the current goal**: `add` replaces whatever was set before, `pause`
+/// sets the goal aside so it stops driving the goal reminders, `resume` returns
+/// a paused goal to pending, `cancel` removes the goal, and `list` shows what is
+/// left. Where `todo` is the replace-whole-list task tracker, a goal is the one
+/// standing intention the harness nags about.
 pub struct GoalTool;
 
 #[async_trait]
@@ -25,7 +26,7 @@ impl Tool for GoalTool {
          task list), a goal is a standing intention the harness reminds you of when you try to \
          end a turn without having resolved it. `op: add` sets the current goal and replaces any \
          earlier one, `op: pause` sets the goal with `id` aside without losing it (stops the \
-         turn-end nudge until resumed), `op: resume` returns a paused goal with `id` to active \
+         goal reminders until resumed), `op: resume` returns a paused goal with `id` to active \
          pending, `op: cancel` removes the goal with `id` (say why), and `op: list` shows the \
          current goal."
     }
@@ -38,7 +39,7 @@ impl Tool for GoalTool {
                     "enum": ["add", "pause", "resume", "cancel", "list"],
                     "description": "add: set the current goal with `content`, replacing any \
                                     earlier one. pause: set the goal with `id` aside (stays in \
-                                    the list, stops the turn-end nudge). resume: return a paused \
+                                    the list, stops the goal reminders). resume: return a paused \
                                     goal with `id` to active pending. cancel: remove the goal \
                                     with `id` (achieved or abandoned — say why). list: show the \
                                     current goal."

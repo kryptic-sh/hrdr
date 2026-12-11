@@ -137,7 +137,8 @@ pub struct SessionState {
     #[serde(default)]
     pub todos: Vec<TodoItem>,
     /// Goals from the `goal` tool (the shared list is its runtime owner) —
-    /// restored on resume so the turn-end nudge keeps its standing intentions.
+    /// restored on resume so the turn-end nudge and the mid-turn reminder keep
+    /// their standing intentions.
     #[serde(default)]
     pub goals: Vec<GoalItem>,
     /// Recurring reminders from the `cron` tool (the shared list is its runtime

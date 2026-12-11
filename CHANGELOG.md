@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Mid-turn goal reminders.** A long tool-calling turn now has its active
+  goal(s) restated while the turn is still running, with a request for a
+  two-sentence progress update, instead of waiting for the turn-end nudge that a
+  model which never stops calling tools would never reach. The cadence is
+  `goal_nudge_timeout_secs` (`HRDR_GOAL_NUDGE_TIMEOUT_SECS`, default 1800, `0`
+  disables), exposed as `AgentConfig::goal_nudge_timeout_secs` with the shipped
+  default in `DEFAULT_GOAL_NUDGE_TIMEOUT_SECS`; it is skipped in the wrap-up
+  tail and applies to every agent's turn, sub-agents included.
+  (`crates/hrdr-agent`).
+
 ### Fixed
 
 - **Windows VT-input parser no longer panics on zero-coordinate CSI/mouse

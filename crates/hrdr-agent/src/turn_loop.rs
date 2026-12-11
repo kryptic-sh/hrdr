@@ -413,8 +413,8 @@ pub(crate) fn render_unfinished_todos(todos: &[TodoItem]) -> String {
         .join("\n")
 }
 
-/// Render the goals that still drive the turn-end nudge (`pending` only) as
-/// `○ content` lines, one per goal — the goal counterpart of
+/// Render the goal reminders (turn-end and mid-turn) — the `pending` goals only
+/// — as `○ content` lines, one per goal: the goal counterpart of
 /// [`render_unfinished_todos`]. A paused goal stays in the list but not here.
 pub(crate) fn render_pending_goals(goals: &[GoalItem]) -> String {
     goals
@@ -423,6 +423,19 @@ pub(crate) fn render_pending_goals(goals: &[GoalItem]) -> String {
         .map(|g| format!("○ {}", g.content))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Whether a mid-turn goal reminder is due.
+///
+/// `None` and `Some(Duration::ZERO)` both mean never — a zero timeout disables
+/// the reminder. Otherwise one is due once `timeout` has elapsed since `last`
+/// (the turn's start, or the previous reminder).
+pub(crate) fn goal_nudge_due(
+    last: std::time::Instant,
+    now: std::time::Instant,
+    timeout: Option<std::time::Duration>,
+) -> bool {
+    timeout.is_some_and(|timeout| !timeout.is_zero() && now.duration_since(last) >= timeout)
 }
 
 /// Guard against an assistant turn carrying neither text nor a tool call.
@@ -571,6 +584,10 @@ impl Agent {
         // or deferring model must still be able to stop.
         let mut nudged_this_turn = false;
         let suppress_goal_nudge = std::mem::take(&mut self.suppress_goal_nudge_once);
+        // The wall-clock timer behind the mid-turn goal reminder. Starting it
+        // here means a turn shorter than the timeout never nudges, and it is
+        // reset only when a reminder is actually sent.
+        let mut last_goal_nudge = std::time::Instant::now();
         // One soft checkpoint warning per turn at 80% of the round budget.
         let mut checkpoint_warned = false;
         // Armed by the turn-end nudge: the unfinished items it named, plus the
@@ -593,6 +610,40 @@ impl Agent {
             step += 1;
             // Fold in any detached background sub-agent results that have landed.
             self.drain_background(&mut on_event);
+            // A long tool-calling turn never reaches the turn-end goal nudge, so
+            // remind the model on a wall-clock cadence instead: same delivery
+            // channel, but the round budget is left alone. Skipped in the
+            // wrap-up tail, where the wrap-up warning already speaks, and for a
+            // hidden goal-recording turn that must not be told to pause or
+            // cancel the goal it is writing.
+            if !suppress_goal_nudge && self.max_steps.saturating_sub(step) > WRAP_UP_WARNING_ROUNDS
+            {
+                let pending = self.active_goals();
+                let timeout = self
+                    .goal_nudge_timeout_secs
+                    .map(std::time::Duration::from_secs);
+                if !pending.is_empty()
+                    && goal_nudge_due(last_goal_nudge, std::time::Instant::now(), timeout)
+                {
+                    last_goal_nudge = std::time::Instant::now();
+                    on_event(AgentEvent::Notice(format!(
+                        "mid-turn goal reminder sent — {} goal(s) still active",
+                        pending.len()
+                    )));
+                    self.push_user_message(
+                        format!(
+                            "[Goal reminder while this turn is still running. These goals are \
+                             not yet achieved:\n{}\nGive a two-sentence terse progress update — \
+                             where you are and what is left — then keep working toward them, \
+                             pause a goal you are setting aside (`goal pause <id>`), \
+                             or cancel each one you consider already achieved or abandoned with \
+                             the goal tool (`goal cancel <id>`).]",
+                            render_pending_goals(&pending)
+                        ),
+                        MessageOrigin::Nudge,
+                    );
+                }
+            }
             // Compact before the next request if this agent manages its own
             // context and is close to filling it (a small local model reading a
             // lot of files gets there fast). The only answer to a filling context:
@@ -795,15 +846,7 @@ impl Agent {
                 // them, pauses one it is setting aside (`goal pause <id>`), or
                 // cancels each one explicitly (achieved or abandoned).
                 if !suppress_goal_nudge && !nudged_this_turn && self.bg_handle_count() == 0 {
-                    let pending: Vec<GoalItem> = self
-                        .ctx
-                        .goals
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .iter()
-                        .filter(|g| g.is_active())
-                        .cloned()
-                        .collect();
+                    let pending = self.active_goals();
                     if !pending.is_empty() {
                         nudged_this_turn = true;
                         on_event(AgentEvent::Notice(format!(
@@ -1709,6 +1752,25 @@ mod tests {
             "○ ship the release"
         );
         assert!(render_pending_goals(&[goal(4, "paused", "later")]).is_empty());
+    }
+
+    /// The mid-turn reminder is time-based: no timeout and a zero timeout both
+    /// mean never, and a non-zero one fires exactly when its interval has
+    /// elapsed — not a millisecond before.
+    #[test]
+    fn goal_nudge_due_is_time_based_and_zero_disables() {
+        let last = std::time::Instant::now();
+        let secs = std::time::Duration::from_secs;
+
+        assert!(!goal_nudge_due(last, last + secs(3600), None));
+        assert!(!goal_nudge_due(last, last + secs(3600), Some(secs(0))));
+        assert!(!goal_nudge_due(
+            last,
+            last + secs(1799) + std::time::Duration::from_millis(999),
+            Some(secs(1800))
+        ));
+        assert!(goal_nudge_due(last, last + secs(1800), Some(secs(1800))));
+        assert!(goal_nudge_due(last, last + secs(1801), Some(secs(1800))));
     }
 
     /// The unparsed-tool-call detector fires on the template markers a server
