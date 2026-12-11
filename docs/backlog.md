@@ -961,6 +961,11 @@ live here:
   `self.suppress_goal_nudge_once = false`, but it describes the `session_id`
   reassignment below it. Move it above that assignment.
 
+- **The README's slash-command list omits `/goal`.** `README.md`'s command
+  section lists most slash commands but never mentions `/goal`, so the command
+  is only discoverable from `/help` and completions. Add it with the bare/set/
+  pause/resume/clear contract.
+
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
 

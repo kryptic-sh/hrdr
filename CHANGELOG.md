@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The `/goal` help line no longer lists `show` as a subcommand.** Bare `/goal`
+  shows the list; `/goal show` would have been goal text sent to the model. The
+  description now says so. (`crates/hrdr-app`).
+
 ## [0.23.0] - 2026-12-11
 
 ### Added

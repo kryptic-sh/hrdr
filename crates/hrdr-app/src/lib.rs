@@ -83,7 +83,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "expand every tool's output (on|off; bare toggles)",
     ),
     ("/init", "analyze the project and write an AGENTS.md"),
-    ("/goal", "set, show, pause, resume or clear tracked goals"),
+    ("/goal", "set a goal (bare lists; pause, resume, clear)"),
     ("/statusbar", "set status bar (none|truncate|wrap)"),
     ("/background", "list background commands, or one's output"),
     ("/todo-ttl", "turns a finished todo stays shown"),
