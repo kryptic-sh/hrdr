@@ -1,10 +1,11 @@
 //! The status-line payload: one flat JSON document describing the session,
 //! written to a custom `statusline_command`'s stdin (and fed to hudr's native
 //! renderer in-process). Additive changes only, keyed implicitly by `product`.
-//! hudr's ingester currently reads a subset (`cost.total_usd`, `vim.mode`,
-//! `subagents`, and the flat token/context keys), so this document is **flat
-//! only**: the nested objects hudr expects today are not emitted, and the two
-//! sides have to land together — see plan 05 and the backlog.
+//! The flat keys are the canonical document. hudr 0.4.0's ingester reads
+//! `cost.total_usd`, `vim.mode` and `subagents` instead, so the payload also
+//! carries those three compatibility shapes — emitted only when the figure is
+//! known, so a missing one stays "unknown" rather than reading as zero or free.
+//! See plan 05 and the backlog.
 
 use serde::{Serialize, Serializer};
 
@@ -39,8 +40,30 @@ pub struct UsageExtras {
     pub terminal_width: Option<u16>,
 }
 
+/// The shape hudr 0.4.0's ingester reads for cost. Emitted only when the session
+/// has priced at least one call: a zero is "nothing known yet", not "free".
+#[derive(Debug, Clone, Serialize)]
+pub struct CostShape {
+    pub total_usd: f64,
+}
+
+/// The shape hudr 0.4.0's ingester reads for the input pane's mode.
+#[derive(Debug, Clone, Serialize)]
+pub struct VimShape {
+    pub mode: String,
+}
+
+/// One entry of the shape hudr 0.4.0's ingester reads for sub-agents. It matches
+/// `status` against `"running"` case-insensitively; the counts are all this
+/// document knows, so the shim exists to make hudr's totals match.
+#[derive(Debug, Clone, Serialize)]
+pub struct SubagentShape {
+    pub status: &'static str,
+}
+
 /// The JSON document a status-line renderer consumes. Flat on purpose: hudr's
-/// adapter reads one level, and an unset field is `null` rather than absent.
+/// adapter reads one level, and an unset field is `null` rather than absent —
+/// except the compatibility shapes below, which are omitted when unknown.
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusLinePayload<'a> {
     pub product: &'static str,
@@ -74,6 +97,19 @@ pub struct StatusLinePayload<'a> {
     pub ttft: Option<f64>,
     pub terminal_width: Option<u16>,
     pub agent_state: Option<&'a str>,
+    /// hudr-compatibility shape: `{"total_usd": cost_usd}`, omitted when no call
+    /// has been priced. The flat `cost_usd` stays canonical.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<CostShape>,
+    /// hudr-compatibility shape: `{"mode": vim_mode}`, omitted when the input
+    /// pane has no vim modes. The flat `vim_mode` stays canonical.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vim: Option<VimShape>,
+    /// hudr-compatibility shape: one `{"status": "running" | "idle"}` per
+    /// sub-agent, omitted when there are none. The flat `subagents_*` counts
+    /// stay canonical.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<Vec<SubagentShape>>,
 }
 
 /// Build the payload from the bar's inputs plus the figures the bar does not
@@ -111,7 +147,37 @@ pub fn payload<'a>(i: &'a StatusInputs<'_>, extras: &'a UsageExtras) -> StatusLi
         ttft: i.ttft,
         terminal_width: extras.terminal_width,
         agent_state: extras.agent_state.as_deref(),
+        cost: cost_shape(extras),
+        vim: extras
+            .vim_mode
+            .as_ref()
+            .map(|mode| VimShape { mode: mode.clone() }),
+        subagents: subagent_shapes(extras),
     }
+}
+
+/// The hudr-compatibility cost object, when the session has priced a call.
+/// `cost_usd` is a floor once `cost_partial` is set, so a zero says "nothing
+/// priced yet" rather than "free" and is left out. A non-finite figure is left
+/// out too: serde_json refuses one, and it would take the whole document down.
+fn cost_shape(extras: &UsageExtras) -> Option<CostShape> {
+    (extras.cost_usd.is_finite() && extras.cost_usd > 0.0).then_some(CostShape {
+        total_usd: extras.cost_usd,
+    })
+}
+
+/// The hudr-compatibility sub-agent list, when there are any. This document
+/// carries only counts, so the running ones come first and the rest are idle.
+fn subagent_shapes(extras: &UsageExtras) -> Option<Vec<SubagentShape>> {
+    if extras.subagents_total == 0 {
+        return None;
+    }
+    let idle = extras
+        .subagents_total
+        .saturating_sub(extras.subagents_running);
+    let running = (0..extras.subagents_running).map(|_| SubagentShape { status: "running" });
+    let idle = (0..idle).map(|_| SubagentShape { status: "idle" });
+    Some(running.chain(idle).collect())
 }
 
 /// Serialise `p` as one line of JSON, with no trailing newline.
@@ -255,10 +321,66 @@ mod tests {
             "ttft",
             "terminal_width",
             "agent_state",
+            "cost",
+            "vim",
+            "subagents",
         ]
         .into_iter()
         .collect();
         assert_eq!(keys, expected);
+    }
+
+    /// hudr 0.4.0's ingester reads `cost.total_usd`, `vim.mode` and
+    /// `subagents[*].status` rather than the flat keys, so the payload carries
+    /// both and they agree.
+    #[test]
+    fn hudr_compatibility_shapes_carry_the_known_figures() {
+        let v = json(&inputs(), &extras());
+
+        assert_eq!(v["cost"]["total_usd"].as_f64(), Some(0.42));
+        assert_eq!(v["vim"]["mode"], "normal");
+        let subagents = v["subagents"].as_array().expect("a subagent list");
+        assert_eq!(subagents.len(), 2);
+        assert_eq!(subagents[0]["status"], "running");
+        assert_eq!(subagents[1]["status"], "idle");
+
+        // The flat keys stay the canonical document.
+        assert_eq!(v["cost_usd"], 0.42);
+        assert_eq!(v["vim_mode"], "normal");
+        assert_eq!(v["subagents_running"], 1);
+        assert_eq!(v["subagents_total"], 2);
+    }
+
+    /// Nothing known means nothing emitted: a missing key reads as unknown,
+    /// while a zero cost would read as free and an empty list as "no agents".
+    #[test]
+    fn hudr_compatibility_shapes_are_absent_when_unknown() {
+        let v = json(&inputs(), &UsageExtras::default());
+
+        for key in ["cost", "vim", "subagents"] {
+            assert!(v.get(key).is_none(), "{key} is absent");
+        }
+        // The flat keys remain, with their own unknown values.
+        assert_eq!(v["cost_usd"], 0.0);
+        assert_eq!(v["vim_mode"], serde_json::Value::Null);
+        assert_eq!(v["subagents_total"], 0);
+        assert_eq!(v["subagents_running"], 0);
+    }
+
+    /// A zero cost is not "free": unpriced calls leave it at zero with
+    /// `cost_partial` set, so there is no figure for hudr to show.
+    #[test]
+    fn zero_cost_does_not_emit_the_compatibility_shape() {
+        let e = UsageExtras {
+            cost_usd: 0.0,
+            cost_partial: true,
+            ..extras()
+        };
+        let v = json(&inputs(), &e);
+
+        assert!(v.get("cost").is_none(), "cost is absent");
+        assert_eq!(v["cost_usd"], 0.0);
+        assert_eq!(v["cost_partial"], true);
     }
 
     /// `dir` and `session` come from the extras, not from the bar's inputs: the
@@ -367,5 +489,15 @@ mod tests {
         assert!(v["cost_usd"].is_null());
         assert!(v["ttft"].is_null());
         assert_eq!(v["tokens_in"], 1200);
+
+        // An infinite cost has no figure to show, so the compatibility object
+        // is left out rather than serialising a number serde_json would refuse.
+        let e = UsageExtras {
+            cost_usd: f64::INFINITY,
+            ..extras()
+        };
+        let v = json(&inputs(), &e);
+        assert!(v["cost_usd"].is_null());
+        assert!(v.get("cost").is_none(), "cost is absent");
     }
 }

@@ -965,11 +965,13 @@ live here:
     **default** status line (losing the clickable `bg N` count, as any custom
     line already does — a custom line publishes no hit rects) or stays an opt-in
     `statusbar` mode next to today's bar. The recommendation is opt-in first.
-  - **hudr compatibility:** plan 05's payload section notes hudr's ingester
-    reads `cost.total_usd`, `vim.mode` and `subagents`, not this document's flat
-    `cost_usd` / `vim_mode` / `subagents_*`. Slice B emits the flat document
-    only, so the two sides must land together — either hudr learns the flat keys
-    or the payload grows the nested objects.
+  - **hudr compatibility:** the payload now carries hudr 0.4.0's shapes —
+    `cost.total_usd` (only when a call was priced), `vim.mode` (only when set)
+    and `subagents[{status}]` (only when any exist) — alongside the canonical
+    flat `cost_usd` / `vim_mode` / `subagents_*`, so
+    `statusline_command = "hudr"` shows the real figures today. What remains is
+    hudr learning the flat keys (and the `cache_*` ones it ignores), plus the
+    0.4.1 release the in-process path needs.
   - **Provider quota / rate-limit fields** (Anthropic `anthropic-ratelimit-*`
     headers → `quota`/`rate_limits` in the payload), the last item in the plan's
     order of work. OpenAI has no account-usage endpoint called today; its

@@ -1392,7 +1392,8 @@ that has not produced a single line yet paints that reason in the native bar's
 place, and the failure is raised as a notice once rather than on every frame.
 
 The document (one line; keys are only ever added, and an unknown value is
-`null`, never absent):
+`null`, never absent — except the hudr-compatibility keys below, which are
+omitted when unknown):
 
 ```json
 {
@@ -1422,7 +1423,10 @@ The document (one line; keys are only ever added, and an unknown value is
   "task_count": 3,
   "ttft": 1.5,
   "terminal_width": 120,
-  "agent_state": "working"
+  "agent_state": "working",
+  "cost": { "total_usd": 0.42 },
+  "vim": { "mode": "normal" },
+  "subagents": [{ "status": "running" }, { "status": "idle" }]
 }
 ```
 
@@ -1432,6 +1436,17 @@ shows), so the command can resolve the Git branch and repository itself.
 could not price. `agent_state` is `working`, `compacting` or `idle`.
 `terminal_width` is the room the line actually has — the terminal's columns less
 the bar's padding — not the terminal's own width.
+
+The flat keys are canonical. `cost`, `vim` and `subagents` are the shapes
+[hudr](https://github.com/kryptic-sh/hudr) 0.4.0 reads instead of the flat ones,
+so `statusline_command = "hudr"` shows the real figures today; each is emitted
+only when its figure is known, because a zero would read as free or idle rather
+than unknown. `cost` is absent while no call has been priced (`cost_usd > 0`
+only), `vim` is absent when the input pane has no vim modes, and `subagents`
+holds one entry per sub-agent — `{"status": "running"}` first, then
+`{"status": "idle"}` — and is absent when there are none. Its `status` is
+matched case-insensitively against `running`; the flat `subagents_*` counts stay
+the canonical figures.
 
 Two costs to know about: the row is not clickable while a custom command renders
 it (the running-command count can no longer open the list), and

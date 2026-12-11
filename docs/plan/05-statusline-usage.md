@@ -50,8 +50,10 @@ returns the ANSI bar.
 
 ## Payload
 
-One JSON document, the flat shape hudr's hrdr adapter already consumes, written
-identically for both paths:
+One JSON document, the flat shape hudr's hrdr adapter consumes, written
+identically for both paths. The flat keys are **canonical**; the nested `cost` /
+`vim` / `subagents` shapes below are hudr-compatibility keys, emitted only when
+the figure is known:
 
 ```json
 {
@@ -81,7 +83,10 @@ identically for both paths:
   "task_count": 3,
   "ttft": 1.5,
   "terminal_width": 120,
-  "agent_state": "working"
+  "agent_state": "working",
+  "cost": { "total_usd": 0.42 },
+  "vim": { "mode": "normal" },
+  "subagents": [{ "status": "running" }, { "status": "idle" }]
 }
 ```
 
@@ -90,14 +95,19 @@ by `product` and additive changes only. `terminal_width` is the status row's
 content width — the terminal's columns less the bar's padding — because that,
 not the terminal, is the room the line has.
 
-**The flat shape is not quite what hudr reads today** (verified 2026-12-12
-against its checked-in hrdr adapter): its ingester looks for `cost.total_usd`,
-`vim.mode` and `subagents`, not this document's flat `cost_usd`, `vim_mode` and
-`subagents_running`/`subagents_total`, and it takes no `cache_*` keys at all. So
-slice B ships the **flat document only** — the nested objects hudr consumes
-today are deferred, and the backlog records that the two sides have to land
-together: either hudr learns the flat keys or the payload grows the nested
-objects. Emitting one side alone renders a bar full of zeros.
+**Why both shapes.** hudr 0.4.0's ingester (verified 2026-12-12 against its
+checked-in hrdr adapter) reads `cost.total_usd`, `vim.mode` and
+`subagents[*].status` (matched case-insensitively against `running`), not this
+document's flat `cost_usd`, `vim_mode` and `subagents_*`; it takes no `cache_*`
+keys at all. So the payload carries both: the flat keys stay canonical and the
+nested objects are a shim, emitted only when they carry something real — `cost`
+only when a call has been priced (`cost_usd > 0`; a zero with `cost_partial`
+means "unknown", not "free"), `vim` only when the input pane has vim modes,
+`subagents` only when there are any (running entries first, then idle — the
+counts are all this document knows). Omitting an unknown figure keeps hudr from
+rendering a zero, and `statusline_command = "hudr"` shows the real figures
+today. What remains is hudr learning the flat keys (and its 0.4.1 release for
+the in-process path); see the backlog.
 
 ## Design
 
