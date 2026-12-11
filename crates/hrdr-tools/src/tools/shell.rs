@@ -583,11 +583,17 @@ impl Tool for ShellTool {
         reject_timeout_ms(&args)?;
         let a: ShellArgs = crate::tool_args("shell", args)?;
         let shell = self.select(a.shell.as_deref())?;
-        if let Some(msg) = crate::check_guardrails(&a.command, &ctx.guardrails) {
+        // Guardrails apply only while the session is confined: they are a seatbelt
+        // for an agent working inside a boundary, and Yolo
+        // (`sandbox = "none"`) is the explicit no-guardrails mode — the built-in
+        // rules and any `[[guardrails]]` the user configured alike. A confined
+        // session still checks them before confinement does anything: a blocked
+        // command never runs.
+        if ctx.sandbox.mode != crate::SandboxMode::None
+            && let Some(msg) = crate::check_guardrails(&a.command, &ctx.guardrails)
+        {
             bail!("command blocked: {msg}");
         }
-        // Guardrails first, confinement second: a blocked command never runs,
-        // sandboxed or not.
         let mut cmd = crate::sandbox::sandboxed_shell_command(
             shell,
             &a.command,
@@ -2647,7 +2653,13 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let ctx = ToolContext::new(dir.path());
+        // Guardrails only run in a confined session; `none`/yolo skips them.
+        let mut ctx = ToolContext::new(dir.path());
+        ctx.sandbox = std::sync::Arc::new(crate::SandboxPolicy::for_agent(
+            crate::SandboxMode::Write,
+            dir.path(),
+            &[],
+        ));
         let tool = ShellTool::new(shell);
 
         let err = tool
@@ -2666,6 +2678,91 @@ mod tests {
             ctx.background_tasks.lock().unwrap().is_empty(),
             "blocked command must not create a BackgroundTask"
         );
+    }
+
+    /// Yolo (`sandbox = "none"`) is the explicit no-guardrails mode: a command the
+    /// built-in rules block under `Write` runs there, while the same command is
+    /// still refused with "command blocked" in a confined session.
+    ///
+    /// The trailing `echo` is what makes "actually ran" observable: under `Write`
+    /// nothing spawns, so its marker never reaches the output.
+    #[tokio::test]
+    async fn yolo_shell_skips_builtin_guardrails_but_write_mode_keeps_them() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new(shell);
+        let command = "git stash drop; echo yolo-guardrail-ran";
+
+        // Default (unconfined) context: mode None, the built-in guardrails loaded.
+        let mut yolo = ToolContext::new(dir.path());
+        yolo.enforce_timeout_floor = false;
+        assert_eq!(yolo.sandbox.mode, crate::SandboxMode::None);
+        let out = tool
+            .execute(json!({ "command": command }), &yolo)
+            .await
+            .expect("yolo mode must not reject a guarded command");
+        assert!(!out.contains("command blocked"), "{out}");
+        assert!(out.contains("yolo-guardrail-ran"), "{out}");
+
+        let mut confined = ToolContext::new(dir.path());
+        confined.enforce_timeout_floor = false;
+        confined.sandbox = std::sync::Arc::new(crate::SandboxPolicy::for_agent(
+            crate::SandboxMode::Write,
+            dir.path(),
+            &[],
+        ));
+        let err = tool
+            .execute(json!({ "command": command }), &confined)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("command blocked"), "{err}");
+    }
+
+    /// The same for a user's `[[guardrails]]` rule: it blocks in a confined
+    /// session, and Yolo skips it too.
+    #[tokio::test]
+    async fn yolo_shell_skips_configured_guardrails() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new(shell);
+        let command = "echo hrdr-configured-rule; echo yolo-guardrail-ran";
+        let rails = vec![
+            crate::Guardrail::new("hrdr-configured-rule", "blocked by a configured rule").unwrap(),
+        ];
+
+        let mut yolo = ToolContext::new(dir.path());
+        yolo.enforce_timeout_floor = false;
+        yolo.guardrails = std::sync::Arc::new(rails.clone());
+        assert_eq!(yolo.sandbox.mode, crate::SandboxMode::None);
+        let out = tool
+            .execute(json!({ "command": command }), &yolo)
+            .await
+            .expect("yolo mode must not reject a configured-rule command");
+        assert!(!out.contains("command blocked"), "{out}");
+        assert!(out.contains("yolo-guardrail-ran"), "{out}");
+
+        // The rule really does match — otherwise "skipped in yolo" would prove
+        // nothing.
+        let mut confined = ToolContext::new(dir.path());
+        confined.enforce_timeout_floor = false;
+        confined.guardrails = std::sync::Arc::new(rails);
+        confined.sandbox = std::sync::Arc::new(crate::SandboxPolicy::for_agent(
+            crate::SandboxMode::Write,
+            dir.path(),
+            &[],
+        ));
+        let err = tool
+            .execute(json!({ "command": command }), &confined)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("command blocked"), "{err}");
+        assert!(err.contains("blocked by a configured rule"), "{err}");
     }
 
     #[tokio::test]

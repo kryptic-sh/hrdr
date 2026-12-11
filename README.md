@@ -1196,6 +1196,13 @@ more reliable than a prompt rule alone. `sudo` itself is allowed — installing
 system packages at the user's request is the user's call — but it can't launder
 an otherwise-blocked command.
 
+**They apply only while the session is confined.** In `none`/`yolo` the sandbox
+is off and the command rules are off with it — the built-in list and any
+`[[guardrails]]` you configured alike — because that mode exists for an agent
+you have decided to let do real work (`git stash drop`, `git branch -D`,
+`rm -rf` of a project path): refusing it there is exactly the friction the mode
+opts out of, not a safety net. `write` and `read` both enforce them.
+
 Reads are deliberately broad — hrdr is meant to run in a codebase you trust, and
 a working directory that also lets the model reach a sibling repo or a generated
 file just upstream removes a whole class of needless friction; writes are what

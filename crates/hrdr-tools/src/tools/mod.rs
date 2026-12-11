@@ -868,7 +868,14 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let c = ctx(dir.path().to_path_buf());
+        // A confined session: Yolo (`none`) is the no-guardrails mode, so the
+        // rules are only asserted here in `write`.
+        let mut c = ctx(dir.path().to_path_buf());
+        c.sandbox = std::sync::Arc::new(crate::SandboxPolicy::for_agent(
+            crate::SandboxMode::Write,
+            dir.path(),
+            &[],
+        ));
         let err = ShellTool::new(shell)
             .execute(serde_json::json!({"command": "git add -A"}), &c)
             .await

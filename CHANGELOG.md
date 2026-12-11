@@ -45,6 +45,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Yolo mode has no shell-command guardrails.** `sandbox = "none"` (aka `yolo`)
+  now skips the command rules along with the confinement, so the work it used to
+  refuse — `git stash drop`, `git branch -D`, an `rm -rf` of a project path —
+  runs. `write` and `read` still enforce the built-in list and any
+  `[[guardrails]]` you configured; the user-typed `!command` path is unchanged.
+  (`crates/hrdr-tools`).
+
 - **A background command's completion is still delivered as its own turn.** The
   model keeps learning that the command ended; what changed is only that
   delivery no longer removes the entry from the registry. Sub-agents and crons
