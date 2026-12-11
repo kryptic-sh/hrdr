@@ -137,17 +137,24 @@ the in-process path); see the backlog.
 
 ### Native path (hudr in-process)
 
-- `hrdr` depends on `hudr` with `default-features = false` and, in a new
-  `statusbar = "hudr"` mode, builds the same payload, calls
-  `hudr::state::ingest_bytes` + `hudr::config::Config::load_from` +
-  `hudr::render::render`, and paints the ANSI result through the same parser.
+- `hrdr` depends on `hudr` with `default-features = false` and, in the default
+  status line, builds the same payload as a typed `hudr::HudInput` (no JSON
+  round-trip), calls `hudr::HudState::from_input` +
+  `hudr::config::Config::load_from` + `hudr::render::render`, and paints the
+  ANSI result through the same parser. The built-in section layout remains the
+  fallback and the opt-out.
 - This is the "native implementation" in the sense that the bundled renderer is
   hudr's: no fork, no `~/.config/hrdr` layout duplication, one theme source
   (`~/.config/hudr/config.toml`).
-- Open question for the owner: whether `hudr` becomes the **default** bar
-  (losing the clickable sections) or stays an opt-in `statusbar` mode next to
-  the current bar. The recommendation is opt-in first, then decide once the
-  interactive pieces (bg count) have a keyboard equivalent.
+- **hrdr-side overrides:** a `[hudr]` table in hrdr's own `config.toml` applies
+  on top of hudr's file (precedence: hrdr `[hudr]` > hudr's config file > hudr's
+  defaults), so a project or session can pin a theme/layout without touching the
+  shared hudr config. hrdr keeps the table as raw TOML and hudr owns the merge
+  (`Config::apply_value`); hrdr must not duplicate hudr's schema, and a partial
+  table must not reset unset keys to hudr's defaults.
+- **Owner decision 2026-12-12:** hudr is the default bar, replacing the built-in
+  section layout. The row therefore loses the clickable `bg N` count (the
+  custom-command path already does); select-to-copy stays on `status_rect`.
 
 ### Usage stats
 
