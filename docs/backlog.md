@@ -177,11 +177,14 @@ only the list. Delete a line when its question is answered.
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
   coordination and queued work → Queue item 10._
-- **Background commands panel** — retention window for finished commands (a
-  finished one expires, a running one never does, and the count is the running
-  ones; proposal 10 minutes), and whether the list gains keyboard selection or a
-  live popup. Slice 1 (running count, panel, click/`/background` popup) shipped
-  2026-12-11. _Session coordination and queued work → Queue item 11._
+- **Background commands panel — presentation left** — slices 1 and 2 shipped
+  (2026-12-11, 2026-12-12: running count, live panel, click/`/background` popup,
+  and a 10-minute `BACKGROUND_COMMAND_RETENTION` window for finished commands).
+  Still open, all presentation: keyboard selection in the panel (Ctrl+B is vim
+  page-up, F-keys are free), a popup that refreshes live instead of a snapshot,
+  and whether the panel reads the session-wide registry or the viewed agent's
+  (sub-agent commands are invisible either way). _Session coordination and
+  queued work → Queue item 11._
 - **Sub-agent transcript restart** — how restarting a finished/interrupted
   sub-agent from its persisted transcript works (continue same agent vs fresh
   seeded run, id-counter append). _Session coordination and queued work → Queue
@@ -435,20 +438,21 @@ push each verified slice to `main` before proceeding to the next slice.
     accept the user running `-D` themselves; and whether remote branch delete
     gets the same gate. Keep `git branch -d` allowed, and do not open a hole
     that makes an unapproved delete one flag away.
-11. **Background commands panel — slice 2 (finished commands).** Slice 1 shipped
-    2026-12-11: a status-bar running count (`StatusRole::Background`, rendered
-    only while one runs, with its click rect computed from the laid-out bar), a
-    live panel of running `BackgroundKind::Command` rows (clicking a row opens
-    that command's detail), and `/background` (bare lists every command, `<id>`
-    opens one; the popup is a snapshot showing `log`, plus `result` when
-    finished). What remains: retention — add `finished_at: Option<SystemTime>`
-    set on completion and on cancel, stop `drain_background` pruning finished
-    commands, and expire them after the decided window (~10 minutes) while a
-    running one never expires; decide whether an idle auto-delivery turn still
-    fires for a finished command the panel already shows; decide how a retained,
-    already-delivered row ages out; optional keyboard selection or a live popup;
-    and whether the panel reads the session-wide registry or the viewed agent's
-    (sub-agent commands are invisible either way). Plan:
+11. **Background commands panel — presentation left.** Slices 1 and 2 shipped
+    (2026-12-11, 2026-12-12): a status-bar running count
+    (`StatusRole::Background`, rendered only while one runs, with its click rect
+    computed from the laid-out bar), a live panel of running
+    `BackgroundKind::Command` rows (clicking a row opens that command's detail),
+    `/background` (bare lists every command, `<id>` opens one; the popup is a
+    snapshot showing `log`, plus `result` when finished), and retention —
+    `BackgroundTask::finished_at` set on completion and on cancel,
+    `drain_background` keeping a finished command for
+    `BACKGROUND_COMMAND_RETENTION` (10 minutes) instead of pruning it at
+    delivery, with a running command never expiring. The idle auto-delivery turn
+    is kept, so the model still learns the command ended. What remains is
+    presentation: keyboard selection, a live popup, and whether the panel reads
+    the session-wide registry or the viewed agent's (sub-agent commands are
+    invisible either way). Plan:
     [04-background-panel.md](plan/04-background-panel.md).
 12. **Let a sub-agent be restarted from its persisted transcript.** Only the
     main agent resumes; a sub-agent's transcript is never read back and the id

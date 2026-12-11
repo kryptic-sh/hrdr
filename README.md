@@ -354,8 +354,8 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
   OpenAI-style reasoning models, or a `thinking` budget on the native Anthropic
   backend), `/reasoning`
 - **Files** — `/init` (write `AGENTS.md`), `/add`, `/edit <file>`, `/diff`,
-  `/tools`, `/verbose`, `/paste`, `/background` (list running background
-  commands and open one's output)
+  `/tools`, `/verbose`, `/paste`, `/background` (list background commands —
+  running ones, plus finished ones for 10 minutes — and open one's output)
 - **Reply** — `/copy [code|all|msg N]`, `/export [--json]`, `/cost` (alias
   `/usage`; session tokens + estimated USD, priced from the models.dev catalog,
   sub-agents included)

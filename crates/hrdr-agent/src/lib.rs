@@ -6128,10 +6128,13 @@ mod tests {
     }
 
     /// A finished background watch command is delivered exactly like a finished
-    /// sub-agent: the entry flips done, `drain_background` folds its result in
-    /// as a message, prunes the entry, and a second drain delivers nothing.
+    /// sub-agent — the entry flips done, `drain_background` folds its result in
+    /// as a message — but it is *retained* for
+    /// [`hrdr_tools::BACKGROUND_COMMAND_RETENTION`] so `/background` can still
+    /// show it: a second drain delivers nothing and keeps it, and only a
+    /// finish time past the window expires it.
     #[tokio::test]
-    async fn a_finished_watch_delivers_once_and_is_pruned() {
+    async fn a_finished_watch_delivers_once_and_is_retained_until_it_expires() {
         let Some(shell) = hrdr_tools::Shell::detect() else {
             return;
         };
@@ -6183,15 +6186,16 @@ mod tests {
                 .contains("[exit status: 0]"),
             "the background command result was delivered"
         );
-        // Pruned, so a second drain delivers nothing — exactly-once.
+        // Retained: the entry is delivered, so it stays for the retention
+        // window rather than being pruned at delivery.
         assert!(
-            !agent
+            agent
                 .background_tasks()
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|t| t.id == id),
-            "the delivered entry was pruned"
+                .any(|t| t.id == id && t.delivered && t.finished_at.is_some()),
+            "the delivered entry is retained with its finish time"
         );
         let before = agent.message_count();
         agent.drain_background(&mut |_| {});
@@ -6199,6 +6203,141 @@ mod tests {
             agent.message_count(),
             before,
             "the second drain adds nothing"
+        );
+        assert!(
+            agent
+                .background_tasks()
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t.id == id),
+            "an entry inside the window survives the second drain"
+        );
+        // A finish time past the window is what expires it (no sleeping).
+        for t in agent.background_tasks().lock().unwrap().iter_mut() {
+            t.finished_at = Some(
+                std::time::SystemTime::now()
+                    .checked_sub(
+                        hrdr_tools::BACKGROUND_COMMAND_RETENTION
+                            + std::time::Duration::from_secs(1),
+                    )
+                    .expect("the system clock is after 1970"),
+            );
+        }
+        agent.drain_background(&mut |_| {});
+        assert!(
+            !agent
+                .background_tasks()
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t.id == id),
+            "an entry past the window was pruned"
+        );
+    }
+
+    /// Retention is a window over `finished_at`, not a reprieve for every entry:
+    /// a finish time inside it is live, one past it (and the boundary itself) is
+    /// expired, a missing timestamp has no window to sit in, and a clock that
+    /// stepped back keeps the entry its full window instead of dropping it.
+    #[test]
+    fn command_expiry_is_the_retention_window() {
+        let now = std::time::SystemTime::now();
+        let window = hrdr_tools::BACKGROUND_COMMAND_RETENTION;
+        assert!(!crate::turn_state::command_expired(
+            now.checked_sub(std::time::Duration::from_secs(60)),
+            now
+        ));
+        assert!(crate::turn_state::command_expired(
+            now.checked_sub(window)
+                .and_then(|at| at.checked_sub(std::time::Duration::from_secs(1))),
+            now
+        ));
+        assert!(
+            crate::turn_state::command_expired(now.checked_sub(window), now),
+            "the window's edge is expired"
+        );
+        assert!(
+            crate::turn_state::command_expired(None, now),
+            "a finished entry with no finish time is pruned as before"
+        );
+        assert!(
+            !crate::turn_state::command_expired(
+                now.checked_add(std::time::Duration::from_secs(60)),
+                now
+            ),
+            "a future finish time is not expired"
+        );
+    }
+
+    /// The registry prune applies that window by kind: a cancelled command stays
+    /// inside it, a running command is never pruned however stale its timestamp,
+    /// a delivered command without one goes as before, and a sub-agent is still
+    /// pruned on delivery even inside the window.
+    #[test]
+    fn drain_background_retains_only_unexpired_commands() {
+        let mut agent = Agent::new(AgentConfig::default()).unwrap();
+        let long_ago =
+            std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(2 * 60 * 60));
+        {
+            let reg = agent.background_tasks();
+            let mut v = reg.lock().unwrap();
+            // Cancelled just now: cancelled entries are never delivered, but the
+            // command itself keeps the same window a finished one has.
+            v.push(hrdr_tools::BackgroundTask {
+                id: 1,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: "verify: cancelled".to_string(),
+                done: true,
+                cancelled: true,
+                finished_at: Some(std::time::SystemTime::now()),
+                ..Default::default()
+            });
+            // Running, with a stale timestamp: age alone never prunes it.
+            v.push(hrdr_tools::BackgroundTask {
+                id: 2,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: "watch: running".to_string(),
+                done: false,
+                finished_at: long_ago,
+                ..Default::default()
+            });
+            // Finished and delivered with no timestamp: no window to sit in.
+            v.push(hrdr_tools::BackgroundTask {
+                id: 3,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: "shell: legacy".to_string(),
+                done: true,
+                delivered: true,
+                result: Some("done".to_string()),
+                ..Default::default()
+            });
+            // A sub-agent finished just now: delivery still prunes it.
+            v.push(hrdr_tools::BackgroundTask {
+                id: 4,
+                label: "explore: x".to_string(),
+                done: true,
+                result: Some("found it".to_string()),
+                finished_at: Some(std::time::SystemTime::now()),
+                ..Default::default()
+            });
+        }
+        agent.drain_background(&mut |_| {});
+        let ids: Vec<u64> = agent
+            .background_tasks()
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids, vec![1, 2], "only the retained commands survive");
+        assert!(
+            agent
+                .messages()
+                .last()
+                .and_then(|m| m.content.as_deref())
+                .is_some_and(|body| body.contains("#4")),
+            "the sub-agent was delivered before being pruned"
         );
     }
 
@@ -6241,7 +6380,7 @@ mod tests {
 
     /// `task_cancel` stops a background watch command: the subprocess is
     /// terminated before completing, nothing is delivered, and the cancelled
-    /// entry is pruned.
+    /// entry is kept for the same retention window a finished one gets.
     #[tokio::test]
     async fn task_cancel_stops_a_watch_and_says_so() {
         let Some(shell) = hrdr_tools::Shell::detect() else {
@@ -6329,7 +6468,8 @@ mod tests {
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(0);
         assert_eq!(c, 2, "the cancelled command kept running");
-        // Nothing is delivered: drain drops the cancelled entry without a message.
+        // Nothing is delivered: drain adds no message for a cancelled entry, and
+        // the entry stays in the retention window a finished one gets.
         let before = agent.message_count();
         agent.drain_background(&mut |_| {});
         assert_eq!(
@@ -6338,13 +6478,13 @@ mod tests {
             "a cancelled background command is never delivered"
         );
         assert!(
-            !agent
+            agent
                 .background_tasks()
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|t| t.id == id),
-            "the cancelled entry was pruned"
+                .any(|t| t.id == id && t.cancelled && t.finished_at.is_some()),
+            "the cancelled entry is retained with its cancel time"
         );
     }
 

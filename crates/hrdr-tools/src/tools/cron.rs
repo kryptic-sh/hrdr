@@ -545,6 +545,7 @@ fn deliver(ctx: &ToolContext, cron_id: u64) -> bool {
         result: Some(result),
         delivered: false,
         cancelled: false,
+        finished_at: Some(std::time::SystemTime::now()),
         ..Default::default()
     });
     true
@@ -563,6 +564,7 @@ fn cancel_pending_deliveries(ctx: &ToolContext, cron_id: u64) {
         if t.kind == BackgroundKind::Cron && t.label.starts_with(&label_prefix) {
             t.cancelled = true;
             t.done = true;
+            t.finished_at = Some(std::time::SystemTime::now());
         }
     }
 }

@@ -635,6 +635,7 @@ impl Tool for ShellTool {
                     result: None,
                     delivered: false,
                     cancelled: false,
+                    finished_at: None,
                     cancel_notify: Some(std::sync::Arc::clone(&cancel)),
                 });
             }
@@ -850,6 +851,7 @@ async fn run_background_command(job: BackgroundCommandJob) {
     {
         entry.done = true;
         entry.result = Some(result);
+        entry.finished_at = Some(std::time::SystemTime::now());
     }
 }
 

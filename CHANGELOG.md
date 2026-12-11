@@ -6,6 +6,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Finished background commands are retained for 10 minutes.** A background
+  `shell` command used to vanish from `/background` the moment its result was
+  delivered; it now stays visible (label, log and result) for
+  `BACKGROUND_COMMAND_RETENTION` after it finishes or is cancelled, so a
+  command's output can still be re-read after the fact. A running command is
+  never expired, and the live panel and status count still show running ones
+  only. (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
+### Changed
+
+- **A background command's completion is still delivered as its own turn.** The
+  model keeps learning that the command ended; what changed is only that
+  delivery no longer removes the entry from the registry. Sub-agents and crons
+  are still pruned at delivery, and a finished command whose finish time was
+  never recorded is pruned the same way. (`crates/hrdr-agent`).
+
 ### Fixed
 
 - **The `/goal` help line no longer lists `show` as a subcommand.** Bare `/goal`

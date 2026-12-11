@@ -276,6 +276,13 @@ pub enum BackgroundKind {
     Command,
 }
 
+/// How long a finished background `shell` command stays in the registry after it
+/// completes (or is cancelled), so `/background` can still show its output.
+/// The agent's `drain_background` expires a finished [`BackgroundKind::Command`]
+/// entry once it is older than this; a running command never expires.
+pub const BACKGROUND_COMMAND_RETENTION: std::time::Duration =
+    std::time::Duration::from_secs(10 * 60);
+
 /// The process-wide background-registry id counter — see
 /// [`BackgroundTask::next_id`].
 static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -283,8 +290,10 @@ static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// A detached background sub-agent (every `task` runs detached) or background
 /// command/cron: it runs concurrently with the main agent, streaming into
 /// `log`; when `done`, its `result` is delivered into the conversation and the
-/// entry is pruned. Shared via [`ToolContext::background_tasks`] so the
-/// frontend can show live progress.
+/// entry is pruned — except a finished [`BackgroundKind::Command`], which stays
+/// for [`BACKGROUND_COMMAND_RETENTION`] so `/background` can still show it.
+/// Shared via [`ToolContext::background_tasks`] so the frontend can show live
+/// progress.
 #[derive(Debug, Clone, Default)]
 pub struct BackgroundTask {
     /// Stable id for the run — shown to the model and used for delivery matching.
@@ -314,6 +323,12 @@ pub struct BackgroundTask {
     /// Whether the task was cancelled by the parent (`task_cancel`) — its result
     /// (if any) is discarded, not delivered.
     pub cancelled: bool,
+    /// When this entry last became finished — `done` or `cancelled` — or `None`
+    /// while it is still running. Only [`BackgroundKind::Command`] reads it: a
+    /// finished command stays in the registry for
+    /// [`BACKGROUND_COMMAND_RETENTION`] so `/background` can still show its
+    /// output, while other kinds are pruned on delivery as before.
+    pub finished_at: Option<std::time::SystemTime>,
     /// Optional cancellation signal for producers not tracked in `hrdr-agent`'s
     /// `bg_handles` (such as [`BackgroundKind::Command`]). `task_cancel` and
     /// `abort_background_tasks` call `notify_waiters()` so the spawned task

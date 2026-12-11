@@ -745,6 +745,7 @@ async fn spawn_background(
         {
             t.done = true;
             t.result = Some(final_result);
+            t.finished_at = Some(std::time::SystemTime::now());
         }
         // The sub-agent is idle now (RunGuard's drop inside catch_unwind
         // already sets running=false, done=true), but its answer is still
@@ -2029,6 +2030,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 Some(t) => {
                     t.cancelled = true;
                     t.done = true;
+                    t.finished_at = Some(std::time::SystemTime::now());
                     (t.kind, t.cancel_notify.clone())
                 }
                 None if !aborted => anyhow::bail!(

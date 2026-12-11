@@ -1,8 +1,10 @@
 # 04 — Background shell panel
 
-Status: **slice 1 shipped** (2026-12-11); slice 2 planned. Running commands show
-a status count and a live panel, with a click or `/background` opening a
-snapshot of the command's output. Finished-command retention is slice 2.
+Status: **slices 1–2 shipped** (2026-12-11, 2026-12-12). Running commands show a
+status count and a live panel, with a click or `/background` opening a snapshot
+of the command's output; finished commands are retained for 10 minutes so
+`/background` can still show them. What remains open is presentation — keyboard
+selection, a live popup, and the view scope.
 
 ## Goal
 
@@ -14,12 +16,12 @@ available on demand.
 ## What exists today (verified 2026-12-11)
 
 - **The registry.** `BackgroundTask` (`crates/hrdr-tools/src/lib.rs`) has
-  `id, kind, command_type, tool_id, label, log, done, result, delivered, cancelled, cancel_notify`
-  — no timestamps. `BackgroundKind::{Task, Cron, Command}` distinguishes
-  sub-agents, crons and detached commands; `BackgroundStatus` (`Running` /
-  `Done` / `Cancelled`) is derived from the flags by `BackgroundTask::status`.
-  The per-agent registry is `ToolContext::background_tasks`
-  (`Arc<Mutex<Vec<BackgroundTask>>>`).
+  `id, kind, command_type, tool_id, label, log, done, result, delivered, cancelled, finished_at, cancel_notify`
+  (the `finished_at` timestamp arrived with slice 2).
+  `BackgroundKind::{Task, Cron, Command}` distinguishes sub-agents, crons and
+  detached commands; `BackgroundStatus` (`Running` / `Done` / `Cancelled`) is
+  derived from the flags by `BackgroundTask::status`. The per-agent registry is
+  `ToolContext::background_tasks` (`Arc<Mutex<Vec<BackgroundTask>>>`).
 - **The TUI sees one registry only.** It clones the _session_ agent's registry
   once at construction (`App::background_tasks`, from `Agent::background_tasks`
   in `crates/hrdr-agent/src/agent_impl.rs`, set in
@@ -58,22 +60,25 @@ available on demand.
   have no app or editor binding (the vim engine does not model `KeyCode::F`).
 - **Lifecycle.** `Agent::drain_background`
   (`crates/hrdr-agent/src/turn_state.rs`) marks finished entries delivered and
-  **prunes everything delivered or cancelled**, so a finished command disappears
-  at the next request. A resume from `PersistedBackgroundTask`
-  (`crates/hrdr-agent/src/session.rs`, keeping only `id`, `kind`, `label`)
-  renders a "stopped and will not report back" notice in `restored()` without
-  re-adding rows. Before slice 1 `App::spinner_live` did not read the registry,
-  and the run loop selects on input, messages and the ticker
-  (`wait_for_event_until` in `crates/hrdr-tui/src/tui.rs`), so a completion was
-  neither shown nor auto-delivered until the next wake. Every wake then runs
-  `App::maybe_deliver_background` (`crates/hrdr-tui/src/app.rs`), which launches
-  an empty turn whenever any entry is `done && !delivered && !cancelled`, with
-  no kind filter; a finished command is therefore delivered (and pruned by
-  `drain_background`) as soon as the loop wakes. `spinner_live` now also reads
-  the registry (slice 1): it stays live while a command runs and while any entry
-  is `done && !delivered && !cancelled`. That is what provides the wake: the
-  ticker keeps firing while one runs, and the first loop pass after it finishes
-  reaches `maybe_deliver_background`.
+  prunes the ones nothing is owed: delivered or cancelled. _(As of slice 2 a
+  finished `BackgroundKind::Command` is the exception — it is kept for
+  `BACKGROUND_COMMAND_RETENTION` instead, see
+  [Slice 2](#slice-2--finished-commands-shipped).)_ A resume from
+  `PersistedBackgroundTask` (`crates/hrdr-agent/src/session.rs`, keeping only
+  `id`, `kind`, `label`) renders a "stopped and will not report back" notice in
+  `restored()` without re-adding rows. Before slice 1 `App::spinner_live` did
+  not read the registry, and the run loop selects on input, messages and the
+  ticker (`wait_for_event_until` in `crates/hrdr-tui/src/tui.rs`), so a
+  completion was neither shown nor auto-delivered until the next wake. Every
+  wake then runs `App::maybe_deliver_background` (`crates/hrdr-tui/src/app.rs`),
+  which launches an empty turn whenever any entry is
+  `done && !delivered && !cancelled`, with no kind filter; a finished command is
+  therefore delivered as soon as the loop wakes (since slice 2 it is retained
+  for the window rather than pruned by that delivery). `spinner_live` now also
+  reads the registry (slice 1): it stays live while a command runs and while any
+  entry is `done && !delivered && !cancelled`. That is what provides the wake:
+  the ticker keeps firing while one runs, and the first loop pass after it
+  finishes reaches `maybe_deliver_background`.
 
 `hrdr_app::subagents::panel_items` is the intended merge of blocking agents and
 background rows but has **test-only callers** and no kind filter (it includes
@@ -110,35 +115,42 @@ Files: `crates/hrdr-app/src/lib.rs` (`SLASH_COMMANDS` and `HELP_GROUPS`),
 row/popup helpers), `crates/hrdr-tui/src/ui.rs`, and
 `crates/hrdr-tui/src/app.rs`. No retention change.
 
-## Slice 2 — finished commands
+## Slice 2 — finished commands (shipped)
 
-- Add `finished_at: Option<SystemTime>` to `BackgroundTask`, set on completion
-  and on cancel.
-- Stop pruning finished `BackgroundKind::Command` entries in `drain_background`;
-  expire them after the decided window (~10 minutes), while a running one never
-  expires.
-- Decide whether an idle auto-delivery turn should still fire for a finished
-  command: `App::maybe_deliver_background` has no kind filter, so with pruning
-  relaxed every finished command still launches an empty model turn (cost and
-  transcript noise) just to mark it delivered. Either keep that, so the model
-  learns the command ended, or exempt a command the panel already shows; say
-  which.
-- Decide how a retained, already-`delivered` command row ages out. Retention is
-  agent-side, so the expiry is a pure prune over `finished_at` that runs in
-  `drain_background`, not in the panel; a cancelled entry keeps its cancel time
-  and follows the same window.
-- Optionally keyboard selection in the panel and a popup that refreshes live
-  while open.
-- Decide whether the panel shows the session-wide view or the viewed agent's
-  registry — sub-agent commands are currently invisible either way and would
-  need a shared registry or an explicit merge.
+- `BackgroundTask::finished_at: Option<SystemTime>` is set when an entry becomes
+  finished — `None` while it runs. Every producer stamps it: the `ShellTool`
+  background completion path, the cancel paths (`task_cancel`, the cron fire
+  `cron cancel` discards), sub-agent completion, and cron delivery. Only
+  `BackgroundKind::Command` reads it.
+- `drain_background` still delivers a finished command, so the model learns it
+  ended — the idle auto-delivery turn is kept, not exempted. What changed is the
+  prune: a `BackgroundKind::Command` entry is kept until
+  `BACKGROUND_COMMAND_RETENTION` (`crates/hrdr-tools/src/lib.rs`, 10 minutes)
+  has passed since its `finished_at`, while a running command is never pruned.
+  Every other kind keeps the delivered-or-cancelled prune.
+- A cancelled command lives in the same window as a finished one. A finished
+  entry with no `finished_at` (a legacy or hand-built entry) has no window to
+  sit in and is pruned as before. The expiry is the pure helper
+  `command_expired` in `crates/hrdr-agent/src/turn_state.rs`, so tests use
+  crafted times, never sleeps.
+- Retention is agent-side, so the expiry runs in `drain_background`, not in the
+  panel: a retained entry disappears on the first drain after its window, which
+  for an already-delivered command is the next turn.
+
+Still open — presentation only, no decision taken:
+
+- Keyboard selection in the panel (Ctrl+B is vim page-up, F-keys are the free
+  space; F2 is optional).
+- A popup that refreshes live while it is open, instead of a snapshot.
+- Whether the panel reads the session-wide registry or the viewed agent's
+  registry — sub-agent commands are invisible either way today.
 
 ## Traps
 
 - `panel_items` counts sub-agents and must not be reused as-is; its title is the
   first line of `log`, where a command row wants `label`.
-- Finished rows are pruned by delivery, so retention is agent-side, not
-  view-side.
+- Retention is agent-side, not view-side: `drain_background` owns the expiry, so
+  the panel never has to age a row out itself.
 - The registry the TUI holds is the main agent's only.
 - Clone the rows before rendering; never render while holding the registry lock.
 - The status-bar hit rect must be computed from the laid-out spans the bar
