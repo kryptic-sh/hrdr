@@ -954,13 +954,46 @@ live here:
 
 ## Owed right now
 
-- **Custom status-line command and usage stats** — requested 2026-12-12; the
-  design is [plan 05](plan/05-statusline-usage.md). The custom command
-  (`[ui] statusline_command`, JSON on stdin, ANSI on stdout) is the first slice;
-  hudr's `cli`-feature split must publish before hrdr can depend on it with
-  `default-features = false`. Open decision: whether the in-process hudr bar
-  becomes the **default** status line (losing the clickable `bg N`/session hit
-  rectangles) or stays an opt-in `statusbar` mode next to today's bar.
+- **hudr's in-process status line** — the custom-command half of
+  [plan 05](plan/05-statusline-usage.md) shipped 2026-12-12
+  (`statusline_command` / `statusline_interval_secs`). What remains:
+  - **`statusbar = "hudr"`**, the in-process renderer. Needs hudr 0.4.1+
+    published with its `cli` feature split, then a `default-features = false`
+    dependency; the payload and the ANSI→spans parser are already in place
+    (`hrdr_app::statusline_payload`, `hrdr_tui::ansi::parse_line`).
+  - **Open decision for the owner:** whether the in-process hudr bar becomes the
+    **default** status line (losing the clickable `bg N` count, as any custom
+    line already does — a custom line publishes no hit rects) or stays an opt-in
+    `statusbar` mode next to today's bar. The recommendation is opt-in first.
+  - **hudr compatibility:** plan 05's payload section notes hudr's ingester
+    reads `cost.total_usd`, `vim.mode` and `subagents`, not this document's flat
+    `cost_usd` / `vim_mode` / `subagents_*`. Slice B emits the flat document
+    only, so the two sides must land together — either hudr learns the flat keys
+    or the payload grows the nested objects.
+  - **Provider quota / rate-limit fields** (Anthropic `anthropic-ratelimit-*`
+    headers → `quota`/`rate_limits` in the payload), the last item in the plan's
+    order of work. OpenAI has no account-usage endpoint called today; its
+    per-call `usage` object is the source.
+  - **Windows behaviour of the custom command is CI-only.** The `cmd /C` arm and
+    the child/pipe/timeout path compile but were never exercised on this machine
+    — Linux is what the slice's tests ran on. The status-line e2e tests are
+    `#[cfg(unix)]` (they assert through a shell script), so a Windows-only
+    regression in the spawn path surfaces only in CI's runner.
+  - **The timeout kills the shell it started, not what that shell started.** A
+    `statusline_command` that backgrounds a child (`hudr &`, a wrapper script
+    that forks) keeps it alive past the 2 s timeout and past a panic in the
+    runner: `tokio::process` kills the child it owns, and `kill_on_drop` covers
+    only that one process. The payload is written to its stdin and stdout is
+    closed with the pipe, so the orphan usually exits on its own — but nothing
+    enforces it. Fix: put the child in its own process group (Unix
+    `setsid`/`process_group`) or a Windows Job object and kill the group; the
+    docs' "killed at the timeout" wording stays scoped to the shell until then.
+  - **A panicking status-line runner does not mark the terminal lost.** The
+    `caught()` guard turns a panic into an error, but the process-global panic
+    hook has already left the alt screen and dropped raw mode; unlike a
+    panicking turn nothing sets `terminal_lost`, so the TUI would keep drawing.
+    Nothing in `run` can panic today, so this is a completeness note rather than
+    a live bug.
 
 - **A multi-line ANSI string sequence leaks its continuation lines.**
   `hrdr_tools::ansi::clean` runs per line, so a DCS/OSC payload that spans lines
@@ -993,7 +1026,10 @@ live here:
   and environment say, because `LaunchOverrides` carries agent settings only.
   Pre-existing for the older flags and newly inherited by the panel cap; fix by
   carrying the UI overrides through the same mechanism (or documenting that CLI
-  display flags are start-up only).
+  display flags are start-up only). The custom status line's own flags
+  (`--statusline-command`, `--statusline-interval-secs`) inherit the same gap:
+  `apply_runtime_config` calls `StatusLine::reconfigure` with the freshly loaded
+  `UiConfig`, so a hot reload drops a command given on the command line.
 
 - **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-02 and
   2026-12-03.** Repeated `main` runs ended red with macOS jobs `cancelled`

@@ -46,6 +46,15 @@ pub struct UiConfig {
     /// Status-bar mode: `none`, `truncate` (default), or `wrap` (see
     /// [`StatusBarMode`]).
     pub statusbar: Option<String>,
+    /// Shell command whose stdout replaces the built-in status bar, e.g. `hudr`.
+    /// It receives the JSON state document on stdin and prints one line of ANSI.
+    /// `None` keeps the built-in bar. CLI `--statusline-command`.
+    pub statusline_command: Option<String>,
+    /// How often the status-line command is re-run while a turn is in flight, in
+    /// seconds. Default 1; `0` re-runs it on events only (turn start/finish,
+    /// usage or count changes, a rename, a resize). CLI
+    /// `--statusline-interval-secs`.
+    pub statusline_interval_secs: u64,
     /// Ring the terminal bell when a turn finishes (after a short minimum
     /// duration, so quick turns stay quiet). Default `true`.
     pub bell: bool,
@@ -70,6 +79,8 @@ impl Default for UiConfig {
             theme: None,
             icons: None,
             statusbar: None,
+            statusline_command: None,
+            statusline_interval_secs: 1,
             bell: true,
             auto_resume: true,
             todo_ttl: DEFAULT_TODO_TTL_TURNS,
@@ -88,6 +99,8 @@ struct UiFileConfig {
     theme: Option<String>,
     icons: Option<String>,
     statusbar: Option<String>,
+    statusline_command: Option<String>,
+    statusline_interval_secs: Option<u64>,
     bell: Option<bool>,
     auto_resume: Option<bool>,
     todo_ttl: Option<u64>,
@@ -121,6 +134,15 @@ impl UiConfig {
     /// `HRDR_*` env, CLI flag) goes through here, so none can bypass the floor.
     pub fn set_todo_panel_max_items(&mut self, value: u16) {
         self.todo_panel_max_items = value.max(1);
+    }
+
+    /// Set (or clear, with an empty/blank command) the status-line command. Every
+    /// source goes through here, so an empty string means "no command" whichever
+    /// one it came from rather than a command that prints nothing and fails on
+    /// every refresh.
+    pub fn set_statusline_command(&mut self, value: impl Into<String>) {
+        let value = value.into();
+        self.statusline_command = (!value.trim().is_empty()).then_some(value);
     }
 
     /// Warn about unrecognized enum-like settings, naming the valid options for
@@ -179,6 +201,12 @@ impl UiConfig {
         if let Some(v) = fc.statusbar {
             self.statusbar = Some(v);
         }
+        if let Some(v) = fc.statusline_command {
+            self.set_statusline_command(v);
+        }
+        if let Some(v) = fc.statusline_interval_secs {
+            self.statusline_interval_secs = v;
+        }
         if let Some(v) = fc.bell {
             self.bell = v;
         }
@@ -212,6 +240,14 @@ const UI_ENV_SETTERS: &[(&str, UiEnvSetter)] = &[
     ("HRDR_THEME", |c, v| c.theme = Some(v)),
     ("HRDR_ICONS", |c, v| c.icons = Some(v)),
     ("HRDR_STATUSBAR", |c, v| c.statusbar = Some(v)),
+    ("HRDR_STATUSLINE_COMMAND", |c, v| {
+        c.set_statusline_command(v)
+    }),
+    ("HRDR_STATUSLINE_INTERVAL_SECS", |c, v| {
+        if let Ok(n) = v.parse() {
+            c.statusline_interval_secs = n;
+        }
+    }),
     ("HRDR_BELL", |c, v| {
         if let Some(b) = parse_env_bool(&v) {
             c.bell = b;
@@ -287,6 +323,8 @@ mod tests {
             auto_resume = false
             todo_ttl = 10
             todo_panel_max_items = 8
+            statusline_command = "hudr --bar"
+            statusline_interval_secs = 0
             # agent-side keys are ignored, not an error:
             model = "qwen3"
             temperature = 0.5
@@ -299,6 +337,8 @@ mod tests {
         assert_eq!(cfg.theme.as_deref(), Some("dark"));
         assert_eq!(cfg.icons.as_deref(), Some("ascii"));
         assert_eq!(cfg.statusbar.as_deref(), Some("wrap"));
+        assert_eq!(cfg.statusline_command.as_deref(), Some("hudr --bar"));
+        assert_eq!(cfg.statusline_interval_secs, 0);
         assert!(!cfg.bell);
         assert!(!cfg.auto_resume);
         assert_eq!(cfg.todo_ttl, 10);
@@ -310,12 +350,14 @@ mod tests {
         assert!(d.bell && d.auto_resume);
         assert_eq!(d.todo_ttl, DEFAULT_TODO_TTL_TURNS);
         assert_eq!(d.todo_panel_max_items, DEFAULT_TODO_PANEL_MAX_ITEMS);
+        assert_eq!(d.statusline_command, None);
+        assert_eq!(d.statusline_interval_secs, 1);
     }
 
-    /// Serializes every test that touches `HRDR_TODO_PANEL_MAX_ITEMS`:
+    /// Serializes every test in this module that touches the environment:
     /// `set_var` is process-global, and `unsafe` because a concurrent reader is
     /// undefined behaviour — the rule `hrdr-agent`'s env tests follow.
-    static TODO_PANEL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Restores an environment variable, including when an assertion panics.
     struct RestoreEnv {
@@ -325,8 +367,8 @@ mod tests {
 
     impl Drop for RestoreEnv {
         fn drop(&mut self) {
-            // SAFETY: the test that owns this guard holds TODO_PANEL_ENV_LOCK
-            // for its whole body.
+            // SAFETY: the test that owns this guard holds ENV_LOCK for its whole
+            // body.
             unsafe {
                 match &self.previous {
                     Some(value) => std::env::set_var(self.name, value),
@@ -342,7 +384,7 @@ mod tests {
     #[test]
     fn todo_panel_max_items_comes_from_file_and_env_and_never_pages_zero() {
         const VAR: &str = "HRDR_TODO_PANEL_MAX_ITEMS";
-        let _lock = TODO_PANEL_ENV_LOCK
+        let _lock = ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let _restore = RestoreEnv {
@@ -355,7 +397,7 @@ mod tests {
         cfg.apply_file(fc);
         assert_eq!(cfg.todo_panel_max_items, 2);
 
-        // SAFETY: this test holds TODO_PANEL_ENV_LOCK, and `_restore` puts the
+        // SAFETY: this test holds ENV_LOCK, and `_restore` puts the
         // variable back even if an assertion below panics.
         unsafe { std::env::set_var(VAR, "3") };
         let mut cfg = UiConfig::default();
@@ -367,6 +409,58 @@ mod tests {
         unsafe { std::env::set_var(VAR, "0") };
         let (cfg, _) = UiConfig::load_diagnosed();
         assert_eq!(cfg.todo_panel_max_items, 1, "a zero page is clamped to one");
+    }
+
+    /// The status-line command and its interval are real config items: the env
+    /// vars set both, and a blank command resolves to `None` (no command) rather
+    /// than a command that prints nothing and fails on every refresh.
+    #[test]
+    fn statusline_command_and_interval_come_from_env() {
+        const COMMAND: &str = "HRDR_STATUSLINE_COMMAND";
+        const INTERVAL: &str = "HRDR_STATUSLINE_INTERVAL_SECS";
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore_command = RestoreEnv {
+            name: COMMAND,
+            previous: std::env::var_os(COMMAND),
+        };
+        let _restore_interval = RestoreEnv {
+            name: INTERVAL,
+            previous: std::env::var_os(INTERVAL),
+        };
+
+        // SAFETY: this test holds ENV_LOCK, and the guards above put both
+        // variables back even if an assertion below panics.
+        unsafe {
+            std::env::set_var(COMMAND, "hudr --bar");
+            std::env::set_var(INTERVAL, "5");
+        }
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert_eq!(cfg.statusline_command.as_deref(), Some("hudr --bar"));
+        assert_eq!(cfg.statusline_interval_secs, 5);
+
+        // 0 is meaningful — events only — and must survive.
+        // SAFETY: as above.
+        unsafe { std::env::set_var(INTERVAL, "0") };
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert_eq!(cfg.statusline_interval_secs, 0);
+
+        // A blank command means "back to the built-in bar".
+        // SAFETY: as above.
+        unsafe { std::env::set_var(COMMAND, "   ") };
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert_eq!(cfg.statusline_command, None);
+
+        // A non-numeric interval is ignored, keeping the default.
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var(INTERVAL, "often");
+            std::env::remove_var(COMMAND);
+        }
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert_eq!(cfg.statusline_interval_secs, 1);
+        assert_eq!(cfg.statusline_command, None);
     }
 
     /// ONE `config.toml`, TWO readers — and the agent's reader now refuses
@@ -389,6 +483,8 @@ mod tests {
             theme = "tokyonight"
             icons = "nerd"
             statusbar = "truncate"
+            statusline_command = "hudr"
+            statusline_interval_secs = 2
             bell = true
             auto_resume = true
             todo_ttl = 10
@@ -400,6 +496,8 @@ mod tests {
         let mut cfg = UiConfig::default();
         cfg.apply_file(ui);
         assert_eq!(cfg.statusbar.as_deref(), Some("truncate"));
+        assert_eq!(cfg.statusline_command.as_deref(), Some("hudr"));
+        assert_eq!(cfg.statusline_interval_secs, 2);
         assert_eq!(cfg.todo_panel_max_items, 8);
 
         // …and the AGENT accepts the same file rather than refusing to start.

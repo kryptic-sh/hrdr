@@ -24,6 +24,7 @@ use crate::ui;
 use hrdr_agent::AgentConfig;
 
 mod messaging;
+mod statusline;
 mod title;
 
 /// Stand-in for the binary's `art.txt` (the TUI takes the art from its caller).

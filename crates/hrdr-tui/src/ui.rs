@@ -44,8 +44,9 @@ fn todo_sort_key(status: &str) -> u8 {
 }
 
 /// Whether a task is over — completed or cancelled. The panel folds these away
-/// behind one row (see [`todo_lines`]).
-fn todo_is_finished(status: &str) -> bool {
+/// behind one row (see [`todo_lines`]), and the status-line payload counts what
+/// is left.
+pub(crate) fn todo_is_finished(status: &str) -> bool {
     matches!(status, "completed" | "cancelled")
 }
 
@@ -64,6 +65,10 @@ fn agent_sort_key(row: &hrdr_app::PaneRow) -> u8 {
 pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     app.logo_visible = false;
+    // The status-line payload carries the width the command should render for:
+    // the row's content width, not the terminal's, because the block chrome
+    // takes its padding columns out of what the line can use.
+    app.terminal_width = inner_width(area.width as usize);
 
     // Bring every pane up to date with its agent *before* anything reads one: the
     // loader's height, the status bar and the transcript must all describe the same
@@ -104,8 +109,14 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     // what separates it from the tinted input pane above.
     let (sb_left, sb_right, sb_background) = build_status_sections(app);
     let sb_inner = inner_width(area.width as usize);
+    // A custom status-line command renders exactly one row once it has something
+    // to say: its line, or — when no line has ever landed — the failure that
+    // explains why. Until then the native bar sizes the row, so start-up looks
+    // unchanged.
+    let custom_row = app.status_line.line().is_some() || app.status_line.shows_error();
     let sb_rows: u16 = match app.statusbar_mode {
         StatusBarMode::None => 0,
+        _ if custom_row => 1,
         StatusBarMode::Truncate => 1,
         StatusBarMode::Wrap => {
             // Wrap packs both sides into the flow; size for the combined set.
@@ -130,9 +141,19 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     draw_input(f, app, chunks[input_idx]);
     if let Some(i) = statusbar_idx {
         draw_statusbar(f, app, chunks[i], &sb_left, &sb_right, sb_background);
+        // Ask the status-line command for a fresh line when the document it
+        // would draw has moved (or a turn is running and the interval is due).
+        // Spawns nothing on a frame that changed nothing, and never waits on the
+        // child: the result arrives as a `TurnMsg` and the next frame paints it.
+        // A hidden bar (`statusbar = "none"`) runs nothing at all.
+        app.refresh_statusline();
     } else {
         // No bar to click: drop the previous frame's count rect.
         app.background_button = None;
+        // Nothing is painted while the bar is hidden, so the payload the runner
+        // remembers is one no reader saw: forget it, and the first visible frame
+        // runs the command again instead of trusting a stale line.
+        app.status_line.invalidate();
     }
 
     // The `/model` selector and `/resume` picker are full modals; when one is
@@ -845,7 +866,7 @@ fn draw_session_selector(
 }
 
 /// Truncate `s` to at most `max` characters, appending `…` when it was cut.
-fn truncate_chars(s: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
@@ -2121,29 +2142,20 @@ fn status_section_width(s: &StatusSection) -> usize {
     s.1.iter().map(Span::width).sum()
 }
 
-/// Build the status-bar sections from the shared content model
-/// ([`hrdr_app::status_sections`] — the shared sections/priorities),
-/// mapping each color role onto the terminal theme.
-/// Build the status bar's `(left, right)` sections. The left side carries the
-/// dir/branch/tokens/context/model chrome; the right side carries the session
-/// name, laid out flush-right by [`draw_statusbar`]. The third element is the
-/// left-side index of the running-command count section, when it exists at all,
-/// so the drawn bar can publish a click rect for it.
-fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>, Option<usize>) {
-    let t = &app.theme;
+/// The bar's inputs, assembled from the agent on screen.
+///
+/// Shared by the native bar and the status-line payload: a custom command must
+/// describe the same session the built-in bar does, and two derivations of it
+/// would drift. `session` is the (already display-truncated) name the bar
+/// right-aligns; the payload ignores it in favour of the raw one.
+pub(crate) fn status_inputs<'a>(app: &'a App, session: &'a str) -> hrdr_app::StatusInputs<'a> {
     // The bar describes **the agent you are looking at**. Model, provider, context
     // gauge, tokens and cost all come off the active pane's state: a sub-agent on
     // a different provider fills a different window at a different price, and a bar
     // that always reported the main agent's figures was describing a conversation
     // that wasn't on screen.
     let pane = app.panes.active_pane();
-    // Its turn's time-to-first-token — every agent is clocked, so this is the one
-    // on screen rather than the main agent's borrowed for it.
-    let ttft = pane.turn.ttft();
-    // The session name is the session's, whichever agent is being viewed — it is
-    // what the file on disk is called.
-    let session = truncate_chars(&app.state().name, 28);
-    let inputs = hrdr_app::StatusInputs {
+    hrdr_app::StatusInputs {
         dir: &app.dir,
         branch: app.branch.as_deref(),
         tokens_in: pane.state().usage.tokens_in,
@@ -2158,7 +2170,7 @@ fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>, 
         auto_compact_at: pane.auto_compact_at,
         provider: Some(pane.provider()),
         model: pane.model(),
-        session: Some(session.as_str()),
+        session: Some(session),
         sandbox: Some(hrdr_app::sandbox_label(pane.sandbox)),
         // A count of running detached commands only: sub-agents and crons have
         // their own panels, and this one is the way into the command list.
@@ -2170,9 +2182,26 @@ fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>, 
             .effort
             .as_deref()
             .or_else(|| hrdr_app::default_effort(pane.provider())),
-        ttft,
+        // Its turn's time-to-first-token — every agent is clocked, so this is the
+        // one on screen rather than the main agent's borrowed for it.
+        ttft: pane.turn.ttft(),
         nerd_icons: app.icon_mode == hjkl_icons::IconMode::Nerd,
-    };
+    }
+}
+
+/// Build the status bar's `(left, right)` sections from the shared content model
+/// ([`hrdr_app::status_sections`] — the shared sections/priorities), mapping each
+/// color role onto the terminal theme. The left side carries the
+/// dir/branch/tokens/context/model chrome; the right side carries the session
+/// name, laid out flush-right by [`draw_statusbar`]. The third element is the
+/// left-side index of the running-command count section, when it exists at all,
+/// so the drawn bar can publish a click rect for it.
+fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>, Option<usize>) {
+    let t = &app.theme;
+    // The session name is the session's, whichever agent is being viewed — it is
+    // what the file on disk is called.
+    let session = truncate_chars(&app.state().name, 28);
+    let inputs = status_inputs(app, &session);
     let to_sections = |segs: Vec<hrdr_app::StatusSeg>| -> Vec<StatusSection> {
         segs.into_iter()
             .map(|seg| {
@@ -2275,9 +2304,44 @@ fn draw_statusbar(
     app.status_rect = content_rect(area);
     // Replaced below only if the count section survived layout.
     app.background_button = None;
+    // A configured status-line command owns the row once it has something to
+    // say: its spans are painted as they came, truncated to the row, with no hit
+    // rects — the command decides what is drawn, so nothing here is clickable.
+    // A command that has never produced a line but has failed paints the reason
+    // in the native bar's place; a failure nothing reports is a command that
+    // silently does nothing. Only a command that has not run yet leaves the
+    // native bar up.
     let t = &app.theme;
     let width = area.width as usize;
     let inner = inner_width(width) as usize;
+    if let Some(line) = app.status_line.line() {
+        let spans = custom_status_spans(line, app.status_line.error(), inner, t.dim);
+        // The same block chrome the native bar wears, so the row sits exactly
+        // where it did and select-to-copy reads the painted cells.
+        f.render_widget(
+            Paragraph::new(render_block(
+                vec![Line::from(spans)],
+                width,
+                Color::Reset,
+                None,
+            )),
+            area,
+        );
+        return;
+    }
+    if let Some(reason) = app.status_line.error() {
+        let spans = custom_status_spans(&[], Some(reason), inner, t.dim);
+        f.render_widget(
+            Paragraph::new(render_block(
+                vec![Line::from(spans)],
+                width,
+                Color::Reset,
+                None,
+            )),
+            area,
+        );
+        return;
+    }
     let (lines, placed) = match app.statusbar_mode {
         StatusBarMode::Wrap => {
             // Wrap has no right edge to pin to; pack both sides into the flow.
@@ -2806,7 +2870,7 @@ impl BlockKind {
 }
 
 /// Width available to a block's *content*, i.e. minus the horizontal padding.
-fn inner_width(width: usize) -> u16 {
+pub(crate) fn inner_width(width: usize) -> u16 {
     width.saturating_sub(BLOCK_PAD_X * 2).max(1) as u16
 }
 
@@ -2841,6 +2905,59 @@ fn render_block(
         }
     }
     out.push(pad_line(Vec::new(), width, bg, border));
+    out
+}
+
+/// The custom status line as the row paints it: the command's `line`, cut to
+/// `inner` display columns, with a failure's marker given the columns it needs
+/// before the line takes any.
+///
+/// The marker is appended to a line that may already fill the row, so truncating
+/// afterwards would cut exactly the thing that has to be visible. An empty
+/// `line` is a command that has never produced one, and then the marker is the
+/// whole row.
+fn custom_status_spans(
+    line: &[Span<'static>],
+    error: Option<&str>,
+    inner: usize,
+    dim: Color,
+) -> Vec<Span<'static>> {
+    let Some(reason) = error else {
+        return truncate_spans(line.to_vec(), inner);
+    };
+    let marker = Span::styled(
+        format!(" status line failed ({reason})"),
+        Style::default().fg(dim),
+    );
+    let mut spans = truncate_spans(line.to_vec(), inner.saturating_sub(marker.width()));
+    spans.push(marker);
+    // A marker wider than the row is cut like any other over-long line.
+    truncate_spans(spans, inner)
+}
+
+/// Truncate `spans` to at most `max_w` display columns, dropping whole characters
+/// (never half a wide glyph) from the end. The status row is one line tall, so a
+/// custom status line is cut to it rather than wrapped into rows nobody sees.
+fn truncate_spans(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Span<'static>> {
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    'spans: for span in spans {
+        let mut content = String::new();
+        for c in span.content.chars() {
+            let w = UnicodeWidthChar::width(c).unwrap_or(0);
+            if used + w > max_w {
+                if !content.is_empty() {
+                    out.push(Span::styled(content, span.style));
+                }
+                break 'spans;
+            }
+            content.push(c);
+            used += w;
+        }
+        if !content.is_empty() {
+            out.push(Span::styled(content, span.style));
+        }
+    }
     out
 }
 
@@ -6136,6 +6253,74 @@ mod block_tests {
             format!("{pad}{}{pad}", "x".repeat(inner)),
             "BLOCK_PAD_X bg columns either side"
         );
+    }
+
+    /// `truncate_spans` cuts by display columns: a span that ends exactly on the
+    /// boundary is kept whole, one that would straddle it is dropped rather than
+    /// split, and a character is never cut in half.
+    #[test]
+    fn truncate_spans_cuts_at_column_boundaries() {
+        let joined = |spans: Vec<Span<'static>>| -> String {
+            spans.iter().map(|span| span.content.as_ref()).collect()
+        };
+
+        // Exactly at the boundary: nothing is dropped and nothing more is taken.
+        assert_eq!(joined(truncate_spans(vec![Span::raw("abcd")], 4)), "abcd");
+        // A wide glyph needs two columns, so the one that would straddle the
+        // boundary is dropped whole instead of half-painted.
+        assert_eq!(
+            joined(truncate_spans(vec![Span::raw("ab界")], 3)),
+            "ab",
+            "a two-column glyph does not fit in the last column"
+        );
+        assert_eq!(
+            joined(truncate_spans(vec![Span::raw("ab界")], 4)),
+            "ab界",
+            "and it fits whole when there is room"
+        );
+        // The cut is per character, never per byte: a multi-byte one-column char
+        // is kept or dropped as a unit.
+        assert_eq!(joined(truncate_spans(vec![Span::raw("aé")], 1)), "a");
+
+        // Degenerate inputs draw nothing rather than panicking.
+        assert!(truncate_spans(Vec::new(), 5).is_empty());
+        assert!(truncate_spans(vec![Span::raw("text")], 0).is_empty());
+    }
+
+    /// The failure marker keeps its own columns even when the line fills the row:
+    /// truncating the pair afterwards would cut exactly what has to be visible.
+    #[test]
+    fn the_failure_marker_is_not_truncated_away_by_a_full_width_line() {
+        let inner = 60;
+        let line = vec![Span::raw("y".repeat(inner))];
+        let spans = custom_status_spans(&line, Some("exited with 3"), inner, Color::Reset);
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            text.ends_with(" status line failed (exited with 3)"),
+            "the marker survives a full row: {text:?}"
+        );
+        assert!(
+            text.starts_with('y'),
+            "the line keeps what is left: {text:?}"
+        );
+        assert_eq!(spans.iter().map(Span::width).sum::<usize>(), inner);
+    }
+
+    /// A command that never produced a line still says why: the marker is the
+    /// whole row, in place of the native bar.
+    #[test]
+    fn without_a_line_the_failure_is_the_whole_row() {
+        let spans = custom_status_spans(&[], Some("no output"), 40, Color::Reset);
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, " status line failed (no output)");
+    }
+
+    /// A row too narrow for the marker cuts it to fit rather than writing past
+    /// the row.
+    #[test]
+    fn a_failure_marker_wider_than_the_row_is_cut_to_it() {
+        let spans = custom_status_spans(&[], Some("timed out after 2s"), 10, Color::Reset);
+        assert_eq!(spans.iter().map(Span::width).sum::<usize>(), 10);
     }
 
     /// Backgrounds by kind: the model's voice (output + thinking) sits on the

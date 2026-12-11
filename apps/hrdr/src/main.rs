@@ -275,6 +275,16 @@ struct Cli {
     #[arg(long, global = true)]
     statusbar: Option<String>,
 
+    /// Shell command whose stdout replaces the status bar: it receives the
+    /// session's JSON state on stdin and prints one ANSI line (`hudr`).
+    #[arg(long = "statusline-command", global = true, value_name = "COMMAND")]
+    statusline_command: Option<String>,
+
+    /// Seconds between status-line command runs while a turn is in flight
+    /// (default 1; 0 = refresh on events only).
+    #[arg(long = "statusline-interval-secs", global = true, value_name = "SECS")]
+    statusline_interval_secs: Option<u64>,
+
     /// Turns a completed TODO item stays visible before it's pruned (default 5).
     #[arg(long, global = true)]
     todo_ttl: Option<u64>,
@@ -1074,6 +1084,14 @@ async fn main() -> Result<()> {
     }
     if let Some(s) = cli.statusbar {
         ui.statusbar = Some(s);
+    }
+    // An empty command clears the config file's value: `--statusline-command ''`
+    // is how you get the built-in bar back without editing the file.
+    if let Some(s) = cli.statusline_command {
+        ui.set_statusline_command(s);
+    }
+    if let Some(n) = cli.statusline_interval_secs {
+        ui.statusline_interval_secs = n;
     }
     if let Some(p) = cli.prompt_cache {
         config.prompt_cache = Some(p);
@@ -2224,6 +2242,7 @@ mod retention_cli_tests {
     use clap::Parser;
     use clap::error::ErrorKind;
     use hrdr_agent::AgentConfig;
+    use hrdr_app::UiConfig;
 
     #[test]
     fn retention_flags_parse_and_apply() {
@@ -2283,6 +2302,36 @@ mod retention_cli_tests {
     fn todo_panel_max_items_flag_parses() {
         let cli = Cli::try_parse_from(["hrdr", "--todo-panel-max-items", "2"]).unwrap();
         assert_eq!(cli.todo_panel_max_items, Some(2));
+    }
+
+    /// The status-line command and its interval are real flags, and an empty
+    /// command clears a configured one rather than running a command that prints
+    /// nothing.
+    #[test]
+    fn statusline_flags_parse_and_an_empty_command_clears() {
+        let cli = Cli::try_parse_from([
+            "hrdr",
+            "--statusline-command",
+            "hudr",
+            "--statusline-interval-secs",
+            "0",
+        ])
+        .unwrap();
+        assert_eq!(cli.statusline_command.as_deref(), Some("hudr"));
+        assert_eq!(cli.statusline_interval_secs, Some(0));
+
+        let mut ui = UiConfig {
+            statusline_command: Some("hudr".to_string()),
+            ..Default::default()
+        };
+        let cli = Cli::try_parse_from(["hrdr", "--statusline-command", ""]).unwrap();
+        ui.set_statusline_command(cli.statusline_command.unwrap());
+        assert_eq!(ui.statusline_command, None);
+
+        // Omitted flags leave the configured value alone.
+        let cli = Cli::try_parse_from(["hrdr"]).unwrap();
+        assert_eq!(cli.statusline_command, None);
+        assert_eq!(cli.statusline_interval_secs, None);
     }
 
     /// The deprecated `--session-*-after` flags are GONE: only the

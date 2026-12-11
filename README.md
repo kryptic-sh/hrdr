@@ -1358,6 +1358,83 @@ Configuration (CLI flags override env):
 built-in preset or a `[providers.<name>]` table — and nothing outside a provider
 definition can move it.)
 
+### Custom status line
+
+The built-in bar describes the session in hrdr's own layout. To hand that row to
+a program instead — [hudr](https://github.com/kryptic-sh/hudr) is one — set
+`statusline_command`:
+
+```toml
+# In ~/.config/hrdr/config.toml, beside the other UI keys (there is no [ui] table):
+statusline_command = "hudr"   # any shell command; $HRDR_STATUSLINE_COMMAND, --statusline-command
+statusline_interval_secs = 1  # 0 = refresh on events only; $HRDR_STATUSLINE_INTERVAL_SECS, --statusline-interval-secs
+```
+
+hrdr writes one JSON document to the command's **stdin** and closes it, then
+paints what the command prints on **stdout** as the status row. The output is
+ANSI text (16/256/truecolour, bold, dim, italic, underline, reverse); only its
+first line is painted, truncated to the row's content width. The command runs
+through `/bin/sh -c` on Unix and `cmd /C` on Windows, and its stderr is
+discarded.
+
+The line is re-rendered when the document it would draw changes — turn
+start/finish, usage, the sub-agent and task counts, a rename, a terminal resize
+— and, while a turn is in flight, once per `statusline_interval_secs` (set `0`
+to re-render on events only, so a command that animates stands still between
+them). At most one run is in flight at a time, none of it blocks the UI, and a
+run is killed after 2 seconds (the shell hrdr started; a child that shell
+backgrounds is its own). A run that fails — non-zero exit, no output, the
+timeout, or more than 64 KiB of output — leaves the last good line in place with
+a dim `status line failed (…)` beside it, so the bar is never blanked; a command
+that has not produced a single line yet paints that reason in the native bar's
+place, and the failure is raised as a notice once rather than on every frame.
+
+The document (one line; keys are only ever added, and an unknown value is
+`null`, never absent):
+
+```json
+{
+  "product": "hrdr",
+  "dir": "/abs/cwd",
+  "branch": "main",
+  "session": "hrdr",
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-6",
+  "effort": "high",
+  "sandbox": "Write",
+  "vim_mode": "normal",
+  "tokens_in": 1200,
+  "tokens_out": 90,
+  "ctx_used": 900,
+  "context_window": 200000,
+  "auto_compact_enabled": true,
+  "compaction_reserved": 33000,
+  "auto_compact_at": 167000,
+  "cost_usd": 0.42,
+  "cost_partial": false,
+  "cache_read_tokens": 800,
+  "cache_write_tokens": 120,
+  "subagents_running": 1,
+  "background_running": 0,
+  "subagents_total": 2,
+  "task_count": 3,
+  "ttft": 1.5,
+  "terminal_width": 120,
+  "agent_state": "working"
+}
+```
+
+`dir` is the **absolute** working directory (not the `~`-collapsed form the bar
+shows), so the command can resolve the Git branch and repository itself.
+`cost_partial` marks `cost_usd` as a floor: some call ran on a model the catalog
+could not price. `agent_state` is `working`, `compacting` or `idle`.
+`terminal_width` is the room the line actually has — the terminal's columns less
+the bar's padding — not the terminal's own width.
+
+Two costs to know about: the row is not clickable while a custom command renders
+it (the running-command count can no longer open the list), and
+`statusbar = "none"` still hides the row altogether.
+
 ## Recommended companion tools
 
 hrdr works with zero extra tools installed, but the agent is more capable when

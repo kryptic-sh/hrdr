@@ -21,9 +21,6 @@ use ratatui::text::Span;
 /// either side of it stays one run because the style did not move. Only
 /// `;`-separated SGR parameters are understood; colon-form (`38:2::…`) is
 /// dropped whole and leaves the run's style alone.
-// Crate-internal for now: the status-line renderer that writes the row is the
-// next slice, so until it lands the tests below are the only caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn parse_line(input: &str) -> Vec<Span<'static>> {
     let first = input.split('\n').next().unwrap_or_default();
     // A mid-line CR is a redraw: the row shows what was written after it, the

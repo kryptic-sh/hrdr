@@ -1112,6 +1112,10 @@ pub(crate) struct FileConfig {
     pub(crate) _ui_icons: Option<toml::Value>,
     #[serde(default, rename = "statusbar")]
     pub(crate) _ui_statusbar: Option<toml::Value>,
+    #[serde(default, rename = "statusline_command")]
+    pub(crate) _ui_statusline_command: Option<toml::Value>,
+    #[serde(default, rename = "statusline_interval_secs")]
+    pub(crate) _ui_statusline_interval_secs: Option<toml::Value>,
     #[serde(default, rename = "bell")]
     pub(crate) _ui_bell: Option<toml::Value>,
     #[serde(default, rename = "auto_resume")]

@@ -1,0 +1,678 @@
+//! The custom `statusline_command` runner: one shell command at a time, its
+//! stdout parsed into the bar's spans, its failure kept beside the last good
+//! line instead of blanking the row.
+//!
+//! Nothing here runs on the UI thread. [`App::refresh_statusline`] builds the
+//! payload and, when the line it describes has moved, spawns the command and
+//! returns; the child's result comes back as [`TurnMsg::StatusLine`] and is
+//! painted by a later frame. The payload carries every input the bar shows —
+//! turn state, usage, sub-agent and task counts, session name, cwd, terminal
+//! width — so a changed document *is* the "the line is stale" signal, and a
+//! command that renders time-varying output also re-runs on the configured
+//! interval while a turn is in flight.
+
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::time::{Duration, Instant};
+
+use futures_util::FutureExt;
+use ratatui::text::Span;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+use super::{App, TurnMsg};
+
+/// How long one run may take before it is killed and its previous line kept.
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Most stdout bytes one run may produce. A command that floods its output is
+/// reported as a failure — the reader is told, rather than the run sitting on a
+/// full pipe until the timeout — and its child is killed; whatever a line longer
+/// than the terminal would draw is truncated on the way to the row.
+const MAX_OUTPUT: u64 = 64 * 1024;
+
+/// The custom status-line command: what to run, how often, and what the last run
+/// produced.
+pub(crate) struct StatusLine {
+    /// The shell command; `None` keeps the built-in bar.
+    command: Option<String>,
+    /// Minimum spacing between the extra runs made while a turn is in flight;
+    /// zero re-runs on events only.
+    interval: Duration,
+    /// The last good line, parsed from the command's ANSI stdout.
+    line: Option<Vec<Span<'static>>>,
+    /// Why the last run produced no line, shown as a dim suffix. Kept across
+    /// runs so the reader sees it beside the line that is still on screen.
+    error: Option<String>,
+    /// The failure a notice has already been raised for. One notice per distinct
+    /// error: a command that fails on every interval is not a toast storm.
+    notified: Option<String>,
+    /// A run is in flight: at most one at a time, so a slow command cannot
+    /// pile up processes behind the UI.
+    in_flight: bool,
+    /// Bumped for every run. A result carries the generation it was started
+    /// under, so one whose command has since been reloaded away — or that a
+    /// newer run has replaced — is dropped instead of painted over the state it
+    /// no longer describes.
+    generation: u64,
+    /// The payload the in-flight (or last completed) run was given, and when it
+    /// started — the pair the staleness check compares against.
+    last_payload: Option<String>,
+    last_started: Option<Instant>,
+}
+
+impl StatusLine {
+    pub(crate) fn new(command: Option<String>, interval_secs: u64) -> Self {
+        Self {
+            command,
+            interval: Duration::from_secs(interval_secs),
+            line: None,
+            error: None,
+            notified: None,
+            in_flight: false,
+            generation: 0,
+            last_payload: None,
+            last_started: None,
+        }
+    }
+
+    /// Adopt a reloaded command/interval. A different command (or none) starts
+    /// from nothing: the line on screen was produced for a command that is no
+    /// longer configured, and painting it would describe the old renderer. The
+    /// generation carries over, so a run still in flight under the old command
+    /// is recognisable as stale when it lands.
+    pub(crate) fn reconfigure(&mut self, command: Option<String>, interval_secs: u64) {
+        if self.command == command {
+            self.interval = Duration::from_secs(interval_secs);
+            return;
+        }
+        let generation = self.generation.wrapping_add(1);
+        *self = Self::new(command, interval_secs);
+        self.generation = generation;
+    }
+
+    /// Whether a command is configured at all. The cheap answer to "is any of
+    /// this worth doing", asked before the payload is built.
+    pub(crate) fn active(&self) -> bool {
+        self.command.is_some()
+    }
+
+    /// The line to paint, once a run has produced one. `None` means the native
+    /// bar draws the row.
+    pub(crate) fn line(&self) -> Option<&[Span<'static>]> {
+        self.line.as_deref()
+    }
+
+    /// Why the last run produced no line, if it failed.
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Whether the bare failure has to take the row: a command is configured, no
+    /// good line has ever landed, and the last run failed. Then there is no line
+    /// to keep, and the native bar would report the command as working when it
+    /// is not — so the dim reason is painted in its place.
+    pub(crate) fn shows_error(&self) -> bool {
+        self.active() && self.line.is_none() && self.error.is_some()
+    }
+
+    /// Force the next frame to re-run the command, whatever the payload.
+    ///
+    /// Called while the bar is hidden: nothing is painted there, so the payload
+    /// this remembers is one no reader ever saw, and letting it stand would make
+    /// the first visible frame compare equal and keep the stale line.
+    pub(crate) fn invalidate(&mut self) {
+        self.last_payload = None;
+    }
+
+    /// Adopt one run's result: a line replaces the previous one, a failure keeps
+    /// it and records why.
+    ///
+    /// Returns the notice to raise, when the failure is one the reader has not
+    /// already been told about. A result from a superseded generation is ignored
+    /// outright: it describes a document nothing paints any more, and clearing
+    /// `in_flight` for it would let a second run start beside the current one.
+    pub(crate) fn on_result(
+        &mut self,
+        generation: u64,
+        result: Result<Vec<Span<'static>>, String>,
+    ) -> Option<String> {
+        if generation != self.generation {
+            return None;
+        }
+        self.in_flight = false;
+        match result {
+            Ok(spans) if !spans.is_empty() => {
+                self.line = Some(spans);
+                self.error = None;
+                // A good run re-arms the notice: the next failure is news again.
+                self.notified = None;
+                None
+            }
+            // An empty line is a failure, not a blank bar: a command that prints
+            // nothing has said nothing about the session, and blanking the row
+            // would hide the figures that were there.
+            Ok(_) => self.fail("no output".to_string()),
+            Err(reason) => self.fail(reason),
+        }
+    }
+
+    /// Record why a run produced no line, and say whether the reader needs to
+    /// hear about it — once per distinct failure, not once per frame.
+    fn fail(&mut self, reason: String) -> Option<String> {
+        let notice = (self.notified.as_deref() != Some(reason.as_str()))
+            .then(|| format!("status line command failed: {reason}"));
+        self.notified = Some(reason.clone());
+        self.error = Some(reason);
+        notice
+    }
+
+    /// Spawn the command if the line it would draw has moved, or the interval is
+    /// due while a turn runs. Never waits on the child and never runs two at
+    /// once.
+    fn refresh(&mut self, payload: String, running: bool, tx: &mpsc::Sender<TurnMsg>) {
+        let Some(command) = self.command.as_deref() else {
+            return;
+        };
+        if self.in_flight {
+            // The next frame sees the still-changed payload and spawns again.
+            return;
+        }
+        let changed = self.last_payload.as_deref() != Some(payload.as_str());
+        let tick = running
+            && !self.interval.is_zero()
+            && self
+                .last_started
+                .is_none_or(|started| started.elapsed() >= self.interval);
+        if !changed && !tick {
+            return;
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        self.last_payload = Some(payload.clone());
+        self.last_started = Some(Instant::now());
+        self.in_flight = true;
+        spawn(generation, command.to_string(), payload, tx.clone());
+    }
+}
+
+impl App {
+    /// Let the status-line command render the session, if one is configured.
+    ///
+    /// Called once per frame by [`crate::ui::draw`], and only while the status
+    /// row is actually shown. Building the document reads only in-memory state
+    /// (the TODO list's lock is taken and released here, before anything
+    /// renders), and the child is spawned, never awaited.
+    pub(crate) fn refresh_statusline(&mut self) {
+        if !self.status_line.active() {
+            return;
+        }
+        let payload = payload_for(self);
+        // The spinner's own predicate: a sub-agent still working under an idle
+        // main keeps an animating renderer ticking.
+        let running = self.any_pane_running();
+        self.status_line.refresh(payload, running, &self.tx);
+    }
+}
+
+/// The JSON document the command reads on stdin, built from the same inputs the
+/// native bar is built from plus the figures the bar does not show.
+fn payload_for(app: &App) -> String {
+    let pane = app.panes.active_pane();
+    let session = crate::ui::truncate_chars(&app.state().name, 28);
+    let inputs = crate::ui::status_inputs(app, &session);
+    let rows = hrdr_app::pane_rows(&app.panes);
+    let subs = rows.iter().filter(|row| !row.id.is_main());
+    let task_count = app
+        .todos
+        .lock()
+        .map(|todos| {
+            todos
+                .iter()
+                .filter(|task| !crate::ui::todo_is_finished(&task.status))
+                .count()
+        })
+        .unwrap_or(0);
+    let extras = hrdr_app::UsageExtras {
+        // The absolute path, never the `~`-collapsed display form: a renderer
+        // resolves the branch and repository from it.
+        cwd: app.dir_cwd.to_string_lossy().into_owned(),
+        // The raw session name, not the bar's truncated display copy.
+        session: (!app.state().name.is_empty()).then(|| app.state().name.clone()),
+        cost_usd: pane.state().usage.cost_usd,
+        cost_partial: pane.state().usage.cost_partial,
+        cache_read_tokens: pane.state().usage.cache_read_tokens,
+        cache_write_tokens: pane.state().usage.cache_write_tokens,
+        subagents_running: subs
+            .clone()
+            .filter(|row| row.status == hrdr_app::PaneStatus::Running)
+            .count(),
+        subagents_total: subs.count(),
+        task_count,
+        // The plain editor has no vim modes, so it reports none rather than
+        // claiming everyone is in "text" mode.
+        vim_mode: app
+            .vim_mode
+            .then(|| app.editor.mode_label().to_ascii_lowercase()),
+        agent_state: Some(
+            if pane.compacting {
+                "compacting"
+            } else if pane.status == hrdr_app::PaneStatus::Running {
+                "working"
+            } else {
+                "idle"
+            }
+            .to_string(),
+        ),
+        terminal_width: Some(app.terminal_width),
+    };
+    hrdr_app::statusline_json(&hrdr_app::statusline_payload(&inputs, &extras))
+}
+
+/// Run the command off-thread and post its parsed line back to the UI loop.
+fn spawn(generation: u64, command: String, payload: String, tx: mpsc::Sender<TurnMsg>) {
+    tokio::spawn(async move {
+        let result = caught(run(&command, &payload)).await;
+        let _ = tx.send(TurnMsg::StatusLine(generation, result)).await;
+    });
+}
+
+/// One command exchange, with a panic inside it turned into a failure.
+///
+/// The result message is what clears [`StatusLine::in_flight`]; a task that
+/// panicked would never send one, and the command would never run again.
+async fn caught(
+    exchange: impl Future<Output = Result<Vec<Span<'static>>, String>>,
+) -> Result<Vec<Span<'static>>, String> {
+    AssertUnwindSafe(exchange)
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err("the runner panicked".to_string()))
+}
+
+/// Feed `payload` to the command's stdin, close it, and read the ANSI line it
+/// prints. Any failure — it would not start, exited non-zero, said nothing,
+/// flooded [`MAX_OUTPUT`], or outlived [`TIMEOUT`] — comes back as the reason
+/// the previous line is kept.
+async fn run(command: &str, payload: &str) -> Result<Vec<Span<'static>>, String> {
+    let mut child = shell(command)?;
+    let exchange = async {
+        if let Some(mut stdin) = child.stdin.take() {
+            match stdin.write_all(payload.as_bytes()).await {
+                Ok(()) => {
+                    // Closing stdin is how the command learns the document is
+                    // complete. A command that closed it first is fine — some
+                    // only print, and never read.
+                    let _ = stdin.shutdown().await;
+                }
+                // A command that never reads its stdin closes the pipe under
+                // us; that says nothing about the line it prints.
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+                Err(e) => return Err(format!("stdin: {e}")),
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let mut buf = [0u8; 8192];
+            loop {
+                let read = stdout
+                    .read(&mut buf)
+                    .await
+                    .map_err(|e| format!("stdout: {e}"))?;
+                if read == 0 {
+                    break;
+                }
+                // Refusing the bytes past the cap (rather than reading them and
+                // cutting) is what stops a flooding command: it blocks on a full
+                // pipe, and this run ends instead of waiting out the timeout.
+                if out.len() + read > MAX_OUTPUT as usize {
+                    return Err("output too large".to_string());
+                }
+                out.extend_from_slice(&buf[..read]);
+            }
+        }
+        let status = child.wait().await.map_err(|e| format!("wait: {e}"))?;
+        Ok::<_, String>((status, out))
+    };
+    // The child is killed when it is dropped, so a timeout does not leave the
+    // shell we started running. What that shell started is its own: a command
+    // that backgrounds a child keeps it alive past the kill (see the backlog's
+    // process-group entry).
+    let (status, out) = tokio::time::timeout(TIMEOUT, exchange)
+        .await
+        .map_err(|_| format!("timed out after {}s", TIMEOUT.as_secs()))??;
+    if !status.success() {
+        // `ExitStatus`'s Display is platform prose ("exit status: 3",
+        // "exit code: 3"); the row says the number and nothing else.
+        return Err(match status.code() {
+            Some(code) => format!("exited with {code}"),
+            None => format!("killed by signal: {status}"),
+        });
+    }
+    let spans = crate::ansi::parse_line(&String::from_utf8_lossy(&out));
+    if spans.is_empty() {
+        return Err("no output".to_string());
+    }
+    Ok(spans)
+}
+
+/// The child, wired to the payload on stdin and the line on stdout. stderr is
+/// the command's own business and is dropped.
+fn shell(command: &str) -> Result<tokio::process::Child, String> {
+    let mut cmd = shell_command(command);
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    cmd.spawn().map_err(|e| format!("could not start: {e}"))
+}
+
+#[cfg(unix)]
+fn shell_command(command: &str) -> Command {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c").arg(command);
+    cmd
+}
+
+/// Windows runs the command through `cmd /C`. The quoting below is `cmd`'s, and
+/// is exercised only by CI's Windows runners.
+#[cfg(windows)]
+fn shell_command(command: &str) -> Command {
+    let mut cmd = Command::new("cmd");
+    cmd.arg("/C").arg(command);
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(line: Option<&[Span<'static>]>) -> String {
+        line.unwrap_or_default()
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    /// A failure — a non-zero exit, a timeout, or an empty line — keeps the last
+    /// good line and records why; only a new line replaces it. A blank bar on a
+    /// broken command would hide the figures that were there a second ago.
+    #[test]
+    fn a_failed_or_empty_run_keeps_the_last_good_line() {
+        let mut line = StatusLine::new(Some("hudr".to_string()), 0);
+        line.on_result(0, Ok(vec![Span::raw("first")]));
+        assert_eq!(text(line.line()), "first");
+
+        line.on_result(0, Err("timed out after 2s".to_string()));
+        assert_eq!(text(line.line()), "first");
+        assert_eq!(line.error(), Some("timed out after 2s"));
+
+        line.on_result(0, Ok(Vec::new()));
+        assert_eq!(text(line.line()), "first", "an empty line is a failure");
+        assert_eq!(line.error(), Some("no output"));
+
+        line.on_result(0, Ok(vec![Span::raw("second")]));
+        assert_eq!(text(line.line()), "second");
+        assert_eq!(line.error(), None, "a good run clears the error");
+    }
+
+    /// A failure is raised as a notice once, not on every frame it stays true —
+    /// and a good run re-arms it, so the next failure is news again.
+    #[test]
+    fn each_distinct_failure_is_noticed_once() {
+        let mut line = StatusLine::new(Some("hudr".to_string()), 0);
+        assert_eq!(
+            line.on_result(0, Err("exited with 3".to_string()))
+                .as_deref(),
+            Some("status line command failed: exited with 3")
+        );
+        assert_eq!(
+            line.on_result(0, Err("exited with 3".to_string())),
+            None,
+            "the same failure is old news"
+        );
+        assert_eq!(
+            line.on_result(0, Err("timed out after 2s".to_string()))
+                .as_deref(),
+            Some("status line command failed: timed out after 2s"),
+            "a different failure is worth saying"
+        );
+        line.on_result(0, Ok(vec![Span::raw("line")]));
+        assert!(
+            line.on_result(0, Err("exited with 3".to_string()))
+                .is_some(),
+            "a good run re-arms the notice"
+        );
+    }
+
+    /// A reload that keeps the command keeps what it painted; only the interval
+    /// moves.
+    #[test]
+    fn reconfiguring_the_same_command_keeps_the_line() {
+        let mut line = StatusLine::new(Some("hudr".to_string()), 1);
+        line.on_result(0, Ok(vec![Span::raw("line")]));
+        line.on_result(0, Err("exited with 3".to_string()));
+
+        line.reconfigure(Some("hudr".to_string()), 5);
+        assert_eq!(text(line.line()), "line");
+        assert_eq!(line.error(), Some("exited with 3"));
+        assert_eq!(line.interval, Duration::from_secs(5));
+    }
+
+    /// A reload that changes the command — or drops it — discards what the old
+    /// one painted: the line and the error both describe a renderer that is gone.
+    #[test]
+    fn reconfiguring_a_different_command_drops_the_line_and_the_error() {
+        let mut line = StatusLine::new(Some("hudr".to_string()), 1);
+        line.on_result(0, Ok(vec![Span::raw("old line")]));
+        line.on_result(0, Err("exited with 3".to_string()));
+
+        line.reconfigure(Some("other".to_string()), 1);
+        assert!(line.line().is_none(), "the old renderer's line is gone");
+        assert_eq!(line.error(), None, "and so is its failure");
+        assert!(
+            !line.shows_error(),
+            "there is nothing to report until the new command runs"
+        );
+        assert_eq!(line.interval, Duration::from_secs(1));
+
+        line.on_result(line.generation, Ok(vec![Span::raw("new line")]));
+        assert_eq!(text(line.line()), "new line", "the new command paints");
+        line.reconfigure(None, 0);
+        assert!(line.line().is_none(), "no command, nothing painted");
+        assert!(!line.active());
+        assert_eq!(line.interval, Duration::from_secs(0));
+    }
+
+    /// A run the command was reloaded out from under is stale when it lands: its
+    /// line is not painted, and it does not clear the flight flag of the run the
+    /// new command started.
+    #[tokio::test]
+    async fn a_result_from_before_a_reload_is_dropped() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut line = StatusLine::new(Some("first".to_string()), 0);
+        line.refresh("one".to_string(), false, &tx);
+        let stale = line.generation;
+
+        line.reconfigure(Some("second".to_string()), 0);
+        line.refresh("one".to_string(), false, &tx);
+        assert!(line.in_flight);
+
+        assert_eq!(line.on_result(stale, Ok(vec![Span::raw("old")])), None);
+        assert_eq!(text(line.line()), "", "the old command's line is dropped");
+        assert_eq!(line.error(), None, "and its failure is not recorded");
+        assert!(
+            line.in_flight,
+            "the new command's run is still the one in flight"
+        );
+
+        assert_eq!(
+            line.on_result(line.generation, Ok(vec![Span::raw("new")])),
+            None
+        );
+        assert_eq!(text(line.line()), "new");
+        assert!(!line.in_flight);
+    }
+
+    /// The reload bumps the generation itself, so a result that lands before the
+    /// new command has even run is still recognised as the old one — carrying the
+    /// number over would let it paint the line the reload was meant to drop.
+    #[tokio::test]
+    async fn a_reload_supersedes_a_run_before_the_new_one_starts() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut line = StatusLine::new(Some("first".to_string()), 0);
+        line.refresh("one".to_string(), false, &tx);
+        let stale = line.generation;
+
+        line.reconfigure(Some("second".to_string()), 0);
+        assert_eq!(line.on_result(stale, Ok(vec![Span::raw("old")])), None);
+        assert!(
+            line.line().is_none(),
+            "the old command's line is not painted"
+        );
+        assert_eq!(line.error(), None);
+        assert!(line.active(), "the new command is configured");
+    }
+
+    /// Hiding the bar invalidates the remembered payload, so the first visible
+    /// frame runs the command again instead of trusting a payload nobody saw.
+    #[tokio::test]
+    async fn invalidating_a_hidden_bars_payload_reruns_the_command() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut line = StatusLine::new(Some("true".to_string()), 0);
+        line.refresh("one".to_string(), false, &tx);
+        line.on_result(line.generation, Ok(vec![Span::raw("line")]));
+        line.refresh("one".to_string(), false, &tx);
+        assert!(!line.in_flight, "unchanged: nothing to do");
+
+        line.invalidate();
+        line.refresh("one".to_string(), false, &tx);
+        assert!(line.in_flight, "the same payload runs again after a hide");
+    }
+
+    /// One run at a time, and an unchanged payload does not re-run the command:
+    /// a frame that changed nothing must not spawn a process every 120ms.
+    #[tokio::test]
+    async fn an_unchanged_payload_does_not_rerun_and_only_one_run_is_in_flight() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut line = StatusLine::new(Some("true".to_string()), 0);
+
+        line.refresh("one".to_string(), false, &tx);
+        assert!(line.in_flight, "the first payload starts a run");
+        line.refresh("two".to_string(), false, &tx);
+        assert_eq!(
+            line.last_payload.as_deref(),
+            Some("one"),
+            "no second run while one is in flight"
+        );
+
+        line.on_result(line.generation, Ok(vec![Span::raw("line")]));
+        line.refresh("one".to_string(), false, &tx);
+        assert!(
+            !line.in_flight,
+            "the same payload on the next frame spawns nothing"
+        );
+        line.refresh("two".to_string(), false, &tx);
+        assert!(line.in_flight, "a changed payload runs the command again");
+    }
+
+    /// `statusline_interval_secs = 0` means events only: with a turn in flight
+    /// but nothing changed, no run is made.
+    #[tokio::test]
+    async fn a_zero_interval_never_reruns_on_a_tick() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut line = StatusLine::new(Some("true".to_string()), 0);
+        line.refresh("one".to_string(), true, &tx);
+        line.on_result(line.generation, Ok(vec![Span::raw("line")]));
+        line.refresh("one".to_string(), true, &tx);
+        assert!(!line.in_flight, "the ticker is off at zero");
+    }
+
+    /// A panic inside the run must not take the result with it: the message is
+    /// what clears `in_flight`, so a lost one would leave the command never
+    /// running again.
+    #[tokio::test]
+    async fn a_panicking_run_comes_back_as_a_failure() {
+        async fn boom() -> Result<Vec<Span<'static>>, String> {
+            panic!("boom");
+        }
+        let result = caught(boom()).await;
+        assert_eq!(result.unwrap_err(), "the runner panicked");
+    }
+
+    /// No command, no runs: the built-in bar is untouched.
+    #[tokio::test]
+    async fn no_command_spawns_nothing() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut line = StatusLine::new(None, 1);
+        line.refresh("anything".to_string(), true, &tx);
+        assert!(!line.in_flight);
+        assert!(line.line().is_none());
+    }
+}
+
+/// The command exchange itself, through the real shell.
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_stdout_line_is_parsed_into_spans() {
+        let spans = run("printf '\\033[32mok\\033[0m'", "{}")
+            .await
+            .expect("a zero exit with output");
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, "ok");
+        assert_eq!(spans[0].style.fg, Some(ratatui::style::Color::Indexed(2)));
+    }
+
+    #[tokio::test]
+    async fn the_payload_reaches_the_command_on_stdin() {
+        // `cat` echoes the document back, so the parsed line is what was written.
+        let spans = run("cat", "{\"product\":\"hrdr\"}")
+            .await
+            .expect("cat succeeds");
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, "{\"product\":\"hrdr\"}");
+    }
+
+    #[tokio::test]
+    async fn a_non_zero_exit_is_an_error() {
+        let error = run("exit 3", "{}").await.expect_err("a failed command");
+        assert!(error.contains("exited with"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_line_is_an_error() {
+        let error = run("true", "{}").await.expect_err("no output");
+        assert_eq!(error, "no output");
+    }
+
+    /// A command that does not finish is killed at the timeout instead of
+    /// holding the line hostage forever.
+    #[tokio::test]
+    async fn a_slow_command_times_out() {
+        let error = run("sleep 5; printf late", "{}")
+            .await
+            .expect_err("a command past the timeout");
+        assert!(error.contains("timed out"), "{error}");
+    }
+
+    /// A command that floods stdout is cut off at the cap and reported as that,
+    /// rather than blocking on a full pipe until the timeout has passed.
+    #[tokio::test]
+    async fn flooded_output_is_reported_rather_than_read_until_the_timeout() {
+        // `yes` never stops writing: past the cap the run has to end on its own.
+        let started = Instant::now();
+        let error = run("yes", "{}")
+            .await
+            .expect_err("a command that floods its output");
+        assert_eq!(error, "output too large");
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the cap ends the run, not the timeout: {:?}",
+            started.elapsed()
+        );
+    }
+}

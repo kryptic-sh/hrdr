@@ -1,7 +1,10 @@
 # 05 — Custom status line, usage stats and hudr
 
-Status: **planned** (requested 2026-12-12). The `hudr` library feature split is
-a prerequisite for the in-process path and is being done in that repo.
+Status: **slice B shipped 2026-12-12; native hudr mode pending a hudr release.**
+The custom `statusline_command` path is live (config/env/flag, payload on stdin,
+ANSI on stdout, spawn/timeout/failure handling, tests through a fake command).
+The `hudr` library feature split is still a prerequisite for the in-process path
+and is being done in that repo; see the backlog for what remains.
 
 ## What is wanted
 
@@ -17,15 +20,16 @@ Two capabilities, shipped together because they share one payload:
    API exposes them).
 
 `kryptic-sh/hudr` is the native implementation and the first consumer: its
-library already ingests this flat hrdr payload, and its `render` returns the
-ANSI bar.
+library ingests the payload's token/context keys and reads `cost`/`vim`/
+`subagents` in its own shapes (see the payload section below), and its `render`
+returns the ANSI bar.
 
 ## What exists today (verified 2026-12-12)
 
 - **The status bar.** `StatusInputs` / `status_sections` / `StatusRole`
   (`crates/hrdr-app/src/status.rs`) build the bar in-process; `draw_statusbar`
-  publishes hit rects (`bg N`, session group) that `App::on_mouse` dispatches.
-  Modes are `none | truncate | wrap` (`statusbar` / `--statusbar`).
+  publishes a hit rect for the running-command count that `App::on_mouse`
+  dispatches. Modes are `none | truncate | wrap` (`statusbar` / `--statusbar`).
 - **Usage.** `AgentUsage` (`crates/hrdr-agent/src/usage.rs`) already accumulates
   `tokens_in`, `tokens_out`, `cache_read_tokens`, `cache_write_tokens`,
   `cache_measured_tokens`, `cost_usd`, `cost_partial`, and last-call/context
@@ -66,11 +70,13 @@ identically for both paths:
   "context_window": 200000,
   "auto_compact_enabled": true,
   "compaction_reserved": 33000,
+  "auto_compact_at": 167000,
   "cost_usd": 0.42,
   "cost_partial": false,
   "cache_read_tokens": 800,
   "cache_write_tokens": 120,
   "subagents_running": 1,
+  "background_running": 0,
   "subagents_total": 2,
   "task_count": 3,
   "ttft": 1.5,
@@ -80,28 +86,35 @@ identically for both paths:
 ```
 
 Unknown keys are ignored by the consumer; the document is versioned implicitly
-by `product` and additive changes only.
+by `product` and additive changes only. `terminal_width` is the status row's
+content width — the terminal's columns less the bar's padding — because that,
+not the terminal, is the room the line has.
 
 **The flat shape is not quite what hudr reads today** (verified 2026-12-12
 against its checked-in hrdr adapter): its ingester looks for `cost.total_usd`,
 `vim.mode` and `subagents`, not this document's flat `cost_usd`, `vim_mode` and
 `subagents_running`/`subagents_total`, and it takes no `cache_*` keys at all. So
-slice B must emit **both shapes** — the flat keys above and the nested objects
-hudr consumes now — or hudr has to learn the flat keys first. Either way the two
-sides land together; shipping only one renders a bar full of zeros.
+slice B ships the **flat document only** — the nested objects hudr consumes
+today are deferred, and the backlog records that the two sides have to land
+together: either hudr learns the flat keys or the payload grows the nested
+objects. Emitting one side alone renders a bar full of zeros.
 
 ## Design
 
 ### Custom command path
 
-- Config: `[ui] statusline_command = "hudr"` (a shell command string; `None`
-  keeps the built-in bar). `$HRDR_STATUSLINE_COMMAND` and `--statusline-command`
-  mirror it, like every other `UiConfig` knob.
+- Config: `statusline_command = "hudr"` — top-level, beside the other UI keys
+  (there is no `[ui]` table), a shell command string; `None` keeps the built-in
+  bar. `$HRDR_STATUSLINE_COMMAND` and `--statusline-command` mirror it, like
+  every other `UiConfig` knob.
 - `statusline_interval_secs` (default 1, `0` = refresh only on events).
 - Spawn through `sh -c` on Unix and `cmd /C` on Windows, stdin = payload, stdout
   = the line, stderr ignored (a failing command shows its last successful line
-  plus a dim `status line failed` marker rather than breaking the TUI). Timeout:
-  2 s, then kill the process tree.
+  plus a dim `status line failed` marker rather than breaking the TUI; a command
+  that has never produced a line paints the reason in the native bar's place).
+  Timeout: 2 s, then the child shell is killed. What that shell started is not
+  (a backgrounded grandchild survives) — the backlog carries the
+  process-group/Job-object fix.
 - Refresh on: turn start/finish, usage change, sub-agent count change, cwd /
   session rename, terminal resize, and the interval ticker while a turn runs. No
   spawn while the app is not drawing (idle with nothing changed).

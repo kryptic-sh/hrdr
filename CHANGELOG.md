@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A custom status-line command.** `statusline_command` (a top-level config
+  key, `$HRDR_STATUSLINE_COMMAND`, `--statusline-command`) hands the status row
+  to any shell command — `hudr` among them — which receives one JSON document
+  describing the session on stdin and prints ANSI on stdout. The line is
+  re-rendered when that document changes (turn start/finish, usage, sub-agent
+  and task counts, a rename, a resize) and every `statusline_interval_secs` /
+  `$HRDR_STATUSLINE_INTERVAL_SECS` / `--statusline-interval-secs` (default 1,
+  `0` = events only) while a turn is in flight. One run at a time, a 2 s
+  timeout, and a failing or silent command keeps the last good line with a dim
+  `status line failed` marker rather than blanking the bar. With no command
+  configured the built-in bar is unchanged; a custom line has no click targets,
+  including the running-command count. (`crates/hrdr-app`, `crates/hrdr-tui`,
+  `apps/hrdr`).
 - **Finished background commands are retained for 10 minutes.** A background
   `shell` command used to vanish from `/background` the moment its result was
   delivered; it now stays visible (label, log and result) for

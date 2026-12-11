@@ -99,6 +99,7 @@ mod messaging_tools;
 mod selector;
 mod session;
 mod session_name;
+mod statusline;
 mod title;
 mod util;
 
@@ -382,6 +383,11 @@ pub(crate) enum TurnMsg {
     FileIndexDirty,
     /// The config file changed on disk (from the shared watcher).
     ConfigChanged,
+    /// A status-line command run finished, under the generation it started with:
+    /// `Ok` is its parsed ANSI line, `Err` why there is none (it would not start,
+    /// failed, said nothing, flooded stdout, or timed out). A failure keeps the
+    /// previous line on screen.
+    StatusLine(u64, Result<Vec<ratatui::text::Span<'static>>, String>),
 }
 
 /// Capacity of the UI event channel ([`App::tx`] → the render loop).
@@ -625,9 +631,20 @@ pub(crate) struct App {
     /// Whether the last draw's transcript viewport contained logo glyphs,
     /// regardless of overlays painted above them.
     pub(crate) logo_visible: bool,
-    /// Per-message timestamp style: none / relative / exact (`/timestamps`).
     /// Status-bar mode: none / truncate / wrap (`/statusbar`).
     pub(crate) statusbar_mode: StatusBarMode,
+    /// The custom status-line command (`statusline_command`): its last good
+    /// line, the run in flight, and any failure beside it. Idle — and the native
+    /// bar is what renders — when no command is configured.
+    pub(crate) status_line: statusline::StatusLine,
+    /// Width of the last drawn status row's *content* — the bar's inner width,
+    /// not the terminal's, since that is the room a renderer actually has —
+    /// reported to the status-line command so it renders for the terminal that is
+    /// actually there.
+    pub(crate) terminal_width: u16,
+    /// The input discipline, so the payload reports a vim mode only for an
+    /// editor that has one (the plain engine has no modes).
+    pub(crate) vim_mode: bool,
     // ---- status bar info ----
     /// Working directory, home-shortened for display.
     pub(crate) dir: String,
@@ -985,6 +1002,8 @@ impl App {
         let todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         let scrollback = ui.scrollback;
         let statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());
+        let status_line =
+            statusline::StatusLine::new(ui.statusline_command.clone(), ui.statusline_interval_secs);
         // No portable terminal-font probe, so an unset/`auto` icons setting
         // resolves to Nerd glyphs.
         let icon_mode = ui
@@ -1093,6 +1112,9 @@ impl App {
             header_anchor: Instant::now(),
             logo_visible: false,
             statusbar_mode,
+            status_line,
+            terminal_width: 0,
+            vim_mode,
             dir,
             dir_cwd: cwd_for_commands.clone(),
             branch,
@@ -2489,6 +2511,21 @@ impl App {
             .unwrap_or(false)
     }
 
+    /// Whether a turn is in flight on any pane — the main agent's, or a
+    /// sub-agent still working under an idle main.
+    ///
+    /// Shared by the spinner and the status-line command's interval ticker: a
+    /// delegated sub-agent is exactly when a renderer that animates wants to keep
+    /// re-running, and the two must not disagree about whether anything is busy.
+    fn any_pane_running(&self) -> bool {
+        self.panes.main().status == hrdr_app::PaneStatus::Running
+            || self
+                .panes
+                .subs()
+                .iter()
+                .any(|p| p.status == hrdr_app::PaneStatus::Running)
+    }
+
     /// Whether any animated element is on screen: the inference loader (the
     /// visible pane's model is generating, or the agent is compacting), a turn
     /// in flight on any pane (running tool blocks, streaming reasoning, and the
@@ -2511,13 +2548,7 @@ impl App {
         // A turn in flight on any pane — the visible transcript's running tool
         // blocks and streaming reasoning, and a running row in the switcher (a
         // delegated sub-agent still working under an idle main).
-        if self.panes.main().status == hrdr_app::PaneStatus::Running
-            || self
-                .panes
-                .subs()
-                .iter()
-                .any(|p| p.status == hrdr_app::PaneStatus::Running)
-        {
+        if self.any_pane_running() {
             return true;
         }
         // A `!command` shell's open tool block on the main transcript.
@@ -3074,6 +3105,8 @@ impl App {
         self.todo_ttl = ui.todo_ttl;
         self.todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         self.statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());
+        self.status_line
+            .reconfigure(ui.statusline_command.clone(), ui.statusline_interval_secs);
         self.icon_mode = ui
             .icons
             .as_deref()
@@ -3782,6 +3815,14 @@ impl App {
                 warning,
             } => self.apply_catalog_result(generation, models, source, warning),
             TurnMsg::ConfigChanged => self.maybe_reload_config(),
+            TurnMsg::StatusLine(generation, result) => {
+                // A failure the reader has not been told about becomes a notice:
+                // a command that quietly paints nothing would otherwise look
+                // like one that is simply not configured.
+                if let Some(reason) = self.status_line.on_result(generation, result) {
+                    self.system(reason);
+                }
+            }
             TurnMsg::Compacted(pane, res) => {
                 self.turn_handle = None;
                 self.registry.end_turn(pane.key());

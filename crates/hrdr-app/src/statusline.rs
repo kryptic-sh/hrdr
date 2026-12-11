@@ -2,8 +2,9 @@
 //! written to a custom `statusline_command`'s stdin (and fed to hudr's native
 //! renderer in-process). Additive changes only, keyed implicitly by `product`.
 //! hudr's ingester currently reads a subset (`cost.total_usd`, `vim.mode`,
-//! `subagents`, and the flat token/context keys), so the status-line writer emits
-//! both shapes until hudr learns the flat usage keys — see plan 05.
+//! `subagents`, and the flat token/context keys), so this document is **flat
+//! only**: the nested objects hudr expects today are not emitted, and the two
+//! sides have to land together — see plan 05 and the backlog.
 
 use serde::{Serialize, Serializer};
 
@@ -29,7 +30,8 @@ pub struct UsageExtras {
     pub subagents_running: usize,
     pub subagents_total: usize,
     pub task_count: usize,
-    /// Input pane mode (`normal` / `insert` / `visual`), when it has one.
+    /// Input pane mode (`normal` / `insert` / `select` / `s-line` / `s-block`),
+    /// when the input pane has vim modes at all.
     pub vim_mode: Option<String>,
     /// What the agent is doing (`working` / `idle` / …), when known.
     pub agent_state: Option<String>,
@@ -63,6 +65,9 @@ pub struct StatusLinePayload<'a> {
     pub cache_read_tokens: usize,
     pub cache_write_tokens: usize,
     pub subagents_running: usize,
+    /// Detached background commands still running — the native bar's `bg N`
+    /// count, so a custom renderer can reproduce it.
+    pub background_running: usize,
     pub subagents_total: usize,
     pub task_count: usize,
     #[serde(serialize_with = "finite_opt_f64")]
@@ -100,6 +105,7 @@ pub fn payload<'a>(i: &'a StatusInputs<'_>, extras: &'a UsageExtras) -> StatusLi
         cache_read_tokens: extras.cache_read_tokens,
         cache_write_tokens: extras.cache_write_tokens,
         subagents_running: extras.subagents_running,
+        background_running: i.background_running,
         subagents_total: extras.subagents_total,
         task_count: extras.task_count,
         ttft: i.ttft,
@@ -206,6 +212,7 @@ mod tests {
         assert_eq!(v["cache_read_tokens"], 800);
         assert_eq!(v["cache_write_tokens"], 120);
         assert_eq!(v["subagents_running"], 1);
+        assert_eq!(v["background_running"], 0);
         assert_eq!(v["subagents_total"], 2);
         assert_eq!(v["task_count"], 3);
         assert_eq!(v["ttft"], 1.5);
@@ -242,6 +249,7 @@ mod tests {
             "cache_read_tokens",
             "cache_write_tokens",
             "subagents_running",
+            "background_running",
             "subagents_total",
             "task_count",
             "ttft",
@@ -327,6 +335,7 @@ mod tests {
             "cache_read_tokens",
             "cache_write_tokens",
             "subagents_running",
+            "background_running",
             "subagents_total",
             "task_count",
             "terminal_width",
