@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-11
+
 ### Added
 
 - **Mid-turn goal reminders.** A long tool-calling turn now has its active
@@ -60,10 +62,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   servers are used only if installed, and the project's main ones are pre-warmed
   at session start. (`crates/hrdr-agent`).
 
-- **The TODO panel pages long lists and orders finished work.** By default five
-  active tasks are listed, with the rest behind a `▸ N more — click to show` row
-  that reveals them (and a `▾ show less — click to hide` row that folds them
-  back); `todo_panel_max_items` sets that page size. Finished tasks now sort
+- **The TODO panel pages long lists and orders finished work.** The panel lists
+  up to `todo_panel_max_items` active tasks, with the rest behind a
+  `▸ N more — click to show` row that reveals them; the same row turns into
+  `▾ show less — click to hide` while they are expanded. Finished tasks now sort
   completed before cancelled, and unfolding the finished row shows every one of
   them. (`crates/hrdr-tui`).
 
@@ -130,6 +132,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **The unused LSP navigation code is gone from `hrdr-tools`.** The
+  `LspFileEdits`, `LspLocation` and `LspTextEdit` types, `apply_lsp_edits`, and
+  their parsing helpers were the removed navigation tools' surface and had no
+  caller. Public API change, part of the 0.23.0 minor. (`crates/hrdr-tools`).
+
 - **The deprecated retention aliases are gone.** The TOML keys
   `session_compress_after` / `session_purge_after`, the environment variables
   `HRDR_SESSION_COMPRESS_AFTER` / `HRDR_SESSION_PURGE_AFTER`, and the flags
@@ -146,8 +153,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `HRDR_SESSION_COMPRESS_AFTER` / `HRDR_SESSION_PURGE_AFTER` in the environment
   is now **silently ignored** rather than applied — the retention variables are
   read only through `ENV_SETTERS`, unlike the TOML keys, which hard-fail via
-  `deny_unknown_fields`. Removing a public surface makes the next release a
-  minor (0.23.0). (`crates/hrdr-agent`, `apps/hrdr`).
+  `deny_unknown_fields`. Removing a public surface makes this a minor release
+  (0.23.0). (`crates/hrdr-agent`, `apps/hrdr`).
 
 ## [0.22.0] - 2026-12-05
 
@@ -8667,7 +8674,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/kryptic-sh/hrdr/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/kryptic-sh/hrdr/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/kryptic-sh/hrdr/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/kryptic-sh/hrdr/compare/v0.19.0...v0.20.0
