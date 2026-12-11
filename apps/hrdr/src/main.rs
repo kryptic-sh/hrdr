@@ -348,26 +348,11 @@ struct RetentionCliArgs {
     /// disables the floor; default 10).
     #[arg(long, global = true)]
     retention_keep_recent: Option<usize>,
-
-    /// Deprecated alias for `--retention-session-compress-after`.
-    #[arg(long, global = true)]
-    session_compress_after: Option<u64>,
-
-    /// Deprecated alias for `--retention-session-purge-after`.
-    #[arg(long, global = true)]
-    session_purge_after: Option<u64>,
 }
 
 impl RetentionCliArgs {
-    /// Apply retention CLI flags onto `config`, layering deprecated aliases
-    /// first so the new `--retention-*` flags win if both are passed.
+    /// Apply retention CLI flags onto `config`.
     fn apply(self, config: &mut AgentConfig) {
-        if let Some(n) = self.session_compress_after {
-            config.retention_session_compress_after = Some(n);
-        }
-        if let Some(n) = self.session_purge_after {
-            config.retention_session_purge_after = Some(n);
-        }
         if let Some(n) = self.retention_session_compress_after {
             config.retention_session_compress_after = Some(n);
         }
@@ -2230,6 +2215,7 @@ mod colour_tests {
 mod retention_cli_tests {
     use super::Cli;
     use clap::Parser;
+    use clap::error::ErrorKind;
     use hrdr_agent::AgentConfig;
 
     #[test]
@@ -2285,38 +2271,19 @@ mod retention_cli_tests {
         assert!(!cfg.retention_purge_named_sessions);
     }
 
+    /// The deprecated `--session-*-after` flags are GONE: only the
+    /// `--retention-*` spellings parse, and the old ones are unknown arguments.
     #[test]
-    fn deprecated_session_flags_alias_and_new_flags_win() {
-        // Deprecated flags alone still populate the new fields.
-        let cli = Cli::try_parse_from([
-            "hrdr",
-            "--session-compress-after",
-            "111",
-            "--session-purge-after",
-            "222",
-        ])
-        .unwrap();
-        let mut cfg = AgentConfig::default();
-        cli.retention.apply(&mut cfg);
-        assert_eq!(cfg.retention_session_compress_after, Some(111));
-        assert_eq!(cfg.retention_session_purge_after, Some(222));
-
-        // When both old and new flags are passed, the new flags win.
-        let cli = Cli::try_parse_from([
-            "hrdr",
-            "--session-compress-after",
-            "111",
-            "--retention-session-compress-after",
-            "333",
-            "--session-purge-after",
-            "222",
-            "--retention-session-purge-after",
-            "444",
-        ])
-        .unwrap();
-        let mut cfg = AgentConfig::default();
-        cli.retention.apply(&mut cfg);
-        assert_eq!(cfg.retention_session_compress_after, Some(333));
-        assert_eq!(cfg.retention_session_purge_after, Some(444));
+    fn deprecated_session_flags_no_longer_exist() {
+        for flag in ["--session-compress-after", "--session-purge-after"] {
+            let Err(err) = Cli::try_parse_from(["hrdr", flag, "1"]) else {
+                panic!("{flag} must not parse — it is spelled `--retention-…` now");
+            };
+            assert_eq!(
+                err.kind(),
+                ErrorKind::UnknownArgument,
+                "{flag} must be rejected as an unknown argument: {err}"
+            );
+        }
     }
 }

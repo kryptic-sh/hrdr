@@ -181,11 +181,10 @@ only the list. Delete a line when its question is answered.
 - **Background commands panel** — expiry window for finished commands (proposal:
   10 minutes), live tailing vs buffered result, and open/select/close keys.
   _Session coordination and queued work → Queue item 12._
-- **Sub-agent transcript restart and deprecated `session_*` aliases** — how
-  restarting a finished/interrupted sub-agent from its persisted transcript
-  works (continue same agent vs fresh seeded run, id-counter append), and
-  dropping deprecated `session_compress_after` / `session_purge_after` aliases
-  at the next minor. _Session coordination and queued work → Queue item 13._
+- **Sub-agent transcript restart** — how restarting a finished/interrupted
+  sub-agent from its persisted transcript works (continue same agent vs fresh
+  seeded run, id-counter append). _Session coordination and queued work → Queue
+  item 13._
 - **Gemini provider and Google AI subscription support** — choose ToS-compliant
   Path A (native Gemini API-key provider) and/or Path B (unmodified `agy` /
   `gemini-cli` headless/ACP). _Session coordination and queued work → Queue
@@ -743,10 +742,6 @@ push each verified slice to `main` before proceeding to the next slice.
       whether "restart" means continue the same agent or start a fresh one
       seeded with the old entries, and how the resumed run appends to a file
       whose id counter has restarted.
-    - **Drop deprecated `session_*` aliases at the next minor.**
-      `session_compress_after` / `session_purge_after` (`HRDR_SESSION_*`,
-      `--session-*-after`) remain as deprecated aliases of `retention_session_*`
-      for now.
 14. **Gemini provider and Google AI subscription support — ToS-compliant paths,
     raised 2026-12-04.** Needs the owner's call on which path(s) to build.
     **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /

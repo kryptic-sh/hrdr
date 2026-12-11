@@ -104,11 +104,6 @@ pub const DEFAULT_RETENTION_PURGE_NAMED_SESSIONS: bool = false;
 /// (`0` disables the floor).
 pub const DEFAULT_RETENTION_KEEP_RECENT: usize = 10;
 
-/// Deprecated alias for [`DEFAULT_RETENTION_SESSION_COMPRESS_AFTER`].
-pub const DEFAULT_SESSION_COMPRESS_AFTER: u64 = DEFAULT_RETENTION_SESSION_COMPRESS_AFTER;
-/// Deprecated alias for [`DEFAULT_RETENTION_SESSION_PURGE_AFTER`].
-pub const DEFAULT_SESSION_PURGE_AFTER: u64 = DEFAULT_RETENTION_SESSION_PURGE_AFTER;
-
 /// Auto-compaction on by default. The *trigger point* is set by
 /// [`AgentConfig::compaction_reserved`], not by this toggle.
 pub const DEFAULT_AUTO_COMPACT: bool = true;
@@ -1021,8 +1016,6 @@ pub(crate) struct FileConfig {
     pub(crate) stop: Vec<String>,
     pub(crate) stream_usage: Option<bool>,
     pub(crate) request_timeout: Option<u64>,
-    pub(crate) session_compress_after: Option<u64>,
-    pub(crate) session_purge_after: Option<u64>,
     pub(crate) retention_session_compress_after: Option<u64>,
     pub(crate) retention_session_purge_after: Option<u64>,
     pub(crate) retention_subagent_compress_after: Option<u64>,
@@ -2004,14 +1997,6 @@ impl AgentConfig {
         if let Some(v) = fc.request_timeout {
             self.request_timeout = Some(v);
         }
-        // Deprecated aliases applied first so `retention_session_*` wins if
-        // both appear in the same config file.
-        if let Some(v) = fc.session_compress_after {
-            self.retention_session_compress_after = Some(v);
-        }
-        if let Some(v) = fc.session_purge_after {
-            self.retention_session_purge_after = Some(v);
-        }
         if let Some(v) = fc.retention_session_compress_after {
             self.retention_session_compress_after = Some(v);
         }
@@ -2396,18 +2381,6 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
     ("HRDR_REQUEST_TIMEOUT", |c, v| {
         // 0 is the documented "disable the timeout" sentinel — accepted.
         c.request_timeout = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
-        Ok(())
-    }),
-    // Deprecated aliases — applied before `HRDR_RETENTION_SESSION_*` so the
-    // new names win when both are exported.
-    ("HRDR_SESSION_COMPRESS_AFTER", |c, v| {
-        c.retention_session_compress_after =
-            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
-        Ok(())
-    }),
-    ("HRDR_SESSION_PURGE_AFTER", |c, v| {
-        c.retention_session_purge_after =
-            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
         Ok(())
     }),
     ("HRDR_RETENTION_SESSION_COMPRESS_AFTER", |c, v| {
@@ -3835,7 +3808,7 @@ mod retention_config_tests {
     use super::*;
 
     #[test]
-    fn toml_parses_all_nine_retention_keys() {
+    fn toml_parses_every_retention_key() {
         let fc: FileConfig = toml::from_str(
             r#"
             retention_session_compress_after = 100
@@ -3864,74 +3837,43 @@ mod retention_config_tests {
         assert_eq!(cfg.retention_keep_recent, 25);
     }
 
+    /// Deprecated in 0.22.0 and removed for the next minor, so
+    /// `deny_unknown_fields` now refuses them as unknown keys — a config still
+    /// carrying one is a parse error, not a silent no-op.
     #[test]
-    fn deprecated_toml_keys_alias_and_new_keys_win() {
-        // Deprecated keys alone populate the new fields.
-        let fc: FileConfig = toml::from_str(
-            r#"
-            session_compress_after = 111
-            session_purge_after = 222
-            "#,
-        )
-        .unwrap();
-        let mut cfg = AgentConfig::default();
-        cfg.apply_file(fc);
-        assert_eq!(cfg.retention_session_compress_after, Some(111));
-        assert_eq!(cfg.retention_session_purge_after, Some(222));
-
-        // When both old and new keys appear in the same file, new wins.
-        let fc: FileConfig = toml::from_str(
-            r#"
-            retention_session_compress_after = 333
-            session_compress_after = 111
-            retention_session_purge_after = 444
-            session_purge_after = 222
-            "#,
-        )
-        .unwrap();
-        let mut cfg = AgentConfig::default();
-        cfg.apply_file(fc);
-        assert_eq!(cfg.retention_session_compress_after, Some(333));
-        assert_eq!(cfg.retention_session_purge_after, Some(444));
+    fn deprecated_session_toml_keys_are_unknown_fields() {
+        for key in ["session_compress_after", "session_purge_after"] {
+            let Err(err) = toml::from_str::<FileConfig>(&format!("{key} = 111")) else {
+                panic!("{key} must be rejected");
+            };
+            assert!(err.to_string().contains("unknown field"), "{key}: {err}");
+            assert!(
+                err.to_string().contains(key),
+                "the error names the offending key: {err}"
+            );
+        }
     }
 
     #[test]
-    fn env_setters_cover_all_nine_retention_vars_and_deprecated_aliases() {
+    fn env_setters_cover_every_retention_var() {
         let find = |name: &str| {
             ENV_SETTERS
                 .iter()
-                .position(|(n, _)| *n == name)
-                .map(|idx| (idx, ENV_SETTERS[idx].1))
+                .find(|(n, _)| *n == name)
+                .map(|(_, set)| *set)
                 .unwrap_or_else(|| panic!("{name} missing from ENV_SETTERS"))
         };
 
         let mut cfg = AgentConfig::default();
-        let (old_comp_idx, old_comp) = find("HRDR_SESSION_COMPRESS_AFTER");
-        let (old_purge_idx, old_purge) = find("HRDR_SESSION_PURGE_AFTER");
-        let (new_comp_idx, new_comp) = find("HRDR_RETENTION_SESSION_COMPRESS_AFTER");
-        let (new_purge_idx, new_purge) = find("HRDR_RETENTION_SESSION_PURGE_AFTER");
-
-        // Deprecated env vars must appear BEFORE the new ones so `apply_env`
-        // lets the new env vars win when both are exported.
-        assert!(old_comp_idx < new_comp_idx);
-        assert!(old_purge_idx < new_purge_idx);
-
-        // Deprecated env vars populate the new fields.
-        old_comp(&mut cfg, "11").unwrap();
-        old_purge(&mut cfg, "22").unwrap();
-        assert_eq!(cfg.retention_session_compress_after, Some(11));
-        assert_eq!(cfg.retention_session_purge_after, Some(22));
-
-        // New env vars override when applied in ENV_SETTERS order.
-        new_comp(&mut cfg, "101").unwrap();
-        new_purge(&mut cfg, "202").unwrap();
-        find("HRDR_RETENTION_SUBAGENT_COMPRESS_AFTER").1(&mut cfg, "303").unwrap();
-        find("HRDR_RETENTION_SUBAGENT_PURGE_AFTER").1(&mut cfg, "404").unwrap();
-        find("HRDR_RETENTION_SWEEP_START_AFTER").1(&mut cfg, "505").unwrap();
-        find("HRDR_RETENTION_SWEEP_IDLE_AFTER").1(&mut cfg, "606").unwrap();
-        find("HRDR_RETENTION_SWEEP_INTERVAL").1(&mut cfg, "707").unwrap();
-        find("HRDR_RETENTION_PURGE_NAMED_SESSIONS").1(&mut cfg, "true").unwrap();
-        find("HRDR_RETENTION_KEEP_RECENT").1(&mut cfg, "0").unwrap();
+        find("HRDR_RETENTION_SESSION_COMPRESS_AFTER")(&mut cfg, "101").unwrap();
+        find("HRDR_RETENTION_SESSION_PURGE_AFTER")(&mut cfg, "202").unwrap();
+        find("HRDR_RETENTION_SUBAGENT_COMPRESS_AFTER")(&mut cfg, "303").unwrap();
+        find("HRDR_RETENTION_SUBAGENT_PURGE_AFTER")(&mut cfg, "404").unwrap();
+        find("HRDR_RETENTION_SWEEP_START_AFTER")(&mut cfg, "505").unwrap();
+        find("HRDR_RETENTION_SWEEP_IDLE_AFTER")(&mut cfg, "606").unwrap();
+        find("HRDR_RETENTION_SWEEP_INTERVAL")(&mut cfg, "707").unwrap();
+        find("HRDR_RETENTION_PURGE_NAMED_SESSIONS")(&mut cfg, "true").unwrap();
+        find("HRDR_RETENTION_KEEP_RECENT")(&mut cfg, "0").unwrap();
 
         assert_eq!(cfg.retention_session_compress_after, Some(101));
         assert_eq!(cfg.retention_session_purge_after, Some(202));
@@ -3944,8 +3886,18 @@ mod retention_config_tests {
         assert_eq!(cfg.retention_keep_recent, 0);
 
         // Invalid boolean warns and preserves current value.
-        assert!(find("HRDR_RETENTION_PURGE_NAMED_SESSIONS").1(&mut cfg, "maybe").is_err());
+        assert!(find("HRDR_RETENTION_PURGE_NAMED_SESSIONS")(&mut cfg, "maybe").is_err());
         assert!(cfg.retention_purge_named_sessions);
+
+        // The removed spellings must not sneak back in: the retention variables
+        // are read only through `ENV_SETTERS`, so the removed rows are the only
+        // way these two names could be picked up.
+        for name in ["HRDR_SESSION_COMPRESS_AFTER", "HRDR_SESSION_PURGE_AFTER"] {
+            assert!(
+                ENV_SETTERS.iter().all(|(n, _)| *n != name),
+                "{name} must not be in ENV_SETTERS"
+            );
+        }
     }
 
     #[test]

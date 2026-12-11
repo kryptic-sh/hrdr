@@ -55,6 +55,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nested `.git/` directories or malformed `.git` files rather than climbing past
   them. (`crates/hrdr-tools`).
 
+### Removed
+
+- **The deprecated retention aliases are gone.** The TOML keys
+  `session_compress_after` / `session_purge_after`, the environment variables
+  `HRDR_SESSION_COMPRESS_AFTER` / `HRDR_SESSION_PURGE_AFTER`, and the flags
+  `--session-compress-after` / `--session-purge-after` were deprecated in 0.22.0
+  and are now removed, along with the `DEFAULT_SESSION_COMPRESS_AFTER` /
+  `DEFAULT_SESSION_PURGE_AFTER` re-exports; library users should read
+  `DEFAULT_RETENTION_SESSION_COMPRESS_AFTER` /
+  `DEFAULT_RETENTION_SESSION_PURGE_AFTER` instead. Use
+  `retention_session_compress_after` / `retention_session_purge_after`,
+  `HRDR_RETENTION_SESSION_COMPRESS_AFTER` /
+  `HRDR_RETENTION_SESSION_PURGE_AFTER`, and `--retention-session-compress-after`
+  / `--retention-session-purge-after` in their place. A config file still
+  carrying the old keys now fails to parse as unknown fields, while a stale
+  `HRDR_SESSION_COMPRESS_AFTER` / `HRDR_SESSION_PURGE_AFTER` in the environment
+  is now **silently ignored** rather than applied — the retention variables are
+  read only through `ENV_SETTERS`, unlike the TOML keys, which hard-fail via
+  `deny_unknown_fields`. Removing a public surface makes the next release a
+  minor (0.23.0). (`crates/hrdr-agent`, `apps/hrdr`).
+
 ## [0.22.0] - 2026-12-05
 
 ### Added
