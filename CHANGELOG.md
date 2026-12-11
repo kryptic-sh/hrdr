@@ -37,6 +37,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are still pruned at delivery, and a finished command whose finish time was
   never recorded is pruned the same way. (`crates/hrdr-agent`).
 
+- **LSP diagnostics have three modes, and the middle one keeps servers lazy.**
+  `[lsp] mode = "off" | "auto" | "on"` (new: `$HRDR_LSP_MODE`) replaces the bare
+  on/off toggle. `off` is the shipped default and unchanged; `on` is the old
+  enabled behaviour (the project's main servers pre-warmed at session start and
+  kept up); `auto` starts a language's server on its first edit and stops it —
+  group-killing the process — after `idle_secs` (`$HRDR_LSP_IDLE_SECS`, default
+  `DEFAULT_LSP_IDLE_SECS` = 300, `0` = never) without a diagnostics request,
+  restarting it on the next edit. `[lsp] enabled` / `$HRDR_LSP` keep working as
+  the legacy on/off spelling (`true` = `on`, `false` = `off`); setting both it
+  and `mode` is accepted only when they agree, so `enabled = true` beside
+  `mode = "auto"` is a startup error. `AgentConfig.lsp` is now `LspMode` rather
+  than a `bool`, with `AgentConfig::lsp_idle_secs` and `lsp_idle_stop()`;
+  `/doctor` labels an unstarted server "not running" rather than "not yet used".
+  (`crates/hrdr-agent`, `crates/hrdr-tools`).
+
 ### Fixed
 
 - **The `/goal` help line no longer lists `show` as a subcommand.** Bare `/goal`

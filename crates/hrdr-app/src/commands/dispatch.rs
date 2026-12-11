@@ -633,8 +633,21 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
 async fn lsp_status_text(agent: &std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>) -> String {
     match agent.lock().await.lsp_statuses().await {
         None => "lsp: disabled".to_string(),
-        Some((wait_secs, reports)) => {
-            let mut out = format!("lsp: enabled (wait {wait_secs}ms)");
+        Some((mode, wait_secs, idle_secs, reports)) => {
+            // `lsp_statuses` returns `None` — the arm above — for an agent built
+            // with `Off`; a sub-agent can still be `Some((Off, …))` because it
+            // borrows its parent's registry, so `off` is folded in here.
+            let mut out = match mode {
+                hrdr_agent::LspMode::Auto if idle_secs == 0 => {
+                    format!("lsp: auto (wait {wait_secs}s, never stops when idle)")
+                }
+                hrdr_agent::LspMode::Auto => {
+                    format!("lsp: auto (wait {wait_secs}s, stop after {idle_secs}s idle)")
+                }
+                hrdr_agent::LspMode::On | hrdr_agent::LspMode::Off => {
+                    format!("lsp: on (wait {wait_secs}s)")
+                }
+            };
             for r in reports {
                 out.push_str(&format!(
                     "\n  {} (.{}): {}",

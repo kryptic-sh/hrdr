@@ -141,6 +141,7 @@ pub use config::{
     DEFAULT_COMPACTION_RESERVED,
     // Constants
     DEFAULT_GOAL_NUDGE_TIMEOUT_SECS,
+    DEFAULT_LSP_IDLE_SECS,
     DEFAULT_MAX_READONLY_SUBAGENTS,
     DEFAULT_MAX_WRITE_SUBAGENTS,
     DEFAULT_MODEL,
@@ -161,6 +162,7 @@ pub use config::{
     HookConfig,
     LaunchOverrides,
     LspFileConfig,
+    LspMode,
     LspServerEntry,
     McpServerConfig,
     ProviderAuthState,
@@ -1092,6 +1094,10 @@ pub struct Agent {
     todo_turn: u64,
     todo_completed_at: HashMap<String, u64>,
     todo_ttl: u64,
+    /// The LSP policy this agent was built with (`/doctor` reports it), and the
+    /// idle window an `auto` server is stopped after.
+    lsp_mode: LspMode,
+    lsp_idle_secs: u64,
     /// Headless setup turns (currently `/goal`) can set this before launching a
     /// hidden run so the goal they create is recorded, not immediately treated as
     /// unfinished work by the turn-end backstop.
@@ -1922,9 +1928,9 @@ mod tests {
     use super::ChildDirCell;
     use super::{
         Agent, AgentConfig, AgentEvent, ConfigDiagnostics, DEFAULT_BASE_URL,
-        DEFAULT_GOAL_NUDGE_TIMEOUT_SECS, DEFAULT_MAX_READONLY_SUBAGENTS,
+        DEFAULT_GOAL_NUDGE_TIMEOUT_SECS, DEFAULT_LSP_IDLE_SECS, DEFAULT_MAX_READONLY_SUBAGENTS,
         DEFAULT_MAX_WRITE_SUBAGENTS, DEFAULT_PRESERVE_RECENT_TOKENS, DEFAULT_TAIL_TURNS,
-        ELIDE_TOOL_RESULT_BYTES, ENV_SETTERS, FileConfig, LspFileConfig, LspServerEntry,
+        ELIDE_TOOL_RESULT_BYTES, ENV_SETTERS, FileConfig, LspFileConfig, LspMode, LspServerEntry,
         ProviderConfig, SubagentSlots, ToolOutputConfig, builtin_provider, child_transcript_id,
         compaction_tail_start, elide_tool_results, ensure_assistant_has_content, estimate_tokens,
         estimate_tokens_in_messages, estimate_tokens_in_tools, flatten_tool_protocol,
@@ -7347,6 +7353,93 @@ mod tests {
         }
     }
 
+    /// The LSP policy walks the same ladder as every other knob: the shipped
+    /// `off`, then `config.toml`, then the environment — where `$HRDR_LSP` is the
+    /// legacy on/off toggle, `$HRDR_LSP_MODE` carries a mode (and wins when both
+    /// are exported, since it is the one that can say `auto`), and
+    /// `$HRDR_LSP_IDLE_SECS` sets the `auto` window.
+    #[test]
+    fn lsp_mode_walks_default_then_config_then_env() {
+        const LEGACY: &str = "HRDR_LSP";
+        const MODE: &str = "HRDR_LSP_MODE";
+        const IDLE: &str = "HRDR_LSP_IDLE_SECS";
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let restore: Vec<(&str, Option<std::ffi::OsString>)> = [LEGACY, MODE, IDLE]
+            .into_iter()
+            .map(|k| (k, std::env::var_os(k)))
+            .collect();
+        // SAFETY: the lock makes this the only thread touching these vars.
+        for key in [LEGACY, MODE, IDLE] {
+            unsafe { std::env::remove_var(key) };
+        }
+        // Matched on the warning's own `$VAR = ` prefix: `HRDR_LSP` is a
+        // substring of the two newer names.
+        let warning_for = |warnings: Vec<String>, key: &str| -> Option<String> {
+            let prefix = format!("${key} = ");
+            warnings.into_iter().find(|w| w.starts_with(&prefix))
+        };
+
+        // Rung 1 — the shipped default: off, with the five-minute auto window
+        // already in place for whoever turns `auto` on.
+        let mut cfg = AgentConfig::default();
+        assert_eq!(cfg.lsp, LspMode::Off);
+        assert_eq!(cfg.lsp_idle_secs, DEFAULT_LSP_IDLE_SECS);
+
+        // Rung 2 — config.toml, in the new spelling.
+        let fc: FileConfig = toml::from_str("[lsp]\nmode = \"auto\"\nidle_secs = 60\n").unwrap();
+        assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+        cfg.apply_file(fc);
+        assert_eq!(cfg.lsp, LspMode::Auto);
+        assert_eq!(cfg.lsp_idle_secs, 60);
+
+        // Rung 3 — the legacy toggle: `1` is `on`, `0` is `off`.
+        unsafe { std::env::set_var(LEGACY, "1") };
+        assert_eq!(warning_for(cfg.apply_env(), LEGACY), None);
+        assert_eq!(cfg.lsp, LspMode::On);
+        unsafe { std::env::set_var(LEGACY, "0") };
+        assert_eq!(warning_for(cfg.apply_env(), LEGACY), None);
+        assert_eq!(cfg.lsp, LspMode::Off);
+
+        // Rung 4 — the mode spelling and the idle window, over both.
+        unsafe { std::env::set_var(MODE, "auto") };
+        unsafe { std::env::set_var(LEGACY, "1") };
+        unsafe { std::env::set_var(IDLE, "45") };
+        let warnings = cfg.apply_env();
+        assert_eq!(warning_for(warnings, LEGACY), None);
+        assert_eq!(
+            cfg.lsp,
+            LspMode::Auto,
+            "the mode spelling wins over the legacy toggle"
+        );
+        assert_eq!(cfg.lsp_idle_secs, 45);
+        assert_eq!(
+            cfg.lsp_idle_stop(),
+            Some(std::time::Duration::from_secs(45)),
+            "auto with a window is the one mode that stops its servers"
+        );
+
+        // An unparseable mode is a warning that keeps the current value. (The
+        // legacy toggle is unset first: with it still exported, a broken mode
+        // spelling would fall through to it on the next row.)
+        unsafe { std::env::remove_var(LEGACY) };
+        unsafe { std::env::set_var(MODE, "sometimes") };
+        let warning = warning_for(cfg.apply_env(), MODE).expect("a bad mode must warn");
+        assert!(warning.contains("auto"), "{warning}");
+        assert_eq!(cfg.lsp, LspMode::Auto);
+
+        // `0` idle is the documented "never stop" sentinel.
+        unsafe { std::env::set_var(IDLE, "0") };
+        assert_eq!(warning_for(cfg.apply_env(), IDLE), None);
+        assert_eq!(cfg.lsp_idle_stop(), None);
+
+        for (key, value) in restore {
+            match value {
+                Some(v) => unsafe { std::env::set_var(key, v) },
+                None => unsafe { std::env::remove_var(key) },
+            }
+        }
+    }
+
     /// …and the resolved value reaches the client that enforces it. The gate
     /// reads it off the client, so a ceiling that stopped at the config struct
     /// would refuse nothing at all.
@@ -7442,10 +7535,13 @@ mod tests {
             prompt_cache: Some("on".to_string()),
             lsp: Some(LspFileConfig {
                 wait_ms: None,
-                // The shipped default is `false`, so a `true` here proves the
-                // file value is applied rather than left at its default.
+                // No `mode`: the legacy `enabled` alone, which must map to `on`.
+                mode: None,
+                // The shipped default is off, so a `true` here proves the file
+                // value is applied rather than left at its default.
                 enabled: Some(true),
                 wait_secs: Some(500),
+                idle_secs: Some(120),
                 servers: vec![LspServerEntry {
                     command: "zls".to_string(),
                     args: vec![],
@@ -7459,7 +7555,8 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(cfg.prompt_cache.as_deref(), Some("on"));
-        assert!(cfg.lsp);
+        assert_eq!(cfg.lsp, LspMode::On, "the legacy `enabled = true` is `on`");
+        assert_eq!(cfg.lsp_idle_secs, 120);
         assert_eq!(cfg.session_naming, crate::SessionNaming::Msg);
         assert_eq!(cfg.lsp_wait_secs, Some(500));
         assert_eq!(cfg.lsp_servers.len(), 1);

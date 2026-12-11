@@ -88,8 +88,11 @@ impl Agent {
         // Post-edit diagnostics: the session's language servers. Custom
         // `[[lsp.servers]]` are consulted before the built-ins so they win for
         // their extensions. Built before the `task` tool so sub-agents share
-        // the same warm set instead of spawning their own.
-        let lsp: Option<Arc<hrdr_tools::LspRegistry>> = config.lsp.then(|| {
+        // the same warm set instead of spawning their own. `mode = "auto"`
+        // hands the registry an idle window (it starts servers on first use and
+        // stops them again); `mode = "on"` hands it none, so its pre-warmed
+        // servers stay up.
+        let lsp: Option<Arc<hrdr_tools::LspRegistry>> = config.lsp.is_enabled().then(|| {
             let mut servers: Vec<hrdr_tools::LspServerConfig> = config
                 .lsp_servers
                 .iter()
@@ -105,13 +108,17 @@ impl Agent {
                 config.cwd.clone(),
                 servers,
                 config.lsp_wait_secs,
+                config.lsp_idle_stop(),
             ))
         });
         // Pre-warm the project's language server(s) in the background so
         // indexing-heavy servers (rust-analyzer) overlap their warm-up with
         // the first prompt instead of missing the first edit's diagnostics.
-        // `try_current` keeps this a no-op outside a runtime (sync tests).
-        if let Some(lsp) = &lsp
+        // Only `mode = "on"` does this: `auto` deliberately starts nothing
+        // until an edit needs it. `try_current` keeps this a no-op outside a
+        // runtime (sync tests).
+        if config.lsp == LspMode::On
+            && let Some(lsp) = &lsp
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
             let exts = project_lsp_extensions(&config.cwd);
@@ -611,6 +618,8 @@ impl Agent {
             todo_turn: 0,
             todo_completed_at: HashMap::new(),
             todo_ttl: config.todo_ttl,
+            lsp_mode: config.lsp,
+            lsp_idle_secs: config.lsp_idle_secs,
             suppress_goal_nudge_once: false,
             compaction_tail_turns: config.compaction_tail_turns,
             preserve_recent_tokens: config.preserve_recent_tokens,
@@ -1386,11 +1395,19 @@ impl Agent {
         self.suppress_goal_nudge_once = true;
     }
 
-    /// Status of the post-edit LSP layer for `/doctor`:
-    /// `(wait_secs, one row per configured server)`, or `None` when disabled.
-    pub async fn lsp_statuses(&self) -> Option<(u64, Vec<hrdr_tools::LspServerReport>)> {
+    /// Status of the post-edit LSP layer for `/doctor`: the mode, the per-edit
+    /// wait, the `auto` idle window, and one row per configured server, or `None`
+    /// when diagnostics are off.
+    pub async fn lsp_statuses(
+        &self,
+    ) -> Option<(LspMode, u64, u64, Vec<hrdr_tools::LspServerReport>)> {
         let reg = self.ctx.lsp.as_ref()?;
-        Some((reg.wait_secs(), reg.statuses().await))
+        Some((
+            self.lsp_mode,
+            reg.wait_secs(),
+            self.lsp_idle_secs,
+            reg.statuses().await,
+        ))
     }
 
     pub async fn probe_context_window(&self) -> Option<u32> {

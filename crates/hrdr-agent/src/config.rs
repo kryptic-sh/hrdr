@@ -88,6 +88,13 @@ pub const DEFAULT_TODO_TTL_TURNS: u64 = 5;
 /// is prompted to report progress toward the active goal(s).
 pub const DEFAULT_GOAL_NUDGE_TIMEOUT_SECS: u64 = 1800;
 
+/// How long an `[lsp] mode = "auto"` language server may sit without a
+/// diagnostics request before it is stopped (`idle_secs`, `$HRDR_LSP_IDLE_SECS`).
+/// Five minutes: long enough to ride out a pause between two edits in the same
+/// language, short enough that a language you moved away from stops paying for
+/// itself. `idle_secs = 0` is the documented "never stop" sentinel.
+pub const DEFAULT_LSP_IDLE_SECS: u64 = 300;
+
 /// Session-retention defaults (seconds): compress idle sessions after a week,
 /// purge eligible sessions after a month (see
 /// [`sweep_sessions_with_policy`](crate::sweep_sessions_with_policy)).
@@ -573,14 +580,25 @@ pub struct AgentConfig {
     pub guardrails: Vec<GuardrailConfig>,
     /// Post-edit hooks from `[[hooks]]` in config (formatters, mostly).
     pub hooks: Vec<HookConfig>,
-    /// Post-edit LSP diagnostics (**off by default**): after a mutating tool
-    /// writes a file, its language server (only if installed) checks it and any
-    /// errors ride back with the tool result; the project's main servers are
-    /// pre-warmed at session start. `[lsp] enabled = true` / `$HRDR_LSP=1`
-    /// turns it on.
-    pub lsp: bool,
+    /// Post-edit LSP diagnostics (`[lsp] mode`, `$HRDR_LSP_MODE`; default
+    /// [`LspMode::Off`]): after a mutating tool writes a file, its language
+    /// server (only if installed) checks it and any errors ride back with the
+    /// tool result.
+    ///
+    /// [`LspMode::Auto`] starts a language's server on first use and stops it
+    /// once [`lsp_idle_secs`](Self::lsp_idle_secs) pass without a diagnostics
+    /// request; [`LspMode::On`] pre-warms the project's main servers at session
+    /// start and keeps them up. The legacy `[lsp] enabled = true` /
+    /// `$HRDR_LSP=1` spelling is [`LspMode::On`], `false`/`0` is
+    /// [`LspMode::Off`] — there is no legacy spelling for `auto`.
+    pub lsp: LspMode,
     /// Per-edit diagnostics wait in seconds (`[lsp] wait_secs`; default 2).
     pub lsp_wait_secs: Option<u64>,
+    /// Idle window for [`LspMode::Auto`], in seconds (`[lsp] idle_secs`,
+    /// `$HRDR_LSP_IDLE_SECS`; default [`DEFAULT_LSP_IDLE_SECS`]). `0` never
+    /// stops a server. Ignored by the other modes — see
+    /// [`lsp_idle_stop`](Self::lsp_idle_stop).
+    pub lsp_idle_secs: u64,
     /// Custom `[[lsp.servers]]`, consulted before the built-in registry.
     pub lsp_servers: Vec<LspServerEntry>,
     /// Per-tool output byte cap before truncation (`[tool_output] max_bytes`).
@@ -902,15 +920,84 @@ pub(crate) fn default_hook_on() -> String {
     "*".to_string()
 }
 
+/// Whether post-edit LSP diagnostics run, and how their servers are kept alive
+/// (`[lsp] mode`, `$HRDR_LSP_MODE`).
+///
+/// The policy is one axis — how much a session pays for a language server it is
+/// not using — so it is one value rather than an `enabled` flag plus a lazy flag
+/// that could disagree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LspMode {
+    /// Nothing at all: no registry, no servers, no diagnostics. The shipped
+    /// default.
+    #[default]
+    Off,
+    /// Servers start on first use for a language and are stopped after
+    /// [`lsp_idle_secs`](AgentConfig::lsp_idle_secs) without a diagnostics
+    /// request, restarting on the next edit.
+    ///
+    /// That restart is the retry path, and it covers a server that degraded: one
+    /// the idle sweeper stopped is replaced by a fresh process on the next edit.
+    /// [`On`](Self::On) has no sweeper, so its next request retires a degraded
+    /// server as failed and it stays that way for the session.
+    Auto,
+    /// The project's main servers are pre-warmed at session start and stay up
+    /// for the whole session.
+    On,
+}
+
+impl LspMode {
+    /// Parse the config/env spelling: `"off"`, `"auto"` or `"on"`, trimmed and
+    /// case-insensitive. Anything else is `None`.
+    pub fn from_config(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "auto" => Some(Self::Auto),
+            "on" => Some(Self::On),
+            _ => None,
+        }
+    }
+
+    /// The config spelling, round-tripping [`from_config`](Self::from_config).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::On => "on",
+        }
+    }
+
+    /// Whether diagnostics run at all — i.e. anything but [`Off`](Self::Off).
+    pub fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
+/// The legacy `[lsp] enabled` / `$HRDR_LSP` toggle as a mode: `true` is
+/// [`LspMode::On`], `false` is [`LspMode::Off`]. Sole owner of that mapping, so
+/// the file and env paths cannot disagree; there is no legacy spelling for
+/// `auto`.
+pub(crate) fn legacy_lsp_mode(enabled: bool) -> LspMode {
+    if enabled { LspMode::On } else { LspMode::Off }
+}
+
 /// The `[lsp]` config table: post-edit diagnostics from language servers.
 #[derive(Debug, Clone, Default, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LspFileConfig {
-    /// Master switch (default off; set `true` / `$HRDR_LSP=1` to opt in).
+    /// The policy: `"off"`, `"auto"` or `"on"` (see [`LspMode`]).
+    pub mode: Option<String>,
+    /// The legacy master switch, kept so an existing config keeps working:
+    /// `true` means [`LspMode::On`], `false` [`LspMode::Off`]. Setting both it
+    /// and `mode` is accepted only when they say the same thing — a
+    /// contradiction is refused at load.
     pub enabled: Option<bool>,
     /// Per-edit wait for diagnostics, in seconds (default 2). `0` skips the
     /// wait entirely.
     pub wait_secs: Option<u64>,
+    /// How long an `auto`-mode server may sit unused before it is stopped, in
+    /// seconds (default [`DEFAULT_LSP_IDLE_SECS`]); `0` never stops one.
+    pub idle_secs: Option<u64>,
     /// **Removed**, kept only to reject it — see [`HookEntry::timeout_ms`].
     pub wait_ms: Option<u64>,
     /// Custom servers (`[[lsp.servers]]`), consulted before the built-ins so
@@ -1224,6 +1311,33 @@ impl FileConfig {
         }
         if let Some(lsp) = &self.lsp {
             errors.extend(ms_gone(lsp.wait_ms, "lsp.wait_ms", "wait_secs"));
+            // The policy is a file value like `session_naming`: an unknown
+            // spelling is refused rather than left to fall back.
+            let mode = match lsp.mode.as_deref() {
+                None => None,
+                Some(raw) => match LspMode::from_config(raw) {
+                    Some(mode) => Some(mode),
+                    None => {
+                        errors.push(format!(
+                            "lsp.mode = {raw:?} is invalid; use \"off\", \"auto\" or \"on\""
+                        ));
+                        None
+                    }
+                },
+            };
+            // `mode` and the legacy `enabled` are two ways to say the same
+            // thing, so a pair that disagrees would silently pick a winner.
+            // `enabled` only carries on/off, so it cannot agree with "auto".
+            if let (Some(mode), Some(enabled)) = (mode, lsp.enabled)
+                && mode != legacy_lsp_mode(enabled)
+            {
+                errors.push(format!(
+                    "lsp.enabled = {enabled} contradicts lsp.mode = {:?}; `enabled` is the \
+                     legacy on/off switch, so it agrees only with mode = \"on\" (enabled = true) \
+                     or mode = \"off\" (enabled = false) — keep one of the two keys",
+                    mode.as_str(),
+                ));
+            }
         }
         // An absolute proactive-compaction size below the floor would fire
         // almost every round (and leave less room than the verbatim tail keeps).
@@ -1365,8 +1479,9 @@ impl Default for AgentConfig {
             sandbox_writable_roots: Vec::new(),
             wrap_tool_results: false,
             child_transcript_dir: None,
-            lsp: false,
+            lsp: LspMode::Off,
             lsp_wait_secs: None,
+            lsp_idle_secs: DEFAULT_LSP_IDLE_SECS,
             lsp_servers: Vec::new(),
         }
     }
@@ -1398,6 +1513,19 @@ impl AgentConfig {
             purge_named_sessions: self.retention_purge_named_sessions,
             keep_recent: self.retention_keep_recent,
         }
+    }
+
+    /// The idle window after which a language server is stopped, or `None` when
+    /// nothing should ever stop one.
+    ///
+    /// That is `None` in [`LspMode::Off`] and [`LspMode::On`] — `on` keeps its
+    /// pre-warmed servers up for the session — and for the documented
+    /// `idle_secs = 0` "never stop" sentinel. Only [`LspMode::Auto`] with a
+    /// non-zero window returns `Some`, which is what the LSP registry is built
+    /// with.
+    pub fn lsp_idle_stop(&self) -> Option<std::time::Duration> {
+        (self.lsp == LspMode::Auto && self.lsp_idle_secs > 0)
+            .then(|| std::time::Duration::from_secs(self.lsp_idle_secs))
     }
 
     /// Cross-field checks on the fully-merged config: a value that is fine alone
@@ -2165,11 +2293,21 @@ impl AgentConfig {
             self.prompt_cache = Some(v);
         }
         if let Some(l) = fc.lsp {
-            if let Some(e) = l.enabled {
-                self.lsp = e;
+            // `mode` wins over the legacy `enabled`; `FileConfig::validate`
+            // already refused a pair that disagrees, and an unknown spelling
+            // never reaches here from a config file. (An unvalidated caller —
+            // a test building `FileConfig` by hand — just keeps the current
+            // mode.)
+            if let Some(mode) = l.mode.as_deref().and_then(LspMode::from_config) {
+                self.lsp = mode;
+            } else if let Some(enabled) = l.enabled {
+                self.lsp = legacy_lsp_mode(enabled);
             }
             if l.wait_secs.is_some() {
                 self.lsp_wait_secs = l.wait_secs;
+            }
+            if let Some(secs) = l.idle_secs {
+                self.lsp_idle_secs = secs;
             }
             if !l.servers.is_empty() {
                 self.lsp_servers = l.servers;
@@ -2387,7 +2525,20 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
         Ok(())
     }),
     ("HRDR_LSP", |c, v| {
-        c.lsp = env_bool(v)?;
+        // The legacy toggle: on/off only, no `auto`. `$HRDR_LSP_MODE` is the
+        // spelling that carries a mode, and it wins when both are exported
+        // (rows apply in order).
+        c.lsp = legacy_lsp_mode(env_bool(v)?);
+        Ok(())
+    }),
+    ("HRDR_LSP_MODE", |c, v| {
+        c.lsp = LspMode::from_config(v)
+            .ok_or_else(|| "expected \"off\", \"auto\" or \"on\"".to_string())?;
+        Ok(())
+    }),
+    ("HRDR_LSP_IDLE_SECS", |c, v| {
+        // 0 is the documented "never stop" sentinel — accepted.
+        c.lsp_idle_secs = env_parse(v, "a whole number of seconds (0 never stops)")?;
         Ok(())
     }),
     ("HRDR_PROMPT_CACHE", |c, v| {
@@ -3553,6 +3704,103 @@ mod sandbox_tests {
             "{:?}",
             fc.validate(true)
         );
+    }
+
+    /// The mode's spellings round-trip, trimmed and case-insensitively, and
+    /// `is_enabled` is exactly "not off". `off` is the shipped default.
+    #[test]
+    fn lsp_mode_parses_and_round_trips() {
+        assert_eq!(
+            LspMode::default(),
+            LspMode::Off,
+            "the shipped default is off"
+        );
+        for mode in [LspMode::Off, LspMode::Auto, LspMode::On] {
+            assert_eq!(LspMode::from_config(mode.as_str()), Some(mode));
+            assert_eq!(
+                LspMode::from_config(&format!(" {} ", mode.as_str().to_uppercase())),
+                Some(mode)
+            );
+            assert_eq!(mode.is_enabled(), mode != LspMode::Off);
+        }
+        assert_eq!(LspMode::from_config("sometimes"), None);
+        assert_eq!(LspMode::from_config(""), None);
+    }
+
+    /// `mode` (the new spelling) and `enabled` (the legacy one) are two ways to
+    /// say the same half of the policy, so a pair that agrees is accepted and a
+    /// pair that disagrees is refused with a message naming both — including
+    /// `enabled = true` with `mode = "auto"`, since `enabled` only carries
+    /// on/off.
+    #[test]
+    fn lsp_mode_and_the_legacy_enabled_must_agree() {
+        let apply = |toml_text: &str| {
+            let fc: FileConfig = toml::from_str(toml_text).unwrap();
+            let errors = fc.validate(true);
+            let mut cfg = AgentConfig::default();
+            cfg.apply_file(fc);
+            (errors, cfg)
+        };
+
+        for (text, mode) in [
+            ("[lsp]\nmode = \"off\"\n", LspMode::Off),
+            ("[lsp]\nmode = \"auto\"\n", LspMode::Auto),
+            ("[lsp]\nmode = \"on\"\n", LspMode::On),
+            ("[lsp]\nenabled = true\n", LspMode::On),
+            ("[lsp]\nenabled = false\n", LspMode::Off),
+            ("[lsp]\nmode = \"on\"\nenabled = true\n", LspMode::On),
+            ("[lsp]\nmode = \"off\"\nenabled = false\n", LspMode::Off),
+        ] {
+            let (errors, cfg) = apply(text);
+            assert!(errors.is_empty(), "{text}: {errors:?}");
+            assert_eq!(cfg.lsp, mode, "{text}");
+        }
+
+        for text in [
+            "[lsp]\nmode = \"auto\"\nenabled = true\n",
+            "[lsp]\nmode = \"on\"\nenabled = false\n",
+            "[lsp]\nmode = \"auto\"\nenabled = false\n",
+        ] {
+            let (errors, _) = apply(text);
+            assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+            assert!(errors[0].contains("lsp.enabled"), "{}", errors[0]);
+            assert!(errors[0].contains("lsp.mode"), "{}", errors[0]);
+        }
+
+        // An unknown spelling is refused like every other file value.
+        let (errors, _) = apply("[lsp]\nmode = \"sometimes\"\n");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("lsp.mode"), "{}", errors[0]);
+        assert!(
+            errors[0].contains("\"off\", \"auto\" or \"on\""),
+            "{}",
+            errors[0]
+        );
+    }
+
+    /// An idle window exists only for `auto` with a non-zero `idle_secs`: `off`
+    /// has no servers, `on` keeps its pre-warmed ones up, and `0` is the
+    /// documented "never stop" sentinel.
+    #[test]
+    fn lsp_idle_stop_only_applies_to_auto_with_a_window() {
+        for (mode, idle, wanted) in [
+            (LspMode::Off, 300, None),
+            (LspMode::On, 300, None),
+            (LspMode::Auto, 0, None),
+            (LspMode::Auto, 300, Some(300)),
+            (LspMode::Auto, 45, Some(45)),
+        ] {
+            let cfg = AgentConfig {
+                lsp: mode,
+                lsp_idle_secs: idle,
+                ..AgentConfig::default()
+            };
+            assert_eq!(
+                cfg.lsp_idle_stop(),
+                wanted.map(std::time::Duration::from_secs),
+                "{mode:?} / {idle}"
+            );
+        }
     }
 
     /// Every cell of the decision table: the session default × what the agent

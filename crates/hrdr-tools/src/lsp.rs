@@ -7,15 +7,17 @@
 //! language on first use (presence-aware — a server that isn't installed is a
 //! silent no-op, like `grep`'s backend fallback), `initialize`, then per
 //! mutation `didOpen`/`didChange` with the new content and wait (bounded) for
-//! `textDocument/publishDiagnostics`. Servers stay warm for the session, keyed
-//! by command. Anything unexpected — a dead server, a timeout, a malformed
+//! `textDocument/publishDiagnostics`. Servers are keyed by command: `mode = "on"`
+//! keeps them warm for the session, `mode = "auto"` stops one (group-killing the
+//! process) once it has gone `idle_secs` without a request and starts it again
+//! on the next edit. Anything unexpected — a dead server, a timeout, a malformed
 //! frame — degrades to "no diagnostics", never to a failed edit.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -140,7 +142,8 @@ fn file_uri(path: &Path) -> String {
 /// A configured server's lifecycle state (for `/doctor`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LspServerStatus {
-    /// No matching file has been touched yet, so it hasn't been probed.
+    /// No server is running for it: no matching file has been touched yet, or it
+    /// was stopped after going idle (`[lsp] mode = "auto"`).
     NotYetUsed,
     /// Spawned and initialized this session.
     Running,
@@ -153,7 +156,7 @@ pub enum LspServerStatus {
 impl LspServerStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::NotYetUsed => "not yet used",
+            Self::NotYetUsed => "not running",
             Self::Running => "running",
             Self::NotInstalled => "not installed",
             Self::Failed => "failed to start",
@@ -176,26 +179,71 @@ enum ClientSlot {
     Unavailable(LspServerStatus),
 }
 
-/// The session's language servers, spawned lazily per command and kept warm.
+/// Whether a server last used at `last_used` should be stopped at `now`, given
+/// an idle window of `idle`.
+///
+/// The policy in one place, so the sweeper and its tests cannot disagree: at the
+/// window's edge the server goes, and `idle == 0` is the documented
+/// `idle_secs = 0` "never stop" sentinel. A `now` before `last_used` (a clock
+/// that never runs backwards, but an arithmetic that must not underflow) counts
+/// as "just used".
+fn should_stop(last_used: Instant, now: Instant, idle: Duration) -> bool {
+    !idle.is_zero() && now.saturating_duration_since(last_used) >= idle
+}
+
+/// How often a sweeper re-checks its own client: half the idle window, so a
+/// stop lands within the window's range rather than a whole window late, but
+/// never a busy loop on a short window and never a once-a-session look on a long
+/// one.
+fn idle_sweep_period(idle: Duration) -> Duration {
+    (idle / 2).clamp(Duration::from_millis(25), Duration::from_secs(30))
+}
+
+/// The session's language servers, spawned lazily per command.
 /// Lives in [`crate::ToolContext`] (`ctx.lsp`), shared by every mutating tool.
+///
+/// With no `idle_stop` window (`[lsp] mode = "on"`) a started server stays warm
+/// for the session. With one (`mode = "auto"`) each running client also gets a
+/// sweeper that removes its slot — and drops the client, group-killing the
+/// process — once it has gone quiet for that long, so the next edit in that
+/// language starts a fresh one.
+///
+/// That restart is also the retry path: a server that degraded and was then
+/// stopped by the sweeper is replaced by a fresh process on the next edit. An
+/// `on` session has no sweeper at all: the next request retires a degraded
+/// server as [`LspServerStatus::Failed`] and it stays that way for the session.
 pub struct LspRegistry {
     root: PathBuf,
     configs: Vec<LspServerConfig>,
     /// Per-edit wait for diagnostics.
     wait_secs: u64,
-    /// Command → probed slot; absent = not yet used.
-    clients: tokio::sync::Mutex<HashMap<String, ClientSlot>>,
+    /// Stop a running server after this long without a diagnostics request
+    /// (`[lsp] mode = "auto"` with a non-zero `idle_secs`). `None` keeps every
+    /// server up for the session — `mode = "on"`, and `idle_secs = 0`.
+    idle_stop: Option<Duration>,
+    /// Command → probed slot; absent = no running client for it (never started,
+    /// or stopped after going idle). Shared with each running client's idle
+    /// sweeper, which removes its own entry.
+    clients: Arc<tokio::sync::Mutex<HashMap<String, ClientSlot>>>,
 }
 
 impl LspRegistry {
     /// `configs` are consulted in order (put custom servers first); `root` is
-    /// the workspace the servers are initialized against.
-    pub fn new(root: PathBuf, configs: Vec<LspServerConfig>, wait_secs: Option<u64>) -> Self {
+    /// the workspace the servers are initialized against. `idle_stop` is the
+    /// window after which an unused server is stopped and killed, or `None` to
+    /// keep servers up for the session.
+    pub fn new(
+        root: PathBuf,
+        configs: Vec<LspServerConfig>,
+        wait_secs: Option<u64>,
+        idle_stop: Option<Duration>,
+    ) -> Self {
         Self {
             root,
             configs,
             wait_secs: wait_secs.unwrap_or(DEFAULT_LSP_WAIT_SECS),
-            clients: tokio::sync::Mutex::new(HashMap::new()),
+            idle_stop,
+            clients: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -242,6 +290,10 @@ impl LspRegistry {
                 return None;
             }
         };
+        // The idle window starts when the request FINISHED, not when it began: a
+        // slow edit still counts as use, and an `auto`-mode server is never
+        // swept away mid-request.
+        client.touch();
         format_diagnostics(&self.root, path, &diags, unix_style_paths)
     }
 
@@ -262,6 +314,9 @@ impl LspRegistry {
                     );
                     return None;
                 }
+                // Being asked for is being used: an `auto`-mode server must not
+                // be swept out from under a request that just arrived.
+                c.touch();
                 return Some(Arc::clone(c));
             }
             Some(ClientSlot::Unavailable(_)) => return None,
@@ -280,7 +335,67 @@ impl LspRegistry {
             ClientSlot::Unavailable(_) => None,
         };
         clients.insert(config.command.clone(), slot);
+        drop(clients);
+        // A lazily started server in `auto` mode is the one that has to go quiet
+        // again: give it its own sweeper, which removes this entry (and drops
+        // the client, group-killing the server) once it has been idle.
+        if let (Some(client), Some(idle)) = (&started, self.idle_stop) {
+            self.spawn_idle_sweeper(config.command.clone(), client, idle);
+        }
         started
+    }
+
+    /// Spawn the idle sweeper for one client.
+    ///
+    /// Both handles are `Weak`: a sweeper must never be the reason a registry —
+    /// or a language server — outlives its session. Once either is gone the
+    /// sweeper returns on its next tick.
+    fn spawn_idle_sweeper(&self, command: String, client: &Arc<LspClient>, idle: Duration) {
+        let clients = Arc::downgrade(&self.clients);
+        let client = Arc::downgrade(client);
+        tokio::spawn(async move {
+            let period = idle_sweep_period(idle);
+            loop {
+                tokio::time::sleep(period).await;
+                let (Some(clients), Some(this)) = (clients.upgrade(), client.upgrade()) else {
+                    return; // the session ended: nothing left to stop
+                };
+                // Both decisions belong under the map lock. `client_for` touches
+                // a client and hands out its `Arc` while holding that same lock,
+                // so a request that arrived since the last tick is seen here,
+                // and a request still running (its own `Arc` alive) can never
+                // have its server killed mid-flight: only the map's handle and
+                // this task's own may be left.
+                let (ours, stopped) = {
+                    let mut map = clients.lock().await;
+                    // Remove only THIS client's slot. A server stopped elsewhere
+                    // and restarted since is a different `Arc`, and this sweeper
+                    // must not take the new one down.
+                    let ours = matches!(
+                        map.get(&command),
+                        Some(ClientSlot::Running(current)) if Arc::ptr_eq(current, &this)
+                    );
+                    let stopped = if ours
+                        && Arc::strong_count(&this) == 2
+                        && should_stop(this.last_used(), Instant::now(), idle)
+                    {
+                        map.remove(&command)
+                    } else {
+                        None
+                    };
+                    (ours, stopped)
+                };
+                if !ours {
+                    return; // the slot was replaced: this client is no longer the session's
+                }
+                if let Some(stopped) = stopped {
+                    // Dropped outside the lock: `LspClient`'s `Drop` group-kills
+                    // the server, and nothing else should wait behind that.
+                    drop(stopped);
+                    return;
+                }
+            }
+        });
     }
 
     /// One status row per configured server, in config order (for `/doctor`).
@@ -417,11 +532,16 @@ struct LspClient {
     /// every later `send` fails fast and the registry retires the client, so a
     /// wedged server can't hang each edit for the full timeout.
     degraded: AtomicBool,
+    /// When this server was last handed a request. An `auto`-mode registry's
+    /// sweeper stops it once this is older than the idle window.
+    last_used: std::sync::Mutex<Instant>,
     /// Per-write budget: a single framed message must reach the server's stdin
     /// within this long or the server is treated as wedged. Derived from the
     /// registry's diagnostics wait budget.
     send_timeout: Duration,
-    /// Owns the process; `kill_on_drop` reaps it when the registry drops.
+    /// Owns the process; `kill_on_drop` reaps it when the last `Arc` to this
+    /// client drops (the registry's slot going away, on teardown or on an idle
+    /// sweep).
     _child: tokio::process::Child,
     /// Owns the process group / job object `_child` was placed in. Declared
     /// after `_child` so it drops after it. Its `Drop` group-kills the server
@@ -487,11 +607,12 @@ impl LspClient {
             open_docs: tokio::sync::Mutex::new(HashMap::new()),
             capabilities: std::sync::OnceLock::new(),
             degraded: AtomicBool::new(false),
+            last_used: std::sync::Mutex::new(Instant::now()),
             send_timeout: Duration::from_secs(wait_secs.max(MIN_SEND_TIMEOUT_SECS)),
             _child: child,
             _group: group,
         });
-        tokio::spawn(Self::read_loop(Arc::clone(&client), stdout));
+        tokio::spawn(Self::read_loop(Arc::downgrade(&client), stdout));
 
         let init = client
             .request(
@@ -519,11 +640,21 @@ impl LspClient {
     /// The reader half: parse framed messages forever, filing responses to
     /// their waiters, answering server→client requests (with the emptiest
     /// legal answer), and dropping diagnostics into the mailbox.
-    async fn read_loop(client: Arc<Self>, stdout: tokio::process::ChildStdout) {
+    ///
+    /// It holds only a [`Weak`] handle and upgrades once per message: a reader
+    /// parked on the pipe must never keep the client — and with it the server
+    /// process, whose stdin is this client's `_child` — alive after the registry
+    /// has dropped its slot. Once the last strong handle goes, the process is
+    /// group-killed, its stdout closes, and the parked read returns EOF, so the
+    /// task ends either way.
+    async fn read_loop(client: Weak<Self>, stdout: tokio::process::ChildStdout) {
         let mut reader = BufReader::new(stdout);
         loop {
             let Ok(msg) = read_frame(&mut reader).await else {
                 return; // EOF / server died: pending waiters time out
+            };
+            let Some(client) = client.upgrade() else {
+                return; // the registry dropped the client: nothing to file into
             };
             let id = msg.get("id").and_then(Value::as_i64);
             let method = msg.get("method").and_then(Value::as_str);
@@ -716,6 +847,22 @@ impl LspClient {
     /// Whether a previous write wedged this server (stdin stopped draining).
     fn is_degraded(&self) -> bool {
         self.degraded.load(Ordering::Relaxed)
+    }
+
+    /// Record that this server was just used, restarting its idle window.
+    fn touch(&self) {
+        if let Ok(mut last) = self.last_used.lock() {
+            *last = Instant::now();
+        }
+    }
+
+    /// When this server was last used. A poisoned lock reports "now", so a
+    /// poisoned mutex can never get a live server killed.
+    fn last_used(&self) -> Instant {
+        self.last_used
+            .lock()
+            .map(|last| *last)
+            .unwrap_or_else(|_| Instant::now())
     }
 
     /// Mark the server unusable so later calls skip it fast.
@@ -1147,8 +1294,8 @@ mod tests {
         assert!(!note.contains("more"), "{note}");
     }
 
-    /// `/doctor`'s status rows track the probe lifecycle: unprobed → "not yet
-    /// used"; a probe that finds no binary → "not installed" (cached).
+    /// `/doctor`'s status rows track the probe lifecycle: unprobed → "not
+    /// running"; a probe that finds no binary → "not installed" (cached).
     #[tokio::test]
     async fn statuses_track_probe_results() {
         let dir = tempfile::tempdir().unwrap();
@@ -1160,6 +1307,7 @@ mod tests {
                 extensions: vec!["xyz".to_string()],
                 initialization_options: None,
             }],
+            None,
             None,
         );
         assert_eq!(
@@ -1191,6 +1339,7 @@ mod tests {
                 initialization_options: None,
             }],
             None,
+            None,
         );
         assert_eq!(
             registry
@@ -1219,6 +1368,7 @@ mod tests {
                 initialization_options: None,
             }],
             Some(5_000),
+            None,
         );
         registry
             .pre_warm(&["xyz".to_string(), "unknown-ext".to_string()])
@@ -1227,6 +1377,321 @@ mod tests {
             registry.statuses().await[0].status,
             LspServerStatus::Running,
             "pre-warm spawned the server"
+        );
+    }
+
+    /// The idle-stop decision at its boundaries — the whole policy, with no
+    /// process and no sleep: just used and inside the window keep the server, at
+    /// the window's edge and past it stop it, and `idle = 0` is the documented
+    /// "never stop" sentinel however long the wait.
+    #[test]
+    fn should_stop_decides_at_the_window_boundary() {
+        let now = Instant::now();
+        let idle = Duration::from_secs(5);
+        // Small offsets so this cannot depend on how long the machine has been
+        // up (`Instant` cannot represent a moment before boot).
+        let used = |secs: u64| now - Duration::from_secs(secs);
+        assert!(!should_stop(now, now, idle), "just used");
+        assert!(!should_stop(used(4), now, idle), "inside the window");
+        assert!(
+            should_stop(used(5), now, idle),
+            "exactly the window: it goes"
+        );
+        assert!(should_stop(used(6), now, idle), "past the window");
+        assert!(
+            !should_stop(used(6), now, Duration::ZERO),
+            "idle_secs = 0 never stops a server"
+        );
+    }
+
+    /// `mode = "auto"`: an idle server is stopped — the slot is removed and the
+    /// client dropped, which group-kills the process — and the next edit starts a
+    /// fresh one that still reports diagnostics.
+    #[tokio::test]
+    async fn an_idle_auto_client_is_stopped_and_restarted_on_the_next_edit() {
+        let Some(python) = crate::test_env::python() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let server = dir.path().join("fake_lsp.py");
+        std::fs::write(&server, FAKE_LSP_PY).unwrap();
+        let registry = LspRegistry::new(
+            dir.path().to_path_buf(),
+            vec![LspServerConfig {
+                command: python.to_string(),
+                args: vec![server.display().to_string()],
+                extensions: vec!["xyz".to_string()],
+                initialization_options: None,
+            }],
+            Some(2),
+            Some(Duration::from_millis(1_000)),
+        );
+        let file = dir.path().join("main.xyz");
+
+        assert!(
+            registry
+                .diagnostics_note(&file, "boom\n", true)
+                .await
+                .is_some(),
+            "the first edit starts the server and gets its diagnostics"
+        );
+        assert_eq!(
+            registry.statuses().await[0].status,
+            LspServerStatus::Running
+        );
+
+        // The sweeper runs on its own timer, so the observable is "eventually
+        // stopped", not "after exactly one window".
+        wait_for_status(&registry, LspServerStatus::NotYetUsed).await;
+
+        // Restarted on the next edit — a stopped server is not retired, so the
+        // language's diagnostics come back with it.
+        assert!(
+            registry
+                .diagnostics_note(&file, "boom\n", true)
+                .await
+                .is_some(),
+            "the next edit restarts the server"
+        );
+        assert_eq!(
+            registry.statuses().await[0].status,
+            LspServerStatus::Running
+        );
+    }
+
+    /// The other half of `auto`: use inside the window keeps the server up, and
+    /// the stop that follows the busy spell proves the sweeper was running (and
+    /// declining) all along. The mid-request guarantee itself is the strong-count
+    /// check under the map lock, which this test cannot observe.
+    #[tokio::test]
+    async fn an_auto_client_in_use_is_not_stopped() {
+        let Some(python) = crate::test_env::python() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let server = dir.path().join("fake_lsp.py");
+        std::fs::write(&server, FAKE_LSP_PY).unwrap();
+        let idle = Duration::from_millis(1_000);
+        let registry = LspRegistry::new(
+            dir.path().to_path_buf(),
+            vec![LspServerConfig {
+                command: python.to_string(),
+                args: vec![server.display().to_string()],
+                extensions: vec!["xyz".to_string()],
+                initialization_options: None,
+            }],
+            Some(5_000),
+            Some(idle),
+        );
+        let file = dir.path().join("main.xyz");
+
+        // Six requests with a nap between them: several sweep periods (half the
+        // window each) inside a single run of use, with every gap shorter than
+        // the window itself.
+        for _ in 0..6 {
+            assert!(
+                registry
+                    .diagnostics_note(&file, "boom\n", true)
+                    .await
+                    .is_some(),
+                "every request in the busy spell gets diagnostics"
+            );
+            assert_eq!(
+                registry.statuses().await[0].status,
+                LspServerStatus::Running,
+                "a server being used is not stopped"
+            );
+            tokio::time::sleep(idle / 3).await;
+        }
+
+        // …and once the edits stop, the same sweeper takes it down.
+        wait_for_status(&registry, LspServerStatus::NotYetUsed).await;
+    }
+
+    /// The process, not just the bookkeeping: an idle-stopped `auto` server is
+    /// really killed, and the next edit starts a *different* process. The fake
+    /// server writes its own pid to a file, so `kill -0` is the observation —
+    /// the slot going away alone would read as a pass even if the child leaked
+    /// (the reader task used to hold a strong `Arc` to the client, which kept the
+    /// process and its stdin alive forever).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_idle_auto_server_is_killed_and_the_next_edit_starts_a_new_process() {
+        let Some(python) = crate::test_env::python() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let server = dir.path().join("fake_lsp_pid.py");
+        std::fs::write(&server, fake_lsp_pid_server()).unwrap();
+        let pid_file = dir.path().join("server.pid");
+        let registry = LspRegistry::new(
+            dir.path().to_path_buf(),
+            vec![LspServerConfig {
+                command: python.to_string(),
+                args: vec![server.display().to_string(), pid_file.display().to_string()],
+                extensions: vec!["xyz".to_string()],
+                initialization_options: None,
+            }],
+            Some(2),
+            Some(Duration::from_millis(300)),
+        );
+        let file = dir.path().join("main.xyz");
+
+        assert!(
+            registry
+                .diagnostics_note(&file, "boom\n", true)
+                .await
+                .is_some(),
+            "the first edit starts the server"
+        );
+        let first = wait_for_pid(&pid_file, None).await;
+        assert!(
+            process_alive(first),
+            "the server is running before the sweep"
+        );
+
+        wait_for_status(&registry, LspServerStatus::NotYetUsed).await;
+        assert!(
+            wait_until_gone(first).await,
+            "the idle sweep removed the slot but left process {first} running"
+        );
+
+        // A stopped server is not retired: the next edit is a new process.
+        assert!(
+            registry
+                .diagnostics_note(&file, "boom\n", true)
+                .await
+                .is_some(),
+            "the next edit restarts the server"
+        );
+        let second = wait_for_pid(&pid_file, Some(first)).await;
+        assert_ne!(second, first, "the restart must be a new process");
+        assert_eq!(
+            registry.statuses().await[0].status,
+            LspServerStatus::Running
+        );
+    }
+
+    /// Wait (bounded) for the first configured server to report `wanted`. The
+    /// sweepers run on their own timers, so "eventually" is the observable, not
+    /// "after exactly the idle window".
+    async fn wait_for_status(registry: &LspRegistry, wanted: LspServerStatus) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while registry.statuses().await[0].status != wanted {
+            assert!(
+                Instant::now() < deadline,
+                "the server never reached {:?}",
+                wanted
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// The pid a fake server wrote into `path`, waiting (bounded) until the file
+    /// holds one and, when `previous` is given, a different one than that — each
+    /// (re)start writes its own, so a restart is observed rather than the stale
+    /// pid being read back.
+    #[cfg(unix)]
+    async fn wait_for_pid(path: &Path, previous: Option<u32>) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let found = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok());
+            if let Some(pid) = found
+                && Some(pid) != previous
+            {
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the fake server never wrote a fresh pid to {}",
+                path.display()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Whether `pid` is gone, waiting (bounded) for it: the kill is synchronous,
+    /// but the kernel still has to reap the child, and `kill -0` succeeds on a
+    /// zombie.
+    #[cfg(unix)]
+    async fn wait_until_gone(pid: u32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process_alive(pid) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        true
+    }
+
+    /// `kill -0 <pid>`: signals nothing, only asks whether the process exists.
+    #[cfg(unix)]
+    fn process_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// [`FAKE_LSP_PY`], plus a first act: write the server's own pid into the
+    /// file its only argument names, so a test can watch the process. Prepended
+    /// to the shared script rather than copied, so the protocol behaviour keeps
+    /// one definition.
+    #[cfg(unix)]
+    fn fake_lsp_pid_server() -> String {
+        format!(
+            "import os, sys\nwith open(sys.argv[1], \"w\") as pidfile:\n    \
+             pidfile.write(str(os.getpid()))\n{FAKE_LSP_PY}"
+        )
+    }
+
+    /// `mode = "on"` (and `idle_secs = 0`) hands the registry no idle window at
+    /// all, so a server keeps running long past what an `auto` window would have
+    /// been — and is still the same working server.
+    #[tokio::test]
+    async fn without_an_idle_window_a_client_is_never_stopped() {
+        let Some(python) = crate::test_env::python() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let server = dir.path().join("fake_lsp.py");
+        std::fs::write(&server, FAKE_LSP_PY).unwrap();
+        let registry = LspRegistry::new(
+            dir.path().to_path_buf(),
+            vec![LspServerConfig {
+                command: python.to_string(),
+                args: vec![server.display().to_string()],
+                extensions: vec!["xyz".to_string()],
+                initialization_options: None,
+            }],
+            Some(5_000),
+            None,
+        );
+        let file = dir.path().join("main.xyz");
+        assert!(
+            registry
+                .diagnostics_note(&file, "boom\n", true)
+                .await
+                .is_some()
+        );
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            registry.statuses().await[0].status,
+            LspServerStatus::Running,
+            "no window means no stop"
+        );
+        assert!(
+            registry
+                .diagnostics_note(&file, "boom\n", true)
+                .await
+                .is_some(),
+            "the same warm server answers"
         );
     }
 
@@ -1289,6 +1754,7 @@ mod tests {
                 initialization_options: None,
             }],
             Some(5_000),
+            None,
         ));
 
         // The fake server flags any line containing "boom".
@@ -1379,6 +1845,7 @@ mod tests {
                 initialization_options: None,
             }],
             Some(5_000),
+            None,
         );
 
         let err = registry
@@ -1479,6 +1946,7 @@ mod tests {
                 initialization_options: None,
             }],
             Some(1), // 1s write budget (was 500ms) so the test stays quick
+            None,
         );
 
         // A body larger than the OS pipe buffer (~64KB) forces `write_all` to

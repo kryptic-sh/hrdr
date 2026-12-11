@@ -954,6 +954,14 @@ live here:
 
 ## Owed right now
 
+- **LSP `auto` recovers a degraded server only after an idle sweep.** A server
+  that wedges and is then reached by an edit before the sweeper removes it is
+  retired as `Failed` for the session, exactly as under `on`; only a server the
+  sweeper has stopped is replaced by a fresh process on the next edit. The mode
+  docs say so, but the recovery is timing-dependent — decide whether `auto`
+  should always retry a degraded server, and if so when (per edit, per idle
+  window, or behind a `/lsp restart`).
+
 - **hudr's in-process status line** — the custom-command half of
   [plan 05](plan/05-statusline-usage.md) shipped 2026-12-12
   (`statusline_command` / `statusline_interval_secs`). What remains:
@@ -1002,12 +1010,6 @@ live here:
   drops only the introducer's line and the rest prints as text. Rare in shell
   output; fixing it needs the cleaner to run over a chunk before lines are
   split, or to carry an "inside a string sequence" state between lines.
-
-- **LSP diagnostics policy.** Today's `[lsp] enabled` toggle (off by default) is
-  step one. The agreed future shape is `[lsp] mode = "off" | "auto" | "on"` with
-  lazy start, plus `idle_secs` (proposed default 300) stopping the server after
-  inactivity, so a session pays for a language server only while it is editing
-  that language.
 
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.

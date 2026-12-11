@@ -881,7 +881,7 @@ pub(crate) fn subagent_base_config(config: &AgentConfig) -> AgentConfig {
     base.mcp = Vec::new();
     // Sub-agents share the parent's language servers (`SubagentTool` hands
     // them its registry Arc) instead of spawning their own set.
-    base.lsp = false;
+    base.lsp = LspMode::Off;
     // The unnamed default sub-agent runs the main prompt with the full tool set;
     // profiles opt into a persona / read-only scope via `config_for_agent_profile`.
     base.agent_prompt = None;
@@ -1257,7 +1257,7 @@ pub(crate) struct SubagentTool {
     /// reported total admits it excludes unpriced usage.
     cost_partial: Arc<std::sync::atomic::AtomicBool>,
     /// The owning agent's language servers, shared with every sub-agent (the
-    /// base config has `lsp = false`, so none builds a registry of its own).
+    /// base config is `LspMode::Off`, so none builds a registry of its own).
     lsp: Option<Arc<hrdr_tools::LspRegistry>>,
     /// The parent session's transcript dir cell (see
     /// [`AgentConfig::child_transcript_dir`]); read at spawn.
