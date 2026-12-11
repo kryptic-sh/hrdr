@@ -336,6 +336,19 @@ impl Harness {
         read_only: bool,
         configure: impl FnOnce(&mut AgentConfig),
     ) -> Self {
+        Self::build_with_ui(replies, max_steps, sandbox, read_only, configure, |_| {}).await
+    }
+
+    /// [`Harness::build_with`] with the UI config open to the caller — for a test
+    /// that needs a non-default display setting.
+    async fn build_with_ui(
+        replies: Vec<MockReply>,
+        max_steps: usize,
+        sandbox: hrdr_tools::SandboxMode,
+        read_only: bool,
+        configure: impl FnOnce(&mut AgentConfig),
+        configure_ui: impl FnOnce(&mut hrdr_app::UiConfig),
+    ) -> Self {
         // A harnessed app is a REAL app: it autosaves sessions, appends to the input
         // history, persists a `/timestamps` toggle, records a `/model` pick. Every one
         // of those lands under `$HOME` — which, in a test binary, is the throwaway
@@ -368,10 +381,11 @@ impl Harness {
             ..Default::default()
         };
         configure(&mut config);
-        let ui = hrdr_app::UiConfig {
+        let mut ui = hrdr_app::UiConfig {
             auto_resume: false, // never pick up the developer's real sessions
             ..Default::default()
         };
+        configure_ui(&mut ui);
         let mut app = App::new(config, ui, TEST_LOGO).unwrap();
         let rx = app.rx.take().expect("fresh app has its receiver");
         Self {
@@ -983,8 +997,8 @@ async fn goal_rows_render_above_todo_rows_in_the_todo_panel() {
     );
 }
 
-/// Clicking the panel's `/goal` row is the same implementation as `/goal read`:
-/// the goals themselves live in the popup, not the panel.
+/// Clicking the panel's `/goal` row is the same implementation as a bare
+/// `/goal`: the goals themselves live in the popup, not the panel.
 #[tokio::test]
 async fn clicking_the_goal_row_opens_the_goals_popup() {
     let mut h = Harness::new(vec![
@@ -1139,9 +1153,9 @@ async fn an_idle_tick_compacts_while_the_prompt_cache_is_warm() {
     );
 }
 
-/// `/goal read` shows the list in the popup and reaches no model.
+/// Bare `/goal` shows the list in the popup and reaches no model.
 #[tokio::test]
-async fn slash_goal_read_opens_the_popup_and_sends_no_prompt() {
+async fn slash_goal_opens_the_popup_and_sends_no_prompt() {
     let mut h = Harness::new(vec![]).await;
     // Render first: the pane adopts the agent's goal list on the first sync.
     h.render();
@@ -1151,7 +1165,7 @@ async fn slash_goal_read_opens_the_popup_and_sends_no_prompt() {
         status: "pending".to_string(),
     });
 
-    h.submit("/goal read").await;
+    h.submit("/goal").await;
 
     let popup = h.app.popup.as_ref().expect("the goals popup is open");
     assert!(
@@ -1172,7 +1186,7 @@ async fn slash_goal_read_opens_the_popup_and_sends_no_prompt() {
         id: 2,
         status: "pending".to_string(),
     });
-    h.submit("/goal read").await;
+    h.submit("/goal").await;
     let popup = h.app.popup.as_ref().expect("the popup is open again");
     assert!(
         popup.text.contains("goal#2 · pending · ship the docs"),
@@ -8237,6 +8251,365 @@ async fn clicking_the_finished_row_unfolds_the_done_todos() {
     let screen = draw(&mut h, &mut term);
     assert!(!h.app.show_done_todos, "clicking again folds them");
     assert!(!screen.contains("landed"), "hidden again:\n{screen}");
+}
+
+/// Active tasks past the panel's cap fold behind a `more` row instead of being
+/// silently dropped: the first five are shown, the rest are one click away, and
+/// the finished count keeps its own row.
+#[tokio::test]
+async fn the_todo_panel_pages_active_tasks_behind_a_more_row() {
+    let mut h = Harness::new(vec![]).await;
+    let mut todos: Vec<hrdr_agent::Todo> = (1..=7)
+        .map(|id| hrdr_agent::Todo {
+            content: format!("task {id}"),
+            id,
+            status: "pending".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        })
+        .collect();
+    todos.push(hrdr_agent::Todo {
+        content: "landed".to_string(),
+        id: 8,
+        status: "completed".to_string(),
+        evidence: None,
+        waits_on: None,
+        waits_on_todo: None,
+    });
+    todos.push(hrdr_agent::Todo {
+        content: "dropped".to_string(),
+        id: 9,
+        status: "cancelled".to_string(),
+        evidence: None,
+        waits_on: None,
+        waits_on_todo: None,
+    });
+    *h.app.todos.lock().unwrap() = todos;
+
+    let mut term = Terminal::new(TestBackend::new(50, 30)).unwrap();
+    let draw = |h: &mut Harness, term: &mut Terminal<TestBackend>| -> String {
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        buffer_to_string(term.backend().buffer())
+    };
+    let row_of = |screen: &str, needle: &str| -> u16 {
+        (0..30)
+            .find(|&y| {
+                screen
+                    .lines()
+                    .nth(y as usize)
+                    .is_some_and(|l| l.contains(needle))
+            })
+            .unwrap_or_else(|| panic!("{needle} missing:\n{screen}"))
+    };
+
+    let screen = draw(&mut h, &mut term);
+    for id in 1..=5 {
+        assert!(
+            screen.contains(&format!("task {id}")),
+            "task {id} is on the first page:\n{screen}"
+        );
+    }
+    assert!(!screen.contains("task 6"), "the rest is folded:\n{screen}");
+    assert!(!screen.contains("task 7"), "the rest is folded:\n{screen}");
+    assert!(
+        !screen.contains("landed"),
+        "finished tasks stay folded:\n{screen}"
+    );
+    let more_y = row_of(&screen, "▸ 2 more — click to show");
+    let fold_y = row_of(&screen, "▸ 2 finished — click to show");
+    assert!(
+        more_y < fold_y,
+        "the more row sits with the active tasks:\n{screen}"
+    );
+
+    click_at(&mut h.app, 4, more_y);
+    assert!(h.app.show_all_todos, "the click revealed the rest");
+    let screen = draw(&mut h, &mut term);
+    assert!(
+        screen.contains("task 6") && screen.contains("task 7"),
+        "every active row is shown:\n{screen}"
+    );
+    assert!(
+        screen.contains("▾ show less — click to hide"),
+        "and the row folds them back:\n{screen}"
+    );
+
+    let hide_y = row_of(&screen, "show less");
+    click_at(&mut h.app, 4, hide_y);
+    assert!(!h.app.show_all_todos, "clicking again folds them back");
+    let screen = draw(&mut h, &mut term);
+    assert!(
+        !screen.contains("task 6") && !screen.contains("task 7"),
+        "every revealed row is hidden again:\n{screen}"
+    );
+    assert!(
+        screen.contains("▸ 2 more — click to show"),
+        "the more count is back:\n{screen}"
+    );
+}
+
+/// The panel's page size is a config item, not a constant: with the cap set to
+/// 2, five active tasks show two rows and a `3 more` row. The shipped default of
+/// 5 would have shown all five, so this only passes on the configured value.
+#[tokio::test]
+async fn a_configured_todo_panel_cap_pages_the_active_rows() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.todo_panel_max_items = 2,
+    )
+    .await;
+    *h.app.todos.lock().unwrap() = (1..=5)
+        .map(|id| hrdr_agent::Todo {
+            content: format!("task {id}"),
+            id,
+            status: "pending".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        })
+        .collect();
+
+    assert_eq!(h.app.todo_panel_max_items, 2, "the configured cap landed");
+    let screen = h.render();
+    for id in 1..=2 {
+        assert!(
+            screen.contains(&format!("task {id}")),
+            "task {id} is on the page:\n{screen}"
+        );
+    }
+    for id in 3..=5 {
+        assert!(
+            !screen.contains(&format!("task {id}")),
+            "task {id} is folded behind the more row:\n{screen}"
+        );
+    }
+    assert!(
+        screen.contains("▸ 3 more — click to show"),
+        "the rest is counted against the configured cap:\n{screen}"
+    );
+}
+
+/// A goal row, a paged `more` row and the finished fold row each publish their
+/// hit on the row they are drawn on: the coordinates are what a click toggles.
+#[tokio::test]
+async fn panel_rows_publish_hits_on_the_rows_they_render() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.todo_panel_max_items = 2,
+    )
+    .await;
+    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
+        content: "keep releases green".to_string(),
+        id: 1,
+        status: "pending".to_string(),
+    });
+    let mut todos: Vec<hrdr_agent::Todo> = (1..=3)
+        .map(|id| hrdr_agent::Todo {
+            content: format!("task {id}"),
+            id,
+            status: "pending".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        })
+        .collect();
+    todos.push(hrdr_agent::Todo {
+        content: "landed".to_string(),
+        id: 4,
+        status: "completed".to_string(),
+        evidence: None,
+        waits_on: None,
+        waits_on_todo: None,
+    });
+    *h.app.todos.lock().unwrap() = todos;
+
+    let screen = h.render();
+    let line_at = |y: u16| -> &str {
+        screen
+            .lines()
+            .nth(y as usize)
+            .unwrap_or_else(|| panic!("row {y} is off screen:\n{screen}"))
+    };
+    let y_for = |hit: crate::ui::RowHit| -> u16 {
+        h.app
+            .row_hits
+            .iter()
+            .find(|(_, published)| *published == hit)
+            .map(|(rect, _)| rect.y)
+            .unwrap_or_else(|| panic!("{hit:?} published no hit:\n{screen}"))
+    };
+
+    let goal_y = y_for(crate::ui::RowHit::ShowGoals);
+    let more_y = y_for(crate::ui::RowHit::ToggleAllTodos);
+    let done_y = y_for(crate::ui::RowHit::ToggleDoneTodos);
+    assert!(
+        line_at(goal_y).contains("○ /goal active"),
+        "ShowGoals lands on the goal row: {:?}",
+        line_at(goal_y)
+    );
+    assert!(
+        line_at(more_y).contains("▸ 1 more — click to show"),
+        "ToggleAllTodos lands on the more row: {:?}",
+        line_at(more_y)
+    );
+    assert!(
+        line_at(done_y).contains("▸ 1 finished — click to show"),
+        "ToggleDoneTodos lands on the finished fold row: {:?}",
+        line_at(done_y)
+    );
+    assert!(
+        goal_y < more_y && more_y < done_y,
+        "the rows keep their panel order: goal {goal_y}, more {more_y}, finished {done_y}"
+    );
+    assert_eq!(
+        h.app.row_hits.len(),
+        3,
+        "only the panel's own rows are clickable here"
+    );
+}
+
+/// Unfolding the finished row shows every finished task — completed first,
+/// then cancelled — so the row's count and the rows under it always agree, even
+/// past what used to be the panel's line cap.
+#[tokio::test]
+async fn unfolding_finished_tasks_shows_all_of_them_in_order() {
+    let mut h = Harness::new(vec![]).await;
+    let mut todos: Vec<hrdr_agent::Todo> = (1..=6)
+        .map(|id| hrdr_agent::Todo {
+            content: format!("done {id}"),
+            id,
+            status: "completed".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        })
+        .collect();
+    for (id, content) in [(7, "dropped 1"), (8, "dropped 2")] {
+        todos.push(hrdr_agent::Todo {
+            content: content.to_string(),
+            id,
+            status: "cancelled".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        });
+    }
+    *h.app.todos.lock().unwrap() = todos;
+
+    let mut term = Terminal::new(TestBackend::new(50, 30)).unwrap();
+    let draw = |h: &mut Harness, term: &mut Terminal<TestBackend>| -> String {
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        buffer_to_string(term.backend().buffer())
+    };
+    let row_of = |screen: &str, needle: &str| -> u16 {
+        (0..30)
+            .find(|&y| {
+                screen
+                    .lines()
+                    .nth(y as usize)
+                    .is_some_and(|l| l.contains(needle))
+            })
+            .unwrap_or_else(|| panic!("{needle} missing:\n{screen}"))
+    };
+
+    let screen = draw(&mut h, &mut term);
+    assert!(
+        screen.contains("▸ 8 finished — click to show"),
+        "the whole count is offered:\n{screen}"
+    );
+    assert!(!screen.contains("done 1"), "folded away:\n{screen}");
+
+    let fold_y = row_of(&screen, "8 finished");
+    click_at(&mut h.app, 4, fold_y);
+    assert!(h.app.show_done_todos, "the fold row toggled");
+    let screen = draw(&mut h, &mut term);
+    for id in 1..=6 {
+        assert!(
+            screen.contains(&format!("done {id}")),
+            "completed task {id} is shown:\n{screen}"
+        );
+    }
+    assert!(
+        screen.contains("dropped 1") && screen.contains("dropped 2"),
+        "cancelled tasks are shown too:\n{screen}"
+    );
+    assert!(
+        row_of(&screen, "done 6") < row_of(&screen, "dropped 1"),
+        "completed rows come before cancelled ones:\n{screen}"
+    );
+}
+
+/// The panel's order is in_progress, pending, completed, cancelled — a
+/// cancelled item that arrived before a completed one still renders after it.
+#[tokio::test]
+async fn the_todo_panel_orders_completed_before_cancelled() {
+    let mut h = Harness::new(vec![]).await;
+    *h.app.todos.lock().unwrap() = vec![
+        hrdr_agent::Todo {
+            content: "dropped".to_string(),
+            id: 1,
+            status: "cancelled".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        },
+        hrdr_agent::Todo {
+            content: "landed".to_string(),
+            id: 2,
+            status: "completed".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        },
+        hrdr_agent::Todo {
+            content: "wait here".to_string(),
+            id: 3,
+            status: "pending".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        },
+        hrdr_agent::Todo {
+            content: "ship it".to_string(),
+            id: 4,
+            status: "in_progress".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        },
+    ];
+    h.app.show_done_todos = true;
+
+    let mut term = Terminal::new(TestBackend::new(50, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    let row_of = |needle: &str| -> u16 {
+        (0..30)
+            .find(|&y| {
+                screen
+                    .lines()
+                    .nth(y as usize)
+                    .is_some_and(|l| l.contains(needle))
+            })
+            .unwrap_or_else(|| panic!("{needle} missing:\n{screen}"))
+    };
+    let ship = row_of("ship it");
+    let wait = row_of("wait here");
+    let landed = row_of("landed");
+    let dropped = row_of("dropped");
+    assert!(
+        ship < wait && wait < landed && landed < dropped,
+        "in_progress < pending < completed < cancelled:\n{screen}"
+    );
 }
 
 /// The goal row and the finished-fold row are separate click targets, and the

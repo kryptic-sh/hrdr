@@ -837,6 +837,9 @@ pub(crate) struct App {
     todo_completed_at: HashMap<String, u64>,
     /// Turns a completed TODO stays visible before pruning (config `todo_ttl`).
     todo_ttl: u64,
+    /// Active TODO rows the panel lists before folding the rest behind its
+    /// `more` row (config `todo_panel_max_items`).
+    pub(crate) todo_panel_max_items: usize,
     /// The running turn's steering queue. `Agent::run` drains it before each
     /// request — i.e. right after a round's tool results — so a queued message
     /// rides in with them. Empty when no turn is running.
@@ -915,6 +918,9 @@ pub(crate) struct App {
     /// cancelled) as well as the ones still to do. Off by default — the panel is
     /// about what is left — and toggled by clicking its "finished" row.
     pub(crate) show_done_todos: bool,
+    /// Whether the TODO panel is showing every active task rather than its first
+    /// page. Off by default, and toggled by clicking the `more` row.
+    pub(crate) show_all_todos: bool,
     /// Set after one idle Ctrl+C; a second consecutive Ctrl+C quits. Any other
     /// key (or a mouse action) disarms it.
     pub(crate) quit_armed: bool,
@@ -976,6 +982,7 @@ impl App {
         let auto_resume = ui.auto_resume;
         let bell = ui.bell;
         let todo_ttl = ui.todo_ttl;
+        let todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         let scrollback = ui.scrollback;
         let statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());
         // No portable terminal-font probe, so an unset/`auto` icons setting
@@ -1146,6 +1153,7 @@ impl App {
             todo_turn: 0,
             todo_completed_at: HashMap::new(),
             todo_ttl,
+            todo_panel_max_items,
             steering: hrdr_agent::steering_queue(),
             pending_compaction: None,
             messaging,
@@ -1182,6 +1190,7 @@ impl App {
             background_tasks,
             row_hits: Vec::new(),
             show_done_todos: false,
+            show_all_todos: false,
             quit_armed: false,
             cancel_armed: false,
             stash: Vec::new(),
@@ -2244,8 +2253,11 @@ impl App {
                 crate::ui::RowHit::ToggleDoneTodos => {
                     self.show_done_todos = !self.show_done_todos;
                 }
+                crate::ui::RowHit::ToggleAllTodos => {
+                    self.show_all_todos = !self.show_all_todos;
+                }
                 crate::ui::RowHit::ShowGoals => {
-                    // The panel's row and `/goal read` are one implementation.
+                    // The panel's row and a bare `/goal` are one implementation.
                     let mut host = commands::TuiHost { app: self };
                     hrdr_app::CommandHost::show_goals(&mut host);
                 }
@@ -3060,6 +3072,7 @@ impl App {
         });
         self.bell = ui.bell;
         self.todo_ttl = ui.todo_ttl;
+        self.todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         self.statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());
         self.icon_mode = ui
             .icons

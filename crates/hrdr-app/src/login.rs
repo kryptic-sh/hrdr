@@ -1316,7 +1316,7 @@ mod tests {
         model_picker_for: Option<String>,
         info_lines: Vec<String>,
         opened: Vec<String>,
-        /// The list `/goal read` shows and `/goal clear` cancels. Stored here
+        /// The list a bare `/goal` shows and `/goal clear` cancels. Stored here
         /// rather than read from the agent: a routing test that set goals could
         /// not otherwise observe them, and a held agent lock would answer "none"
         /// instead of failing.

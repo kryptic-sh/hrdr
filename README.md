@@ -361,7 +361,9 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
   sub-agents included)
 - **Appearance** — `/theme` (picker with live preview; 5 built-in palettes +
   `~/.config/hrdr/themes/*.toml`), `/timestamps [none|relative|exact]`,
-  `/statusbar [none|truncate|wrap]`, `/todo-ttl [turns]`
+  `/statusbar [none|truncate|wrap]`, `/todo-ttl [turns]` (config `todo_ttl`,
+  `$HRDR_TODO_TTL`; the TODO panel's active-row cap is `todo_panel_max_items`,
+  `$HRDR_TODO_PANEL_MAX_ITEMS`, `--todo-panel-max-items`, default 5)
 - **Other** — `/reload`, `/help`, `/exit`
 
 Sessions auto-save per working directory and auto-resume on reopen. Project

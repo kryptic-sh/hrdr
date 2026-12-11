@@ -961,6 +961,14 @@ live here:
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
 
+- **A config hot-reload drops UI flags given on the command line.** When
+  `App::apply_runtime_config` rereads `UiConfig::load()`, a `--todo-ttl`,
+  `--bell` or `--todo-panel-max-items` override is replaced by whatever the file
+  and environment say, because `LaunchOverrides` carries agent settings only.
+  Pre-existing for the older flags and newly inherited by the panel cap; fix by
+  carrying the UI overrides through the same mechanism (or documenting that CLI
+  display flags are start-up only).
+
 - **`hrdr-tools` re-exports four LSP names nothing calls.** `LspFileEdits`,
   `LspLocation`, `LspTextEdit` and `apply_lsp_edits` are re-exported next to the
   dead `parse_*` uses removed in 0.22, but nothing outside `lsp.rs` names them —

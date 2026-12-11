@@ -21,8 +21,6 @@ use hrdr_agent::EntryId;
 use hrdr_app::relative_time;
 
 const TOOL_RESULT_PREVIEW_LINES: usize = 8;
-/// Max lines shown in the TODO panel (plus 2 for borders).
-const TODO_PANEL_MAX_ITEMS: u16 = 6;
 /// Max rows (one per agent) the sub-agent panel lists; beyond this the panel
 /// scrolls its rows off the top (newest at the bottom).
 const SUBAGENT_PANEL_MAX_ROWS: u16 = 18;
@@ -33,18 +31,22 @@ fn subagent_scroll(items: usize, height: u16) -> u16 {
     (items as u16).saturating_sub(height)
 }
 
-/// Sort key of a task that is over — completed or cancelled. The panel folds
-/// these away behind one row (see [`todo_lines`]).
-const TODO_DONE: u8 = 2;
-
 /// TODO-panel sort order by status: the one in progress on top, the not-yet-
-/// started (pending) ones in the middle, the finished/cancelled ones at the bottom.
+/// started (pending) ones next, then completed ones, and the cancelled ones
+/// last. An unknown status is treated as pending.
 fn todo_sort_key(status: &str) -> u8 {
     match status {
         "in_progress" => 0,
-        "completed" | "cancelled" => TODO_DONE,
+        "completed" => 2,
+        "cancelled" => 3,
         _ => 1,
     }
+}
+
+/// Whether a task is over — completed or cancelled. The panel folds these away
+/// behind one row (see [`todo_lines`]).
+fn todo_is_finished(status: &str) -> bool {
+    matches!(status, "completed" | "cancelled")
 }
 
 /// Agent-panel sort order: the main agent on top, the still-running (or idle)
@@ -1347,7 +1349,7 @@ fn todo_row(t: &hrdr_tools::TodoItem, mark: &str) -> String {
 
 /// The goal panel's one row: a compact label for the whole list, so a long
 /// intention cannot push the tasks off the panel. The goals themselves live in
-/// the popup (`/goal read`, or a click on this row).
+/// the popup (a bare `/goal`, or a click on this row).
 fn goal_row(active: usize, paused: usize) -> String {
     let label = |n: usize, what: &str| {
         if n == 1 {
@@ -1373,10 +1375,12 @@ type PanelBody = (Vec<Line<'static>>, Vec<(usize, RowHit)>);
 /// active), then one row per task still to do, marked by status — and what a
 /// click on each row does. `None` when the panel has nothing to show at all.
 ///
-/// Finished tasks (completed, cancelled) are folded away behind a last row:
-/// the panel is about what is left, and a list that keeps everything ever done
-/// pushes the live work off the bottom. Clicking the row unfolds them, until
-/// they age out of the list entirely (`todo_ttl`).
+/// Active tasks past the configured `todo_panel_max_items` are folded behind a
+/// `more` row that reveals them when clicked. Finished tasks (completed,
+/// cancelled) are folded away behind a last row: the panel is about what is
+/// left, and a list that keeps everything ever done pushes the live work off the
+/// bottom. Clicking the row unfolds every finished task, until they age out of
+/// the list entirely (`todo_ttl`).
 ///
 /// The list belongs to the agent on screen — every agent has its own, and the
 /// `todo` tool a sub-agent calls writes to *its* list, not the main one's.
@@ -1386,8 +1390,9 @@ type PanelBody = (Vec<Line<'static>>, Vec<(usize, RowHit)>);
 fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     // Counted under the list's own lock, without cloning it: the panel only
     // needs the number, and the popup is where the items are read. A poisoned
-    // lock still yields its data, as it does for the `goal` tool and `/goal read`
-    // — a poisoned list must not make the row vanish while the popup lists it.
+    // lock still yields its data, as it does for the `goal` tool and a bare
+    // `/goal` — a poisoned list must not make the row vanish while the popup
+    // lists it.
     let (active_goals, paused_goals) = {
         let goals = app
             .panes
@@ -1411,15 +1416,21 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
         return None;
     }
     // The one being worked on (in_progress) at the top, then the not-yet-started
-    // (pending) ones, then the finished ones at the bottom. Stable, so items
-    // keep their relative order within each group.
+    // (pending) ones, then completed, then cancelled. Stable, so items keep
+    // their relative order within each group.
     todos.sort_by_key(|t| todo_sort_key(&t.status));
-    let done = todos
+    let finished: Vec<&hrdr_tools::TodoItem> = todos
         .iter()
-        .filter(|t| todo_sort_key(&t.status) == TODO_DONE)
-        .count();
-    if !app.show_done_todos {
-        todos.retain(|t| todo_sort_key(&t.status) != TODO_DONE);
+        .copied()
+        .filter(|t| todo_is_finished(&t.status))
+        .collect();
+    let mut active: Vec<&hrdr_tools::TodoItem> = todos
+        .into_iter()
+        .filter(|t| !todo_is_finished(&t.status))
+        .collect();
+    let active_total = active.len();
+    if !app.show_all_todos {
+        active.truncate(app.todo_panel_max_items);
     }
 
     let bg = app.theme.user_bg;
@@ -1435,22 +1446,48 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
         hits.push((0, RowHit::ShowGoals));
     }
 
-    let remaining = (TODO_PANEL_MAX_ITEMS as usize).saturating_sub(lines.len());
-    lines.extend(todos.iter().take(remaining).map(|t| {
+    let push_todo = |lines: &mut Vec<Line<'static>>, t: &hrdr_tools::TodoItem| {
         let (mark, color) = match t.status.as_str() {
             "completed" => ("✓", app.theme.success),
             "cancelled" => ("✗", app.theme.dim),
             "in_progress" => (frame, app.theme.warn),
             _ => (" ", app.theme.dim),
         };
-        Line::from(Span::styled(
+        lines.push(Line::from(Span::styled(
             truncate_columns(&todo_row(t, mark), inner),
             Style::default().fg(color).bg(bg),
-        ))
-    }));
-
+        )));
+    };
+    for t in &active {
+        push_todo(&mut lines, t);
+    }
+    // The rest of the active work is one click away rather than silently cut —
+    // a folded count with rows missing under it is how the panel lied before.
+    if active_total > app.todo_panel_max_items {
+        let label = if app.show_all_todos {
+            "▾ show less — click to hide".to_string()
+        } else {
+            format!(
+                "▸ {} more — click to show",
+                active_total - app.todo_panel_max_items
+            )
+        };
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&label, inner),
+            Style::default().fg(app.theme.dim).bg(bg),
+        )));
+        hits.push((lines.len() - 1, RowHit::ToggleAllTodos));
+    }
+    // Every finished task is shown once unfolded — the row's count and the rows
+    // under it always agree.
+    if app.show_done_todos {
+        for t in &finished {
+            push_todo(&mut lines, t);
+        }
+    }
     // The finished ones are still in the list (they age out after `todo_ttl`),
     // so the panel offers them rather than pretending they never happened.
+    let done = finished.len();
     if done > 0 {
         let label = if app.show_done_todos {
             format!("▾ {done} finished — click to hide")
@@ -3060,8 +3097,10 @@ impl<'a> Chunk<'a> {
 pub(crate) enum RowHit {
     /// Switch the view to this agent.
     Agent(hrdr_app::PaneId),
-    /// Show the agent's goals in the notice popup (`/goal read`).
+    /// Show the agent's goals in the notice popup (`/goal`).
     ShowGoals,
+    /// Reveal (or fold back) the active TODO items past the panel's cap.
+    ToggleAllTodos,
     /// Unfold (or fold) the finished TODO items.
     ToggleDoneTodos,
     /// Open background command `id`'s snapshot detail popup (`/background <id>`).
@@ -4778,15 +4817,18 @@ mod subagent_tests {
     use super::{agent_sort_key, subagent_scroll, todo_sort_key};
     use hrdr_app::{PaneId, PaneRow, PaneStatus};
 
-    /// The TODO panel groups by status: in-progress on top, pending in the
-    /// middle, completed/cancelled at the bottom — and stable within each group.
+    /// The TODO panel groups by status: in-progress on top, pending next, then
+    /// completed, then cancelled — and stable within each group. A cancelled
+    /// item listed before a completed one still sorts after it; an unknown
+    /// status sorts with the pending ones.
     #[test]
-    fn todos_sort_in_progress_then_pending_then_done() {
+    fn todos_sort_in_progress_then_pending_then_completed_then_cancelled() {
         let mut rows = [
+            ("cancelled c", "cancelled"),
             ("done a", "completed"),
             ("pending a", "pending"),
             ("active", "in_progress"),
-            ("cancelled c", "cancelled"),
+            ("mystery", "weird"),
             ("done b", "completed"),
             ("pending b", "pending"),
         ];
@@ -4797,10 +4839,11 @@ mod subagent_tests {
             vec![
                 "active",
                 "pending a",
+                "mystery",
                 "pending b",
                 "done a",
+                "done b",
                 "cancelled c",
-                "done b"
             ]
         );
     }

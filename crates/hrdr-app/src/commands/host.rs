@@ -155,7 +155,7 @@ pub trait CommandHost {
     /// were removed.
     fn prune_goals(&mut self) -> usize;
     /// Show that agent's goals in the frontend popup. The one implementation
-    /// behind `/goal read` and a click on the TODO panel's `/goal` row. Old
+    /// behind a bare `/goal` and a click on the TODO panel's goal row. Old
     /// goals are cleaned up first, so the popup only ever shows the current one.
     fn show_goals(&mut self) {
         self.prune_goals();

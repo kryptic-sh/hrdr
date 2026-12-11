@@ -29,7 +29,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `done && !delivered && !cancelled` entry. (`crates/hrdr-app`,
   `crates/hrdr-tui`).
 
+- **The TODO panel's page size is configurable.** How many active task rows the
+  panel lists before folding the rest behind its `▸ N more` row is now
+  `todo_panel_max_items` (`HRDR_TODO_PANEL_MAX_ITEMS`, `--todo-panel-max-items`;
+  default 5) instead of a fixed cap; a configured 0 is clamped up to 1.
+  (`crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
+
+### Changed
+
+- **The TODO panel pages long lists and orders finished work.** By default five
+  active tasks are listed, with the rest behind a `▸ N more — click to show` row
+  that reveals them (and a `▾ show less — click to hide` row that folds them
+  back); `todo_panel_max_items` sets that page size. Finished tasks now sort
+  completed before cancelled, and unfolding the finished row shows every one of
+  them. (`crates/hrdr-tui`).
+
+- **Bare `/goal` reads the goal list; the `read` subcommand is gone.** `/goal`
+  with no arguments opens the goals popup, and `/goal read` is now ordinary goal
+  text sent to the model. `/goal pause`, `/goal resume`, and `/goal clear` are
+  unchanged. (`crates/hrdr-app`).
+
 ### Fixed
+
+- **The TODO panel's finished count matches the rows it unfolds.** The old
+  six-line cap could truncate the finished rows an expansion was meant to show,
+  so the fold row advertised more finished tasks than expanding it revealed.
+  Every finished row is now rendered when unfolded, and active tasks past the
+  panel's page are revealed by the `more` row rather than dropped.
+  (`crates/hrdr-tui`).
 
 - **Windows VT-input parser no longer panics on zero-coordinate CSI/mouse
   sequences or buffers unterminated sequences without bound.** In the vendored

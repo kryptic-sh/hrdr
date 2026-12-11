@@ -390,12 +390,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
         "goal" => {
             // Frontend-local subcommands first, so they work while a turn runs.
             match arg.to_ascii_lowercase().as_str() {
-                "" => host.info(
-                    "usage: /goal <goal description> | /goal read | /goal pause | /goal resume | \
-                         /goal clear (read, pause, resume and clear are reserved words)"
-                        .to_string(),
-                ),
-                "read" => host.show_goals(),
+                "" => host.show_goals(),
                 "pause" => {
                     let n = host.pause_goals();
                     host.info(match n {
@@ -774,7 +769,7 @@ mod tests {
         clipboard: Option<String>,
         /// Whether the agent on screen is a sub-agent (`viewing_sub_agent`).
         sub_agent: Option<Arc<Mutex<Agent>>>,
-        /// The goal list the local `/goal read` and `/goal clear` act on.
+        /// The goal list a bare `/goal` and `/goal clear` act on.
         goals: Vec<hrdr_agent::Goal>,
         resumed: Option<(String, Session)>,
     }
@@ -1250,24 +1245,25 @@ mod tests {
         assert!(prompt.contains("Do not do other project work"), "{prompt}");
     }
 
-    /// Empty or busy `/goal` commands must not create a prompt that could be
-    /// misread as ordinary project work.
+    /// A bare `/goal` reads the list from the frontend, and a goal description
+    /// still needs an idle agent so it cannot be misread as ordinary project
+    /// work.
     #[tokio::test]
-    async fn goal_command_requires_text_and_an_idle_agent() {
+    async fn bare_goal_shows_the_list_and_a_goal_text_needs_an_idle_agent() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = TestHost::new(dir.path().to_path_buf());
 
         assert!(dispatch(&mut host, "/goal"));
         assert!(host.prompts.is_empty());
         assert!(
-            host.info_log.last().is_some_and(|l| l.contains(
-                "usage: /goal <goal description> | /goal read | /goal pause | /goal resume | /goal clear"
-            )),
+            host.popup_log
+                .last()
+                .is_some_and(|l| l.contains("(no goals)")),
             "{:?}",
-            host.info_log
+            host.popup_log
         );
+        assert!(host.info_log.is_empty(), "{:?}", host.info_log);
 
-        host.info_log.clear();
         host.busy = true;
         assert!(dispatch(&mut host, "/goal keep releases green"));
         assert!(host.prompts.is_empty());
@@ -1288,11 +1284,11 @@ mod tests {
         }
     }
 
-    /// `/goal read` is frontend-local: it shows the current goal in the popup
+    /// A bare `/goal` is frontend-local: it shows the current goal in the popup
     /// and never reaches the model. Old goals are cleaned up on the way in, so
     /// the popup cannot show more than the one the session is working on.
     #[tokio::test]
-    async fn goal_read_opens_the_popup_without_a_model_turn() {
+    async fn goal_with_no_args_opens_the_popup_without_a_model_turn() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = TestHost::new(dir.path().to_path_buf());
         host.goals = vec![
@@ -1300,7 +1296,7 @@ mod tests {
             goal(2, "pending", "keep releases green"),
         ];
 
-        assert!(dispatch(&mut host, "/goal read"));
+        assert!(dispatch(&mut host, "/goal"));
 
         assert!(host.prompts.is_empty());
         assert!(host.info_log.is_empty(), "{:?}", host.info_log);
@@ -1319,7 +1315,7 @@ mod tests {
         assert_eq!(host.goals[0].id, 2);
 
         // Idempotent: reading again offers the same list, still with no turn.
-        assert!(dispatch(&mut host, "/goal read"));
+        assert!(dispatch(&mut host, "/goal"));
         assert_eq!(host.popup_log.len(), 2);
         assert!(
             host.popup_log[1].contains("goal#2 · pending · keep releases green"),
@@ -1327,6 +1323,23 @@ mod tests {
             host.popup_log[1]
         );
         assert!(host.prompts.is_empty(), "{:?}", host.prompts);
+    }
+
+    /// `read` is no longer a reserved subcommand: `/goal read` is a goal
+    /// description and reaches the model like any other text.
+    #[tokio::test]
+    async fn goal_read_is_treated_as_a_goal_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+
+        assert!(dispatch(&mut host, "/goal read"));
+
+        assert!(host.popup_log.is_empty(), "{:?}", host.popup_log);
+        assert_eq!(host.prompts.len(), 1);
+        let (prompt, show_as_user) = &host.prompts[0];
+        assert!(!show_as_user);
+        assert!(prompt.contains("```text\nread\n```"), "{prompt}");
+        assert!(prompt.contains("`goal` tool"), "{prompt}");
     }
 
     /// `/goal clear` removes every goal and reports how many were still active;
@@ -1412,13 +1425,13 @@ mod tests {
     /// Both local subcommands run while the agent is busy: neither is gated by
     /// the turn, and neither launches one.
     #[tokio::test]
-    async fn goal_read_and_clear_run_while_the_agent_is_busy() {
+    async fn goal_list_and_clear_run_while_the_agent_is_busy() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = TestHost::new(dir.path().to_path_buf());
         host.busy = true;
         host.goals.push(goal(1, "pending", "keep releases green"));
 
-        assert!(dispatch(&mut host, "/goal read"));
+        assert!(dispatch(&mut host, "/goal"));
         assert!(host.prompts.is_empty(), "{:?}", host.prompts);
         assert!(
             host.info_log

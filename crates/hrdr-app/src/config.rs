@@ -22,6 +22,10 @@ use hrdr_agent::parse_env_bool;
 /// pruned: the turn it finishes plus four more.
 pub const DEFAULT_TODO_TTL_TURNS: u64 = 5;
 
+/// Max active task rows the TODO panel lists before folding the rest behind its
+/// `more` row.
+pub const DEFAULT_TODO_PANEL_MAX_ITEMS: u16 = 5;
+
 /// Max text rows the input box auto-grows to.
 pub const INPUT_MAX_ROWS: u16 = 5;
 
@@ -51,6 +55,9 @@ pub struct UiConfig {
     /// How many turns a completed TODO item stays visible before it's pruned.
     /// Default [`DEFAULT_TODO_TTL_TURNS`].
     pub todo_ttl: u64,
+    /// Max active task rows the TODO panel lists before folding the rest behind
+    /// its `more` row. Minimum 1; default [`DEFAULT_TODO_PANEL_MAX_ITEMS`].
+    pub todo_panel_max_items: u16,
     /// Max transcript entries kept in the scrollback buffer. Older entries are
     /// evicted from the front to keep render performance stable. Default 500.
     pub scrollback: usize,
@@ -66,6 +73,7 @@ impl Default for UiConfig {
             bell: true,
             auto_resume: true,
             todo_ttl: DEFAULT_TODO_TTL_TURNS,
+            todo_panel_max_items: DEFAULT_TODO_PANEL_MAX_ITEMS,
             scrollback: 500,
         }
     }
@@ -83,6 +91,7 @@ struct UiFileConfig {
     bell: Option<bool>,
     auto_resume: Option<bool>,
     todo_ttl: Option<u64>,
+    todo_panel_max_items: Option<u16>,
     scrollback: Option<usize>,
 }
 
@@ -105,6 +114,13 @@ impl UiConfig {
         cfg.apply_env();
         let warnings = cfg.validate();
         (cfg, warnings)
+    }
+
+    /// Set the TODO panel's page size, clamped to at least one row: a zero page
+    /// would hide every active task behind the `more` row. Every source (file,
+    /// `HRDR_*` env, CLI flag) goes through here, so none can bypass the floor.
+    pub fn set_todo_panel_max_items(&mut self, value: u16) {
+        self.todo_panel_max_items = value.max(1);
     }
 
     /// Warn about unrecognized enum-like settings, naming the valid options for
@@ -172,6 +188,9 @@ impl UiConfig {
         if let Some(v) = fc.todo_ttl {
             self.todo_ttl = v;
         }
+        if let Some(v) = fc.todo_panel_max_items {
+            self.set_todo_panel_max_items(v);
+        }
         if let Some(v) = fc.scrollback {
             self.scrollback = v;
         }
@@ -206,6 +225,11 @@ const UI_ENV_SETTERS: &[(&str, UiEnvSetter)] = &[
     ("HRDR_TODO_TTL", |c, v| {
         if let Ok(n) = v.parse() {
             c.todo_ttl = n;
+        }
+    }),
+    ("HRDR_TODO_PANEL_MAX_ITEMS", |c, v| {
+        if let Ok(n) = v.parse() {
+            c.set_todo_panel_max_items(n);
         }
     }),
     ("HRDR_SCROLLBACK", |c, v| {
@@ -262,6 +286,7 @@ mod tests {
             bell = false
             auto_resume = false
             todo_ttl = 10
+            todo_panel_max_items = 8
             # agent-side keys are ignored, not an error:
             model = "qwen3"
             temperature = 0.5
@@ -277,12 +302,71 @@ mod tests {
         assert!(!cfg.bell);
         assert!(!cfg.auto_resume);
         assert_eq!(cfg.todo_ttl, 10);
+        assert_eq!(cfg.todo_panel_max_items, 8);
         // Empty file keeps defaults.
         let mut d = UiConfig::default();
         d.apply_file(UiFileConfig::default());
         assert!(!d.vim_mode);
         assert!(d.bell && d.auto_resume);
         assert_eq!(d.todo_ttl, DEFAULT_TODO_TTL_TURNS);
+        assert_eq!(d.todo_panel_max_items, DEFAULT_TODO_PANEL_MAX_ITEMS);
+    }
+
+    /// Serializes every test that touches `HRDR_TODO_PANEL_MAX_ITEMS`:
+    /// `set_var` is process-global, and `unsafe` because a concurrent reader is
+    /// undefined behaviour — the rule `hrdr-agent`'s env tests follow.
+    static TODO_PANEL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Restores an environment variable, including when an assertion panics.
+    struct RestoreEnv {
+        name: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            // SAFETY: the test that owns this guard holds TODO_PANEL_ENV_LOCK
+            // for its whole body.
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var(self.name, value),
+                    None => std::env::remove_var(self.name),
+                }
+            }
+        }
+    }
+
+    /// The TODO panel's cap is a real config item: the file and the env var both
+    /// set it, and a configured 0 clamps up to one page rather than hiding every
+    /// task behind the `more` row.
+    #[test]
+    fn todo_panel_max_items_comes_from_file_and_env_and_never_pages_zero() {
+        const VAR: &str = "HRDR_TODO_PANEL_MAX_ITEMS";
+        let _lock = TODO_PANEL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore = RestoreEnv {
+            name: VAR,
+            previous: std::env::var_os(VAR),
+        };
+
+        let fc: UiFileConfig = toml::from_str("todo_panel_max_items = 2").unwrap();
+        let mut cfg = UiConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(cfg.todo_panel_max_items, 2);
+
+        // SAFETY: this test holds TODO_PANEL_ENV_LOCK, and `_restore` puts the
+        // variable back even if an assertion below panics.
+        unsafe { std::env::set_var(VAR, "3") };
+        let mut cfg = UiConfig::default();
+        cfg.apply_env();
+        assert_eq!(cfg.todo_panel_max_items, 3);
+
+        // A configured 0 resolves to one page, through the real load path.
+        // SAFETY: as above.
+        unsafe { std::env::set_var(VAR, "0") };
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert_eq!(cfg.todo_panel_max_items, 1, "a zero page is clamped to one");
     }
 
     /// ONE `config.toml`, TWO readers — and the agent's reader now refuses
@@ -308,6 +392,7 @@ mod tests {
             bell = true
             auto_resume = true
             todo_ttl = 10
+            todo_panel_max_items = 8
             scrollback = 500
         "#;
         // The UI reads them all…
@@ -315,6 +400,7 @@ mod tests {
         let mut cfg = UiConfig::default();
         cfg.apply_file(ui);
         assert_eq!(cfg.statusbar.as_deref(), Some("truncate"));
+        assert_eq!(cfg.todo_panel_max_items, 8);
 
         // …and the AGENT accepts the same file rather than refusing to start.
         let dir = tempfile::tempdir().expect("a temp dir");

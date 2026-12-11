@@ -279,6 +279,10 @@ struct Cli {
     #[arg(long, global = true)]
     todo_ttl: Option<u64>,
 
+    /// Active TODO rows before the more row (config `todo_panel_max_items`).
+    #[arg(long, global = true)]
+    todo_panel_max_items: Option<u16>,
+
     #[command(flatten)]
     retention: RetentionCliArgs,
 
@@ -1076,6 +1080,9 @@ async fn main() -> Result<()> {
     }
     if let Some(n) = cli.todo_ttl {
         ui.todo_ttl = n;
+    }
+    if let Some(n) = cli.todo_panel_max_items {
+        ui.set_todo_panel_max_items(n);
     }
     cli.retention.apply(&mut config);
 
@@ -2269,6 +2276,13 @@ mod retention_cli_tests {
             Cli::try_parse_from(["hrdr", "--retention-purge-named-sessions", "false"]).unwrap();
         cli_false.retention.apply(&mut cfg);
         assert!(!cfg.retention_purge_named_sessions);
+    }
+
+    /// `--todo-panel-max-items` is a real flag, not just a config key.
+    #[test]
+    fn todo_panel_max_items_flag_parses() {
+        let cli = Cli::try_parse_from(["hrdr", "--todo-panel-max-items", "2"]).unwrap();
+        assert_eq!(cli.todo_panel_max_items, Some(2));
     }
 
     /// The deprecated `--session-*-after` flags are GONE: only the

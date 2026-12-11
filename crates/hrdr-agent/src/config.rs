@@ -1113,6 +1113,8 @@ pub(crate) struct FileConfig {
     pub(crate) _ui_auto_resume: Option<toml::Value>,
     #[serde(default, rename = "todo_ttl")]
     pub(crate) _ui_todo_ttl: Option<toml::Value>,
+    #[serde(default, rename = "todo_panel_max_items")]
+    pub(crate) _ui_todo_panel_max_items: Option<toml::Value>,
     #[serde(default, rename = "scrollback")]
     pub(crate) _ui_scrollback: Option<toml::Value>,
 }

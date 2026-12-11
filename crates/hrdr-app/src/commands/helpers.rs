@@ -13,7 +13,7 @@ pub fn busy_generic() -> String {
     "busy — try again after the current turn".to_string()
 }
 
-/// The `/goal read` popup body: one line per goal with its status, under a
+/// The `/goal` popup body: one line per goal with its status, under a
 /// count of how many are still active. The list is the agent's own, in stored
 /// order — the order the `goal` tool shows it in.
 pub fn goals_popup_text(goals: &[hrdr_agent::Goal]) -> String {
@@ -37,7 +37,7 @@ pub fn goals_popup_text(goals: &[hrdr_agent::Goal]) -> String {
 }
 
 /// Drop every goal but the current one — the most recently set still-active
-/// goal — in place (`/goal read`'s cleanup). Old and cancelled goals are
+/// goal — in place (a bare `/goal`'s cleanup). Old and cancelled goals are
 /// removed, so the smallest list that still carries the intention survives.
 /// Returns how many entries were removed.
 pub fn keep_only_current_goal(goals: &mut Vec<hrdr_agent::Goal>) -> usize {
