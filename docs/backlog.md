@@ -955,6 +955,13 @@ live here:
 
 ## Owed right now
 
+- **Popups become full-screen pages with a clickable close.** Requested
+  2026-12-12: the notice popup (goals, `/background <id>`, tool output) and the
+  selectors should render as a full-page overlay on top of the transcript, not a
+  small floating box, with an `[X]` in the top-right corner that closes on click
+  (Esc keeps working). The overlay owns the whole transcript area; the status
+  row and input stay as they are.
+
 - **LSP `auto` recovers a degraded server only after an idle sweep.** A server
   that wedges and is then reached by an edit before the sweeper removes it is
   retired as `Failed` for the session, exactly as under `on`; only a server the
