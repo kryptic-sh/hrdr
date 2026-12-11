@@ -22,10 +22,16 @@ async fn the_title_tracks_working_done_and_idle() {
     assert!(h.app.terminal_title().starts_with("⏳ "));
     h.app.registry.end_turn(hrdr_agent::MAIN_KEY);
 
+    // Give the session its own name first (as `/new <name>` would), so the right
+    // side of the separator is proven to be the session name rather than the
+    // directory's basename under the default `cwd` policy.
+    let name = "readme tidy";
+    h.app.state_mut().name = name.into();
+    h.app.state_mut().named_by_user = true;
     h.submit("tidy the readme").await;
     assert_eq!(
         h.app.terminal_title(),
-        format!("✅ {} · tidy the readme", place(&h)),
+        format!("✅ {} · {name}", place(&h)),
         "a finished turn shows as done, under the session's name"
     );
 

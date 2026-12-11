@@ -3082,6 +3082,9 @@ impl App {
         if let Some(t) = cfg.temperature {
             self.with_agent(|a| a.set_temperature(Some(t)));
         }
+        // The save path reads the naming policy (and the rest) straight from
+        // `self.cfg`, so a reload has to land here, not only in the caller.
+        self.cfg = cfg.clone();
     }
 
     /// Re-load config and apply it. On an invalid file, keep the current
@@ -4077,6 +4080,53 @@ mod tests {
 
     // ---- background commands keep the ticker armed ----
 
+    /// The naming policy reaches a turn save through `App`: `Msg` takes the name
+    /// from the first user turn, `Cwd` from the working directory even when a
+    /// message is present. Each policy goes through `App::new` so the wiring from
+    /// config to save is what is under test.
+    #[tokio::test]
+    async fn session_naming_policy_names_the_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().to_string_lossy().into_owned();
+        let app_with = |policy: hrdr_agent::SessionNaming| {
+            let config = AgentConfig {
+                base_url: "http://127.0.0.1:1/v1".to_string(),
+                model: "local://test-model".parse().unwrap(),
+                cwd: tmp.path().to_path_buf(),
+                sandbox: hrdr_tools::SandboxMode::None,
+                session_naming: policy,
+                ..Default::default()
+            };
+            let ui = hrdr_app::UiConfig {
+                auto_resume: false,
+                ..Default::default()
+            };
+            App::new(config, ui, "logo").unwrap()
+        };
+
+        let mut app = app_with(hrdr_agent::SessionNaming::Msg);
+        app.sync_and_enqueue_turn_save(
+            vec![hrdr_agent::Message::user("a message that names it")],
+            cwd.clone(),
+        );
+        assert_eq!(
+            app.state().name,
+            "a message that names it",
+            "a Msg-policy session is named from its first user turn"
+        );
+
+        app = app_with(hrdr_agent::SessionNaming::Cwd);
+        app.sync_and_enqueue_turn_save(
+            vec![hrdr_agent::Message::user("a message that would name it")],
+            cwd.clone(),
+        );
+        assert_eq!(
+            app.state().name,
+            hrdr_agent::default_session_name(&cwd),
+            "a Cwd-policy session is named after its directory"
+        );
+    }
+
     /// A running detached command arms the ticker, and so does a finished entry
     /// that has not been delivered yet — the wake from the ticker is what runs
     /// `maybe_deliver_background`, so without the second half a completion landing
@@ -4171,7 +4221,6 @@ mod tests {
         for style in [true, false] {
             cfg.unix_style_paths = style;
             app.apply_runtime_config(&cfg, &ui);
-            app.cfg = cfg.clone();
             let sel = app.theme_selector.as_ref().unwrap();
             assert_eq!(sel.filter, "style-reload");
             assert_eq!(sel.selected, 1);
@@ -4249,7 +4298,6 @@ mod tests {
         for style in [true, false] {
             cfg.unix_style_paths = style;
             app.apply_runtime_config(&cfg, &ui);
-            app.cfg = cfg.clone();
             let sel = app.command_selector.as_mut().unwrap();
             assert_eq!(sel.filter, "style-reload");
             assert_eq!(sel.selected, 2);

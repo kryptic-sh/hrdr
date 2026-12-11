@@ -953,6 +953,12 @@ live here:
 
 ## Owed right now
 
+- **LSP diagnostics policy.** Today's `[lsp] enabled` toggle (off by default) is
+  step one. The agreed future shape is `[lsp] mode = "off" | "auto" | "on"` with
+  lazy start, plus `idle_secs` (proposed default 300) stopping the server after
+  inactivity, so a session pays for a language server only while it is editing
+  that language.
+
 - **Misplaced comment in `Agent::clear`.** The OpenCode-session comment in
   `crates/hrdr-agent/src/agent_impl.rs` sits above
   `self.suppress_goal_nudge_once = false`, but it describes the `session_id`
@@ -2005,10 +2011,12 @@ Windows arm compiles locally now.
 
 Not bugs; things whose surprise is worth having written down.
 
-- **The first-turn session name is still the first message.** `rename_session`
-  is the only model-controlled naming path. Generating the initial name with a
-  separate model request was considered and is not built; if it is wanted, it
-  can reuse the same tool after the first turn.
+- **The initial session name is not model-generated.** It is the working
+  directory's basename by default, or the first user turn under
+  `session_naming = "msg"`; `rename_session` is the only model-controlled naming
+  path. Generating the initial name with a separate model request was considered
+  and is not built; if it is wanted, it can reuse the same tool after the first
+  turn.
 
 - **A fork of a user-named session is machine-named yet pinned.**
   `Session::fork` renames the copy to `<name> (fork)` but copies

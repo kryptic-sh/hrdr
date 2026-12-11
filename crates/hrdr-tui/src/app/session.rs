@@ -496,8 +496,9 @@ impl super::App {
         let crons = self.crons_snapshot();
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
+        let naming = self.cfg.session_naming;
         let state = self.state_mut();
-        state.sync_from(messages, todos, goals, crons, cwd);
+        state.sync_from(messages, todos, goals, crons, cwd, naming);
         state.turn_in_progress = turn_in_progress;
         state.active_background_tasks = active_background_tasks;
         if self.state().id.is_none() {

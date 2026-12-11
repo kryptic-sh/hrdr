@@ -29,7 +29,8 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             host.popup(s);
         }
         // `/new`, `/clear`, `/reset` — optionally naming the fresh session, so it
-        // saves under that name instead of one derived from its first message.
+        // saves under that name instead of the auto-derived one (the working
+        // directory's basename by default, the first user turn under `msg`).
         "new" => {
             host.clear_conversation();
             if arg.is_empty() {

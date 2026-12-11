@@ -1043,6 +1043,25 @@ Turn it off with `session_messaging = false` in config or
 discovery directory (`/tmp` on Unix, the local AppData folder on Windows), which
 gives a group of sessions a private scope of their own.
 
+### Session naming
+
+A session you have not named with `/rename` (or `/new <name>`) is auto-named by
+`session_naming`:
+
+```toml
+session_naming = "cwd" # default; or "msg"
+```
+
+`cwd` names it after the working directory's basename (`~/Projects/my-app` →
+`my-app`), so every session in a project reads as the project in the `/resume`
+picker. `msg` names it from the first user turn instead, falling back to the
+directory name when that turn has no usable text. `$HRDR_SESSION_NAMING` sets it
+too; an unknown value is refused (in a config file it is a startup error, as an
+environment variable it is a warning that keeps the current setting).
+
+A headless `hrdr run` peer is the exception: it stays named after its prompt for
+the run's life, whatever `session_naming` says.
+
 ### Sandbox
 
 **Sandboxing is a cautionary tool, not a requirement.** An agent working in your
@@ -1265,6 +1284,10 @@ work.
 
 ### LSP diagnostics
 
+Post-edit diagnostics are **off by default**. `[lsp] enabled = true` in config
+(or `$HRDR_LSP=1`) turns them on; when on, servers are used only if installed,
+and the project's main ones are pre-warmed at session start.
+
 After `edit`/`write`/`replace` mutate a file, its language server checks the
 result and any **errors** ride back to the model appended to the tool result — a
 wrong edit is caught in the same round it was made, not at the next build.
@@ -1287,7 +1310,7 @@ skipped rather than left to server-dependent behavior.
 
 ```toml
 [lsp]
-enabled = true   # default; `false` (or HRDR_LSP=0) turns it off
+enabled = false   # default; true (or HRDR_LSP=1) turns it on
 wait_secs = 2    # per-edit diagnostics wait (0 skips it)
 
 # Custom servers are consulted before the built-ins:

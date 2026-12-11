@@ -88,13 +88,15 @@ pub use crate::AgentUsage as SessionUsage;
 /// before a save.
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionState {
-    /// Human-friendly session name (defaults to the first user message).
+    /// Human-friendly session name (the working directory's basename by
+    /// default, or the first user turn under [`SessionNaming::Msg`]).
     #[serde(default)]
     pub name: String,
     /// Whether the user explicitly named this session (`/rename` or `/new <name>`)
-    /// rather than letting it auto-derive from the first message. Retention's
-    /// purge phase spares user-named sessions and only ever deletes auto-named
-    /// ones. A pre-feature file has no key → `false` → treated as auto-named.
+    /// rather than letting it auto-derive from the directory or the first
+    /// message. Retention's purge phase spares user-named sessions and only ever
+    /// deletes auto-named ones. A pre-feature file has no key → `false` → treated
+    /// as auto-named.
     #[serde(default)]
     pub named_by_user: bool,
     /// The run this state records was scoped to the read-only tool set
@@ -410,7 +412,7 @@ mod persisted_messages {
 
 impl SessionState {
     /// Refresh the fields whose runtime owners live elsewhere, immediately
-    /// before a save.
+    /// before a save. `naming` chooses how an empty `name` is derived.
     pub fn sync_from(
         &mut self,
         messages: Vec<Message>,
@@ -418,6 +420,7 @@ impl SessionState {
         goals: Vec<GoalItem>,
         crons: Vec<CronItem>,
         cwd: String,
+        naming: SessionNaming,
     ) {
         self.messages = messages;
         self.todos = todos;
@@ -425,8 +428,11 @@ impl SessionState {
         self.crons = crons;
         self.cwd = cwd;
         if self.name.is_empty() {
-            self.name = crate::session_name_from(&self.messages)
-                .unwrap_or_else(|| crate::default_session_name(&self.cwd));
+            self.name = match naming {
+                SessionNaming::Cwd => crate::default_session_name(&self.cwd),
+                SessionNaming::Msg => crate::session_name_from(&self.messages)
+                    .unwrap_or_else(|| crate::default_session_name(&self.cwd)),
+            };
         }
     }
 
@@ -2416,12 +2422,42 @@ pub fn save_session(
 /// not push the other columns off a narrow terminal.
 pub const SESSION_NAME_MAX_CHARS: usize = 60;
 
+/// How an unnamed session is auto-named (`session_naming` in config, default
+/// [`SessionNaming::Cwd`]).
+///
+/// `Cwd` names a new session after its working directory's basename, so
+/// concurrent sessions in a project read as the project. `Msg` names it from
+/// the first user turn, falling back to the cwd basename when that turn is
+/// unusable.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum SessionNaming {
+    /// Name from the working directory's basename (the default).
+    #[default]
+    Cwd,
+    /// Name from the first user turn, falling back to the cwd basename.
+    Msg,
+}
+
+impl SessionNaming {
+    /// Parse the config/env spelling: `"cwd"` or `"msg"`, trimmed and
+    /// case-insensitive. Anything else is `None`.
+    pub fn from_config(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cwd" => Some(Self::Cwd),
+            "msg" => Some(Self::Msg),
+            _ => None,
+        }
+    }
+}
+
 /// A short session name derived from the first real user turn (first line,
 /// trimmed, capped at [`SESSION_NAME_MAX_CHARS`]), or `None` when there is no
-/// usable text. A user-role message that is compaction's own summary, a nudge
-/// or a detached sub-agent report is not the user speaking and does not name
-/// the session — after a compaction the first user-role message is the summary,
-/// and naming a session after it would be "This conversation was compacted…".
+/// usable text. This is what [`SessionNaming::Msg`] names a session from
+/// (falling back to the cwd basename when it returns `None`). A user-role
+/// message that is compaction's own summary, a nudge or a detached sub-agent
+/// report is not the user speaking and does not name the session — after a
+/// compaction the first user-role message is the summary, and naming a session
+/// after it would be "This conversation was compacted…".
 ///
 /// The caller supplies the default when this returns `None`
 /// ([`default_session_name`] — the working directory's basename).
@@ -2445,16 +2481,16 @@ pub fn session_name_from(msgs: &[Message]) -> Option<String> {
 }
 
 /// The default session name when no conversation-derived name exists: the
-/// working directory's basename (`~/Projects/my-app` → `my-app`), so an
-/// unnamed session is identifiable in the `/resume` picker instead of reading
-/// "untitled". Falls back to `"untitled"` only when the cwd has no basename
-/// (the filesystem root, or an empty path).
+/// working directory's basename (`~/Projects/my-app` → `my-app`), capped at
+/// [`SESSION_NAME_MAX_CHARS`], so an unnamed session is identifiable in the
+/// `/resume` picker instead of reading "untitled". Falls back to `"untitled"`
+/// only when the cwd has no basename (the filesystem root, or an empty path).
 pub fn default_session_name(cwd: &str) -> String {
     Path::new(cwd)
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty())
-        .map(str::to_string)
+        .map(|n| n.chars().take(SESSION_NAME_MAX_CHARS).collect())
         .unwrap_or_else(|| "untitled".to_string())
 }
 
@@ -2555,6 +2591,17 @@ mod tests {
         assert_eq!(default_session_name("/home/me/My Project"), "My Project");
         assert_eq!(default_session_name("/"), "untitled");
         assert_eq!(default_session_name(""), "untitled");
+    }
+
+    /// The default name is capped like the message-derived one: a long directory
+    /// name must not push the `/resume` picker's other columns off a narrow
+    /// terminal.
+    #[test]
+    fn default_session_name_caps_a_long_directory_name() {
+        let long = "x".repeat(SESSION_NAME_MAX_CHARS + 20);
+        let name = default_session_name(&format!("/home/me/{long}"));
+        assert_eq!(name.chars().count(), SESSION_NAME_MAX_CHARS);
+        assert_eq!(name, "x".repeat(SESSION_NAME_MAX_CHARS));
     }
 
     /// Async endpoint/catalog warnings are `Notice` entries, which `persisted()`
@@ -2838,9 +2885,10 @@ mod tests {
     }
 
     /// `sync_from` pulls in the agent-owned mirrors and derives a name when the
-    /// session hasn't got one yet.
+    /// session hasn't got one yet, following the configured naming policy.
     #[test]
     fn sync_from_refreshes_the_agent_owned_mirrors() {
+        // `Cwd` names after the working directory even when a user message exists.
         let mut st = SessionState::default();
         st.sync_from(
             vec![Message::user("first line")],
@@ -2848,12 +2896,25 @@ mod tests {
             vec![],
             vec![],
             "/tmp/p".into(),
+            SessionNaming::Cwd,
         );
         assert_eq!(st.cwd, "/tmp/p");
         assert_eq!(st.messages.len(), 1);
+        assert_eq!(st.name, "p", "Cwd names after the working directory");
+
+        // `Msg` names from the first user turn.
+        let mut st = SessionState::default();
+        st.sync_from(
+            vec![Message::user("first line")],
+            vec![],
+            vec![],
+            vec![],
+            "/tmp/p".into(),
+            SessionNaming::Msg,
+        );
         assert_eq!(
             st.name, "first line",
-            "name derived from the first user message"
+            "Msg names derived from the first user message"
         );
 
         // An existing name is never overwritten (a `/rename` must stick).
@@ -2864,13 +2925,43 @@ mod tests {
             vec![],
             vec![],
             "/tmp/p".into(),
+            SessionNaming::Msg,
         );
         assert_eq!(st.name, "Kept");
 
         // No conversation-derived name → the default is the cwd's basename.
         st.name = String::new();
-        st.sync_from(vec![], vec![], vec![], vec![], "/tmp/my-proj".into());
+        st.sync_from(
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "/tmp/my-proj".into(),
+            SessionNaming::Msg,
+        );
         assert_eq!(st.name, "my-proj", "default name is the cwd basename");
+
+        // Both policies fall back to `untitled` for a bare root cwd.
+        let mut st = SessionState::default();
+        st.sync_from(
+            vec![Message::user("first line")],
+            vec![],
+            vec![],
+            vec![],
+            "/".into(),
+            SessionNaming::Cwd,
+        );
+        assert_eq!(st.name, "untitled", "Cwd with no basename");
+        let mut st = SessionState::default();
+        st.sync_from(
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "/".into(),
+            SessionNaming::Msg,
+        );
+        assert_eq!(st.name, "untitled", "Msg with no message and no basename");
     }
 
     // ── unique_session_id ─────────────────────────────────────────────────────

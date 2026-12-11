@@ -35,7 +35,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   default 5) instead of a fixed cap; a configured 0 is clamped up to 1.
   (`crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
 
+- **Sessions are named after their working directory by default.**
+  `session_naming` (`$HRDR_SESSION_NAMING`) selects `cwd` (the default: the
+  directory's basename, so every session in a project reads as the project in
+  `/resume`) or `msg` (the first user turn, falling back to the directory). An
+  unknown value is a startup error from config and a warning from the
+  environment. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
 ### Changed
+
+- **`SessionState::sync_from` now takes a `SessionNaming`.** The signature
+  gained the naming policy as its last argument, so a caller says how an empty
+  `name` is derived (the directory's basename or the first user turn) instead of
+  presetting the name itself. Public API change, part of the 0.23.0 minor.
+  (`crates/hrdr-agent`).
+
+- **`AgentConfig::lsp_shared` is gone.** The hidden field was never read; a
+  sub-agent still shares its parent's registry. Public API change, part of the
+  0.23.0 minor. (`crates/hrdr-agent`).
+
+- **Post-edit LSP diagnostics are off by default.** `[lsp] enabled` now starts
+  `false`; set `enabled = true` or `$HRDR_LSP=1` to have language servers check
+  edited files and ride their errors back with the tool result. When enabled,
+  servers are used only if installed, and the project's main ones are pre-warmed
+  at session start. (`crates/hrdr-agent`).
 
 - **The TODO panel pages long lists and orders finished work.** By default five
   active tasks are listed, with the rest behind a `▸ N more — click to show` row

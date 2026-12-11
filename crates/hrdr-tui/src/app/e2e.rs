@@ -4248,8 +4248,9 @@ async fn resume_notices_do_not_accumulate() {
 }
 
 /// `/clear` (and its aliases `/new`, `/reset`) take an optional name for the
-/// fresh session, so it saves under that name instead of one derived from its
-/// first message.
+/// fresh session, so it saves under that name instead of the auto-derived one
+/// (the directory's basename by default; this test pins `msg` to name from the
+/// first message).
 #[tokio::test]
 async fn clear_and_new_take_a_session_name() {
     let _data_home = isolated_data_home();
@@ -4259,6 +4260,9 @@ async fn clear_and_new_take_a_session_name() {
         MockReply::Text("ok".into()),
     ])
     .await;
+    // This test contrasts a name taken from the first message with `/clear` and
+    // `/new`, so pin that policy (the shipped default names from the directory).
+    h.app.cfg.session_naming = hrdr_agent::SessionNaming::Msg;
     h.submit("first message").await;
     assert_eq!(
         h.app.state().name,
@@ -5098,9 +5102,10 @@ async fn user_prompts_render_like_the_models_output() {
     h.app
         .transcript_mut()
         .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
-    // The auto-derived session name echoes the first message (so it carries the
-    // literal `**`); it now shows in the status bar, but this test is about the
-    // transcript, so clear it to keep the `*`-free assertion focused there.
+    // The status bar carries the auto-derived session name — the directory's
+    // basename under the default `cwd` policy (a `msg` policy would echo the
+    // first message, `**` included). This test is about the transcript, so clear
+    // it to keep the `*`-free assertion focused there.
     h.app.state_mut().name.clear();
     // The first-save toast would cover the top rows; drop it before drawing.
     h.app.toasts = hjkl_holler::HollerBus::new();
@@ -7867,8 +7872,9 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
 ///
 /// Regression: `launch_turn("")` reserved a session id, which seeds the saved mirror
 /// with `Message::user("")`. `is_saveable()` sees a user message and writes the file;
-/// the name derives from that first message, which is blank — so running `!ls` as the
-/// first thing in a fresh project left a `session.json` whose opening turn is empty.
+/// under `session_naming = "msg"` that blank first message is the name — so running
+/// `!ls` as the first thing in a fresh project left a `session.json` whose opening
+/// turn is empty.
 #[tokio::test]
 async fn an_empty_turn_does_not_mint_a_blank_session() {
     let _data_home = isolated_data_home();

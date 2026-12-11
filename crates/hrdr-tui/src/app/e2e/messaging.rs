@@ -193,9 +193,9 @@ async fn a_failed_start_is_retried_and_announced_once() {
     sender.close().await;
 }
 
-/// The first message names the session, and its registration is renamed in
-/// place: the same endpoint, now under the session's id, with what a peer sent
-/// before the rename still waiting in the inbox.
+/// The first turn gives the session its id and auto-name, and its registration
+/// is renamed in place: the same endpoint, now under the session's id, with what
+/// a peer sent before the rename still waiting in the inbox.
 #[tokio::test]
 async fn a_new_session_keeps_its_registration_and_inbox_when_it_gets_an_id() {
     let _data_home = isolated_data_home();

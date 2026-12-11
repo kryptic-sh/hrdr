@@ -52,6 +52,7 @@ use crate::auth::auth_token;
 use crate::model_ref::{ModelRef, ModelSpec, ProviderName};
 use crate::models::model_for_provider;
 use crate::oauth::has_oauth_credentials;
+use crate::session::SessionNaming;
 
 use hrdr_llm::CacheMode;
 use hrdr_llm::{RetryPolicy, is_anthropic_backend, url_host};
@@ -572,20 +573,16 @@ pub struct AgentConfig {
     pub guardrails: Vec<GuardrailConfig>,
     /// Post-edit hooks from `[[hooks]]` in config (formatters, mostly).
     pub hooks: Vec<HookConfig>,
-    /// Post-edit LSP diagnostics (default `true`): after a mutating tool
-    /// writes a file, its language server (spawned lazily, only when
-    /// installed) checks it and any errors ride back with the tool result.
-    /// `[lsp] enabled = false` / `$HRDR_LSP=0` turns it off.
+    /// Post-edit LSP diagnostics (**off by default**): after a mutating tool
+    /// writes a file, its language server (only if installed) checks it and any
+    /// errors ride back with the tool result; the project's main servers are
+    /// pre-warmed at session start. `[lsp] enabled = true` / `$HRDR_LSP=1`
+    /// turns it on.
     pub lsp: bool,
     /// Per-edit diagnostics wait in seconds (`[lsp] wait_secs`; default 2).
     pub lsp_wait_secs: Option<u64>,
     /// Custom `[[lsp.servers]]`, consulted before the built-in registry.
     pub lsp_servers: Vec<LspServerEntry>,
-    /// Internal (sub-agents): the tool context receives the parent's shared
-    /// `LspRegistry` after construction — register the LSP tools, but don't
-    /// build a registry of our own (`lsp` is `false` alongside this).
-    #[doc(hidden)]
-    pub lsp_shared: bool,
     /// Per-tool output byte cap before truncation (`[tool_output] max_bytes`).
     /// Larger `bash`/`grep` output is truncated and the full text saved to disk.
     pub tool_max_bytes: usize,
@@ -624,6 +621,12 @@ pub struct AgentConfig {
     /// human input. Default `true`; `session_messaging = false` or
     /// `$HRDR_SESSION_MESSAGING=0` turns it off.
     pub session_messaging: bool,
+    /// How an unnamed session is auto-named (`session_naming`,
+    /// `$HRDR_SESSION_NAMING`): [`SessionNaming::Cwd`] (default) names it after
+    /// the working directory's basename, [`SessionNaming::Msg`] after the first
+    /// user turn (falling back to the directory). A name set with `/rename` or
+    /// `/new <name>` is never replaced.
+    pub session_naming: SessionNaming,
     /// Turns a completed TODO stays in the list before it is aged out. The list is
     /// agent state the model re-reads every turn, so this is the agent's business:
     /// without it a headless run (or any sub-agent) accumulates finished items
@@ -903,7 +906,7 @@ pub(crate) fn default_hook_on() -> String {
 #[derive(Debug, Clone, Default, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LspFileConfig {
-    /// Master switch (default on; servers only spawn when installed anyway).
+    /// Master switch (default off; set `true` / `$HRDR_LSP=1` to opt in).
     pub enabled: Option<bool>,
     /// Per-edit wait for diagnostics, in seconds (default 2). `0` skips the
     /// wait entirely.
@@ -1047,6 +1050,8 @@ pub(crate) struct FileConfig {
     pub(crate) subagents: Option<bool>,
     pub(crate) memory: Option<bool>,
     pub(crate) session_messaging: Option<bool>,
+    /// `session_naming = "cwd" | "msg"`; see [`AgentConfig::session_naming`].
+    pub(crate) session_naming: Option<String>,
     pub(crate) memory_dir: Option<String>,
     pub(crate) subagent_model: Option<ModelSpec>,
     #[serde(default)]
@@ -1132,6 +1137,16 @@ impl FileConfig {
     /// [`AgentConfig::validate_semantics`] or accepted outright.
     pub(crate) fn validate(&self, unix_style_paths: bool) -> Vec<String> {
         let mut errors = Vec::new();
+        // A file value is a deliberate statement, so an unknown naming policy is
+        // refused rather than silently falling back (which is only the guard for
+        // an env value or a value that reached `apply_file` some other way).
+        if let Some(naming) = &self.session_naming
+            && SessionNaming::from_config(naming).is_none()
+        {
+            errors.push(format!(
+                "session_naming = {naming:?} is invalid; use \"cwd\" or \"msg\""
+            ));
+        }
         let mut require_min1 = |value: Option<u64>, field: &str, what: &str| {
             if value == Some(0) {
                 errors.push(format!(
@@ -1330,6 +1345,7 @@ impl Default for AgentConfig {
             subagents: true,
             memory: true,
             session_messaging: true,
+            session_naming: SessionNaming::default(),
             todo_ttl: DEFAULT_TODO_TTL_TURNS,
             delegated: false,
             memory_dir: None,
@@ -1345,10 +1361,9 @@ impl Default for AgentConfig {
             sandbox_writable_roots: Vec::new(),
             wrap_tool_results: false,
             child_transcript_dir: None,
-            lsp: true,
+            lsp: false,
             lsp_wait_secs: None,
             lsp_servers: Vec::new(),
-            lsp_shared: false,
         }
     }
 }
@@ -2065,6 +2080,12 @@ impl AgentConfig {
         if let Some(v) = fc.session_messaging {
             self.session_messaging = v;
         }
+        if let Some(v) = fc.session_naming {
+            // Unknown values are refused by `FileConfig::validate`; if one ever
+            // reaches here (an env overlay, a programmatic caller), keep the
+            // default rather than propagating nonsense.
+            self.session_naming = SessionNaming::from_config(&v).unwrap_or_default();
+        }
         if let Some(v) = fc.memory_dir {
             self.memory_dir = Some(PathBuf::from(v));
         }
@@ -2471,6 +2492,11 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
     }),
     ("HRDR_SESSION_MESSAGING", |c, v| {
         c.session_messaging = env_bool(v)?;
+        Ok(())
+    }),
+    ("HRDR_SESSION_NAMING", |c, v| {
+        c.session_naming = SessionNaming::from_config(v)
+            .ok_or_else(|| "expected \"cwd\" or \"msg\"".to_string())?;
         Ok(())
     }),
     ("HRDR_MEMORY_DIR", |c, v| {
@@ -3306,6 +3332,72 @@ mod sandbox_tests {
         assert_eq!(
             cfg.sandbox_writable_roots,
             vec![PathBuf::from("/home/me/.cargo")]
+        );
+    }
+
+    /// `session_naming` walks the whole ladder in one pass: the shipped default,
+    /// then config.toml (case-insensitive, trimmed), then
+    /// `$HRDR_SESSION_NAMING` over the file. `validate` refuses an unknown file
+    /// value; an unknown env value is a warning that keeps the current value.
+    #[test]
+    fn session_naming_config_file_and_env() {
+        assert_eq!(AgentConfig::default().session_naming, SessionNaming::Cwd);
+
+        for (text, want) in [
+            ("session_naming = \"cwd\"", SessionNaming::Cwd),
+            ("session_naming = \"msg\"", SessionNaming::Msg),
+            ("session_naming = \" MSG \"", SessionNaming::Msg),
+        ] {
+            let fc: FileConfig = toml::from_str(text).expect("a valid naming policy");
+            assert_eq!(fc.validate(true), Vec::<String>::new(), "{text}");
+            let mut cfg = AgentConfig::default();
+            cfg.apply_file(fc);
+            assert_eq!(cfg.session_naming, want, "{text}");
+        }
+
+        // A file value is a deliberate statement: anything else is a hard error
+        // naming both accepted spellings.
+        let fc: FileConfig = toml::from_str("session_naming = \"first-line\"").unwrap();
+        let errors = fc.validate(true);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("session_naming"), "{}", errors[0]);
+        assert!(errors[0].contains("cwd"), "{}", errors[0]);
+        assert!(errors[0].contains("msg"), "{}", errors[0]);
+
+        // An unknown value that bypassed validation keeps the default.
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(FileConfig {
+            session_naming: Some("bogus".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(cfg.session_naming, SessionNaming::Cwd);
+
+        // The env override wins over the file, and garbage keeps its current value.
+        let setter = ENV_SETTERS
+            .iter()
+            .find(|(n, _)| *n == "HRDR_SESSION_NAMING")
+            .map(|(_, f)| *f)
+            .expect("HRDR_SESSION_NAMING is wired into ENV_SETTERS");
+        let mut cfg = AgentConfig::default();
+        setter(&mut cfg, "msg").unwrap();
+        assert_eq!(cfg.session_naming, SessionNaming::Msg);
+        setter(&mut cfg, " CWD ").unwrap();
+        assert_eq!(
+            cfg.session_naming,
+            SessionNaming::Cwd,
+            "trimmed, case-insensitive"
+        );
+        // Leave a non-default value in place so "keeps the current value" can
+        // fail: reverting to the default would otherwise look identical.
+        setter(&mut cfg, "msg").unwrap();
+        assert_eq!(cfg.session_naming, SessionNaming::Msg);
+        let err = setter(&mut cfg, "directory").unwrap_err();
+        assert!(err.contains("cwd"), "{err}");
+        assert!(err.contains("msg"), "{err}");
+        assert_eq!(
+            cfg.session_naming,
+            SessionNaming::Msg,
+            "a bad env value keeps the current value"
         );
     }
 

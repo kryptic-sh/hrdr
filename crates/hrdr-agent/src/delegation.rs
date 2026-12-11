@@ -879,10 +879,8 @@ pub(crate) fn subagent_base_config(config: &AgentConfig) -> AgentConfig {
     base.subagents = false;
     base.mcp = Vec::new();
     // Sub-agents share the parent's language servers (`SubagentTool` hands
-    // them its registry Arc) instead of spawning their own set — but still
-    // register the LSP tools, which resolve the registry at call time.
+    // them its registry Arc) instead of spawning their own set.
     base.lsp = false;
-    base.lsp_shared = true;
     // The unnamed default sub-agent runs the main prompt with the full tool set;
     // profiles opt into a persona / read-only scope via `config_for_agent_profile`.
     base.agent_prompt = None;

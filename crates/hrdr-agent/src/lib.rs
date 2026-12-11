@@ -925,8 +925,8 @@ pub fn context_window_for(provider: Option<&str>, base_url: &str, model: &str) -
 ///
 /// **Opaque by construction.** This string leaves the machine on every single
 /// request, so it must say nothing about the machine: no path, no project name,
-/// no hostname, no session title (hrdr's own session ids are slugified from the
-/// first user message, which is exactly the kind of thing that must not be
+/// no hostname, no session title (hrdr's own session names are the directory's
+/// basename or the first user turn, exactly the kind of thing that must not be
 /// exported). 16 random bytes, hex-encoded, describe nobody.
 ///
 /// **Random rather than derived.** A hash of the cwd would also be opaque, but it
@@ -7278,6 +7278,7 @@ mod tests {
             subagents: Some(false),
             memory: Some(false),
             session_messaging: Some(false),
+            session_naming: Some("msg".to_string()),
             memory_dir: Some("/tmp/mem".to_string()),
             subagent_model: Some(spec("claude-sonnet-4-6")),
             subagent: vec![],
@@ -7301,7 +7302,9 @@ mod tests {
             prompt_cache: Some("on".to_string()),
             lsp: Some(LspFileConfig {
                 wait_ms: None,
-                enabled: Some(false),
+                // The shipped default is `false`, so a `true` here proves the
+                // file value is applied rather than left at its default.
+                enabled: Some(true),
                 wait_secs: Some(500),
                 servers: vec![LspServerEntry {
                     command: "zls".to_string(),
@@ -7316,7 +7319,8 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(cfg.prompt_cache.as_deref(), Some("on"));
-        assert!(!cfg.lsp);
+        assert!(cfg.lsp);
+        assert_eq!(cfg.session_naming, crate::SessionNaming::Msg);
         assert_eq!(cfg.lsp_wait_secs, Some(500));
         assert_eq!(cfg.lsp_servers.len(), 1);
         assert_eq!(cfg.lsp_servers[0].command, "zls");

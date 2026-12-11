@@ -64,9 +64,10 @@ pub(crate) struct ActiveMessaging {
     refreshing: bool,
 }
 
-/// The id a session is published under before it has one of its own. A session
-/// is named, and its id minted, from its first message; until then it is still
-/// a running session other sessions can find and message.
+/// The id a session is published under before it has one of its own. Its id is
+/// minted from the first message, and its auto-name follows `session_naming`
+/// (the directory's basename by default, the first user turn under `msg`); until
+/// then it is still a running session other sessions can find and message.
 pub(crate) fn provisional_session_id() -> String {
     format!("new-{}", std::process::id())
 }
