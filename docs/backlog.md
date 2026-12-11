@@ -185,9 +185,10 @@ only the list. Delete a line when its question is answered.
   and whether the panel reads the session-wide registry or the viewed agent's
   (sub-agent commands are invisible either way). _Session coordination and
   queued work → Queue item 11._
-- **Sub-agent transcript restart** — how restarting a finished/interrupted
-  sub-agent from its persisted transcript works (continue same agent vs fresh
-  seeded run, id-counter append). _Session coordination and queued work → Queue
+- **Sub-agent transcript restart** — covered by
+  [plan 06](plan/06-subagent-lifecycle.md): persist each run's pointer, restore
+  it as a row (read-only history first), retain a finished agent so work can be
+  sent back, then headless parity. _Session coordination and queued work → Queue
   item 12._
 - **Gemini provider and Google AI subscription support** — choose ToS-compliant
   Path A (native Gemini API-key provider) and/or Path B (unmodified `agy` /
