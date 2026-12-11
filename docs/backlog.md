@@ -68,9 +68,8 @@ only the list. Delete a line when its question is answered.
   `valid_access_token`. Pick how a refresh whose rotated token could not be
   saved is surfaced (a status line through the frontend, a returned warning, or
   failing the request), and whether to drop the unused re-export — an API break
-  for an outside user of `hrdr-agent`, like `apply_cache_breakpoints`. _Test
-  coverage → "Config-mutation path tests" paragraph, Session coordination
-  section._
+  for an outside user of `hrdr-agent`, like `apply_cache_breakpoints`. _Session
+  coordination → "Config-mutation / OAuth owner questions" paragraph._
 - **Replace chrono with jiff?** Needs the owner's final decision and discussion.
   _Needs a decision 2026-11-28 — replacing chrono._
 - **CRLF through `replace` and `write`** — preserve a file's dominant line
@@ -82,8 +81,8 @@ only the list. Delete a line when its question is answered.
   agent capability._
 - **Windows `write`-mode OS confinement** (Low-integrity relabelling of writable
   roots). _Sandbox follow-ups._
-- **`termwiz` for the pty test harness.** _Queue item 1 → "The pty tests read
-  the screen by stripping escapes"._
+- **`termwiz` for the pty test harness.** _Session coordination and queued work
+  → "pty screen reading"._
 - **Per-pane compaction cancel; main-scoped system lines.** _Left open by the
   compaction fix._
 - **Replacing `serde_yaml_ng`.** _Needs a decision 2026-10-14._
@@ -129,21 +128,22 @@ only the list. Delete a line when its question is answered.
   `compaction_tail_start` and the trailing backslash (_Correctness review
   2026-08-14_); resumed `read_only` (_Security audit 2026-08-30_); the cron late
   fire (_Correctness review 2026-09-04_); the unix completion-identity red/green
-  (_Windows support review_); hook shell selection (queue item 4).
+  (_Windows support review_); hook shell selection (queue item 3).
 - **Added 2026-10-20, second pass — each tagged where it lives:** an endpoint
   override for testing the OAuth exchanges (_Session coordination →
-  "Config-mutation path tests"_); measuring a head-only summarization request
-  (_Compaction rewrite_); skill metadata's surface, `skill` in the jail set, and
-  cached sets on the `:` send path (_Deferred 2026-08-09 — Agent Skills_); a
-  `write`-mode read allow-list (_Sandbox follow-ups_); what memory drift
-  detection should flag (_Tooling / agent capability_); the `enqueue_save_as`
-  snapshot (_Performance review 2026-08-14_); the per-round base64 re-encode
-  (_Performance review 2026-08-28_); a live image smoke per dialect (_Deferred
-  2026-08-11 — media attachments_).
+  "Config-mutation / OAuth owner questions"_); measuring a head-only
+  summarization request (_Compaction rewrite_); skill metadata's surface,
+  `skill` in the jail set, and cached sets on the `:` send path (_Deferred
+  2026-08-09 — Agent Skills_); a `write`-mode read allow-list (_Sandbox
+  follow-ups_); what memory drift detection should flag (_Tooling / agent
+  capability_); the `enqueue_save_as` snapshot (_Performance review
+  2026-08-14_); the per-round base64 re-encode (_Performance review
+  2026-08-28_); a live image smoke per dialect (_Deferred 2026-08-11 — media
+  attachments_).
 - **Declined by judgment 2026-10-20, yours to overrule — each tagged where it
   lives:** a real `fork` test and unlock-failure injection for the IPC lock
-  (_Session coordination → "CI run `37922581404`" paragraph_); a second wrap-up
-  compaction (_Hardening notes, 2026-08-04 correctness pass_); a clippy ban on
+  (_Session coordination → "Declined by judgment"_); a second wrap-up compaction
+  (_Hardening notes, 2026-08-04 correctness pass_); a clippy ban on
   `dirs::home_dir` (_Windows support review → Coverage gaps_); and, from earlier
   sessions, a batch's siblings outliving a panicking tool and the labelled
   partial reply left by a mid-stream retry (_Known behaviour to revisit_).
@@ -160,34 +160,44 @@ only the list. Delete a line when its question is answered.
 - **OpenAI OAuth usage-dashboard parity with Codex** (blocked while no OpenAI
   subscription) — keep `originator: hrdr`, identify the dashboard discrepancy,
   and decide whether to adopt `x-codex-turn-state` / `x-openai-subagent`.
-  _Session coordination and queued work → Queue item 6._
-- **Send a queued message now** — keybinding (`Ctrl+Enter` vs vim mode), what
-  "now" means (cancel in-flight stream vs wait for tool vs reorder), flushing
-  one message vs the whole queue, and whether waiting peer messages are
-  included. _Session coordination and queued work → Queue item 7._
+  _Session coordination and queued work → Queue item 5._
+- **Send a queued message now** — keybinding (`Ctrl+Enter` is not free: plain
+  mode's `PlainEngine::wants_submit` accepts it without checking `key.ctrl`, so
+  a new chord needs `!key.ctrl` there or a different binding, and vim mode
+  excludes Ctrl), what "now" means (cancel in-flight stream vs wait for tool vs
+  reorder), flushing one message vs the whole queue, and whether waiting peer
+  messages are included. _Session coordination and queued work → Queue item 6._
 - **Detach a foreground task so a message can land** — which tools are
   detachable (`shell` vs MCP), early-return tool result shape, and frontend
-  binding/display. _Session coordination and queued work → Queue item 8._
+  binding/display. _Session coordination and queued work → Queue item 7._
 - **One messaging seam — remaining open design questions** — queue ownership
   (Q1), cross-session child discovery (Q2), sub-agent grant/revoke, DM
   surfacing, child-to-main visibility and sub-agent caps (Q4), in-process
   delivery rules (Q5), and `task_steer`/`drain_background` migration (Q6).
-  _Session coordination and queued work → Queue item 9 /
+  _Session coordination and queued work → Queue item 8 /
   [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md)._
 - **`git branch -D` guard vs explicit user approval** — build a per-call
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
-  coordination and queued work → Queue item 11._
-- **Background commands panel** — expiry window for finished commands (proposal:
-  10 minutes), live tailing vs buffered result, and open/select/close keys.
-  _Session coordination and queued work → Queue item 12._
+  coordination and queued work → Queue item 10._
+- **Background commands panel** — expiry window for finished commands (a
+  finished one expires, a running one never does, and the count is the running
+  ones; proposal 10 minutes), live tailing vs buffered result, and
+  open/select/close keys. _Session coordination and queued work → Queue
+  item 11._
 - **Sub-agent transcript restart** — how restarting a finished/interrupted
   sub-agent from its persisted transcript works (continue same agent vs fresh
   seeded run, id-counter append). _Session coordination and queued work → Queue
-  item 13._
+  item 12._
 - **Gemini provider and Google AI subscription support** — choose ToS-compliant
   Path A (native Gemini API-key provider) and/or Path B (unmodified `agy` /
   `gemini-cli` headless/ACP). _Session coordination and queued work → Queue
+  item 13._
+- **Persistent error/notice log and errors panel** — keybinding (`Ctrl+E` is the
+  plain editor's end-of-line, `crates/hrdr-editor/src/plain.rs:173`, and vim may
+  claim it, so prefer F2 or `/errors` unless that binding is displaced), whether
+  warnings are included by default, and whether non-transcript transient errors
+  are persisted or in-memory only. _Session coordination and queued work → Queue
   item 14._
 - **Forked session `named_by_user` pin** — whether `Session::fork` inherits
   `named_by_user` or starts auto-named so `rename_session` can rename it. _Known
@@ -254,640 +264,297 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 Work in this order; these entries preserve the queue across sessions. Commit and
 push each verified slice to `main` before proceeding to the next slice.
 
-1. **Cross-client agent messaging.** Implement, fully test, review, and commit
-   before starting the remaining backlog work. All running hrdr sessions under
-   the same OS user can discover and message each other without consent or
-   opt-in groups. Enable by default, with a configuration flag to disable it.
-   Discovery exposes session ID, session name, and session working directory.
-   Incoming messages clearly identify the sending agent, wake an idle agent, and
-   queue for a busy agent like user messages. Preserve sender provenance rather
-   than presenting peer text as a human instruction. Resume from
-   `hrdr-agent::messaging::Messaging::{start, descriptor, refresh, discover, send, dequeue, wait, close}`
-   and `hrdr-tools::local_ipc`; do not rebuild the existing transport,
-   registration, or peer-provenance layers. Done: the default-enabled
-   `session_messaging` flag (`$HRDR_SESSION_MESSAGING`), the `$HRDR_IPC_DIR`
-   discovery-parent override (the test sandbox sets it), and the TUI lifecycle
-   in `hrdr-tui`'s `app::messaging` (start once the session has an id, refresh
-   name/cwd, rotate on session replacement, wake idle agents, one peer message
-   at a time on a busy agent's steering queue, report undelivered messages on
-   rotation and exit), and the `sessions` / `message_session` tools
-   (`hrdr-tui`'s `app::messaging_tools`; targets are resolved by session id plus
-   cwd against a fresh discovery, so no endpoint reaches the model, and the
-   sender identity is this session's registration). Discovery now probes at most
-   `PROBE_CONCURRENCY` candidates at once and skips a candidate whose probe
-   fails instead of failing the whole scan. A brand-new session registers as it
-   opens, under `new-<pid>`, and is renamed in place when its first message
-   mints the id (2026-10-29). A failed start is retried, backing off from
-   `START_RETRY_DELAY` (`a_failed_start_is_retried_and_announced_once`). Only
-   the main agent gets the tools — sub-agents cannot message peers, so no child
-   identity is issued yet. **Decided 2026-12-03:** every agent — main and
-   sub-agent alike — gets the same peer chat interface (`sessions` /
-   `message_session`), but a sub-agent's peer access is off by default and is
-   granted by the main agent (or an orchestrator) when it will help the work.
-   The session is effectively a group chat: main ↔ sub-agent traffic is visible
-   to the session, while a granted child messages another sub-agent directly (a
-   DM, not routed through the main agent) — and, once network comms exist, a
-   peer in another session or on another machine. The main agent reads every
-   such DM and can intervene or send guidance from it. A send is
-   SMS/email-shaped: the sender is told it was sent, a reply arrives as just
-   another message (no read receipt, no blocking ask). That makes each sub-agent
-   an addressable endpoint (`PeerIdentity.agent` is always `"main"` today); the
-   one-seam work and the authenticated envelope (queue items 9 and 10) carry the
-   identity. How the grant is represented and revoked, how the main agent sees a
-   DM — a message, a notice or a transcript entry — and whether a sub-agent sees
-   another's DM to the main agent are open in
-   [plan 01](plan/01-messaging-seam.md). Headless `hrdr run` (`apps/hrdr`'s
-   `headless_messaging`) registers as `run-<pid>` during its prompt's turn,
-   closes admission when that turn ends, and runs the accepted messages as
-   further turns; `tests/headless_messaging.rs` covers it across real processes.
-   One full-suite run saw the peer's `Messaging::start` fail with `WouldBlock`:
-   the directory mutation lock is held across an fsync in `MutationGuard`, and
-   the retry budget was the 2s wire deadline. Directory operations now retry for
-   `DIRECTORY_DEADLINE`; one later full run passed, which does not prove the
-   flake is gone. That fix left both ends of a message exchange on the 2s wire
-   deadline while the receiver's sender check could wait out the full directory
-   budget, so on Windows CI a send failed twice with `BrokenPipe`
-   (`headless_messaging`, then the pty session-switch test, never locally): the
-   receiver's worker timed out and dropped the pipe. Message exchanges now run
-   to `MESSAGE_DEADLINE` on both ends, and a test holds the directory lock past
-   the wire deadline. **Not the whole story:** the pty send failed with
-   `BrokenPipe` once more on Windows CI afterwards (leak-guard job, run for
-   `dc022eca`). The next suspect, hardened but unproven: `serve` ended the whole
-   server on any accept error outside `unavailable`, and a Windows accept
-   authenticates each client (`OpenProcess` on a client already exiting can fail
-   access-denied), so one vanishing discovery probe could stop a session
-   serving. Per-client authentication failures now surface as
-   `ConnectionAborted` (`local_ipc::transport::rejected_peer`), which `serve`
-   skips. No test can provoke that failure deterministically; the pty test now
-   reports, on a failed send, whether the target was still published, so a
-   recurrence names the mechanism. A new symptom on 2026-10-15 (Windows
-   leak-guard job, run 38643593063 for `fc1acfca`, the first runs with CI's
-   pinned ConPTY host): the send reported `SENT_TO_PEER`, but the peer's
-   `dequeue` saw nothing within `EXIT` — "the peer never received the message".
-   The same suite passed in that run's `test windows-latest` job; not reproduced
-   locally. The next run (38648655413, `665ea349`, same job) failed the same
-   test one step earlier: the `sessions` tool result did not list the peer at
-   all — discovery, not delivery. Both recurrences are the leak-guard job under
-   the pinned host, where the whole workspace suite runs in one process tree.
-   The listing took 214 ms, about `PROBE_RETRY_DELAY` plus nothing, so the
-   peer's probes failed fast or it was no longer a candidate — consistent with
-   its serve loop having stopped: `serve` breaks on any accept error outside
-   `unavailable`, its listener then releases the lease, and the next listing
-   reaps the record. The error used to be discarded; it is now kept
-   (`Messaging::stopped_by`) and the pty test's failure messages print it.
-   **That hypothesis is falsified:** the next recurrence (`dad2f48f`, Windows
-   leak-guard job, 2026-10-15) printed `peer open: true, stopped by: None` — the
-   peer was serving throughout. The listing again took 215 ms, one
-   `PROBE_RETRY_DELAY`, and held the two other sessions, so this peer's probe
-   failed fast twice in a row while its server ran. The cause is in the probe
-   exchange, and `Messaging::discover` drops every probe error
-   (`Err(_) => None`), so nothing said which. Now `Messaging::discover_detailed`
-   keeps each skipped candidate with the status it answered or the error it
-   failed with, and the `sessions` tool lists them under `unreachable`, so the
-   next recurrence's request body names the reason. An unavailable-classed
-   connect error came back as `answered Unavailable` and was not retried (only
-   `Err` was), dropping a peer on one transient connect failure; since
-   2026-10-15 both get the single retry
-   (`discovery_retries_a_session_that_was_unavailable_once`). Whether that was
-   the flake's cause is not yet shown. Next recurrence (`a78abc90`, 2026-10-15)
-   moved to the release smoke job and past discovery: the peer was listed, then
-   never received the message (`peer open: true, stopped by: None`). The mock
-   model says `SENT_TO_PEER` whatever `message_session` returned, so the test
-   now prints that tool's answer on this failure too. That answer arrived on the
-   next recurrence (`bbf1ddd4`, run 38952539010, Windows leak-guard job,
-   2026-10-16, `peer open: true, stopped by: None`): `message_session` said "no
-   running session has session_id … in "/pty-peer"" after 428 ms. The tool
-   re-runs discovery (`peers` in `messaging_tools.rs`) rather than reusing the
-   `sessions` listing, so this is the discovery flake again, not delivery: the
-   live peer dropped out of a second listing moments after the first one found
-   it. The same commit's tag run passed every job, this one included. Again on
-   `ec0bef24` (run 39225324122, Windows release smoke, 2026-10-19, 237 ms,
-   `peer open: true, stopped by: None`), while its tag run passed. Since then
-   `message_session` resolves through `discover_detailed`
-   (`messaging_tools::resolve_target`): a peer the second listing found
-   registered but not answering is refused with its probe's answer ("registered
-   but did not answer (…)"), and only a peer missing from the registry
-   altogether still reads "no running session" — so the next recurrence says
-   which of the two dropped it. It did, on the next recurrence (`35094198`, run
-   39341063820, Windows build + smoke, 2026-10-20, 212 ms,
-   `peer open: true, stopped by: None`): "registered but did not answer (The
-   pipe is being closed. (os error 232))" — `ERROR_NO_DATA`, which a pipe write
-   gets once the other end has closed, so the peer's server dropped the probe's
-   connection early, twice running (the retry included). One mechanism was tried
-   and falsified the same day: a client that opens the pipe and closes it before
-   the server's `ConnectNamedPipe` does not deafen the listener (the accept
-   succeeds and the next client is served). The serve loop discarded both the
-   accept errors it treats as transient and every worker's error, so the peer
-   could not say why; it now keeps the latest (`Messaging::last_dropped`,
-   `a_dropped_connection_leaves_its_reason`), and the pty test prints it beside
-   `stopped by`. It recurred with that in place (`c13626e3`, run 39416820368,
-   Windows build + smoke, 2026-10-20, 324 ms): the same 232, and
-   `last dropped: None` — the peer's server recorded no failed accept, no worker
-   error and no worker timeout, so whatever closed the pipe did not go through a
-   server path that errors. Reading the server rules out a cancelled accept: the
-   pending instance lives on the `Listener` across cancellation, and nothing
-   after `connect` completes awaits. Since then each step of `exchange` labels
-   its error ("connecting", "reading the greeting", "sending the request",
-   "reading the reply"; `a_failed_probe_names_the_step_it_failed_at`), so the
-   next recurrence says on which side and when the pipe closed. It recurred
-   (`1a04916b`, run 46171284564, Windows leak-guard job, 2026-11-29, 215 ms,
-   `peer open: true, stopped by: None, last dropped: None`) at **"sending the
-   request"**: connecting, reading the greeting and the descriptor match all
-   succeeded, and the request write got 232. So the peer's server wrote its
-   greeting and then closed its end before reading the request, through no path
-   that records an error. That read was done on 2026-11-29 and found no such
-   path: nothing in `receive` between the greeting and the request awaits
-   anything but the request read, every way a worker can fail was recorded, and
-   mio's `NamedPipe` (connect, cancel-on-drop, read and write completion) closes
-   no handle while a worker holds it. So either the worker answered a request,
-   or it was still waiting on one while the client's write saw the pipe closing.
-   `last_dropped` could not tell those apart, since it recorded failures only;
-   it is replaced by `Messaging::connections`, the last `RECENT_CONNECTIONS`
-   events with ms stamps — each accept with its peer pid, and each ending: what
-   was answered, or the step it failed at
-   (`each_connection_leaves_how_it_ended`,
-   `the_connection_log_keeps_the_newest_events`) — and the pty test prints it.
-   The next recurrence shows whether the peer accepted the probe's connection,
-   answered it, or was still reading. The next run (`c86517d5`, run 46174870964,
-   Windows build + smoke, 2026-11-29) failed the other cross-process test,
-   `two_live_tuis_message_each_other`, differently: `message_session` answered
-   `accepted`, but the receiver never made its wake request within `EXIT` (its
-   screen shows only the boot banner; the "needs an API key" line on it is the
-   harness unsetting `HRDR_API_KEY`, normal for every run). Delivery reached the
-   receiver, so this one is the wake path, not the probe exchange — the backlog
-   already notes the TUI's arrival wake is guarded only by an in-process test.
-   Both runs passed on rerun. The TUI's wake path was read the same day
-   (`forward_arrivals`, `maybe_deliver_peer`, the `run_loop` that calls it every
-   iteration) and nothing was found that leaves an accepted message unwoken in a
-   live, idle runtime; the two-TUI test now prints, when the wake never comes,
-   the endpoint it messaged and every session discovery still finds, so the next
-   recurrence shows whether the receiver's runtime was closed or replaced, or
-   live and not acting. Both recurred on 2026-12-04 (`a7a36ed8`, run
-   47315255425, Windows build + smoke): in
-   `a_live_tui_messages_a_peer_and_is_woken_by_its_reply`, `connections` ended
-   at `16591ms pid 976: accepted` / `answered probe with Accepted`, then
-   `message_session` got
-   `sending the request: The pipe is being closed. (os error 232)` in 294 ms
-   with no new `accepted` entry logged after `16591ms`; in
-   `two_live_tuis_message_each_other`, the receiver (`pid 1216`,
-   `session_id: "new-1216"`) was still live with the exact same `EndpointId` and
-   generation and `unreachable: []`, yet never made its wake request —
-   confirming the receiver's TUI runtime was live and not acting. **[Deferred —
-   question for the owner; see the index at the top]** Not fixed: the cause is
-   still unknown, and it has not reproduced locally — on 2026-10-20 the test
-   passed 15 of 15 runs alone and 36 of 36 under load (nine rounds of four
-   concurrent copies, each beside a full `hrdr-tools` lib run), Windows, pinned
-   ConPTY host. CI's Windows runner is the only place it has failed. **Decided
-   2026-12-03:** fix the test rather than add a CI retry. A nextest retry was
-   considered and rejected — it turns a red run into a `FLAKY` badge, and an
-   unattributed race is exactly the case where the second attempt can hide the
-   bug. The fix has to make the wake deterministic or have the test observe a
-   condition that is not timing; the assertion itself must stay (the receiver's
-   first model request carries the message and its provenance), so weakening it
-   is not the answer. The wake path (`forward_arrivals`, `maybe_deliver_peer`,
-   the run loop that calls it) has already been read without finding an accepted
-   message left unwoken, so the next step is instrumentation that says what the
-   receiver's loop was doing when the wake was due. **Update 2026-12-08:** The
-   `os error 232` (`ERROR_NO_DATA`) failure at `"sending the request"` is
-   root-caused and fixed: `Connection::write_frame` wrote the length prefix and
-   payload in two writes and then called `Pipe::poll_flush`, whose `mio` 0-byte
-   `WriteFile` probe returned `ERROR_NO_DATA` whenever the server had already
-   read the request, written its reply, and closed its pipe handle—dropping the
-   connection before the buffered reply could be read. `write_frame` now writes
-   a single length+payload buffer (`transport.rs`), `Pipe::poll_flush` maps
-   `ERROR_NO_DATA` to `Ok(())` to match Unix socket `flush()` semantics
-   (`transport_windows.rs`), and deterministic Windows
-   (`flush_after_peer_replies_and_closes_preserves_reply`) plus cross-platform
-   (`rapid_request_reply_when_server_drops_immediately`) tests cover it (pending
-   Windows CI verification). For `two_live_tuis_message_each_other`, opt-in
-   wake-loop tracing via `HRDR_MESSAGING_TRACE_FILE` is now wired across
-   `sync_messaging`, `on_messaging_started`, `forward_arrivals`,
-   `maybe_deliver_peer`, and `run_loop`, and attached to the receiver's failure
-   output so any recurrence pinpoints where the wake stopped. Not reproduced
-   locally (12 runs of the two messaging tests together, 6 of the full `tui_pty`
-   suite, Windows, pinned host). No test covers `stopped_by` being set: nothing
-   can make a pipe accept fail on demand. Same day, one parallel `local_ipc` run
-   failed `native_cross_process_rejects_malformed_truncated_and_stalled_frames`
-   after stalling for 43s; four reruns passed in ~5s. Again 2026-10-18, in a
-   full Windows workspace run beside other sessions' builds: that test and
-   `native_cross_process_sequential_clients` failed on a `TimedOut` connect, and
-   in the same binary `lsp::tests::pre_warm_spawns_the_server_before_any_edit`
-   and `json_rpc_error_responses_are_forwarded_not_discarded` found "the python3
-   language server is not available"; all four passed alone and in the next full
-   run. Real-process coverage: `tests/tui_pty.rs`
-   (`a_live_tui_messages_a_peer_and_is_woken_by_its_reply`: tools, peer wake,
-   shutdown leaves discovery; `two_live_tuis_message_each_other`: one real hrdr
-   TUI messages another that nobody has typed into, which is woken with it — the
-   only test with hrdr on both ends) and `tests/headless_messaging.rs` (busy
-   delivery, disabling), on the CI matrix; verified locally on Windows only so
-   far.
-   `a_switched_tui_session_republishes_and_its_exit_reports_undelivered_messages`
-   covers `/new` rotation and the exit report across processes. Still
-   unexercised across processes: access-control denial for a foreign OS user.
-   Mutation check: removing the TUI's arrival wake did not fail the pty test —
-   something else woke the loop there — so the wake is guarded only by the
-   in-process test that waits for `PeerReady`.
+1. **Cross-client agent messaging.** Shipped: the default-on `session_messaging`
+   flag (`$HRDR_SESSION_MESSAGING`), `$HRDR_IPC_DIR`, discovery/provenance, the
+   main agent's `sessions`/`message_session` tools, headless `hrdr run`, TUI
+   wake/rotation/exit reporting. `ERROR_NO_DATA` (`os error 232`) is fixed in
+   `df49a30` (single-buffer `write_frame`, `poll_flush`), and the Windows and
+   macOS `test` and `build + smoke` jobs are green on run `48264286863` — a
+   later `main` run on `c6496a5`, which carries `df49a30` as an ancestor, not a
+   run of `df49a30` itself. Remaining: `two_live_tuis_message_each_other` still
+   fails intermittently on Windows CI (receiver live on the same endpoint, never
+   makes its wake request; not root-caused, guarded only by the in-process
+   `PeerReady` test). The 2026-12-03 decision stands: make the wake
+   deterministic or observe a non-timing condition — not a nextest retry, which
+   turns a red run into a `FLAKY` badge and can hide the bug — and keep the
+   assertion that the receiver's first model request carries the message and its
+   provenance. Opt-in wake tracing via `HRDR_MESSAGING_TRACE_FILE` is wired
+   through the TUI messaging path and attached to the pty test's failure output,
+   so a recurrence shows where the wake stopped; sub-agent peer parity (decided
+   2026-12-03) is unimplemented — `PeerIdentity.agent` is always `"main"`
+   (`crates/hrdr-agent/src/messaging/mod.rs:473-477`) and the tools are
+   registered on the main agent only (`crates/hrdr-tui/src/app.rs:985`);
+   foreign-user/remote-client rejection is unexercised (plan 03, 2026-12-09).
+   Coverage: no test sets `stopped_by`
+   (`crates/hrdr-agent/src/messaging/mod.rs:391`, a non-transient accept error;
+   only the pty failure output prints it); the rejection mapping and listener
+   continuity are covered on Windows by
+   `exited_peer_authentication_preserves_listener`, which injects the
+   `OpenProcess` failure, asserts `ConnectionAborted` and asserts the listener
+   still serves — what is unexercised is a genuine foreign-user /
+   vanishing-client rejection and `Messaging::serve`'s skip end to end. Direct
+   coverage is still missing for fork write failures, child (sub-agent) snapshot
+   wiring (those callers were inspected) and the no-ID TUI save fallbacks in
+   `persist_mid_turn`/`autosave`, while the deferred first-write path is covered
+   by `reserve_session_id_defers_the_first_write_off_thread`. Linux/macOS
+   runtime is CI-only.
 
-   Verify delivery, discovery, disabling, busy/idle behavior, and sender
-   attribution before declaring this complete. Support Windows, macOS, and Linux
-   with equivalent discovery and delivery behavior. Run native cross-process
-   messaging and access-control tests on each supported platform through the CI
-   matrix. Local verification is native Windows only (no WSL, by the owner's
-   call 2026-10-14); Linux and macOS runtime verification comes from the CI
-   matrix every push to `main` runs. A Windows-only pass or cross-compilation
-   alone does not establish macOS/Linux runtime correctness. Record any missing
-   platform verification explicitly rather than treating it as passed.
+   Unattributed flakes: one full-suite run saw `Messaging::start` fail with
+   `WouldBlock` under the old 2 s wire retry budget (directory operations now
+   retry for `DIRECTORY_DEADLINE`, introduced afterwards,
+   `crates/hrdr-agent/src/messaging/mod.rs:35`, the retry at `:561-571`); one
+   later full run passed, which does not prove it gone. Session-save timing
+   failures were also seen and never attributed. Two further flakes, both
+   unattributed: one parallel `local_ipc` run failed
+   `native_cross_process_rejects_malformed_truncated_and_stalled_frames` after a
+   43 s stall, and four reruns passed in ~5 s; a 2026-10-18 Windows run failed
+   that test plus `native_cross_process_sequential_clients` on a `TimedOut`
+   connect, while `lsp::tests::pre_warm_spawns_the_server_before_any_edit` and
+   `json_rpc_error_responses_are_forwarded_not_discarded` reported "the python3
+   language server is not available" — all four passed alone and in the next
+   full run.
 
-2. **Backlog pruning — first pass done 2026-10-14.** Two read-only audits
-   checked the entries after this queue against the code; only entries confirmed
-   resolved (re-read at the cited symbol) were deleted, and shipped review
-   findings were removed from their sections. Gaps: an audit judged by reading,
-   so an entry it could not decide stayed; the queue above was not audited this
-   way.
-3. **Terminal titles — Windows report unresolved.** The status/cwd/name title
-   shipped (`hrdr-tui`'s `app::title`), and `tests/tui_pty.rs` shows on Windows
-   that the OSC title reaches a ConPTY client. The reported Windows symptom (the
-   tab staying `PowerShell`) was not reproduced, so its cause is unknown: a
-   terminal setting such as Windows Terminal's `suppressApplicationTitle`, or a
-   host that ignores OSC titles, would produce it with hrdr working. The owner
-   has no further detail (2026-12-03); leave it here until it reproduces — the
-   first datum needed is still which terminal and profile. The macOS and Linux
-   pty runs are on CI only.
-4. **Selectable shells — macOS/Linux and hook coverage.** Shipped: Git Bash
-   first on Windows (`Shell::resolved`, `git_bash`), every installed shell
-   offered through the `shell` tool's `shell` argument (foreground and
-   `background: true`), and dialect sections for each offered shell. Verified
-   locally on Windows only; macOS/Linux rely on CI. Hooks still run the default
-   shell only. **Decided 2026-12-03:** the TUI's `!command` uses the default
-   shell.
-5. **Windows multiline paste — shipped 2026-10-15 (`58b2c631`); gaps left.** Not
-   verified by hand: pasting and typing in a real Windows Terminal and in a
-   classic console window (the pty tests run under ConPTY only). CI's Windows
-   jobs pin Microsoft's ConPTY host (`scripts/pin-conpty.ps1`), so crossterm's
-   Windows reader — still used under the inbox `conhost.exe` — no longer has pty
-   coverage there. `wip/windows-paste-vt-input`, the merged work, was deleted
-   2026-10-16. The two probe branches were deleted on 2026-12-02
-   (`wip/windows-paste-transport` locally and on origin,
-   `wip/windows-paste-transport-rebased` on origin) after checking their one
-   commit against `main`: every piece of it is already there — the
-   `console_record_child`/`console_stream_child` children and their
-   `console_{records,stream}_preserve_framed_paste` parents in
-   `apps/hrdr/tests/tui_pty.rs`, the `crossterm_winapi` Windows dev-dependency,
-   and the `CONFIG_LOCK` take in
-   `every_registered_command_is_recognized_by_dispatch`. What is still open is
-   only the hand check: pasting and typing in a real Windows Terminal and in a
-   classic console window, which needs your machine's terminals.
-6. **OpenAI OAuth usage-dashboard parity with Codex — requested 2026-10-09.**
-   **Blocked 2026-12-03:** the owner has no OpenAI subscription right now, so
-   the dashboard look this needs cannot happen; revisit when there is one.
-   Nothing has been implemented. The comparison below stands as the starting
-   point. Compare hrdr's OAuth-authenticated OpenAI requests with the official
-   `openai/codex` implementation: usage accounting, request categorization, and
-   credit usage as reflected in the GPT usage dashboard. Identify which request
-   metadata, endpoint behavior, and response usage/rate-limit fields Codex
-   actually uses; do not assume dashboard attribution is entirely
-   client-controlled or invent unsupported accounting fields. Trace hrdr's
-   corresponding paths, implement evidenced parity, and test request
-   construction and usage interpretation. Verify dashboard attribution with an
-   authorized real account separately; record any server-side visibility limits.
-   Never log tokens or send private request contents as diagnostics. Reference
-   checkout: `~/Projects/mxaddict/codex` from
-   `https://github.com/openai/codex.git`, cloned at
-   `a06545b311fe01e51ce855c7aa5d8da21e9e7aaf`; pin the reference revision used
-   for the comparison. **Comparison done 2026-10-14, against `openai/codex` at
-   `a06545b311fe01e51ce855c7aa5d8da21e9e7aaf` (`~/Projects/mxaddict/codex`);
-   nothing implemented — it needs the owner's answers below.** hrdr's
-   `hrdr-llm::codex` request sends `originator: hrdr`, the bearer token, the
-   provider's `ChatGPT-Account-Id`, an optional
-   `x-openai-internal-codex-responses-lite`, and `prompt_cache_key` in the body.
-   Codex additionally sends: `originator: codex_cli_rs` (its
-   `DEFAULT_ORIGINATOR`, `login/src/auth/default_client.rs`) and a matching
-   `User-Agent`; `session-id` / `thread-id` and `x-client-request-id`
-   (`codex-api/src/requests/headers.rs`, `endpoint/responses.rs`);
-   `x-openai-subagent` naming the request kind for review, compaction and memory
-   consolidation requests; the sticky-routing `x-codex-turn-state` token, read
-   from a response and replayed for the rest of the turn;
-   `x-codex-installation-id`, `x-codex-window-id`, `x-codex-turn-metadata`,
-   `x-codex-beta-features`; and a `client_metadata` body object (installation,
-   session, thread and turn ids, `request_kind`, …;
-   `core/src/responses_metadata.rs`). **Questions for the owner:** (a) Dashboard
-   attribution most plausibly keys on `originator`, but sending `codex_cli_rs`
-   from hrdr would present hrdr to OpenAI as Codex — a client impersonation.
-   Recommended: keep `hrdr`. Is that acceptable even if hrdr usage then shows
-   under a different category, or not at all? (b) Which discrepancy prompted
-   this — usage missing, mis-categorized, or counted differently? Answering
-   needs an authorized account and a before/after look at the dashboard, which
-   this session could not do. (c) Independently of attribution,
-   `x-codex-turn-state` sticky routing and `x-openai-subagent` on compaction
-   requests may have functional effects (cache locality, request
-   classification). Adopt them as Codex-private headers, or leave them?
-7. **Send a queued message now — requested 2026-12-02.** A user message
-   submitted while a turn runs goes to the steering queue and is delivered at
-   the top of the next round (`Agent::run` calls `drain_steering` in
-   `turn_loop.rs` before each model request), i.e. only after the current
-   round's tool calls finish; peer messages queue the same way. Add a binding
-   that delivers the queued message without waiting — Enter submits and
-   Alt/Shift+Enter inserts a newline, so Ctrl+Enter is free, but check it
-   against the vim mode's keymap first. Decide what "now" means: (a) cancel the
-   in-flight model stream, keep the partial assistant text, and re-request with
-   the steer appended; (b) let the running tool finish, then deliver before the
-   next request (today's drain already does this, so it is a no-op unless the
-   round has more tool calls queued); or (c) only reorder within the queue. Also
-   decide whether it flushes one message or the whole queue, whether peer
-   messages waiting behind a busy agent are included, and what happens to the
-   entry-time stamp and the `Steered` event on a forced delivery.
-8. **Detach a foreground task so a message can land — requested 2026-12-02.** A
-   foreground `shell` call (`background: false`, the default) blocks the tool
-   call until the command finishes or the turn is cancelled — and cancelling
-   loses the work. Let an already-running foreground command be moved to the
-   background, by a binding in the tool panel (candidate Ctrl+B) or as part of
-   the queued-message action, so the process keeps running, its output and exit
-   status arrive later as a background-task result
-   (`ToolContext::background_tasks`, `BackgroundKind::Command`), and the next
-   round can take the user's message while the work continues. Decide which
-   tools are detachable (`shell` yes; an MCP call is request/response on one
-   pipe and should be refused), how the early return is represented to the model
-   (the tool result cannot be retracted, so the call must end with a "moved to
-   background, id N" result), and what the frontend shows for the detached
-   entry.
-
-   **Updated 2026-12-08:** `VerifyTool` (`e1532ef`) and `WatchTool` /
-   `BackgroundKind::Watch` (`adaefb4`) have been removed, and starting a command
-   detached from the outset (`shell` with `background: true`,
-   `type: "normal" | "watch" | "verify"`) shipped in `3ecfdac` with
-   `BackgroundKind::Command`, `BackgroundTask.cancel_notify`, and live output
-   streaming into `BackgroundTask.log` (`append_background_log` /
-   `run_background_command` in `crates/hrdr-tools/src/tools/shell.rs`). What
-   still does not exist is detaching an **already-running foreground** `shell`
-   call mid-execution: `ShellTool::execute` awaits `run_streamed_command` inside
-   the tool future, where the stdout/stderr readers, `ProcessGroup` guard, and
-   spool state live, and `ToolBatchGuard::drop`
-   (`crates/hrdr-agent/src/turn_loop.rs`) aborts every in-flight tool task on
-   cancellation. Moving a running foreground call into `BackgroundKind::Command`
-   still needs a supervisor task that outlives the tool call, a way for
-   `ToolBatchGuard` to hand off rather than abort that task, and a running-tools
-   panel (only `hrdr-app::subagents` renders `BackgroundTask` rows today).
-
-9. **One messaging seam — investigation started 2026-12-02.** Cross-session
-   messaging and main ↔ sub-agent messaging should be the same seam with a
-   different transport: in process for an agent and the sub-agent it started,
-   `local_ipc` for two sessions. Today only the final `Steer` delivery is
-   shared; identity, discovery, transport, wake and provenance live in the
-   session layer, and a sub-agent has none of them (no address, no tools to
-   speak, `task_steer` is parent-only and its result arrives as a
-   `drain_background` user message). Plan, code trace, open questions and
-   current state: [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md).
-10. **Authenticated agent-to-agent messaging — requested 2026-12-02.** The coms
-    system needs one authenticated messaging layer that agents use to talk to
-    each other, not authentication bolted onto whichever transport carries the
-    bytes. **Decided 2026-12-03:** identity is a three-level Ed25519 trust chain
-    matching [plan 01](plan/01-messaging-seam.md) and
-    [plan 03](plan/03-remote-messaging.md): the install (machine) key — stored
-    in a `0600` file in the config directory — is the trust anchor a peer pins
-    once; it certifies each session key; and the session key certifies a
-    short-lived key for each sub-agent (expiring with its task). The main agent
-    signs envelopes with the session key, and a sub-agent signs with its
-    short-lived key and attaches its certificate. Every envelope names the
-    sender — session id, **agent id** (`main`, or the sub-agent's task id),
-    machine and key fingerprint — plus the recipient in the signed data so a
-    valid message cannot be re-aimed. The receiver verifies machine key →
-    session certificate → agent certificate → message signature (and checks the
-    certificate's agent id against `from.agent`) before the message enters any
-    queue, dedupes by request id, and shows the verified identity as provenance
-    rather than the claimed `SessionRef`. The same envelope type is used at
-    every boundary; the check matters across a process or machine boundary,
-    while in-process it is provenance only (the process can read everything
-    either way). Transports (in-process, `local_ipc`, SSH, TCP) only move bytes.
-    Order: after the one-seam work ([plan 01](plan/01-messaging-seam.md)); the
-    remote transports are [plan 03](plan/03-remote-messaging.md). **Decided
-    2026-12-03:** signing starts on the local pipe too, so every transport uses
-    the same signed envelope from the first slice. A changed fingerprint refuses
-    by default, and an explicit re-pair — showing old and new — is the only way
-    through. **Decided 2026-12-03:** the first remote transport is a custom
-    framed TCP protocol under Noise IK; transports stay behind the seam, so HTTP
-    can be added later without changing the envelope. It runs over any routed
-    network the machines share — LAN, VLAN, tailnet or another VPN — and depends
-    on no specific provider or discovery service. Peers come from a configured
-    candidate list that hrdr probes, plus a presence broadcast on every local
-    network it is attached to (LAN, VLAN, or a VPN/tailnet that forwards it).
-    hrdr listens for the broadcast and adds what it hears for the run; only
-    pairing persists a peer. Discovery never implies trust: the user asks the
-    current session to authenticate with a discovered peer, and that fingerprint
-    confirmation is what pairs it. Pairing writes the peer into the `[[peers]]`
-    config (name, host/port, public key), which is the trust store. `sessions`
-    lists every known peer, reachable or not, each with `online: true/false`. A
-    send goes to a durable outbox first and the caller waits up to 10 s:
-    delivered → sent; not delivered → the result names the offline peer and says
-    the message is queued, and it is retried when the peer returns. Undelivered
-    entries expire 30 days after they were queued; there is no relay. The first
-    remote slice is text only — any text format, `text/markdown` by default —
-    and attachments come after it.
-11. **The `git branch -D` guard cannot be satisfied by an explicit user approval
-    — investigated 2026-12-02.** The shell guard refuses force-deleting a branch
-    (`crates/hrdr-tools/src/guardrails.rs`, the `branch -D` / `--delete --force`
-    rules; test `branch_force_delete_blocked_but_plain_delete_allowed`). After
-    the owner twice said to delete a branch, the command was still refused, so
-    the agent had to hand the one-line command back. Reproduced on
-    `wip/windows-paste-transport`, which was fully pushed, had no PR, was not in
-    `main`, and was duplicated on origin by
-    `wip/windows-paste-transport-rebased`; the equivalent remote delete
-    (`git push origin --delete …`) went through.
-
-    **Verified 2026-12-02, in a scratch repo:** `git branch -d` deletes a branch
-    whose tip is already on its upstream ("merged to `refs/remotes/origin/…`,
-    but not yet merged to HEAD") and refuses only a branch with unpushed
-    commits. So the common "fully pushed, no longer needed" case needs no `-D`
-    at all — the guard's old "ask the user before deleting" was a dead end for a
-    request that git would have honoured itself. Both the refusal message and
-    `templates/write_main.md` now say to try `-d` first and that a chat approval
-    cannot unblock the guard (test
-    `branch_force_delete_message_names_the_safe_form`, red on the old message).
-
-    Two structural facts found while investigating: `hrdr_tools::ToolContext`
-    carries only cwd and the rail list, `check_guardrails` is pure text, and the
-    shell tool errors before running — so nothing can carry an approval into the
-    guard today; and `git push origin --delete` is unguarded (only the `--force`
-    and `--no-verify` push rules match), so the more consequential half has no
-    protection at all.
-
-    **Needs a decision:** build a per-call approval channel (a confirmation the
-    tool layer can see, the "per-call escalation" product item), or accept "the
-    user runs `-D` themselves" — which is now what the refusal says. If the
-    channel is built, decide whether `git push origin --delete` gets the same
-    gate. Keep `git branch -d` allowed, and do not open a hole that makes an
-    unapproved delete one flag away.
-
-12. **Background commands panel — requested 2026-12-03.** A status item shows
-    how many background shell commands are running; activating it opens a popup
-    or panel listing them, and selecting one shows its output. They join the
-    existing background-task registry (`BackgroundTask`; the
-    `hrdr-app::subagents` panel renders sub-agent rows today), so one panel
-    covers sub-agents, crons, and background `shell` commands (including
-    `type: "watch"` and `"verify"`). **Decided 2026-12-03:** a finished command
+2. **Terminal titles — Windows report unresolved.** Title shipped
+   (`hrdr-tui::app::title`), and the pty test asserts the OSC title through
+   ConPTY on Windows (`apps/hrdr/tests/tui_pty.rs`). The reported "tab stays
+   PowerShell" never reproduced; the missing datum is which terminal and
+   profile. Keep until it recurs.
+3. **Selectable shells.** Shipped for the `shell` tool (foreground and
+   `background: true`), every installed shell offered; macOS/Linux runtime is
+   CI-only. Both hook paths still run `Shell::detect()`
+   (`crates/hrdr-tools/src/hooks.rs:83` for file hooks, `:301` for lifecycle
+   hooks) and have no recorded decision: decide whether hooks get shell
+   selection or close as default-only. `!command` uses the default shell
+   (decided 2026-12-03).
+4. **Windows multiline paste.** Shipped 2026-10-15 (`58b2c631`); the
+   `wip/windows-paste-*` branches are gone locally and on origin (verified).
+   Only the hand check remains: paste and type in a real Windows Terminal and a
+   classic console (CI pins ConPTY, so crossterm's inbox-console reader is
+   uncovered).
+5. **OpenAI OAuth usage-dashboard parity — blocked.** No OpenAI subscription;
+   nothing implemented. The comparison against `openai/codex` at
+   `a06545b311fe01e51ce855c7aa5d8da21e9e7aaf` is done. When a subscription
+   exists, answer: keep `originator: hrdr`? which discrepancy prompted this
+   (missing/mis-categorized/miscounted)? adopt `x-codex-turn-state` /
+   `x-openai-subagent`? Then implement evidenced parity, and never log tokens or
+   send private request contents as diagnostics.
+6. **Send a queued message now.** No binding exists; `drain_steering` delivers
+   at the top of the next round after the current tool calls finish
+   (`crates/hrdr-agent/src/turn_loop.rs:590`). The Ctrl-key handler uses
+   C/Q/L/S/]/G/U/D only, but Ctrl+Enter is not free: in plain mode
+   `PlainEngine::wants_submit` (`crates/hrdr-editor/src/plain.rs:217-225`)
+   accepts Enter without checking `key.ctrl`, so the key already submits and a
+   new chord would need `!key.ctrl` added there, or a different binding. Vim
+   mode excludes Ctrl. Decide: cancel the stream and re-request, finish running
+   tools then deliver, or reorder only; one message or the whole queue; whether
+   peer messages waiting behind a busy agent are included; what happens to
+   `Steered`/timestamps.
+7. **Detach a foreground task.** Detached-from-start shipped (`background: true`
+   → `BackgroundKind::Command`, streaming log, cancel). Detaching an
+   already-running foreground `shell` call still needs a supervisor task
+   outliving the tool call, a `ToolBatchGuard` handoff instead of abort
+   (`crates/hrdr-agent/src/turn_loop.rs:502`), and a running-tools panel:
+   `hrdr-app::subagents::panel_items` (`crates/hrdr-app/src/subagents.rs:92`) is
+   test-only and the TUI renders `pane_rows` (`crates/hrdr-tui/src/ui.rs:1551`),
+   so no frontend renders `BackgroundTask` rows today. Decide detachable tools
+   (`shell` yes, MCP no), the "moved to background, id N" result, and the UI
+   row.
+8. **One messaging seam.** Plan 01's code trace is complete (2026-12-08);
+   nothing implemented. **Decided 2026-12-03:** every agent — main and sub-agent
+   alike — gets the same peer chat interface (`sessions` / `message_session`),
+   but a sub-agent's peer access is off by default and is granted by the main
+   agent (or an orchestrator) when it will help the work. The session is
+   effectively a group chat: main ↔ sub-agent traffic is visible to the session,
+   while a granted child messages another sub-agent directly (a DM, not routed
+   through the main agent). The main agent reads every such DM and can intervene
+   or send guidance from it. A send is SMS/email-shaped: the sender is told it
+   was sent, a reply arrives as just another message (no read receipt, no
+   blocking ask). That makes each sub-agent an addressable endpoint
+   (`PeerIdentity.agent` is always `"main"` today); this seam and the
+   authenticated envelope (item 9) carry the identity. Still open, for the owner
+   (`docs/plan/01-messaging-seam.md:206-288`): Q1 queue ownership; Q2 child
+   discovery outside its session; Q4 how the grant is represented and revoked,
+   how the main agent sees a DM — a message, a notice or a transcript entry —
+   whether a child sees another child's DM to the main agent, and what that
+   means for per-repo sub-agent caps and provenance; Q5 in-process delivery
+   rules; Q6 migration of `task_steer`/`drain_background`. Item 1's sub-agent
+   peer parity belongs to this work.
+9. **Authenticated agent-to-agent messaging.** Decisions recorded:
+   install→session→child Ed25519 chain, `0600` install key in the config
+   directory, signed envelope on every transport, TCP+Noise IK first, configured
+   peers + presence broadcast, `[[peers]]` trust store, text only
+   (`text/markdown` default; attachments later). Signing starts on the local
+   pipe too, so every transport uses the same signed envelope from the first
+   slice. Envelopes name the sender (session id, agent id, machine, key
+   fingerprint) and the recipient in the signed data, so a valid message cannot
+   be re-aimed. The receiver verifies machine key → session certificate → agent
+   certificate → message signature, checks the certificate's agent id against
+   `from.agent`, dedupes by request id before the message enters any queue, and
+   shows the verified identity as provenance rather than the claimed
+   `SessionRef`. A changed fingerprint refuses by default, and an explicit
+   re-pair showing old and new is the only way through. Discovery never implies
+   trust: the user asks the session to authenticate with a discovered peer, and
+   that fingerprint confirmation pairs it; only pairing persists a peer. A send
+   goes to a durable outbox first and the caller waits up to 10 s (delivered →
+   sent; not delivered → the result names the offline peer, says it is queued,
+   and it is retried when the peer returns). Undelivered entries expire 30 days;
+   there is no relay. Nothing implemented; starts after plan 01. Still open:
+   same-machine token handshake vs key-only, and the attachment channel shape
+   (`docs/plan/03-remote-messaging.md`).
+10. **`git branch -D` guard.** `branch -D`/`--delete --force` is still blocked
+    (`crates/hrdr-tools/src/guardrails.rs:228-244`). Plain `-d` is the intended
+    safe path: git deletes a fully pushed branch itself — its commits are on the
+    upstream — and refuses only what would be lost, and the guard's message
+    tells the agent to try `-d` first. `git push origin --delete` remains
+    unguarded (the push rules match only `--force` and `--no-verify`,
+    `guardrails.rs:98-108`). Decide: build a per-call approval channel, or
+    accept the user running `-D` themselves; and whether remote branch delete
+    gets the same gate. Keep `git branch -d` allowed, and do not open a hole
+    that makes an unapproved delete one flag away.
+11. **Background commands panel.** Not implemented: no panel or running-command
+    count, and the `panel_items` merge is unwired. Build on the existing
+    `BackgroundTask` registry (sub-agents, crons, background commands including
+    `type: "watch"`/`"verify"`). **Decided 2026-12-03:** a finished command
     stays listed with its output for a while, then expires and is removed; a
-    running one never expires. The status count is the running ones. Open: the
-    expiry window (proposal: 10 minutes), whether the output view tails live
-    (the shell tool already streams) or shows the buffered result, and the keys
-    for open/select/close.
-13. **Let a sub-agent be restarted from its persisted transcript — requested
-    2026-12-04.** The persistence, retention sweep, `retention_*` config family,
-    and TUI uptime/idleness worker gate halves have all shipped. What remains
-    open:
-    - **Restart.** Only the main agent resumes (`Session::load_path` →
-      `read_transcript`). A sub-agent's file is never read back: the id counter
-      restarts each process and each delegated run owns its file outright, so a
-      restart of hrdr loses the ability to continue a delegated task or inspect
-      what it had done. Needs a way to re-open a finished or interrupted run's
-      transcript (the background-task registry would carry the path), decide
-      whether "restart" means continue the same agent or start a fresh one
-      seeded with the old entries, and how the resumed run appends to a file
-      whose id counter has restarted.
-14. **Gemini provider and Google AI subscription support — ToS-compliant paths,
-    raised 2026-12-04.** Needs the owner's call on which path(s) to build.
-    **Hard constraint (Google Clause 6 ToS):** do _not_ copy the `codex.rs` /
-    `oauth.rs` consumer-OAuth pattern — extracting or reusing `~/.gemini`,
-    `agy`, or `gemini-cli` consumer OAuth credentials inside `hrdr-agent`'s own
-    raw prompt/history/tool loop (or shimming `agy`/`gemini-cli` as a raw
-    completion proxy) violates ToS and triggers coding-tool access suspensions.
-    Two compliant paths:
-    - **Path A — Native Gemini API-key provider (`gemini://model`):** add
-      `gemini` (alias `google`) in `hrdr-agent` authenticated strictly via
-      `GEMINI_API_KEY` / `GOOGLE_API_KEY` (AI Studio / Vertex, plain API key in
-      `auth.json`, no consumer OAuth), plus a native wire backend
-      `crates/hrdr-llm/src/gemini.rs` speaking
-      `https://generativelanguage.googleapis.com/v1beta`
-      (`streamGenerateContent?alt=sse`), capturing and replaying
-      `thoughtSignature` on tool-call turns, mapping `/effort` to
-      `thinkingConfig`, and mapping image/PDF attachments to `inlineData`.
-    - **Path B — Subscription quota via unmodified `agy` / `gemini-cli`:**
-      invoke the unmodified `agy` or `gemini` binary in headless mode (`agy -p`,
-      `gemini -p`) or over ACP (`agy acp`) as an opaque external subagent/tool
-      or ACP backend where the official binary owns its auth, session state, and
-      internal agent loop (never reading or forwarding its OAuth tokens).
+    running one never expires. The status count is the running ones. The owner
+    decides the expiry window (proposal 10 minutes), live tail vs buffered
+    output, and open/select/close keys. Item 7 needs the same panel.
+12. **Let a sub-agent be restarted from its persisted transcript.** Only the
+    main agent resumes; a sub-agent's transcript is never read back and the id
+    counter restarts per process. Needs a way to re-open a finished/interrupted
+    run's transcript (the background-task registry would carry the path), a
+    decision on continue-same-agent vs fresh-seeded, and how a resumed run
+    appends to a file whose id counter restarted.
+13. **Gemini provider — ToS-compliant paths.** The owner must choose Path A
+    (native `gemini://` API-key provider + `crates/hrdr-llm/src/gemini.rs`, SSE,
+    `thoughtSignature`, effort→`thinkingConfig`, `inlineData`) or Path B
+    (unmodified `agy`/`gemini-cli` as an opaque headless/ACP backend). No Gemini
+    provider exists. Never reuse consumer OAuth (Google Clause 6).
+14. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
+    transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
+    persist: a client warning and sandbox degradation each emit one
+    (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds
+    it into `Entry::system` (`crates/hrdr-agent/src/transcript.rs:702-706`),
+    `AgentRegistry::record` writes every transcript-bearing event, `Notice`
+    included, to the agent's jsonl
+    (`crates/hrdr-agent/src/registry.rs:421-487`), and `Session::load_path`
+    replays that jsonl through the same reducer
+    (`crates/hrdr-agent/src/session.rs:1393-1410`) — so a replay renders it as
+    `System`: `AgentEvent::Notice` carries only its text
+    (`crates/hrdr-agent/src/events.rs:73-74`), so neither a severity nor a
+    source survives into the replay. Tool failures persist as
+    `EntryKind::Tool { ok: false }`
+    (`crates/hrdr-agent/src/transcript.rs:91-98`). Frontend-originated errors do
+    not: the turn error is a frontend `push_entry(Entry::system("[error] …"))`
+    (`crates/hrdr-tui/src/app.rs:3600`, into the local transcript through
+    `push_entry` at `:2770-2774`), save failures are toasts
+    (`crates/hrdr-tui/src/app/session.rs:27-34`). There is no error store and no
+    panel. Wanted: a durable log of errors and warnings, and a panel like the
+    TODO/sub-agent panels so errors are findable instead of scrolled past in the
+    transcript. **Proposed design (recorded, not decided):** an `ErrorLog` in
+    `hrdr-app`, session-scoped rather than per-pane (so headless can use the
+    same log), of
+    `ErrorRecord { id, ts, severity, source, summary, detail, anchor }`. The
+    anchor is the transcript **message index**, not an `EntryId` or pane id —
+    both are process-local and never persisted
+    (`crates/hrdr-agent/src/transcript.rs:18-23`, `:58-67`; pane ids are
+    per-process registry keys, `crates/hrdr-agent/src/pane.rs:29`) — and a
+    record whose anchor no longer exists opens its detail popup instead of
+    jumping; the `/find` jump is likewise by message number
+    (`crates/hrdr-app/src/transcript.rs:37-41`). Keep a bounded ring for records
+    with no transcript entry — the newest 500 records or 30 days, whichever
+    first — with each record's detail capped at 4 KiB and a truncated marker,
+    stored with the session state so it resumes with the session. A one-time
+    derive at load can rebuild failed-tool entries
+    (`EntryKind::Tool { ok: false }`), plus a legacy embedded transcript in an
+    old `.json`, a deliberate, bounded exception that legitimately finds nothing
+    on most sessions. It cannot rebuild the persisted `Notice` records: the load
+    replays those into the transcript as `System`, so neither their severity nor
+    their source survives and the derive excludes them. Pre-existing turn errors
+    are unrecoverable: `SessionState.transcript` is not serialized
+    (`crates/hrdr-agent/src/session.rs:147-159`) and the turn error is pushed
+    frontend-only, never recorded as an event. The fix is a persisted structured
+    failure event going forward, and capturing new errors at the source (turn
+    error, `ToolEnd { ok: false }`, save failure,
+    hook/guardrail/startup/preflight config warnings, toast `error`/`warn`, and
+    the invalid-config reload error that is an info toast today (`app.rs:3032`))
+    rather than scraping `[error]` strings. The log covers errors and warnings;
+    lifecycle chrome stays out — config-reload and session-saved lines are
+    toasts through `App::system`, which lands in `toasts.info`
+    (`crates/hrdr-tui/src/app.rs:2372-2374`); the reload lines call it directly
+    (`app.rs:3026-3030`; `:3032` is the captured error listed above) and
+    session-saved from `crates/hrdr-tui/src/app/session.rs:318`, `:459`.
+    `TurnMsg::System` (`app.rs:3562-3565`) is another producer into the same
+    toast stack, not the reload path. `EntryKind::Notice` is UI and message
+    chrome — the startup notices (`app.rs:1018-1032`), the attachment note
+    (`:2062-2081`), `/clear`'s reloaded notice and the refused-default notice
+    (`crates/hrdr-tui/src/app/commands.rs:108`, `:706`, `:711`), and the
+    resume-repair notices (`crates/hrdr-agent/src/session.rs:499`, `:506`) —
+    never persisted. `AgentEvent::Notice` records are left out of the log not
+    because they are absent — they persist — but because they carry no severity
+    or source; a structured `Notice` event would have to gain both first
+    (`EntryKind::Notice` chrome is separate). Capturing them at the source means
+    replacing those generic emissions with the structured record at those call
+    sites. `hrdr run` has no pane set (`apps/hrdr/src/main.rs`'s
+    `run_headless`), so with the log session-scoped, headless writes it to
+    stderr as NDJSON alongside its existing chrome (its `--json` events stay on
+    stdout). Dedupe identical source+message into one row with a count; the
+    panel lists newest-first, Enter/click jumps to the anchored message,
+    non-anchored errors open their detail popup, `d` clears the unread badge but
+    keeps the record, filters for errors/warnings. **Open decisions:**
+    keybinding (`Ctrl+E` is the plain editor's end-of-line,
+    `crates/hrdr-editor/src/plain.rs:173`, and vim may claim it too — prefer F2
+    or `/errors` unless that binding is displaced), whether warnings are
+    included by default, whether non-transcript transient errors are persisted
+    or in-memory only. **Suggested slices:** the `ErrorLog` model plus
+    derive-from-transcript and tests; structured capture, bounded persistence
+    and dedupe; the panel, jump and unread count; README and e2e. The slice that
+    adds the error log also corrects the stale `EntryKind::Notice` doc comment
+    (`crates/hrdr-agent/src/transcript.rs:100-104`), which still lists "resumed
+    session", "session saved as" and "config reloaded" as `Notice` examples
+    although those are toasts now (`app/session.rs:738-740`, `:318`, `:459`,
+    `app.rs:3026-3032`), so the tree does not contradict this entry.
 
-**Resume/verification gaps — 2026-10-09:** Work after the current messaging
-runtime slice was deferred at the user's wrap-up request. The queue above stays
-open. Linux and macOS execution relies on CI (local testing is native Windows
-only). Native foreign-account access-denial and remote-machine pipe rejection
-for `local_ipc` were not exercised; retain those as security coverage gaps.
-**Decided 2026-12-09 (deferred):** provisioning a second local OS account or a
-second machine to exercise `local_ipc` foreign-user / remote-client rejection is
-deferred pending the planned migration of messaging onto the TCP + Noise IK
-network stack ([03-remote-messaging.md](plan/03-remote-messaging.md)), accepting
-reading of the ACL and the reject-remote-clients flag in the meantime. Transport
-CI run `37799426844` passed after rerunning its unprovisioned macOS Clippy job;
-that result does not cover later registration/runtime changes.
+**Foreign-user / remote-client `local_ipc` denial is unexercised:** the unix
+test is synthetic, Windows has ACL-validator tests only, and
+`reject_remote_clients(true)` is code, not exercised. Provisioning a second OS
+account or machine is deferred pending plan 03 (2026-12-09), accepting the ACL
+read and the flag in the meantime.
 
-CI run `37922581404` (`82f51778`) passed Windows/Linux/macOS nextest, ordinary
-tests under leak guards, Clippy, build/smoke, dependency checks, and
-release-target builds after the streaming fixture and lock-lifetime corrections.
-The duplicate-handle regression demonstrates delayed close-only release, not
-proof of the earlier macOS failure's cause. Foreign-PID guard destruction — the
-state a forked child is in when it drops an inherited `OwnedLock` — is pinned
-since 2026-10-20 by `a_foreign_process_dropping_the_guard_keeps_the_lock` (red
-with the PID check removed; run on Windows, unix by CI). A real `fork` is not
-run: forking a multithreaded test binary is unsound beyond a bare `_exit`, and
-the test reaches the same state without it. Unlock failure injection is
-declined: its only effect is one stderr line, so a test would need a child
-process to capture stderr plus an injection hook in `OwnedLock::drop`, all to
-pin a message nothing reads. **[Deferred — question for the owner; see the index
-at the top]** Both were declined by judgment, not on your word. **Question:**
-accept both, or want either built (a unix-only CI test that forks and has the
-child drop the guard; a child-process test capturing the unlock-failure line)?
+**Declined by judgment, owner may overrule:** a real `fork` test — forking a
+multithreaded test binary is unsound beyond a bare `_exit`, and the existing
+foreign-PID test `a_foreign_process_dropping_the_guard_keeps_the_lock` reaches
+the same state without it — and unlock-failure injection for the IPC lock
+(unlock injection's only effect is one stderr line).
 
-During the export/editor label slice, an additional local leak-guard run
-reported `a_real_tool_round_keeps_the_scrolled_up_viewport` failing with
-`a turn event: Elapsed(())` and `A TEST LEAKED TEMPFILE DIRS INTO /tmp.`. The
-timeout and surviving directories have not been independently attributed. The
-session-write label slice also reported default-nextest shell/watch timeout
-failures and a leak-guard timeout in
-`dropped_backpressured_write_releases_native_handle`; reduced-concurrency runs
-passed without test changes. These reports do not establish default-concurrency
-reliability. New write-label tests do not directly exercise no-ID TUI saves,
-fork write failures, or child snapshot wiring; those callers were inspected. The
-session-read slice's all-features ordinary workspace run reported
-`backpressure_write_timeout_releases_native_handle` failing with
-`pending native write retained its pipe handle: Elapsed(())`; its verification
-gate and separate enabled leak-guard run passed. This remains an uncorrected
-intermittent native-pipe test failure, not evidence of a session-read
-regression.
+**Unattributed flake:** `a_real_tool_round_keeps_the_scrolled_up_viewport`
+failed once with `Elapsed(())` and leaked tempdirs into `/tmp`; never
+attributed.
 
-Config-mutation path tests cover storage and frontend failures; OAuth
-completion's captured preference is source-inspected, not exercised by a
-dedicated async regression test. Credential-save browser capture is likewise
-source-inspected rather than covered by a network/save integration test. Both
-are blocked, not skipped (checked 2026-10-20): the preference is only visible in
-a save that follows a successful code exchange, and `openrouter_exchange` and
-`openai_exchange` post to fixed provider URLs, so reaching the save needs the
-real provider or a new endpoint override in production code. The callback half
-is driven end to end by `a_refused_browser_login_reports_why`. **[Deferred —
-question for the owner; see the index at the top]** **Question:** add an
-endpoint override for the token exchanges (behind a cargo feature only tests
-enable, since an override that ships could redirect a login's code to another
-host), or accept these two as source-inspected? Credential replacement-failure
-coverage uses a Windows readonly fixture
-(`credential_save_write_failure_labels_follow_style`). A unix twin was declined
-2026-10-18: a read-only file does not stop a unix rename, a read-only directory
-fails the lock before the write, and a directory at the path fails the read —
-nothing makes only `write_atomic` fail — and the label is one `with_context` in
-`save_entry_at` shared by every platform, which the Windows test pins. A failed
-blob-store lock is ignored by design, not oversight (`lock_blob_store`'s doc: a
-save proceeds unguarded rather than lose an attachment or the session, with
-`BLOB_GRACE_SECS` as the fallback, and the collector skips its pass). The OAuth
-refresh persistence error is also discarded, and that one is **[Deferred —
-question for the owner; see the index at the top]**: `coordinated_oauth_access`
-passes `coordinated_access_core` a persist callback that drops
-`save_oauth_entry_at`'s error, so a failed save of a rotated refresh token goes
-unnoticed until the next start cannot refresh. `hrdr-agent` has no logging
-channel, and failing the request would throw away an access token that is valid
-for this session, so surfacing it means choosing a channel.
-`valid_access_token`, the uncoordinated variant that drops the same error, has
-no caller in the tree — it survives only as a public re-export of a published
-crate (found 2026-10-16).
+**Native-pipe backpressure tests intermittently fail:**
+`backpressure_write_timeout_releases_native_handle` /
+`dropped_backpressured_write_releases_native_handle`; uncorrected.
 
-Intermittent failures seen in runs during the messaging work and not
-root-caused: session-save timing.
+**Config-mutation / OAuth owner questions:** add a test-only token-endpoint
+override or accept the captured preference and credential-save as
+source-inspected; and choose a channel for the discarded OAuth refresh-save
+error (`coordinated_oauth_access` drops it,
+`crates/hrdr-agent/src/oauth.rs:779-781`). `valid_access_token` remains an
+unused public re-export.
 
-**The pty tests read the screen by stripping escapes — needs a decision.**
-**[Deferred — question for the owner; see the index at the top]**
-`apps/hrdr/tests/common` `visible` removes escape sequences instead of emulating
-a terminal, so text the renderer writes around cells it skips as unchanged
-(`P<skip>ER<skip>REPLY` for `PEER_REPLY_SEEN` over an earlier `SENT_TO_PEER`)
-never appears whole, and a substring assertion fails while the screen is right.
-Frame pacing (2026-10-14) made one test hit it; that test now waits on the
-server's request instead. **Question for the owner:** take `termwiz` (already in
-the tree via `portable-pty`) as a dev-dependency of `apps/hrdr` and render each
-test's stream into a real screen? Every screen assertion would then mean what it
-says; the alternative is checking non-screen evidence test by test.
+**pty screen reading:** `visible` still strips escapes
+(`apps/hrdr/tests/common/mod.rs:457`); `termwiz` is transitive only. Owner
+question: adopt `termwiz` as an `apps/hrdr` dev-dependency and render into a
+real screen, or check non-screen evidence test by test.
 
-**Shell timeout tests, 2026-10-14.** The missing-prefix failures in
-`tools::shell::tests::a_timeout_fails_the_call_but_a_non_zero_exit_does_not` and
-`tools::tests::bash_timeout_kills_process_and_keeps_partial_output` had two
-candidate causes. The post-kill drain gap was real and is fixed: a line the
-command had not finished was dropped with the read loop, which the new
-unfinished-line case shows deterministically (it fails without the drain). The
-1s deadline could also expire before Git Bash started under load; both tests now
-use `test_env::PRINT_THEN_SLEEP_TIMEOUT_SECS`. Which cause produced the
-2026-10-14 CI failures is unknown — neither was reproduced on demand. On
-2026-10-20 CI run `39402872279` failed the first test's PowerShell branch at the
-5s deadline with no output at all, after the drain fix — so startup outlasting
-the deadline is real; the constant is 10s since. Since 2026-10-18 the test runs
-every shell in `Shell::available()`, so on Windows the PowerShell branches (the
-unfinished line included) run beside Git Bash; they pass locally. The same day,
-one full `hrdr-tools` run in WSL under load (a release build running beside it)
-failed `proc::tests::git_runner_deadline_covers_readers_after_the_leader_exits`
-on its `TimedOut` kind assertion; five isolated reruns passed. A full Windows
-`hrdr-tools` run on 2026-10-14 likewise failed
-`proc::tests::git_runner_kills_an_overflowing_program_without_waiting_for_its_timeout`
-(its 2s budget for a `.cmd` printing 10,000 lines); three isolated reruns
-passed. Both are `CommandRunner` wall-clock tests failing only under suite load.
-Since 2026-10-16 both run against `RUN_BUDGET` (20s), far below their children's
-`CHILD_WAIT_SECS`, with a compile-time assertion keeping the two apart; each was
-shown red with its runner property broken. The deadline test's `TimedOut`
-failure is not explained: anything else means both pipes closed inside 100ms,
-i.e. the backgrounded holder never ran (a failed fork under load is the guess,
-not verified). Its assertion now prints the run's status and output, so the next
-failure says which.
+**Shell timeout tests:** the post-kill drain and the
+`PRINT_THEN_SLEEP_TIMEOUT_SECS` startup deadline (`hrdr-tools`' `test_env`) are
+fixed; one open observation is
+`proc::tests::git_runner_deadline_covers_readers_after_the_leader_exits`
+(`crates/hrdr-tools/src/proc.rs:1293`) failing its `TimedOut` kind assertion,
+still unexplained. The session-write label slice's default-nextest shell/watch
+timeout failures were not independently attributed, and reduced-concurrency runs
+passed without test changes.
 
 ## GitHub Actions setup-zig cache verification
 
@@ -3207,7 +2874,7 @@ and **not** fixed.
 
 - **Multiline paste** — fixed for modern console hosts (`58b2c631`); the
   bracketed-paste pty regressions run ungated on Linux, macOS and Windows CI.
-  What is left is under queue item 5 at the top of this file.
+  What is left is under queue item 4 at the top of this file.
 - **`cwd_slug` keys session folders on the raw cwd string, through an unstable
   **[Deferred — question for the owner; see the index at the top]** hash — needs
   a decision.** Two problems in `hrdr-agent`'s `paths::cwd_slug`. (1) Windows
