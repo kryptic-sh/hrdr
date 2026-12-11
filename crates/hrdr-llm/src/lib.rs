@@ -20,6 +20,7 @@ mod codex;
 pub mod fs;
 pub mod media;
 mod pdf;
+mod ratelimit;
 mod retry;
 pub mod sse;
 mod types;
@@ -34,6 +35,7 @@ pub use fs::{
     write_atomic,
 };
 pub use media::{Attachment, AttachmentError, MediaType, TokenTarget, sha256_hex};
+pub use ratelimit::{RateLimitBucket, RateLimits};
 pub use retry::{
     MAX_BACKOFF, RetryAttempt, RetryBudget, RetryPolicy, UnsupportedParam, is_context_overflow,
     is_transient, retry_after_hint, unsupported_param,

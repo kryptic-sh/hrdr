@@ -2,18 +2,21 @@
 //! written to a custom `statusline_command`'s stdin (and fed to hudr's native
 //! renderer in-process). Additive changes only, keyed implicitly by `product`.
 //! The flat keys are the canonical document. hudr 0.4.0's ingester reads
-//! `cost.total_usd`, `vim.mode` and `subagents` instead, so the payload also
-//! carries those three compatibility shapes — emitted only when the figure is
+//! `cost.total_usd`, `vim.mode`, `subagents` and `quota` instead, so the payload
+//! also carries those compatibility shapes — emitted only when the figure is
 //! known, so a missing one stays "unknown" rather than reading as zero or free.
 //! See plan 05 and the backlog.
 
+use std::collections::BTreeMap;
+
+use hrdr_agent::{RateLimitBucket, RateLimits};
 use serde::{Serialize, Serializer};
 
 use crate::StatusInputs;
 
 /// Everything a status-line renderer shows that [`StatusInputs`] does not carry:
-/// usage cost, cache accounting, sub-agent/task counts, and the chrome state the
-/// bar itself derives elsewhere.
+/// usage cost, cache accounting, sub-agent/task counts, the provider's own
+/// quota report, and the chrome state the bar itself derives elsewhere.
 #[derive(Debug, Clone, Default)]
 pub struct UsageExtras {
     /// The session's working directory as an **absolute** path — not the
@@ -38,6 +41,9 @@ pub struct UsageExtras {
     pub agent_state: Option<String>,
     /// Terminal width in cells, when the frontend knows it.
     pub terminal_width: Option<u16>,
+    /// The provider's own quota report, as hudr's `quota` map — `None` when no
+    /// provider reported one. Build it with [`quota_from_rate_limits`].
+    pub quota: Option<BTreeMap<String, QuotaBucket>>,
 }
 
 /// The shape hudr 0.4.0's ingester reads for cost. Emitted only when the session
@@ -59,6 +65,56 @@ pub struct VimShape {
 #[derive(Debug, Clone, Serialize)]
 pub struct SubagentShape {
     pub status: &'static str,
+}
+
+/// One quota bucket in the shape hudr 0.4.0's ingester reads (`quota` in its
+/// payload).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct QuotaBucket {
+    /// What is left of the window, `0.0..=1.0` — `remaining / limit`, clamped.
+    pub remaining_fraction: f64,
+    /// Seconds until the window resets, when the provider sent a usable reset.
+    pub reset_in_seconds: Option<u64>,
+    /// Whether hudr should ignore the bucket. Always `false`: a bucket is only
+    /// here because the provider just reported it, and nothing hrdr reads says
+    /// a reported window is inactive.
+    pub disabled: bool,
+}
+
+impl QuotaBucket {
+    /// `bucket` as hudr's shape, or `None` for a bucket with no fraction to
+    /// report — a limit of zero has no window to be a fraction of, and "0%
+    /// remaining" would claim an exhaustion the provider never reported.
+    fn from_bucket(bucket: &RateLimitBucket) -> Option<Self> {
+        (bucket.limit > 0).then(|| Self {
+            remaining_fraction: (bucket.remaining as f64 / bucket.limit as f64).clamp(0.0, 1.0),
+            reset_in_seconds: bucket.reset_in_seconds,
+            disabled: false,
+        })
+    }
+}
+
+/// The provider's reported buckets as hudr's `quota` map, keyed by the window
+/// (`requests`, `tokens`, `input-tokens`, `output-tokens` — hudr renders an
+/// unknown key with the key itself as its label).
+///
+/// `None` when the provider reported no bucket, so the payload omits `quota`
+/// rather than rendering an empty set as an exhausted one.
+pub fn quota_from_rate_limits(limits: &RateLimits) -> Option<BTreeMap<String, QuotaBucket>> {
+    let buckets = [
+        ("requests", limits.requests),
+        ("tokens", limits.tokens),
+        ("input-tokens", limits.input_tokens),
+        ("output-tokens", limits.output_tokens),
+    ];
+    let quota = buckets
+        .into_iter()
+        .filter_map(|(name, bucket)| {
+            let bucket = QuotaBucket::from_bucket(&bucket?)?;
+            Some((name.to_string(), bucket))
+        })
+        .collect::<BTreeMap<_, _>>();
+    (!quota.is_empty()).then_some(quota)
 }
 
 /// The JSON document a status-line renderer consumes. Flat on purpose: hudr's
@@ -110,6 +166,12 @@ pub struct StatusLinePayload<'a> {
     /// stay canonical.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<SubagentShape>>,
+    /// The provider's own quota report as hudr reads it: one entry per window
+    /// (`requests`, `tokens`, `input-tokens`, `output-tokens`), each with its
+    /// `remaining_fraction`. Omitted when no provider reported one — an empty
+    /// map would read as "every window spent".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota: Option<BTreeMap<String, QuotaBucket>>,
 }
 
 /// Build the payload from the bar's inputs plus the figures the bar does not
@@ -153,6 +215,7 @@ pub fn payload<'a>(i: &'a StatusInputs<'_>, extras: &'a UsageExtras) -> StatusLi
             .as_ref()
             .map(|mode| VimShape { mode: mode.clone() }),
         subagents: subagent_shapes(extras),
+        quota: extras.quota.clone(),
     }
 }
 
@@ -245,6 +308,19 @@ mod tests {
             vim_mode: Some("normal".to_string()),
             agent_state: Some("working".to_string()),
             terminal_width: Some(120),
+            quota: quota_from_rate_limits(&RateLimits {
+                requests: Some(RateLimitBucket {
+                    limit: 50,
+                    remaining: 41,
+                    reset_in_seconds: Some(340),
+                }),
+                tokens: Some(RateLimitBucket {
+                    limit: 30_000,
+                    remaining: 21_000,
+                    reset_in_seconds: None,
+                }),
+                ..Default::default()
+            }),
         }
     }
 
@@ -324,15 +400,16 @@ mod tests {
             "cost",
             "vim",
             "subagents",
+            "quota",
         ]
         .into_iter()
         .collect();
         assert_eq!(keys, expected);
     }
 
-    /// hudr 0.4.0's ingester reads `cost.total_usd`, `vim.mode` and
-    /// `subagents[*].status` rather than the flat keys, so the payload carries
-    /// both and they agree.
+    /// hudr 0.4.0's ingester reads `cost.total_usd`, `vim.mode`,
+    /// `subagents[*].status` and `quota[*].remaining_fraction` rather than the
+    /// flat keys, so the payload carries both and they agree.
     #[test]
     fn hudr_compatibility_shapes_carry_the_known_figures() {
         let v = json(&inputs(), &extras());
@@ -343,6 +420,20 @@ mod tests {
         assert_eq!(subagents.len(), 2);
         assert_eq!(subagents[0]["status"], "running");
         assert_eq!(subagents[1]["status"], "idle");
+
+        // The provider's own report, in the shape hudr reads: one entry per
+        // window, each with the fraction still available.
+        let quota = v["quota"].as_object().expect("a quota map");
+        assert_eq!(quota.len(), 2, "two buckets were reported: {quota:?}");
+        assert_eq!(quota["requests"]["remaining_fraction"].as_f64(), Some(0.82));
+        assert_eq!(quota["requests"]["reset_in_seconds"], 340);
+        assert_eq!(quota["requests"]["disabled"], false);
+        assert_eq!(quota["tokens"]["remaining_fraction"].as_f64(), Some(0.7));
+        assert_eq!(
+            quota["tokens"]["reset_in_seconds"],
+            serde_json::Value::Null,
+            "an unknown reset is null, not zero"
+        );
 
         // The flat keys stay the canonical document.
         assert_eq!(v["cost_usd"], 0.42);
@@ -357,7 +448,7 @@ mod tests {
     fn hudr_compatibility_shapes_are_absent_when_unknown() {
         let v = json(&inputs(), &UsageExtras::default());
 
-        for key in ["cost", "vim", "subagents"] {
+        for key in ["cost", "vim", "subagents", "quota"] {
             assert!(v.get(key).is_none(), "{key} is absent");
         }
         // The flat keys remain, with their own unknown values.
@@ -365,6 +456,114 @@ mod tests {
         assert_eq!(v["vim_mode"], serde_json::Value::Null);
         assert_eq!(v["subagents_total"], 0);
         assert_eq!(v["subagents_running"], 0);
+    }
+
+    /// A provider that reports no quota leaves the key out entirely: hudr shows
+    /// no quota segment, which is right — an entry saying "0% remaining" would
+    /// claim an exhaustion nobody reported.
+    #[test]
+    fn a_response_without_rate_limit_headers_emits_no_quota() {
+        let e = UsageExtras {
+            quota: quota_from_rate_limits(&RateLimits::default()),
+            ..extras()
+        };
+        assert_eq!(e.quota, None);
+        let v = json(&inputs(), &e);
+        assert!(v.get("quota").is_none(), "quota is absent");
+
+        // …and the same for an extras value a frontend left unset.
+        let v = json(
+            &inputs(),
+            &UsageExtras {
+                quota: None,
+                ..extras()
+            },
+        );
+        assert!(v.get("quota").is_none());
+    }
+
+    /// `remaining_fraction` is `remaining / limit`, clamped: a provider that
+    /// reports more left than the window allows, or a spend-all bucket, stays
+    /// inside `0.0..=1.0` instead of drawing a gauge past its ends.
+    #[test]
+    fn the_quota_fraction_is_clamped_and_every_bucket_is_named() {
+        let limits = RateLimits {
+            requests: Some(RateLimitBucket {
+                limit: 50,
+                remaining: 41,
+                reset_in_seconds: Some(300),
+            }),
+            tokens: Some(RateLimitBucket {
+                limit: 1_000,
+                remaining: 0,
+                reset_in_seconds: None,
+            }),
+            input_tokens: Some(RateLimitBucket {
+                limit: 1_000,
+                remaining: 1_000,
+                reset_in_seconds: Some(1),
+            }),
+            output_tokens: Some(RateLimitBucket {
+                limit: 1_000,
+                remaining: 1_500,
+                reset_in_seconds: None,
+            }),
+        };
+        let quota = quota_from_rate_limits(&limits).expect("four buckets were reported");
+
+        let names: Vec<&str> = quota.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["input-tokens", "output-tokens", "requests", "tokens"],
+            "hudr renders an unknown key as its label, so the names are the windows"
+        );
+        assert_eq!(quota["requests"].remaining_fraction, 0.82);
+        assert_eq!(quota["requests"].reset_in_seconds, Some(300));
+        assert_eq!(quota["tokens"].remaining_fraction, 0.0, "spent");
+        assert_eq!(quota["input-tokens"].remaining_fraction, 1.0, "full");
+        assert_eq!(
+            quota["output-tokens"].remaining_fraction, 1.0,
+            "clamped, not 1.5"
+        );
+        assert!(quota.values().all(|bucket| !bucket.disabled));
+    }
+
+    /// A bucket with no allowance has no fraction to show, so it is left out
+    /// rather than reported as 0% — hudr would draw an exhaustion that the
+    /// provider never claimed.
+    #[test]
+    fn a_zero_limit_bucket_is_left_out() {
+        let quota = quota_from_rate_limits(&RateLimits {
+            requests: Some(RateLimitBucket {
+                limit: 0,
+                remaining: 0,
+                reset_in_seconds: None,
+            }),
+            tokens: Some(RateLimitBucket {
+                limit: 30_000,
+                remaining: 30_000,
+                reset_in_seconds: None,
+            }),
+            ..Default::default()
+        })
+        .expect("one usable bucket");
+
+        assert_eq!(
+            quota.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["tokens"]
+        );
+        // Only zero-limit buckets means nothing to report at all.
+        assert_eq!(
+            quota_from_rate_limits(&RateLimits {
+                requests: Some(RateLimitBucket {
+                    limit: 0,
+                    remaining: 0,
+                    reset_in_seconds: None,
+                }),
+                ..Default::default()
+            }),
+            None
+        );
     }
 
     /// A zero cost is not "free": unpriced calls leave it at zero with

@@ -186,6 +186,9 @@ impl Agent {
             cache_creation_tokens,
             cost_usd,
             session_cost_usd,
+            // Read off the client, which stored the response's own headers when
+            // it answered — the one place a provider reports quota at all.
+            rate_limits: self.client.rate_limits(),
         }
     }
 }

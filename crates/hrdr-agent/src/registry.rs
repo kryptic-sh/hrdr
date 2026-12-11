@@ -1539,6 +1539,7 @@ mod tests {
                 cost_usd: None,
                 session_cost_usd: Some(0.02),
                 cost_partial: false,
+                rate_limits: None,
             },
         );
         // Everything else in the stream leaves the counters alone.

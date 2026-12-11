@@ -21,6 +21,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   configured the built-in bar is unchanged; a custom line has no click targets,
   including the running-command count. (`crates/hrdr-app`, `crates/hrdr-tui`,
   `apps/hrdr`).
+- **Anthropic's own rate-limit report reaches the status line.** Every native
+  Messages API response carries
+  `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`
+  headers; hrdr now reads them off the last successful response, carries them on
+  the session's usage counters but deliberately does not persist them, so an
+  older or resumed session loads with none, and emits them as the status-line
+  payload's `quota` map under those four bucket names — each with
+  `remaining_fraction` (`remaining / limit`, clamped to `0.0..=1.0`),
+  `reset_in_seconds` (the header's RFC 3339 timestamp converted to a wait) and
+  `disabled` (always `false`). Missing, partial or malformed headers drop only
+  the bucket or the reset they concern; they never fail a response that
+  otherwise succeeded. OpenAI-compatible and Codex endpoints report per-call
+  usage and no quota, so `quota` stays absent for them. (`crates/hrdr-llm`,
+  `crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`).
 - **Finished background commands are retained for 10 minutes.** A background
   `shell` command used to vanish from `/background` the moment its result was
   delivered; it now stays visible (label, log and result) for

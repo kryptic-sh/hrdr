@@ -154,11 +154,26 @@ the in-process path); see the backlog.
 - Feed the payload from `AgentUsage` plus the chrome's context window; no new
   accounting for the per-call fields.
 - Provider-reported extras, only where the API exposes them:
-  - Anthropic `anthropic-ratelimit-*` response headers (5-hour / 7-day windows,
-    reset times) → `quota`/`rate_limits` in the payload.
+  - **Anthropic — shipped 2026-12-12** (order-of-work item 5). Every native
+    Messages API response carries
+    `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`;
+    `hrdr_llm::RateLimits` parses them (the reset is RFC 3339, or a bare delta),
+    the client keeps the **last successful response's** report, the round's
+    `AgentEvent::Usage` carries it, and `AgentUsage::rate_limits` folds it in.
+    The status line maps it into hudr's `quota` map — `remaining_fraction`
+    (`remaining / limit`, clamped to `0.0..=1.0`), `reset_in_seconds`, and
+    `disabled: false` — under the bucket names `requests`, `tokens`,
+    `input-tokens` and `output-tokens`. A bucket the provider did not send is
+    absent, malformed values are skipped, and a bucket with a zero limit is left
+    out (no fraction to show). Note what these headers are **not**: they report
+    per-model request/token windows, not the 5-hour / 7-day plan windows this
+    section originally expected — those figures are not in the headers, and the
+    payload does not invent them.
   - OpenAI: no account-usage endpoint is called today; the per-call `usage`
-    object is the source. Note the gap rather than scraping the dashboard.
-  - Codex: `map_usage` already normalises its usage.
+    object is the source, so `quota` is absent. Note the gap rather than
+    scraping the dashboard.
+  - Codex: `map_usage` already normalises its usage; it reports no quota headers
+    either.
 - `/cost` keeps its detailed view; the status line shows the compact form.
 
 ## Order of work
@@ -168,7 +183,9 @@ the in-process path); see the backlog.
 3. Custom command: config/env/flag, spawn/timeout/refresh, failure handling,
    tests through a fake command script.
 4. `statusbar = "hudr"` in-process mode once hudr publishes the feature split.
-5. Provider quota/rate-limit fields, per provider, behind "reported" checks.
+5. Provider quota/rate-limit fields, per provider, behind "reported" checks —
+   Anthropic shipped 2026-12-12 (see "Provider-reported extras"); the other
+   backends report no quota.
 
 ## Traps
 

@@ -576,9 +576,15 @@ fn mark_last_block(blocks: &mut [Value], ttl_1h: bool) {
 /// body is serialized before any network I/O, so the borrow does not extend
 /// into the returned [`crate::ChatStream`] future. Writes its own `request` /
 /// `error_response` / `sse` wire-log records (see [`crate::client::log_wire`]).
+///
+/// `rate_limits` is the client's shared slot for the provider's own quota
+/// report: the response's `anthropic-ratelimit-*` headers are stored there
+/// before the body is consumed, so the figure a frontend shows afterwards
+/// describes the call that just answered. No other backend writes it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn chat_stream(
     http: &reqwest::Client,
+    rate_limits: &std::sync::Mutex<Option<crate::RateLimits>>,
     base_url: &str,
     api_key: Option<&str>,
     model: &str,
@@ -641,6 +647,12 @@ pub(crate) async fn chat_stream(
     // rather than the usual rescue; the text scan in `retry_after_hint` is what
     // catches the common phrasing.
     let retry_after = crate::client::retry_after_from_headers(resp.headers());
+    // The provider's own quota report for the account, read off the same
+    // response and before the body is consumed. Stored unconditionally: a
+    // response that carries no headers means the provider reported nothing, and
+    // leaving an older report standing would describe usage that has moved on.
+    *rate_limits.lock().unwrap_or_else(|p| p.into_inner()) =
+        crate::RateLimits::from_headers(resp.headers());
     let stream = async_stream::try_stream! {
         let mut bytes = resp.bytes_stream();
         // Anthropic content-block index → our flat tool-call index.

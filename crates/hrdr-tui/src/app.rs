@@ -3789,6 +3789,12 @@ impl App {
                     self.update_chrome(id, |s| s.base_url = url);
                 }
                 self.set_pane_context_window(id, window);
+                // The endpoint changed, so its quota did too: clearing it beside
+                // the window is what keeps an OpenAI/Codex pane from going on
+                // reporting the Anthropic account it just left — and from keeping
+                // a fresh Anthropic report the switch's compaction may have
+                // stamped on the way through.
+                self.update_chrome(id, |s| s.usage.rate_limits = None);
                 if let Some(report) = report {
                     self.update_chrome(id, |s| s.usage.set_last(Some((report.context_after, 0))));
                 }
@@ -4551,6 +4557,7 @@ mod tests {
                 cost_usd: None,
                 session_cost_usd: None,
                 cost_partial: false,
+                rate_limits: None,
             },
         ));
         assert_eq!(usage_last(&app.registry, key), Some((30, 7)));
@@ -4603,6 +4610,98 @@ mod tests {
                 .context_window,
             None
         );
+    }
+
+    // ---- the status-line payload carries the viewed pane's own figures ----
+
+    /// The payload's `quota` is the active pane's own provider report, so a
+    /// custom status line describes the agent being viewed rather than a fixed
+    /// one — a sub-agent on a rate-limited provider shows its windows.
+    #[test]
+    fn the_statusline_payload_carries_the_active_panes_quota() {
+        let (mut app, key, _tmp) = app_viewing_a_sub_agent();
+        app.registry.update(key, |entry| {
+            entry.usage.rate_limits = Some(hrdr_agent::RateLimits {
+                input_tokens: Some(hrdr_agent::RateLimitBucket {
+                    limit: 20_000,
+                    remaining: 5_000,
+                    reset_in_seconds: Some(600),
+                }),
+                ..Default::default()
+            });
+        });
+        app.sync_panes();
+
+        let payload: serde_json::Value =
+            serde_json::from_str(&super::statusline::payload_for(&app)).expect("valid JSON");
+        let quota = payload["quota"].as_object().expect("a quota map");
+        assert_eq!(quota.len(), 1, "{quota:?}");
+        let bucket = &quota["input-tokens"];
+        assert_eq!(bucket["remaining_fraction"].as_f64(), Some(0.25));
+        assert_eq!(bucket["reset_in_seconds"].as_u64(), Some(600));
+    }
+
+    /// A provider/model switch clears the previous endpoint's quota: the report
+    /// belongs to the endpoint that answered, so an OpenAI/Codex pane must not
+    /// keep emitting the Anthropic account it just left.
+    #[test]
+    fn an_identity_switch_clears_the_previous_endpoints_quota() {
+        let (mut app, key, _tmp) = app_viewing_a_sub_agent();
+        app.registry.update(key, |entry| {
+            entry.usage.rate_limits = Some(hrdr_agent::RateLimits {
+                input_tokens: Some(hrdr_agent::RateLimitBucket {
+                    limit: 20_000,
+                    remaining: 5_000,
+                    reset_in_seconds: Some(600),
+                }),
+                ..Default::default()
+            });
+        });
+        app.sync_panes();
+        let payload: serde_json::Value =
+            serde_json::from_str(&super::statusline::payload_for(&app)).expect("valid JSON");
+        assert!(
+            payload.get("quota").is_some(),
+            "the pane starts on a reporting endpoint: {payload}"
+        );
+
+        app.on_turn_msg(TurnMsg::Identity(
+            PaneId(key),
+            "local://switched".parse().unwrap(),
+            None,
+            Some(1_000),
+            None,
+        ));
+
+        assert_eq!(
+            app.registry.usage(key).unwrap().rate_limits,
+            None,
+            "the registry drops the old endpoint's report"
+        );
+        assert_eq!(
+            app.panes.active_pane().state().usage.rate_limits,
+            None,
+            "and so does the pane the status line is built from"
+        );
+        let payload: serde_json::Value =
+            serde_json::from_str(&super::statusline::payload_for(&app)).expect("valid JSON");
+        assert!(
+            payload.get("quota").is_none(),
+            "a switched pane reports no quota until its new endpoint does: {payload}"
+        );
+    }
+
+    /// A pane whose endpoint reported no quota leaves `quota` out of the
+    /// document entirely: an empty map would read as every window spent.
+    #[test]
+    fn the_statusline_payload_has_no_quota_without_a_provider_report() {
+        let (app, _key, _tmp) = app_viewing_a_sub_agent();
+        assert_eq!(app.panes.active_pane().state().usage.rate_limits, None);
+
+        let payload: serde_json::Value =
+            serde_json::from_str(&super::statusline::payload_for(&app)).expect("valid JSON");
+        assert!(payload.get("quota").is_none(), "{payload}");
+        assert_eq!(payload["product"], "hrdr", "the document was still built");
     }
 
     #[tokio::test]

@@ -36,6 +36,10 @@ pub(crate) struct CallSpend {
     /// catalog does not price the model.
     pub cost_usd: Option<f64>,
     pub session_cost_usd: Option<f64>,
+    /// The provider's own quota report for this call, when its response carried
+    /// one ([`crate::RateLimits`]). Read off the client after the call: only the
+    /// native Anthropic backend publishes these headers.
+    pub rate_limits: Option<crate::RateLimits>,
 }
 
 /// One agent's token and cost counters.
@@ -83,6 +87,21 @@ pub struct AgentUsage {
     pub last_completion_tokens: Option<u32>,
     #[serde(default)]
     pub context_window: Option<u32>,
+    /// The provider's own rate-limit/quota report from the agent's last model
+    /// call, when that response carried one ([`crate::RateLimits`]).
+    ///
+    /// `None` means no provider reported a quota — every OpenAI-compatible and
+    /// Codex endpoint, whose per-call usage is the only figure there is. It is
+    /// the **last** call's report, not an accumulation: a window's remaining
+    /// allowance is a reading, not a total, and summing it would be nonsense.
+    ///
+    /// Not persisted. A saved report is a countdown frozen at the moment it was
+    /// written: the reset time is only seconds-from-then, and the remaining
+    /// figure has certainly moved on, so a resumed session would show a quota
+    /// that is both stale and unanchored. The field loads as `None` and stays so
+    /// until the first response of the resumed run reports one.
+    #[serde(skip)]
+    pub rate_limits: Option<crate::RateLimits>,
 }
 
 impl AgentUsage {
@@ -144,6 +163,7 @@ impl AgentUsage {
             cache_creation_tokens,
             session_cost_usd,
             cost_partial,
+            rate_limits,
             ..
         } = ev
         {
@@ -159,6 +179,9 @@ impl AgentUsage {
             // Latches: a session that ever excluded an unpriced call stays
             // partial even when later events carry a fresh priced total.
             self.cost_partial |= *cost_partial;
+            // Replaced, never merged: a quota report is the last response's
+            // reading of each window, not a running total.
+            self.rate_limits = *rate_limits;
         }
     }
 
@@ -244,6 +267,7 @@ mod tests {
             cost_usd: None,
             session_cost_usd: Some(0.5),
             cost_partial: false,
+            rate_limits: None,
         });
         assert_eq!(u.tokens_in, 10);
         assert_eq!(u.tokens_out, 4);
@@ -275,6 +299,7 @@ mod tests {
             cost_usd: Some(0.25),
             session_cost_usd: Some(0.25),
             cost_partial: true,
+            rate_limits: None,
         });
         assert_eq!(u.cost_usd, 0.25, "priced usage still counts");
         assert!(u.cost_partial, "the excluded unpriced call is admitted");
@@ -289,7 +314,120 @@ mod tests {
             cost_usd: Some(0.1),
             session_cost_usd: Some(0.35),
             cost_partial: false,
+            rate_limits: None,
         });
         assert!(u.cost_partial, "partial latches for the whole session");
+    }
+
+    /// A provider's quota report rides the usage event and REPLACES the stored
+    /// one: it is the last response's reading of each window, so folding two
+    /// calls must leave the newer report, not a sum of the two.
+    #[test]
+    fn a_rate_limit_report_rides_the_usage_event_and_replaces_the_last_one() {
+        let mut u = AgentUsage::default();
+        assert_eq!(u.rate_limits, None, "no provider reported one yet");
+
+        let first = crate::RateLimits {
+            tokens: Some(crate::RateLimitBucket {
+                limit: 30_000,
+                remaining: 20_000,
+                reset_in_seconds: Some(600),
+            }),
+            ..Default::default()
+        };
+        u.record_event(&crate::AgentEvent::Usage {
+            prompt_tokens: 10,
+            completion_tokens: 4,
+            decode_ms: 0,
+            cached_prompt_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+            session_cost_usd: None,
+            cost_partial: false,
+            rate_limits: Some(first),
+        });
+        assert_eq!(u.rate_limits, Some(first));
+
+        let second = crate::RateLimits {
+            requests: Some(crate::RateLimitBucket {
+                limit: 50,
+                remaining: 49,
+                reset_in_seconds: None,
+            }),
+            ..Default::default()
+        };
+        u.record_event(&crate::AgentEvent::Usage {
+            prompt_tokens: 10,
+            completion_tokens: 4,
+            decode_ms: 0,
+            cached_prompt_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+            session_cost_usd: None,
+            cost_partial: false,
+            rate_limits: Some(second),
+        });
+        assert_eq!(
+            u.rate_limits,
+            Some(second),
+            "the newest response's report, not a merge of the two"
+        );
+
+        // An endpoint that reports no quota leaves the counters saying so.
+        u.record_event(&crate::AgentEvent::Usage {
+            prompt_tokens: 10,
+            completion_tokens: 4,
+            decode_ms: 0,
+            cached_prompt_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+            session_cost_usd: None,
+            cost_partial: false,
+            rate_limits: None,
+        });
+        assert_eq!(u.rate_limits, None);
+    }
+
+    /// The report is deliberately NOT part of the session's saved usage: its
+    /// reset time is a countdown from when it was written, so a resumed session
+    /// would show a stale quota. It loads as `None` — and a session file written
+    /// before the field existed still loads too.
+    #[test]
+    fn the_rate_limit_report_is_not_persisted() {
+        let usage = AgentUsage {
+            tokens_in: 10,
+            rate_limits: Some(crate::RateLimits {
+                input_tokens: Some(crate::RateLimitBucket {
+                    limit: 20_000,
+                    remaining: 0,
+                    reset_in_seconds: Some(90),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&usage).expect("usage serialises");
+        assert!(
+            !json.contains("rate_limits"),
+            "a countdown must not be written to the session: {json}"
+        );
+        let back: AgentUsage = serde_json::from_str(&json).expect("usage reads back");
+        assert_eq!(
+            back.tokens_in, 10,
+            "the rest of the usage still round-trips"
+        );
+        assert_eq!(
+            back.rate_limits, None,
+            "a resumed session shows no quota until the first response reports one"
+        );
+
+        // A file from before the field: absent means unknown, not exhausted.
+        let old: AgentUsage =
+            serde_json::from_str(r#"{"tokens_in":10,"tokens_out":4}"#).expect("old usage loads");
+        assert_eq!(old.tokens_in, 10);
+        assert_eq!(old.rate_limits, None);
     }
 }

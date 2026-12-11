@@ -702,6 +702,7 @@ impl Agent {
                 cost_usd: spend.cost_usd,
                 session_cost_usd: spend.session_cost_usd,
                 cost_partial: self.session_cost_partial(),
+                rate_limits: spend.rate_limits,
             });
 
             // The reply hit the output cap — warn so a silently-truncated answer
@@ -1059,6 +1060,7 @@ impl Agent {
             cost_usd: spend.cost_usd,
             session_cost_usd: spend.session_cost_usd,
             cost_partial: self.session_cost_partial(),
+            rate_limits: spend.rate_limits,
         });
         let mut wrap_up_reply = acc.into_message();
         ensure_assistant_has_content(&mut wrap_up_reply);

@@ -440,16 +440,27 @@ fn parse_imf_fixdate(raw: &str) -> Option<std::time::Duration> {
     let days = u64::try_from(days).ok()?;
     let total_secs = days * 86400 + hour * 3600 + min * 60 + sec;
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = now_unix();
     let delay = total_secs.saturating_sub(now);
     (delay > 0).then(|| std::time::Duration::from_secs(delay.min(crate::MAX_BACKOFF.as_secs())))
 }
 
+/// The current Unix time in whole seconds, `0` on a clock before the epoch.
+///
+/// Shared with the rate-limit reset parser (`ratelimit.rs`), so a provider's
+/// reset timestamp and a `Retry-After` are both measured against the same clock.
+pub(crate) fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 /// Days since Unix epoch (1970-01-01) from a Gregorian year/month/day.
-fn days_from_civil(year: i32, month: u64, day: u64) -> Option<i64> {
+///
+/// Shared with the rate-limit reset parser (`ratelimit.rs`), which decodes RFC
+/// 3339 timestamps rather than the IMF-fixdate `Retry-After` sends.
+pub(crate) fn days_from_civil(year: i32, month: u64, day: u64) -> Option<i64> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
@@ -604,6 +615,16 @@ pub struct Client {
     max_attachment_bytes: Option<usize>,
     /// Wire protocol, derived from `base_url`.
     backend: Backend,
+    /// The rate-limit buckets the **last successful** native-Anthropic response
+    /// reported, read off its `anthropic-ratelimit-*` headers.
+    ///
+    /// Shared across clones and reset by [`Client::set_base_url`], like
+    /// `resolved_model`: the report belongs to the endpoint that answered, so a
+    /// mid-session provider switch must not leave the previous account's quota
+    /// on screen. `None` means no response has reported any —
+    /// which is every OpenAI-compatible and Codex endpoint, since neither
+    /// publishes an account quota hrdr can read.
+    rate_limits: std::sync::Arc<std::sync::Mutex<Option<crate::RateLimits>>>,
     /// What [`UNNAMED_MODEL`] resolved to at this endpoint, once asked.
     ///
     /// `None` = not asked yet; `Some(None)` = asked, and the endpoint named
@@ -872,6 +893,7 @@ impl Client {
             max_attachment_bytes: None,
             backend,
             resolved_model: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            rate_limits: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -1164,6 +1186,29 @@ impl Client {
             .resolved_model
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
+        // The quota report belongs to the endpoint that answered too: leaving it
+        // would show the previous provider's (or account's) windows against a
+        // different one's usage.
+        *self.rate_limits.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// The rate-limit buckets the last successful native-Anthropic response
+    /// reported, if it reported any.
+    ///
+    /// **Successful** is the load-bearing word: the headers are read off a
+    /// response that is about to be streamed, so a 429's own
+    /// `anthropic-ratelimit-*` headers never reach this slot — the error path
+    /// returns before the report is read. A refused call therefore leaves the
+    /// previous report standing, which is the last figure the provider actually
+    /// stated.
+    ///
+    /// `None` when no response has carried the headers, which is every
+    /// OpenAI-compatible and Codex endpoint: neither publishes an account quota
+    /// this client can read, and their per-call usage is the only figure there
+    /// is. Read after a turn to surface the provider's own report — see
+    /// `hrdr_agent::AgentUsage::rate_limits`.
+    pub fn rate_limits(&self) -> Option<crate::RateLimits> {
+        *self.rate_limits.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Point this client at `backend` regardless of what [`detect_backend`] says
@@ -1521,6 +1566,7 @@ impl Client {
         if self.backend == Backend::Anthropic {
             return crate::anthropic::chat_stream(
                 &self.http,
+                &self.rate_limits,
                 &self.base_url,
                 self.api_key.as_deref(),
                 &self.model,
@@ -1988,6 +2034,10 @@ pub(crate) fn fuzz_openai_meta_and_headers(raw: &str) {
     if let Some(d) = parse_imf_fixdate(raw) {
         assert!(d <= crate::MAX_BACKOFF);
     }
+    // The same header bytes can be a rate-limit reset instead: a bare delta or
+    // an RFC 3339 timestamp, and neither may panic on a hostile offset.
+    let _ = crate::ratelimit::reset_in_seconds(raw, 0);
+    let _ = crate::ratelimit::rfc3339_unix(raw);
 }
 
 /// Minimal in-process HTTP server used to exercise the SSE decoding and error
@@ -4490,6 +4540,51 @@ mod tests {
         assert!(!wire_log_over_cap(6, 4, 10));
         // One byte too many → rotate.
         assert!(wire_log_over_cap(7, 4, 10));
+    }
+
+    // ── the rate-limit slot ──────────────────────────────────────────────
+
+    /// The report rides an `Arc<Mutex<_>>` shared by every clone: a client
+    /// cloned for a switch or a sub-agent must read the figure the live one
+    /// stored, not a fresh empty slot of its own.
+    #[test]
+    fn the_rate_limit_report_is_shared_across_clones() {
+        let client = Client::new("https://api.anthropic.com/v1", None, "claude");
+        let clone = client.clone();
+        let report = crate::RateLimits {
+            requests: Some(crate::RateLimitBucket {
+                limit: 50,
+                remaining: 49,
+                reset_in_seconds: Some(30),
+            }),
+            ..Default::default()
+        };
+        *client.rate_limits.lock().unwrap_or_else(|p| p.into_inner()) = Some(report);
+        assert_eq!(clone.rate_limits(), Some(report));
+    }
+
+    /// Repointing the client at another endpoint clears the report: quota is a
+    /// property of the endpoint that answered, so the previous one's windows
+    /// must not describe the new one's usage.
+    #[test]
+    fn set_base_url_clears_the_rate_limit_report() {
+        let mut client = Client::new("https://api.anthropic.com/v1", None, "claude");
+        *client.rate_limits.lock().unwrap_or_else(|p| p.into_inner()) = Some(crate::RateLimits {
+            tokens: Some(crate::RateLimitBucket {
+                limit: 30_000,
+                remaining: 12_000,
+                reset_in_seconds: Some(600),
+            }),
+            ..Default::default()
+        });
+        assert!(client.rate_limits().is_some());
+
+        client.set_base_url("https://api.openai.com/v1");
+        assert_eq!(
+            client.rate_limits(),
+            None,
+            "a switched endpoint has no report of its own yet"
+        );
     }
 
     // ── days_from_civil ──────────────────────────────────────────────────

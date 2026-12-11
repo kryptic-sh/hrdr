@@ -1593,6 +1593,10 @@ pub use hrdr_llm::catalog;
 /// (`minimal`/`low`/`medium`/`high`) rather than a display-only label.
 pub use hrdr_llm::normalize_effort;
 pub use hrdr_llm::{CompactionReason, MessageOrigin};
+/// The provider's own rate-limit/quota report ([`AgentUsage::rate_limits`]) —
+/// re-exported so a frontend can name it without a direct `hrdr-llm`
+/// dependency, the same way [`RetryPolicy`] is.
+pub use hrdr_llm::{RateLimitBucket, RateLimits};
 pub use hrdr_tools::CronItem as Cron;
 pub use hrdr_tools::GoalItem as Goal;
 pub use hrdr_tools::TodoItem as Todo;

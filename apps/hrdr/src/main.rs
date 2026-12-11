@@ -1601,6 +1601,9 @@ fn event_json(ev: &AgentEvent) -> String {
             cost_usd,
             session_cost_usd,
             cost_partial,
+            // The provider's quota report is the status line's business, not
+            // this event stream's.
+            ..
         } => {
             json!({
                 "type": "usage",

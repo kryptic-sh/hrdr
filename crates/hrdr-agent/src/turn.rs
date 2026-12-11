@@ -347,6 +347,7 @@ mod tests {
             cost_usd: None,
             session_cost_usd: None,
             cost_partial: false,
+            rate_limits: None,
         }
     }
 

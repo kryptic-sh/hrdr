@@ -218,7 +218,7 @@ impl App {
 
 /// The JSON document the command reads on stdin, built from the same inputs the
 /// native bar is built from plus the figures the bar does not show.
-fn payload_for(app: &App) -> String {
+pub(super) fn payload_for(app: &App) -> String {
     let pane = app.panes.active_pane();
     let session = crate::ui::truncate_chars(&app.state().name, 28);
     let inputs = crate::ui::status_inputs(app, &session);
@@ -266,6 +266,15 @@ fn payload_for(app: &App) -> String {
             .to_string(),
         ),
         terminal_width: Some(app.terminal_width),
+        // The provider's own quota report, when this pane's agent has one: only
+        // the native Anthropic backend reports it, and every other endpoint
+        // leaves it `None` so `quota` is simply absent from the document.
+        quota: pane
+            .state()
+            .usage
+            .rate_limits
+            .as_ref()
+            .and_then(hrdr_app::quota_from_rate_limits),
     };
     hrdr_app::statusline_json(&hrdr_app::statusline_payload(&inputs, &extras))
 }

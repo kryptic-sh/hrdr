@@ -62,7 +62,8 @@ pub use status::*;
 // Named at the root: `payload` and `to_json` are far too generic to sit next to
 // every other `hrdr_app` export.
 pub use statusline::{
-    StatusLinePayload, UsageExtras, payload as statusline_payload, to_json as statusline_json,
+    QuotaBucket, StatusLinePayload, UsageExtras, payload as statusline_payload,
+    quota_from_rate_limits, to_json as statusline_json,
 };
 pub use subagents::*;
 pub use themes::*;

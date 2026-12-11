@@ -48,6 +48,11 @@ enum MockResp {
     Sse(Vec<String>),
     /// An SSE stream with its framing already encoded.
     RawSse(String),
+    /// A 200 SSE stream with its framing already encoded **and** extra response
+    /// headers — the only way a mock can send the provider's own
+    /// `anthropic-ratelimit-*` report, which the client reads off the real
+    /// headers of an otherwise successful response.
+    RawSseWithHeaders(Vec<(String, String)>, String),
     /// A plain HTTP error status (no body).
     HttpError(u16),
     /// An HTTP error with a provider error body.
@@ -88,6 +93,20 @@ impl MockResp {
                          {body}"
             )
             .into_bytes(),
+            MockResp::RawSseWithHeaders(headers, body) => {
+                let head = headers
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {v}\r\n"))
+                    .collect::<String>();
+                format!(
+                    "HTTP/1.1 200 OK\r\n\
+                     Content-Type: text/event-stream\r\n\
+                     {head}Connection: close\r\n\
+                     \r\n\
+                     {body}"
+                )
+                .into_bytes()
+            }
             MockResp::HttpError(status) => format!(
                 "HTTP/1.1 {status} Error\r\n\
                          Content-Length: 0\r\n\
@@ -5867,6 +5886,145 @@ async fn a_compaction_reports_its_own_model_calls() {
         report.notice().contains("2 attempts"),
         "{}",
         report.notice()
+    );
+}
+
+/// Anthropic reports its own quota on the response headers, so the figures the
+/// status line shows as `quota` come from here: the client stores the last
+/// response's report, the round's `Usage` event carries it, and `AgentUsage`
+/// folds it.
+#[tokio::test]
+async fn anthropic_rate_limit_headers_reach_the_usage_counters() {
+    let server = MockServer::start(vec![MockResp::RawSseWithHeaders(
+        vec![
+            ("anthropic-ratelimit-requests-limit".into(), "50".into()),
+            ("anthropic-ratelimit-requests-remaining".into(), "49".into()),
+            (
+                "anthropic-ratelimit-requests-reset".into(),
+                "2100-01-01T00:00:00Z".into(),
+            ),
+            ("anthropic-ratelimit-tokens-limit".into(), "30000".into()),
+            ("anthropic-ratelimit-tokens-remaining".into(), "12000".into()),
+            (
+                "anthropic-ratelimit-tokens-reset".into(),
+                "2100-01-01T01:00:00Z".into(),
+            ),
+        ],
+        "event: content_block_delta\n\
+         data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n\
+         event: message_delta\n\
+         data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n\
+         event: message_stop\n\
+         data: {\"type\":\"message_stop\"}\n\n"
+            .to_string(),
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    // Detection keys on the host, so a loopback mock is OpenAI-shaped unless the
+    // backend is forced — the same trick the native-compaction test uses.
+    agent
+        .client
+        .set_backend_for_test(hrdr_llm::Backend::Anthropic);
+
+    let mut counters = crate::AgentUsage::default();
+    agent
+        .run_input("hi", |event| counters.record_event(&event))
+        .await
+        .expect("the turn completes");
+
+    let limits = counters
+        .rate_limits
+        .expect("the response's headers reached the counters");
+    let requests = limits.requests.expect("the requests bucket");
+    assert_eq!((requests.limit, requests.remaining), (50, 49));
+    assert!(
+        requests.reset_in_seconds.is_some(),
+        "the reset timestamp became a wait: {limits:?}"
+    );
+    let tokens = limits.tokens.expect("the tokens bucket");
+    assert_eq!((tokens.limit, tokens.remaining), (30_000, 12_000));
+    assert_eq!(
+        (limits.input_tokens, limits.output_tokens),
+        (None, None),
+        "a bucket the provider did not report is absent, not zero"
+    );
+}
+
+/// A response carrying no quota headers REPLACES the stored report instead of
+/// leaving the previous turn's windows standing: the report describes the
+/// response that just answered, and an endpoint that stops reporting quota must
+/// stop showing it rather than repeat the last figure forever.
+#[tokio::test]
+async fn a_headerless_response_clears_the_rate_limit_report() {
+    let body = "event: content_block_delta\n\
+                data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n\
+                event: message_delta\n\
+                data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n\
+                event: message_stop\n\
+                data: {\"type\":\"message_stop\"}\n\n"
+        .to_string();
+    let server = MockServer::start(vec![
+        MockResp::RawSseWithHeaders(
+            vec![
+                ("anthropic-ratelimit-requests-limit".into(), "50".into()),
+                ("anthropic-ratelimit-requests-remaining".into(), "49".into()),
+            ],
+            body.clone(),
+        ),
+        MockResp::RawSse(body),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent
+        .client
+        .set_backend_for_test(hrdr_llm::Backend::Anthropic);
+
+    let mut counters = crate::AgentUsage::default();
+    agent
+        .run_input("hi", |event| counters.record_event(&event))
+        .await
+        .expect("the first turn completes");
+    assert!(
+        counters.rate_limits.is_some(),
+        "the first response's headers reached the counters"
+    );
+
+    agent
+        .run_input("again", |event| counters.record_event(&event))
+        .await
+        .expect("the second turn completes");
+    assert_eq!(
+        counters.rate_limits, None,
+        "a headerless response replaces the report; it does not keep the last one"
+    );
+}
+
+/// An OpenAI-compatible endpoint reports per-call usage and no account quota,
+/// so the counters keep saying "no quota known" rather than showing an
+/// exhausted one.
+#[tokio::test]
+async fn an_openai_compatible_response_reports_no_quota() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "hi back"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+
+    let mut counters = crate::AgentUsage::default();
+    agent
+        .run_input("hi", |event| counters.record_event(&event))
+        .await
+        .expect("the turn completes");
+
+    assert_eq!(counters.rate_limits, None);
+    assert!(
+        counters.tokens_in > 0,
+        "the turn really ran (its prompt was estimated)"
     );
 }
 

@@ -1441,7 +1441,19 @@ omitted when unknown):
   "agent_state": "working",
   "cost": { "total_usd": 0.42 },
   "vim": { "mode": "normal" },
-  "subagents": [{ "status": "running" }, { "status": "idle" }]
+  "subagents": [{ "status": "running" }, { "status": "idle" }],
+  "quota": {
+    "requests": {
+      "remaining_fraction": 0.82,
+      "reset_in_seconds": 340,
+      "disabled": false
+    },
+    "tokens": {
+      "remaining_fraction": 0.4,
+      "reset_in_seconds": null,
+      "disabled": false
+    }
+  }
 }
 ```
 
@@ -1452,16 +1464,33 @@ could not price. `agent_state` is `working`, `compacting` or `idle`.
 `terminal_width` is the room the line actually has — the terminal's columns less
 the bar's padding — not the terminal's own width.
 
-The flat keys are canonical. `cost`, `vim` and `subagents` are the shapes
-[hudr](https://github.com/kryptic-sh/hudr) 0.4.0 reads instead of the flat ones,
-so `statusline_command = "hudr"` shows the real figures today; each is emitted
-only when its figure is known, because a zero would read as free or idle rather
-than unknown. `cost` is absent while no call has been priced (`cost_usd > 0`
-only), `vim` is absent when the input pane has no vim modes, and `subagents`
-holds one entry per sub-agent — `{"status": "running"}` first, then
+The flat keys are canonical. `cost`, `vim`, `subagents` and `quota` are the
+shapes [hudr](https://github.com/kryptic-sh/hudr) 0.4.0 reads instead of the
+flat ones, so `statusline_command = "hudr"` shows the real figures today; each
+is emitted only when its figure is known, because a zero would read as free or
+idle rather than unknown. `cost` is absent while no call has been priced
+(`cost_usd > 0` only), `vim` is absent when the input pane has no vim modes, and
+`subagents` holds one entry per sub-agent — `{"status": "running"}` first, then
 `{"status": "idle"}` — and is absent when there are none. Its `status` is
 matched case-insensitively against `running`; the flat `subagents_*` counts stay
 the canonical figures.
+
+`quota` is the provider's own rate-limit report, and it is absent unless one
+reported it. **Anthropic** is the only backend that does: the native Messages
+API sends
+`anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`
+on every response, hrdr keeps the last successful response's figures, and each
+window becomes one `quota` entry — `remaining_fraction` (`remaining / limit`,
+clamped to `0.0..=1.0`), `reset_in_seconds` (from the header's RFC 3339
+timestamp, or `null` when it does not parse or the window has already reset),
+and `disabled` (always `false`; nothing hrdr reads says a reported window is
+inactive). A bucket the provider omitted is left out, never reported as empty. A
+window whose limit is zero is left out too — there is no fraction to show, and
+`0%` would claim an exhaustion nobody reported. **OpenAI-compatible endpoints
+and Codex** report per-call `usage` only: no account-quota endpoint is called,
+so the key is simply absent rather than guessed at. Quota appears only in the
+status-line document: the `--json` event stream (`hrdr run --json`) does not
+carry it.
 
 Two costs to know about: the row is not clickable while a custom command renders
 it (the running-command count can no longer open the list), and

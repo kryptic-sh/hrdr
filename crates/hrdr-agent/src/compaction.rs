@@ -1444,6 +1444,7 @@ impl Agent {
             cost_usd: spend.cost_usd,
             session_cost_usd: spend.session_cost_usd,
             cost_partial: self.session_cost_partial(),
+            rate_limits: spend.rate_limits,
         });
         // A summary cut off at the output cap is the one truncation that must
         // never be accepted quietly: this text REPLACES the conversation, so

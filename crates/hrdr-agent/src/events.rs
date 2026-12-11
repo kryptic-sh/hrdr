@@ -61,6 +61,11 @@ pub enum AgentEvent {
         /// frontend showing the total must then flag it a floor (`≥ $X`), never
         /// a complete-looking figure.
         cost_partial: bool,
+        /// The provider's own rate-limit/quota report for the call that just
+        /// finished, when its response carried one ([`crate::RateLimits`]).
+        /// Only the native Anthropic backend reports this; every other endpoint
+        /// leaves it `None`, which is "no quota known", not "none left".
+        rate_limits: Option<crate::RateLimits>,
     },
     /// The durable chat history right after a completed tool round — every
     /// result committed, no dangling `tool_calls`. Emitted so a frontend can
