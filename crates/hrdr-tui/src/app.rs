@@ -1049,11 +1049,11 @@ impl App {
              Ctrl+G opens $EDITOR. Type @path to attach a file. /help for commands; \
              /exit (Ctrl+C twice, or Ctrl+Q) to quit."
         } else {
-            "hrdr ready. Type a message; Enter sends, Alt+Enter or \\+Enter for a newline \
-             (Shift+Enter too on supporting terminals), Ctrl+G opens $EDITOR. Type @path to \
-             attach a file. /help for commands; /exit (Ctrl+C twice, or Ctrl+Q) \
-             to quit. Submit while a reply runs to queue follow-ups; Up on an empty box \
-             takes the last one back to edit."
+            "hrdr ready. Type a message; Enter sends. Newline: Alt+Enter, Shift+Enter (on \
+             terminals that report it), or a trailing backslash then Enter. Ctrl+G opens \
+             $EDITOR. Type @path to attach a file. /help for commands; /exit (Ctrl+C twice, \
+             or Ctrl+Q) to quit. Submit while a reply runs to queue follow-ups; Up on an \
+             empty box takes the last one back to edit."
         };
         // The banner opens every new session; the welcome text follows it.
         // Both are chrome: a resumed session gets a fresh pair, not the saved one.

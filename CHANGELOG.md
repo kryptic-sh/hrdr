@@ -75,6 +75,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The welcome banner spells out the newline gestures.** It read "Alt+Enter or
+  \+Enter", which looks like a typo for Ctrl+Enter; it now names Alt+Enter,
+  Shift+Enter (on terminals that report it), and a trailing backslash then
+  Enter, and says Enter sends. `Ctrl+Enter` is not a newline gesture.
+  (`crates/hrdr-tui`).
+
 - **The `/goal` help line no longer lists `show` as a subcommand.** Bare `/goal`
   shows the list; `/goal show` would have been goal text sent to the model. The
   description now says so. (`crates/hrdr-app`).
