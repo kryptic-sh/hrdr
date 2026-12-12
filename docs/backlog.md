@@ -229,9 +229,14 @@ only the list. Delete a line when its question is answered.
 - **Persistent error/notice log and errors panel** — keybinding (`Ctrl+E` is the
   plain editor's end-of-line, `crates/hrdr-editor/src/plain.rs:173`, and vim may
   claim it, so prefer F2 or `/errors` unless that binding is displaced), whether
-  warnings are included by default, and whether non-transcript transient errors
-  are persisted or in-memory only. _Session coordination and queued work → Queue
-  item 14._
+  non-transcript transient errors are persisted or in-memory only. **Decided
+  2026-12-12:** the panel is the sink for the process's own diagnostics too —
+  `tracing` warn/error (e.g. the `notify` watcher warning that currently paints
+  over the alt screen), panics and tool/process failures — and the TUI's
+  subscriber writes to a file (e.g. `$XDG_STATE_HOME/hrdr/hrdr.log`, falling
+  back to a temp path) plus an in-memory ring the panel reads, never to stderr
+  while the alt screen is up. Warnings are included; `RUST_LOG` still controls
+  the file's verbosity. _Session coordination and queued work → Queue item 14._
 - **Forked session `named_by_user` pin** — whether `Session::fork` inherits
   `named_by_user` or starts auto-named so `rename_session` can rename it. _Known
   behaviour to revisit._
@@ -986,6 +991,12 @@ live here:
   above).
 
 ## Owed right now
+
+- **Dependency majors waiting for their own change:** `notify` 8 → 9 and
+  `windows-sys` 0.61 → 0.101 (`socket2` still pins 0.61), plus a `generic-array`
+  0.14.7 orphan in `Cargo.lock` that nothing reaches (`cargo tree -i` prints
+  nothing). Not part of a cut; each needs its own update and gate. Noted at the
+  0.24.0 cut.
 
 - **ASCII mode for the whole TUI.** Requested 2026-12-12. `icons = "ascii"`
   already swaps the icon set, but box-drawing borders, spinner frames, context
