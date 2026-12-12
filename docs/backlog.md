@@ -986,25 +986,6 @@ live here:
   nothing). Not part of a cut; each needs its own update and gate. Noted at the
   0.24.0 cut.
 
-- **ASCII mode for the whole TUI.** Requested 2026-12-12. Slices 1 and 2 shipped
-  2026-12-12: the `glyph_mode` / `color` knobs with their detection, then the
-  buffer glyph pass, the colour-depth mapping and the `icons`/hudr integration.
-  Open: slice 3 — the pty test's `HRDR_COLOR` pin, the display-flag typo that
-  never reaches the TUI's startup notice, the trust prompt's own glyph/colour
-  pass, and this entry's deletion once those close. Plan:
-  [07-ascii-mode.md](plan/07-ascii-mode.md).
-
-- **The TUI's startup notice cannot see a display flag's typo.** A flag's
-  unknown value is validated by `apply_ui_flags` in `apps/hrdr/src/main.rs` and
-  joins `config_warnings`, which only the headless / models paths print to
-  stderr; the TUI's notice comes from `hrdr_app::startup_config_warning()`,
-  which re-loads the file and the environment and takes no arguments, so it
-  never sees the flags. `hrdr --glyph-mode ansii` in the TUI starts silently
-  while `hrdr --glyph-mode ansii run hi` warns. Fix (plumbing, not detection):
-  pass the flag-applied `UiConfig`, or the composed warning list, into
-  `startup_config_warning`/`hrdr_tui::run` instead of re-loading there. Found in
-  review of ASCII-mode slice 1; recorded in the plan's traps.
-
 - **The SGR→spans parser is not fuzzed.** `crates/hrdr-tui/src/ansi.rs`
   (`parse_line`) reads the status-line command's untrusted stdout, but `fuzz/`
   does not depend on `hrdr-tui`, so only its 500-case property test covers it.

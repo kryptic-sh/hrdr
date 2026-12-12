@@ -46,11 +46,22 @@ struct Asked {
 /// Spawn hrdr in a fresh (therefore untrusted) directory, wait for the question,
 /// send `keys`, and collect the screen and the store.
 fn ask(keys: &[&str]) -> Asked {
-    ask_themed(keys, None)
+    ask_with(keys, "", &[], &[])
 }
 
 /// As [`ask`], with `theme` written into the config the child reads.
 fn ask_themed(keys: &[&str], theme: Option<&str>) -> Asked {
+    let theme_line = theme
+        .map(|t| format!("theme = \"{t}\"\n"))
+        .unwrap_or_default();
+    ask_with(keys, &theme_line, &[], &[])
+}
+
+/// As [`ask`], with `config` prepended to the child's `config.toml`, `env` set
+/// **after** the shared isolation, so a test that is about the display knobs
+/// overrides their pins, and `unset` removed after that, so a test about the
+/// same knobs through the file can make the file the only source.
+fn ask_with(keys: &[&str], config: &str, env: &[(&str, &str)], unset: &[&str]) -> Asked {
     let home = tempfile::tempdir().expect("temp home");
     let project = tempfile::tempdir().expect("temp project");
     let runtime = tempfile::tempdir().expect("temp runtime");
@@ -59,13 +70,10 @@ fn ask_themed(keys: &[&str], theme: Option<&str>) -> Asked {
     // rather than reaching anything real.
     let config_dir = home.path().join("hrdr");
     std::fs::create_dir_all(&config_dir).expect("config dir");
-    let theme_line = theme
-        .map(|t| format!("theme = \"{t}\"\n"))
-        .unwrap_or_default();
     std::fs::write(
         config_dir.join("config.toml"),
         format!(
-            "{theme_line}model = \"dead://trust\"\n\n[providers.dead]\nbase_url = \"http://127.0.0.1:1/v1\"\n"
+            "{config}model = \"dead://trust\"\n\n[providers.dead]\nbase_url = \"http://127.0.0.1:1/v1\"\n"
         ),
     )
     .expect("write config.toml");
@@ -86,6 +94,12 @@ fn ask_themed(keys: &[&str], theme: Option<&str>) -> Asked {
     // tests assert on the escape codes the question is painted in, which is
     // why the isolation also drops an exported NO_COLOR.
     common::isolate_pty_child(&mut cmd, home.path(), Some(runtime.path()));
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    for key in unset {
+        cmd.env_remove(key);
+    }
 
     let mut child = pty.slave.spawn_command(cmd).expect("spawn hrdr");
     drop(pty.slave);
@@ -96,11 +110,15 @@ fn ask_themed(keys: &[&str], theme: Option<&str>) -> Asked {
         Arc::new(Mutex::new(pty.master.take_writer().expect("pty writer")));
     let screen = drain_pty(reader, Arc::clone(&writer));
 
-    // Wait for the question to paint before answering it.
+    // Wait for the question to paint before answering it. Matched with the
+    // whitespace removed: a frame drawn with colour disabled holds no colour on
+    // its blank cells either, so ratatui skips them as unchanged and moves the
+    // cursor instead of writing a space — the words arrive without their gaps.
     let deadline = Instant::now() + BOOT;
     while Instant::now() < deadline {
         let seen = visible(&pty_text(&screen));
-        if seen.contains("has not been opened in this directory before") {
+        let compact: String = seen.split_whitespace().collect();
+        if compact.contains("hasnotbeenopened") {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -279,12 +297,155 @@ fn fg_params(role: Option<(u8, u8, u8)>) -> Option<String> {
     role.map(|(r, g, b)| format!("38;2;{r};{g};{b}"))
 }
 
+/// The colour parameters in `raw`'s SGR sequences: a foreground/background
+/// colour (`30..=37`, `40..=47`, `90..=97`, `100..=107`), an extended colour
+/// (`38`, `48`, `58`) or a 256/truecolour payload. Empty means only modifiers and
+/// resets were emitted.
+fn sgr_colour_params(raw: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = raw;
+    while let Some(at) = rest.find("\x1b[") {
+        rest = &rest[at + 2..];
+        let Some(end) = rest.find(|c: char| c.is_ascii_alphabetic()) else {
+            break;
+        };
+        let (params, tail) = rest.split_at(end);
+        // Only SGR ends in `m`; cursor moves and modes carry numbers that would
+        // otherwise read as colour codes (`ESC[2;32H` is a position, not green).
+        let is_colour = tail.starts_with('m')
+            && params.split(';').any(|param| {
+                matches!(
+                    param.parse::<u16>(),
+                    Ok(30..=37 | 40..=47 | 90..=97 | 100..=107 | 38 | 48 | 58)
+                )
+            });
+        if is_colour {
+            found.push(format!("\x1b[{params}"));
+        }
+        rest = &tail[1..];
+    }
+    found
+}
+
+/// What an ASCII/`never` run must have painted, whichever source set the two:
+/// the question and its hints still on screen, every rune ASCII, the logo in its
+/// `#` substitute, and no colour parameters beyond modifiers.
+fn assert_ascii_frame_without_colour(asked: &Asked) {
+    // Whitespace-insensitive: with colour off the frame's blank cells are
+    // unchanged blanks, so the renderer moves the cursor over them instead of
+    // writing the spaces between words.
+    let compact: String = asked.screen.split_whitespace().collect();
+    assert!(
+        compact.contains("hasnotbeenopened"),
+        "the question is still painted: {}",
+        asked.screen
+    );
+    assert!(
+        compact.contains("j/ktomove"),
+        "the hints are still painted: {}",
+        asked.screen
+    );
+    assert!(
+        asked.last_frame.is_ascii(),
+        "ASCII mode leaves no non-ASCII rune in the frame it paints (offending: {:?}): {}",
+        asked
+            .last_frame
+            .chars()
+            .filter(|c| !c.is_ascii())
+            .collect::<String>(),
+        asked.last_frame
+    );
+    assert!(
+        asked.last_frame.contains('#'),
+        "the logo is painted in its ASCII substitute: {}",
+        asked.last_frame
+    );
+    assert!(
+        sgr_colour_params(&asked.raw).is_empty(),
+        "`never` leaves only modifiers, no colour parameters: {:?}",
+        sgr_colour_params(&asked.raw)
+    );
+}
+
+/// `glyph_mode = "ascii"` reaches this screen too: it paints its own `Terminal`,
+/// so it is outside `ui::draw`'s pass and has to apply the same one itself.
+///
+/// The Unicode/truecolour frame from the same harness is the premise — it carries
+/// the logo's block runes and truecolour — so the ASCII assertions are not
+/// vacuous: an un-sanitized frame here would contain them and fail.
+///
+/// The colour half is weaker by nature: under `never` the closed crossterm gate
+/// alone suppresses colour bytes, so it would pass even if `sanitize`'s `None`
+/// arm did nothing. It shows the depth decision reached the screen, not which of
+/// the two mechanisms carried it; the glyph assertions above are what prove the
+/// pass itself reached the buffer.
+#[test]
+fn the_question_is_painted_in_ascii_when_glyph_mode_is_ascii() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    // A key silences the provider's own "needs an API key" stderr line, so what
+    // the harness captures is the trust screen's own output.
+    let key = ("HRDR_API_KEY", "ascii-test");
+    let unicode = ask_with(&["\x1b"], "", &[key], &[]);
+    assert!(
+        !unicode.last_frame.is_ascii(),
+        "the pinned Unicode frame carries the logo's non-ASCII runes: {}",
+        unicode.last_frame
+    );
+    assert!(
+        unicode.last_frame.contains('█'),
+        "the logo's block rune is what the ASCII pass has to map: {}",
+        unicode.last_frame
+    );
+    assert!(
+        !sgr_colour_params(&unicode.raw).is_empty(),
+        "the pinned always-colour frame carries colour parameters: {}",
+        unicode.screen
+    );
+
+    let asked = ask_with(
+        &["\x1b"],
+        "",
+        &[key, ("HRDR_GLYPH_MODE", "ascii"), ("HRDR_COLOR", "never")],
+        &[],
+    );
+    assert_ascii_frame_without_colour(&asked);
+}
+
+/// The same two knobs through **config.toml**, which is where a user actually
+/// sets them: a full `glyph_mode = "ascii"`/`color = "never"` config has to reach
+/// this screen, drawn as it is by the trust prompt's own `Terminal`.
+///
+/// The harness's env pins are removed for this run, so the file is the only
+/// source — and that is what keeps the assertions honest: were the file ignored,
+/// `auto` would resolve Unicode glyphs and a colour depth that paints colour on
+/// this terminal, and both the ASCII scan and the empty-colour-parameter
+/// assertion would fail.
+#[test]
+fn the_question_is_painted_in_ascii_from_config() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    let asked = ask_with(
+        &["\x1b"],
+        "glyph_mode = \"ascii\"\ncolor = \"never\"\n",
+        &[("HRDR_API_KEY", "ascii-config-test")],
+        &["HRDR_GLYPH_MODE", "HRDR_COLOR"],
+    );
+    assert_ascii_frame_without_colour(&asked);
+}
+
 /// The question is painted in the theme from **config.toml**, not only the one
 /// `--theme` names — the config is where a user actually sets it.
 ///
 /// The expected colours come from `ChatPalette` rather than being written out
 /// here, so this tracks the theme file: it proves the config reached the screen,
 /// and it cannot go stale when a palette is retuned.
+///
+/// The harness pins `HRDR_COLOR=always` (`common::isolate_pty_child`), so the
+/// truecolour parameters asserted below are the theme's and not whatever depth
+/// the runner's `TERM` would otherwise resolve.
 #[test]
 fn the_question_is_painted_in_the_theme_from_config() {
     if skip_for_want_of_a_pty() {
@@ -317,5 +478,52 @@ fn the_question_is_painted_in_the_theme_from_config() {
             .raw
             .contains(&fg_params(default.assistant).expect("default sets `assistant`")),
         "the default theme's colours must not appear when config named another"
+    );
+}
+
+/// `color = "always"` beats a **set** `NO_COLOR` — the direction the gate in
+/// `hrdr_tui::apply_color_policy` exists for. crossterm reads `NO_COLOR` the
+/// first time it prints colour and remembers the answer, so without the gate
+/// this screen paints monochrome even though the config asked for colour.
+///
+/// `sanitize` cannot carry it: it maps the frame buffer's styles for the resolved
+/// depth, and the suppression happens later, inside crossterm's own `Colored`
+/// impl — so the styles survive while the bytes never do.
+///
+/// Both knobs are set here rather than inherited: `common::isolate_pty_child`
+/// pins `HRDR_COLOR=always` and drops `NO_COLOR` for every other test, so the
+/// conflict only exists because this run puts `NO_COLOR` back on top.
+#[test]
+fn an_explicit_always_outranks_a_set_no_color() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    let asked = ask_with(
+        &["\x1b"],
+        "",
+        &[
+            ("HRDR_API_KEY", "always-beats-no-color"),
+            ("NO_COLOR", "1"),
+            ("HRDR_COLOR", "always"),
+        ],
+        &[],
+    );
+    let compact: String = asked.screen.split_whitespace().collect();
+    assert!(
+        compact.contains("hasnotbeenopened"),
+        "the question is still painted: {}",
+        asked.screen
+    );
+    assert!(
+        asked.raw.contains("38;2;"),
+        "`always` beats `NO_COLOR`: the frame carries truecolour parameters: {}",
+        asked.screen
+    );
+    let mut distinct = sgr_colour_params(&asked.raw);
+    distinct.sort();
+    distinct.dedup();
+    assert!(
+        distinct.len() > 1,
+        "the frame is not monochrome: {distinct:?}"
     );
 }

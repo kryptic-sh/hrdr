@@ -1063,7 +1063,7 @@ impl App {
         let mut transcript = vec![Entry::header(), Entry::notice(welcome)];
         // Warn (but don't fail) if the config file exists but is invalid — the
         // running config has already fallen back to defaults + env in that case.
-        if let Some(warning) = hrdr_app::startup_config_warning() {
+        if let Some(warning) = hrdr_app::startup_config_warning(&ui) {
             transcript.push(Entry::notice(warning));
         }
         // Surface when the API key hrdr will use is coming from an environment

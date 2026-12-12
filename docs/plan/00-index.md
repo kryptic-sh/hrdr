@@ -17,8 +17,7 @@ phase file says what is intended, in what order, and what is still open; the
   restored as a view-only row, and a finished live run stays steerable for its
   retention window; rebuilding a restored run into a live agent, and headless
   parity, are open
-- [07 — ASCII mode for the whole TUI](07-ascii-mode.md) — in progress (requested
-  2026-12-12) — slices 1 and 2 shipped: the `glyph_mode` / `color` knobs and
-  their detection, then the buffer glyph pass, the colour-depth mapping and the
-  `icons`/hudr integration; slice 3 (the pty colour pin, the startup-notice typo
-  and the trust-prompt pass) is open
+- 07 — ASCII mode for the whole TUI — shipped 2026-12-12 — the `glyph_mode` /
+  `color` knobs and their detection, the buffer glyph pass and colour-depth
+  mapping, the `icons`/hudr integration, and the trust prompt's own pass; a
+  display flag's typo reaches the TUI's startup notice

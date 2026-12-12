@@ -16923,3 +16923,69 @@ async fn a_reload_re_resolves_glyphs_colour_and_icon_set() {
         hrdr_app::ColorDepth::TrueColor
     });
 }
+
+/// The repaint flag a reload raises has to reach the *terminal*, not just the
+/// `App`: the frame painted before the reload is cleared before the next one, so
+/// no substituted cell from it survives.
+///
+/// The test above proves the flag is raised; this drives the production step that
+/// takes it ([`crate::tui::begin_frame`]) against a `TestBackend` that still holds
+/// the old frame.
+#[tokio::test]
+async fn a_reload_clears_the_terminal_before_the_next_frame() {
+    use ratatui::widgets::Paragraph;
+
+    // The reload closes crossterm's process-global gate; hold it and put it back.
+    let _gate = crate::color_gate::lock();
+    let mut h = Harness::new(vec![]).await;
+    let mut terminal = Terminal::new(TestBackend::new(20, 3)).unwrap();
+    terminal
+        .draw(|frame| frame.render_widget(Paragraph::new("OLD FRAME"), frame.area()))
+        .unwrap();
+    let painted = |terminal: &Terminal<TestBackend>| -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    };
+    assert!(
+        painted(&terminal).contains('O'),
+        "the previous frame is on the terminal before the reload"
+    );
+
+    let was_disabled = crossterm::style::Colored::ansi_color_disabled_memoized();
+    crate::apply_color_policy(hrdr_app::ColorDepth::TrueColor);
+    let ui = hrdr_app::UiConfig {
+        glyph_mode: Some("ascii".to_string()),
+        color: Some("never".to_string()),
+        ..Default::default()
+    };
+    let cfg = h.app.cfg.clone();
+    h.app.apply_runtime_config(&cfg, &ui);
+    crate::tui::begin_frame(&mut h.app, &mut terminal).expect("a test backend cannot fail");
+    assert_eq!(
+        painted(&terminal),
+        " ".repeat(20 * 3),
+        "the taken repaint flag cleared the terminal before the next frame"
+    );
+
+    // An unchanged reload takes no flag, so a frame painted after it survives.
+    terminal
+        .draw(|frame| frame.render_widget(Paragraph::new("NEW FRAME"), frame.area()))
+        .unwrap();
+    h.app.apply_runtime_config(&cfg, &ui);
+    crate::tui::begin_frame(&mut h.app, &mut terminal).expect("a test backend cannot fail");
+    assert!(
+        painted(&terminal).contains('N'),
+        "a reload that changed no decision leaves the frame as it is"
+    );
+
+    crate::apply_color_policy(if was_disabled {
+        hrdr_app::ColorDepth::None
+    } else {
+        hrdr_app::ColorDepth::TrueColor
+    });
+}

@@ -1415,8 +1415,9 @@ TUI's frame draws to a one-cell ASCII substitute (the braille spinner to
 forces `icons = "ascii"`; an unmapped non-ASCII rune falls back to `?`.
 `unicode` and `always` force the rich forms, `256`/`16` force that palette, and
 `never` keeps only the modifiers (bold, reverse, underline). An explicit flag or
-config value overrides `NO_COLOR`. The trust prompt paints its own screen before
-the TUI starts, and keeps its Unicode runes and truecolour for now.
+config value overrides `NO_COLOR`. The trust prompt that runs before the TUI
+starts applies the same two decisions, so its question is drawn in the same
+glyph set and colour depth as the session it opens.
 
 ### Status line
 

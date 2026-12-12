@@ -399,19 +399,20 @@ pub fn pty_available() -> bool {
         .is_ok()
 }
 
-/// Whether to skip a pty test for want of a pty — **never in CI**.
-///
-/// Locally this is the common case: hrdr running these tests under its own
-/// Landlock sandbox cannot open `/dev/ptmx`, and reporting that as a failure
-/// says nothing about the code. On a runner there is no such sandbox, so a
-/// missing pty is a broken environment and the only useful thing a test can do
-/// is fail. A skip that cannot tell those apart converts an infrastructure
-/// failure into a green tick, which is the one outcome worse than either.
 /// Isolate a pty child from the developer's machine: every place hrdr reads
 /// config or keeps state points at `home` (its runtime directory at `runtime`,
 /// when the test needs one), the terminal is a known one, and nothing the
 /// developer exports reaches it — a model, a key, a log filter, or a colour
 /// preference, which some tests assert the painted output of.
+///
+/// The two display knobs are pinned as well: `HRDR_GLYPH_MODE=unicode` and
+/// `HRDR_COLOR=always`, so the colours a test reads are the theme's instead of
+/// whatever this machine's `TERM` and locale happen to be. The trust screen's
+/// truecolour assertions (`38;2;R;G;B`) are the reason: under `auto` a runner
+/// with `TERM=xterm-256color` resolves `Ansi256`, and the theme would be
+/// quantized before the test could see it. A test that is *about* detection
+/// overrides or removes these two after this call, which is what the ASCII pty
+/// tests do.
 pub fn isolate_pty_child(
     cmd: &mut portable_pty::CommandBuilder,
     home: &std::path::Path,
@@ -433,6 +434,8 @@ pub fn isolate_pty_child(
         cmd.env("XDG_RUNTIME_DIR", runtime);
     }
     cmd.env("TERM", "xterm-256color");
+    cmd.env("HRDR_GLYPH_MODE", "unicode");
+    cmd.env("HRDR_COLOR", "always");
     for key in [
         "HRDR_MODEL",
         "HRDR_API_KEY",
@@ -444,6 +447,18 @@ pub fn isolate_pty_child(
     }
 }
 
+/// Whether to skip a pty test for want of a pty — **never in CI**.
+///
+/// Returns `true` (with a note on stderr) only when no pty can be allocated and
+/// the run is not CI, so a caller can `return` early instead of asserting about
+/// a terminal it never got.
+///
+/// Locally this is the common case: hrdr running these tests under its own
+/// Landlock sandbox cannot open `/dev/ptmx`, and reporting that as a failure
+/// says nothing about the code. On a runner there is no such sandbox, so a
+/// missing pty is a broken environment and the only useful thing a test can do
+/// is fail. A skip that cannot tell those apart converts an infrastructure
+/// failure into a green tick, which is the one outcome worse than either.
 pub fn skip_for_want_of_a_pty() -> bool {
     if pty_available() || std::env::var_os("CI").is_some() {
         return false;

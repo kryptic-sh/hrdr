@@ -142,6 +142,28 @@ pub(crate) async fn wait_for_event_until(
     }
 }
 
+/// Clear the terminal when the app asks for a full repaint — a reload that
+/// changed the glyph set or colour depth — then let the caller draw.
+///
+/// The flag alone only tells the app's own bookkeeping that a substitution
+/// happened; the cells from the previous frame are still on the terminal, and
+/// ratatui's diff will not touch them. Taking the flag and clearing the backend
+/// is the pair that makes the next frame start from a blank screen, which is why
+/// this is a function of both the app and the terminal rather than two statements
+/// at the top of the loop.
+pub(crate) fn begin_frame<B: ratatui::backend::Backend>(
+    app: &mut App,
+    terminal: &mut ratatui::Terminal<B>,
+) -> Result<()>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    if app.take_repaint() {
+        terminal.clear()?;
+    }
+    Ok(())
+}
+
 /// When a frame woken only by agent messages may be drawn: `None` now, or the
 /// moment one frame interval after the last draw. A fast endpoint delivers a
 /// burst every few milliseconds, and drawing after each one re-renders the
@@ -283,9 +305,7 @@ pub(crate) async fn run_loop(
         // painted, and ratatui's diff only follows what the widgets changed: a
         // wide rune's trailing cell would survive the switch. Paint from a blank
         // screen instead.
-        if app.take_repaint() {
-            terminal.clear()?;
-        }
+        begin_frame(app, terminal)?;
         let now = Instant::now();
         let deferred_frame =
             defer_message_frame(woken_by_messages && !app.should_quit, last_draw, now);

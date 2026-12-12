@@ -132,14 +132,19 @@ pub const PROJECT_DOCS_RELOADED_MSG: &str =
 /// one block (each dropped-and-defaulted value on its own line). `None` when the
 /// config is clean.
 ///
+/// `ui` is the config the frontend is actually about to use — the file and the
+/// environment with the display flags already applied on top. Validating it here
+/// rather than re-loading is what makes a flag's typo (`--glyph-mode ansii`)
+/// visible in the TUI's startup notice; a reload would only ever see the file and
+/// the environment. The agent side has no flags, so it is still loaded.
+///
 /// Hard config errors do NOT come through here — `main` prints and exits on
 /// those before any frontend starts (see `hrdr_agent::ConfigDiagnostics`), so by
 /// the time the TUI is drawing, only warnings remain.
-pub fn startup_config_warning() -> Option<String> {
+pub fn startup_config_warning(ui: &crate::UiConfig) -> Option<String> {
     let (_, agent) = hrdr_agent::AgentConfig::load_diagnosed();
-    let (_, ui_warnings) = crate::UiConfig::load_diagnosed();
     let mut lines: Vec<String> = agent.warnings;
-    lines.extend(ui_warnings);
+    lines.extend(ui.validate());
     if lines.is_empty() {
         return None;
     }
@@ -596,6 +601,37 @@ pub async fn git_working_diff(cwd: &Path) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod startup_notice_tests {
+    /// The notice is composed from the config the frontend is handed, not from a
+    /// reload: a display flag's value lives only in that config, and this is the
+    /// function the TUI's startup notice calls.
+    #[test]
+    fn the_startup_notice_reports_a_flag_applied_display_value() {
+        let typo = crate::UiConfig {
+            glyph_mode: Some("ansii".to_string()),
+            ..Default::default()
+        };
+        let notice = super::startup_config_warning(&typo).expect("a typo is reported");
+        assert!(
+            notice.contains("glyph_mode = \"ansii\""),
+            "the flag-applied value is in the notice: {notice}"
+        );
+
+        let good = crate::UiConfig {
+            glyph_mode: Some("ascii".to_string()),
+            ..Default::default()
+        };
+        let notice = super::startup_config_warning(&good);
+        assert!(
+            notice
+                .as_ref()
+                .is_none_or(|notice| !notice.contains("glyph_mode")),
+            "a known value is not a warning: {notice:?}"
+        );
     }
 }
 

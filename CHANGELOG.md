@@ -17,8 +17,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `icons = "ascii"`. `256` and `16` quantize the frame's RGB (hudr's embedded
   bar included) to that palette, and `never` keeps only the modifiers. Both are
   detected when left on `auto`, and an explicit value overrides `NO_COLOR`. The
-  trust prompt paints its own screen before the TUI starts and keeps its Unicode
-  runes and truecolour for now. (`crates/hrdr-tui`).
+  trust prompt that runs before the TUI starts takes the same two decisions, so
+  its question is ASCII and in the resolved palette too. A display flag's typo
+  now reaches the TUI's startup notice, not only the headless stderr.
+  (`crates/hrdr-tui`, `apps/hrdr`).
 
 - **A running tool call can be handed to the background instead of killed.**
   `ToolContext::park_intent` (an `Arc<AtomicU8>`, `Kill` by default) says what

@@ -120,8 +120,8 @@ impl GlyphMode {
 pub enum Glyphs {
     /// Unicode box drawing, spinners and marks.
     Unicode,
-    /// Strict ASCII replacements for every rune the TUI's frame draws. The
-    /// trust prompt paints its own screen and keeps its Unicode runes.
+    /// Strict ASCII replacements for every rune the frame draws, the trust
+    /// prompt's own screen included.
     Ascii,
 }
 

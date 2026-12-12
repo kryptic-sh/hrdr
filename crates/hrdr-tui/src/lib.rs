@@ -240,10 +240,6 @@ pub async fn run(
     refused: Option<RefusedDefault>,
     launch_overrides: hrdr_agent::LaunchOverrides,
 ) -> Result<()> {
-    // Before the first draw: an explicit `color = "always"` must win over the
-    // `NO_COLOR` crossterm memoised, and `never` must close the gate.
-    apply_color_policy(ui.color_depth());
-
     // Install a panic hook that restores the terminal to its normal state
     // *before* the panic message and backtrace are printed.  Without this the
     // message lands inside the alt screen and is immediately cleared on exit —
@@ -294,6 +290,13 @@ pub async fn run(
     // because the picker it may be waiting on is already up.
     apply_refused_default(&mut app, refused);
     app.connect_mcp().await;
+    // Before the first frame, and only on the path that paints one: an explicit
+    // `color = "always"` must win over the `NO_COLOR` crossterm memoised, and
+    // `never` must close the gate. After the terminal is entered and after every
+    // fallible startup step above, because a launch that fails before its first
+    // frame has drawn nothing — and crossterm's gate is process-global, so leaving
+    // it flipped for a run that never painted is a side effect nobody asked for.
+    apply_color_policy(app.color_depth);
     let loop_result =
         tui::run_loop(&mut app, &mut terminal, command, true, &retention_activity).await;
     retention_guard.abort();
@@ -509,6 +512,44 @@ mod color_policy_tests {
     use crossterm::style::Colored;
     use hrdr_app::ColorDepth;
 
+    /// Puts crossterm's process-global colour gate back where a test found it,
+    /// whichever way that test ends: a failing assertion unwinds through this, so
+    /// the closed gate it leaves behind stays inside the test that closed it
+    /// instead of reaching every later test in the same binary.
+    ///
+    /// It holds the gate's own value rather than a depth, because the flag is the
+    /// only state crossterm exposes: `None` is how to close it, any other depth
+    /// opens it.
+    struct RestoreColorGate {
+        was_disabled: bool,
+    }
+
+    impl RestoreColorGate {
+        /// Read the gate. The caller must hold [`crate::color_gate::lock`] for as
+        /// long as this lives, so no sibling test can move the flag first.
+        fn new() -> Self {
+            Self {
+                was_disabled: Colored::ansi_color_disabled_memoized(),
+            }
+        }
+
+        /// Put the gate back. Idempotent, so a test can assert on the value it
+        /// restored and still leave this to run again on an unwind.
+        fn put_back(&self) {
+            apply_color_policy(if self.was_disabled {
+                ColorDepth::None
+            } else {
+                ColorDepth::TrueColor
+            });
+        }
+    }
+
+    impl Drop for RestoreColorGate {
+        fn drop(&mut self) {
+            self.put_back();
+        }
+    }
+
     /// The gate is crossterm's own and reads no terminal, so the only state it
     /// exposes is the memoised flag: a resolved depth other than `None` leaves
     /// colour on, `None` turns it off.
@@ -518,7 +559,7 @@ mod color_policy_tests {
         // write it, and put back what this process had, so a run that shares one
         // process with the other tests does not leave the gate closed behind it.
         let _gate = crate::color_gate::lock();
-        let was_disabled = Colored::ansi_color_disabled_memoized();
+        let restore = RestoreColorGate::new();
         apply_color_policy(ColorDepth::Ansi16);
         assert!(
             !Colored::ansi_color_disabled_memoized(),
@@ -529,15 +570,112 @@ mod color_policy_tests {
             Colored::ansi_color_disabled_memoized(),
             "no colour closes the gate"
         );
-        apply_color_policy(if was_disabled {
-            ColorDepth::None
-        } else {
+        restore.put_back();
+        assert_eq!(
+            Colored::ansi_color_disabled_memoized(),
+            restore.was_disabled,
+            "the gate is back where the test found it"
+        );
+    }
+
+    /// Whether this process has a terminal crossterm could switch to raw mode on:
+    /// stdin, or — when that is not a tty — the `/dev/tty` crossterm opens in its
+    /// place. Where one is reachable, [`crate::run`] takes the terminal over and
+    /// never returns, so the setup-failure path does not exist there.
+    #[cfg(unix)]
+    fn terminal_reachable() -> bool {
+        use std::io::IsTerminal;
+
+        std::io::stdin().is_terminal() || std::fs::File::open("/dev/tty").is_ok()
+    }
+
+    /// A launch whose terminal setup fails draws nothing, so it must not touch
+    /// crossterm's process-global colour gate: a caller that keeps the process
+    /// afterwards still has to see the gate where it left it.
+    ///
+    /// The failure is the real one — no terminal to enter — because that is the
+    /// path whose ordering is under test, and the only way to reach it in-process.
+    /// It therefore runs wherever the process has no controlling terminal (CI, and
+    /// any non-tty invocation) and skips on one, where `run` would take it over.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_with_no_terminal_leaves_the_colour_gate_alone() {
+        if terminal_reachable() {
+            eprintln!(
+                "skipping: a terminal is reachable, so `run` would enter it and never return"
+            );
+            return;
+        }
+        // Process-global, and this test reads it: hold the gate against the tests
+        // that write it, and put it back where this process had it.
+        let _gate = crate::color_gate::lock();
+        let restore = RestoreColorGate::new();
+        apply_color_policy(ColorDepth::TrueColor);
+        assert!(
+            !Colored::ansi_color_disabled_memoized(),
+            "the gate starts open, so a closed one below is this run's doing"
+        );
+
+        // `never` is the policy that closes the gate, so it is the one a run that
+        // never drew would leave behind.
+        let ui = hrdr_app::UiConfig {
+            color: Some("never".to_owned()),
+            ..Default::default()
+        };
+        let result = crate::run(
+            hrdr_agent::AgentConfig::default(),
+            ui,
+            "",
+            None,
+            None,
+            hrdr_agent::LaunchOverrides::default(),
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "with no terminal, `run` fails its terminal setup"
+        );
+        assert!(
+            !Colored::ansi_color_disabled_memoized(),
+            "a launch that never drew a frame must not close the gate"
+        );
+
+        restore.put_back();
+        assert_eq!(
+            Colored::ansi_color_disabled_memoized(),
+            restore.was_disabled,
+            "the gate is back where the test found it"
+        );
+    }
+
+    /// The guard's whole job, on the path that needs it: a test that fails after
+    /// closing the gate unwinds through the drop and leaves the gate where it
+    /// found it, instead of turning every later test in this binary monochrome.
+    #[test]
+    fn a_failing_test_restores_the_colour_gate() {
+        let _gate = crate::color_gate::lock();
+        let was_disabled = Colored::ansi_color_disabled_memoized();
+        let flipped = if was_disabled {
             ColorDepth::TrueColor
+        } else {
+            ColorDepth::None
+        };
+        let unwound = std::panic::catch_unwind(|| {
+            let _restore = RestoreColorGate::new();
+            apply_color_policy(flipped);
+            assert_ne!(
+                Colored::ansi_color_disabled_memoized(),
+                was_disabled,
+                "the gate really was flipped, so the restore has something to undo"
+            );
+            panic!("the failing assertion the guard has to survive");
         });
+        assert!(unwound.is_err(), "the closure panicked");
         assert_eq!(
             Colored::ansi_color_disabled_memoized(),
             was_disabled,
-            "the gate is back where the test found it"
+            "a failed test leaves the gate where it found it"
         );
     }
 }

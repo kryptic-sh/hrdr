@@ -274,6 +274,7 @@ mod tests {
     use super::*;
     use ratatui::layout::{Position, Rect};
     use ratatui::style::{Modifier, Style};
+    use ratatui::text::{Line, Span};
 
     /// A one-row buffer whose cells exercise the whole pass: the inventory's
     /// own runes, a wide rune with its continuation cell, a range-only rune, and
@@ -531,5 +532,154 @@ mod tests {
         assert_eq!(xterm_rgb(231), (255, 255, 255));
         assert_eq!(xterm_rgb(232), (8, 8, 8));
         assert_eq!(xterm_rgb(255), (238, 238, 238));
+    }
+
+    /// The frame the assertions below run on: rendered by ratatui into a
+    /// `TestBackend`, then hardened by the same call `ui::draw` makes, so the
+    /// colours are the ones the renderer actually paints rather than cells set by
+    /// hand.
+    ///
+    /// `A` and `u` are the live theme's assistant and user roles (RGB), `W` and
+    /// `r` are known RGB values, and `h` is hudr's own ANSI — a 256-colour
+    /// foreground plus bold — parsed into the `Color::Indexed` cell it emits.
+    fn rendered_frame(depth: ColorDepth) -> Buffer {
+        use ratatui::widgets::Paragraph;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let theme = crate::theme::Theme::default();
+        let mut spans = vec![
+            Span::styled(
+                "A",
+                Style::default()
+                    .fg(theme.assistant)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "u",
+                Style::default()
+                    .fg(theme.user)
+                    .add_modifier(Modifier::UNDERLINED),
+            ),
+            Span::styled("W", Style::default().fg(Color::Rgb(255, 255, 255))),
+            Span::styled("r", Style::default().fg(Color::Rgb(255, 0, 0))),
+        ];
+        spans.extend(crate::ansi::parse_line("\x1b[38;5;196;1mh\x1b[0m"));
+        assert_eq!(spans.len(), 5, "the frame's five cells");
+
+        let mut terminal = Terminal::new(TestBackend::new(5, 1)).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(Paragraph::new(Line::from(spans)), frame.area());
+                sanitize(frame.buffer_mut(), Glyphs::Unicode, depth);
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn cell_of<'a>(buf: &'a Buffer, symbol: &str) -> &'a ratatui::buffer::Cell {
+        buf.content
+            .iter()
+            .find(|cell| cell.symbol() == symbol)
+            .unwrap_or_else(|| panic!("the rendered frame holds {symbol:?}"))
+    }
+
+    fn theme_rgb(role: Color) -> (u8, u8, u8) {
+        match role {
+            Color::Rgb(r, g, b) => (r, g, b),
+            other => panic!("the default theme's roles are RGB, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_rendered_frame_quantizes_to_the_256_palette_with_modifiers_intact() {
+        let buf = rendered_frame(ColorDepth::Ansi256);
+        let (r, g, b) = theme_rgb(crate::theme::Theme::default().assistant);
+        assert_eq!(
+            cell_of(&buf, "A").fg,
+            Color::Indexed(hudr::theme::rgb_to_ansi256(r, g, b)),
+        );
+        assert_eq!(
+            cell_of(&buf, "A").modifier,
+            Modifier::BOLD,
+            "the theme cell's bold survives the depth mapping"
+        );
+        assert_eq!(
+            cell_of(&buf, "u").modifier,
+            Modifier::UNDERLINED,
+            "the theme cell's underline survives the depth mapping"
+        );
+        assert_eq!(
+            cell_of(&buf, "h").fg,
+            Color::Indexed(196),
+            "hudr's 256 index is already a palette entry"
+        );
+        assert_eq!(
+            cell_of(&buf, "h").modifier,
+            Modifier::BOLD,
+            "hudr's bold survives the depth mapping"
+        );
+        for cell in &buf.content {
+            assert!(
+                !matches!(cell.fg, Color::Rgb(..)) && !matches!(cell.bg, Color::Rgb(..)),
+                "no RGB survives at 256: {cell:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rendered_frame_quantizes_to_the_base_16_palette_with_modifiers_intact() {
+        let buf = rendered_frame(ColorDepth::Ansi16);
+        assert_eq!(
+            cell_of(&buf, "W").fg,
+            Color::Indexed(15),
+            "pure white is base-16 bright white"
+        );
+        assert_eq!(
+            cell_of(&buf, "r").fg,
+            Color::Indexed(9),
+            "pure red is base-16 bright red"
+        );
+        for cell in &buf.content {
+            assert!(
+                !matches!(cell.fg, Color::Rgb(..)) && !matches!(cell.bg, Color::Rgb(..)),
+                "no RGB survives at 16: {cell:?}"
+            );
+            for color in [cell.fg, cell.bg] {
+                if let Color::Indexed(index) = color {
+                    assert!(
+                        index <= 15,
+                        "every index is inside the terminal's base palette: {cell:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(cell_of(&buf, "A").modifier, Modifier::BOLD);
+        assert_eq!(cell_of(&buf, "u").modifier, Modifier::UNDERLINED);
+        assert_eq!(
+            cell_of(&buf, "h").fg,
+            Color::Indexed(9),
+            "hudr's 196 decodes to red and lands on a base-16 entry"
+        );
+        assert_eq!(cell_of(&buf, "h").modifier, Modifier::BOLD);
+    }
+
+    #[test]
+    fn a_rendered_frame_resets_colour_but_keeps_modifiers_at_never() {
+        let buf = rendered_frame(ColorDepth::None);
+        for cell in &buf.content {
+            assert_eq!(cell.fg, Color::Reset, "no foreground colour: {cell:?}");
+            assert_eq!(cell.bg, Color::Reset, "no background colour: {cell:?}");
+        }
+        assert_eq!(
+            cell_of(&buf, "A").modifier,
+            Modifier::BOLD,
+            "bold still reads on a monochrome frame"
+        );
+        assert_eq!(
+            cell_of(&buf, "u").modifier,
+            Modifier::UNDERLINED,
+            "underline still reads on a monochrome frame"
+        );
+        assert_eq!(cell_of(&buf, "h").modifier, Modifier::BOLD);
     }
 }

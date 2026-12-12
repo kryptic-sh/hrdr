@@ -422,8 +422,8 @@ impl RetentionCliArgs {
 /// run over the file and the environment — so a flag's typo would otherwise be
 /// the one config value nothing reports. The caller adds these warnings to
 /// `config_warnings`, which reaches the headless paths' stderr; the TUI's
-/// startup notice re-loads the file and the environment and does not see a flag
-/// (`docs/backlog.md`).
+/// startup notice validates the flag-applied `UiConfig` it is already handed
+/// (`hrdr_app::startup_config_warning`), so a flag's typo is reported there too.
 fn apply_ui_flags(ui: &mut hrdr_app::UiConfig, cli: &Cli) -> Vec<String> {
     if cli.vim {
         ui.vim_mode = true;
@@ -978,9 +978,8 @@ async fn main() -> Result<()> {
     // The display flags (`--icons`, `--glyph-mode`, `--color`, …) land in
     // `UiConfig` before anything reads it, and their unknown values join the
     // loader's warnings here: `validate` ran before any flag existed, so nothing
-    // else would report them. This reaches the headless paths' stderr only — the
-    // TUI's startup notice re-loads the file and the environment and cannot see a
-    // flag, so a display flag's typo starts silently there (`docs/backlog.md`).
+    // else would report them. This reaches the headless paths' stderr; the TUI's
+    // startup notice validates the same flag-applied config, so it warns too.
     config_warnings.extend(apply_ui_flags(&mut ui, &cli));
 
     // ── The identity edge ───────────────────────────────────────────────────
@@ -1246,9 +1245,9 @@ async fn main() -> Result<()> {
     // Surface non-fatal config warnings. On the headless / models paths stderr
     // is the only channel, so print here — the display flags' own warnings
     // included. The TUI shows a startup notice instead
-    // (`hrdr_app::startup_config_warning`, so don't double-report), but that
-    // notice re-loads the file and the environment: the flag warnings are not in
-    // it (`docs/backlog.md`).
+    // (`hrdr_app::startup_config_warning`, so don't double-report), and it
+    // validates the flag-applied config it is handed, so the flag warnings are
+    // in it too.
     if cli.command.is_some() {
         for w in &config_warnings {
             eprintln!("hrdr: {w}");
@@ -1261,7 +1260,7 @@ async fn main() -> Result<()> {
     match trust_gate(
         &config.cwd,
         cli.command.is_some(),
-        ui.theme.as_deref(),
+        &ui,
         config.unix_style_paths,
     ) {
         TrustGate::Proceed => {}
@@ -1344,7 +1343,7 @@ enum TrustGate {
 fn trust_gate(
     cwd: &std::path::Path,
     headless: bool,
-    theme: Option<&str>,
+    ui: &hrdr_app::UiConfig,
     unix_style_paths: bool,
 ) -> TrustGate {
     trust_gate_with(
@@ -1352,7 +1351,7 @@ fn trust_gate(
         headless,
         hrdr_agent::trust::is_trusted(cwd),
         unix_style_paths,
-        |c| ask_to_trust(c, theme, unix_style_paths),
+        |c| ask_to_trust(c, ui, unix_style_paths),
     )
 }
 
@@ -1407,13 +1406,15 @@ fn trust_gate_with(
 /// console can parse ANSI at all — a hand-written escape sequence does not, and
 /// on a Windows console without VT processing it reaches the screen as literal
 /// garbage. Drawing it there also shares the session's own theme and logo
-/// animation rather than keeping a second copy that could drift.
+/// animation rather than keeping a second copy that could drift, and it takes
+/// the same `ui` config so the question is drawn in the resolved glyph set and
+/// colour depth.
 fn ask_to_trust(
     cwd: &std::path::Path,
-    theme: Option<&str>,
+    ui: &hrdr_app::UiConfig,
     unix_style_paths: bool,
 ) -> hrdr_agent::trust::TrustChoice {
-    hrdr_tui::ask_trust(cwd, LOGO_ART, theme, unix_style_paths)
+    hrdr_tui::ask_trust(cwd, LOGO_ART, ui, unix_style_paths)
 }
 
 /// Headless single-turn run. Default: reply text on stdout, tool/usage chrome

@@ -13,6 +13,12 @@
 //! Drawing it here also means it shares the session's own [`Theme`] and the same
 //! `hjkl_splash` logo animation the header uses, rather than a second copy that
 //! could drift from it.
+//!
+//! It paints its own [`Terminal`], so it is outside `ui::draw`'s final pass and
+//! applies that pass itself: every frame is sanitized for the resolved glyph set
+//! and colour depth, and crossterm's colour gate is set from the same depth
+//! before the first one. Without that, a terminal that cannot render the rich
+//! forms would be asked the trust question in Unicode and truecolour.
 
 use std::io::{Stdout, stdout};
 use std::path::Path;
@@ -60,21 +66,40 @@ const CONFIRM: &[(&str, &str)] = &[
 ];
 
 /// Ask whether `cwd` may steer this session, on the terminal, before any session
-/// exists. `theme` is the same spec the TUI takes.
+/// exists. `ui` is the launch config the TUI would use: the theme it names, and
+/// the glyph and colour modes this screen has to draw in.
 ///
 /// Returns [`TrustChoice::Cancel`] when there is no terminal to ask on — the same
 /// answer as "I do not know what is being asked".
 pub fn ask_trust(
     cwd: &Path,
     logo: &str,
-    theme: Option<&str>,
+    ui: &hrdr_app::UiConfig,
     unix_style_paths: bool,
 ) -> TrustChoice {
+    let glyphs = ui.glyphs();
+    let depth = ui.color_depth();
     let Ok(mut screen) = AskScreen::enter() else {
         return TrustChoice::Cancel;
     };
-    let theme = Theme::load(theme);
-    let choice = run_menus(&mut screen.terminal, cwd, logo, &theme, unix_style_paths);
+    // Before the first frame, and only once there is a screen to paint: an
+    // explicit `color = "always"` must win over the `NO_COLOR` crossterm
+    // memoised, and `never` must close the gate — the same call `hrdr_tui::run`
+    // makes before the session's first draw. After `enter()`, because a failed
+    // one draws nothing, and crossterm's gate is process-global: leaving it
+    // flipped for a prompt that never appeared is a side effect nobody asked
+    // for.
+    crate::apply_color_policy(depth);
+    let theme = Theme::load(ui.theme.as_deref());
+    let choice = run_menus(
+        &mut screen.terminal,
+        cwd,
+        logo,
+        &theme,
+        glyphs,
+        depth,
+        unix_style_paths,
+    );
     // `screen` drops here: alternate screen left, raw mode off, cursor back —
     // on every path out, including a panic in the loop.
     choice
@@ -151,6 +176,8 @@ fn run_menus(
     cwd: &Path,
     logo: &str,
     theme: &Theme,
+    glyphs: hrdr_app::Glyphs,
+    depth: hrdr_app::ColorDepth,
     unix_style_paths: bool,
 ) -> TrustChoice {
     let head = trust_header(cwd, theme, unix_style_paths);
@@ -171,8 +198,26 @@ fn run_menus(
 
     loop {
         // Default: cancel, the last entry.
-        match menu(terminal, logo, theme, &head, ASK, ASK.len() - 1) {
-            Some(0) => match menu(terminal, logo, theme, &confirm_head(theme), CONFIRM, 1) {
+        match menu(
+            terminal,
+            logo,
+            theme,
+            &head,
+            ASK,
+            ASK.len() - 1,
+            glyphs,
+            depth,
+        ) {
+            Some(0) => match menu(
+                terminal,
+                logo,
+                theme,
+                &confirm_head(theme),
+                CONFIRM,
+                1,
+                glyphs,
+                depth,
+            ) {
                 Some(0) => return TrustChoice::Trusted,
                 // "no, go back" and Esc both return to the first question.
                 _ => continue,
@@ -186,6 +231,7 @@ fn run_menus(
 /// Draw `head` under the animated logo, then `items` as a selectable list
 /// starting at `default`. Returns the chosen index, or `None` for Esc, `q` and
 /// Ctrl-C.
+#[allow(clippy::too_many_arguments)]
 fn menu(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     logo: &str,
@@ -193,6 +239,8 @@ fn menu(
     head: &[Line<'static>],
     items: &[(&str, &str)],
     default: usize,
+    glyphs: hrdr_app::Glyphs,
+    depth: hrdr_app::ColorDepth,
 ) -> Option<usize> {
     let mut sel = default;
     let anchor = Instant::now();
@@ -240,6 +288,10 @@ fn menu(
                     Paragraph::new(lines.clone()).alignment(Alignment::Left),
                     inner,
                 );
+                // The last statement of the draw, exactly as `ui::draw` does it:
+                // the frame this screen paints is sanitized for the same glyph
+                // set and colour depth the session would use.
+                crate::glyphs::sanitize(f.buffer_mut(), glyphs, depth);
             })
             .is_err()
         {
