@@ -546,35 +546,40 @@ struct TodoShrinkWatch {
 /// One tool call's measured outcome: its wall-clock duration and result.
 type TimedResult = (std::time::Duration, Result<String>);
 
-/// One spawned tool call, plus what the batch guard needs to move it into the
-/// background registry if the turn is aborted while it is still running.
+/// One spawned tool call, plus what the batch guard needs to take it out of the
+/// abort if the turn is interrupted while it is still running.
 struct ToolCallTask {
     handle: tokio::task::JoinHandle<TimedResult>,
-    /// `None` for a call that can never be parked: a non-[`detachable`](hrdr_tools::Tool::detachable)
-    /// tool, or a refused call that never ran.
+    /// `None` for a refused call that never ran.
     park: Option<ParkSpec>,
 }
 
-/// Everything a parked tool call needs to become a
-/// [`hrdr_tools::BackgroundKind::Tool`] registry entry.
+/// Everything a tool call needs to be taken out of an aborted turn: the
+/// [`hrdr_tools::BackgroundKind::Tool`] registry entry it becomes, and whether
+/// it can keep going without the turn.
 ///
 /// Built in `run_tool_batch`, from the values the call is running with,
 /// because the guard's `Drop` no longer has them: only the task handles are
 /// left when the turn is aborted.
 struct ParkSpec {
-    /// The one-line label the registry entry carries
-    /// ([`hrdr_tools::Tool::background_label`]).
+    /// The one-line label the registry entry carries — the tool's
+    /// [`background_label`](hrdr_tools::Tool::background_label) for a
+    /// detachable call, its bare name for one that is only waited out.
     label: String,
     /// The call's `tool_calls` id, recorded as the entry's `tool_id` so the
     /// dangling-call repair can answer the call by naming its task.
     tool_id: Option<String>,
     /// The registry the collector writes the finished entry into.
     background_tasks: Arc<std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>>,
-    /// Aborts the call when its entry is cancelled (`task_cancel`).
+    /// Whether the tool is [`detachable`](hrdr_tools::Tool::detachable): a
+    /// detachable call is parked, one that is not is waited out.
+    detachable: bool,
+    /// Aborts a parked call when its entry is cancelled (`task_cancel`); a
+    /// waited-out call has nothing to cancel it with.
     cancel: Arc<tokio::sync::Notify>,
 }
 
-/// Parks or aborts every in-flight tool task when the batch scope unwinds.
+/// Takes every in-flight tool task out of an aborted turn — or kills it.
 ///
 /// Each tool call in a batch runs as its own spawned task (see
 /// `run_tool_batch`), and dropping a [`tokio::task::JoinHandle`] merely
@@ -582,16 +587,28 @@ struct ParkSpec {
 /// guard is the explicit decision: on a cancelled turn (Esc-Esc aborts the turn
 /// task, dropping `join_all`) or a panicking sibling (`resume_unwind` in
 /// `run_tool_batch`), the guard's `Drop` deals with every handle still in
-/// flight — aborting it, which drops the tool future so a shell tool's
-/// `kill_on_drop` kills the child, or, in [`ParkIntent::Park`] for a detachable
-/// call, moving it to the background registry so it finishes there (see
-/// [`park_tool_call`]). On the normal completion path every handle has already
-/// finished, and aborting a completed handle is a no-op.
+/// flight:
+///
+/// - a **detachable** call in [`ParkIntent::Park`] moves to the background
+///   registry and finishes there (see [`park_tool_call`]);
+/// - a call that **cannot detach** in the same mode keeps running and is
+///   counted in [`hrdr_tools::ParkWaitOuts`], so the frontend that interrupted
+///   the turn waits for it before launching the next one (see
+///   [`wait_out_tool_call`]) — a `write` in flight must finish before the
+///   model's next turn touches the same tree;
+/// - everything else is aborted, which drops the tool future so a shell tool's
+///   `kill_on_drop` kills the child.
+///
+/// On the normal completion path every handle has already finished, and
+/// aborting a completed handle is a no-op.
 struct ToolBatchGuard {
     tasks: Vec<ToolCallTask>,
     /// Kill or park the still-running calls. Read at `Drop`, so the frontend can
     /// set it immediately before aborting the turn.
     intent: Arc<AtomicU8>,
+    /// The wait-out counter of the agent whose turn this is; see
+    /// [`hrdr_tools::ParkWaitOuts`].
+    waitouts: Arc<hrdr_tools::ParkWaitOuts>,
 }
 
 impl Drop for ToolBatchGuard {
@@ -602,7 +619,11 @@ impl Drop for ToolBatchGuard {
                 // A finished handle has no work left to save; aborting it is the
                 // no-op it always was.
                 Some(spec) if intent == hrdr_tools::ParkIntent::Park && !handle.is_finished() => {
-                    park_tool_call(spec, handle);
+                    if spec.detachable {
+                        park_tool_call(spec, handle);
+                    } else {
+                        wait_out_tool_call(spec, handle, Arc::clone(&self.waitouts));
+                    }
                 }
                 _ => handle.abort(),
             }
@@ -634,6 +655,7 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
         tool_id,
         background_tasks,
         cancel,
+        ..
     } = spec;
     let id = hrdr_tools::BackgroundTask::next_id();
     {
@@ -693,6 +715,75 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
             entry.result = Some(result);
             entry.finished_at = Some(std::time::SystemTime::now());
         }
+    });
+}
+
+/// Keep `handle` — a tool call an interrupted turn cannot detach — running, and
+/// track it until it finishes.
+///
+/// The turn that owned the call is already gone, so nothing is left to join it.
+/// Its registry entry (labelled with the bare tool name: a wait-out has no
+/// richer summary to give) keeps the call visible, and the watcher spawned here
+/// settles that entry and releases the agent's [`hrdr_tools::ParkWaitOuts`]
+/// count. The frontend that interrupted the turn awaits the count before it
+/// launches the next turn, so a `write` or `edit` that is still running never
+/// overlaps the model's next request. Its result is delivered like a parked
+/// call's — the abort's dangling-call repair says the result is still coming.
+fn wait_out_tool_call(
+    spec: ParkSpec,
+    handle: tokio::task::JoinHandle<TimedResult>,
+    waitouts: Arc<hrdr_tools::ParkWaitOuts>,
+) {
+    // Same runtime rule as `park_tool_call`: with no runtime there is nobody to
+    // track or settle the call, so kill it rather than leak an entry that can
+    // never finish.
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        handle.abort();
+        return;
+    };
+    let ParkSpec {
+        label,
+        tool_id,
+        background_tasks,
+        ..
+    } = spec;
+    let id = hrdr_tools::BackgroundTask::next_id();
+    {
+        let mut v = background_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        v.push(hrdr_tools::BackgroundTask {
+            id,
+            kind: hrdr_tools::BackgroundKind::Tool,
+            tool_id,
+            label,
+            ..Default::default()
+        });
+    }
+    // Counted before the watcher exists, so a `wait` that follows the abort
+    // cannot read zero while this call is still live.
+    waitouts.begin();
+    runtime.spawn(async move {
+        let result = match handle.await {
+            Ok((_elapsed, Ok(text))) => text,
+            Ok((_elapsed, Err(e))) => tool_error_text(&e),
+            Err(e) if e.is_panic() => format!("Error: tool task panicked: {e}"),
+            Err(e) => format!("Error: tool task cancelled: {e}"),
+        };
+        {
+            let mut v = background_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = v.iter_mut().find(|t| t.id == id)
+                && !entry.cancelled
+            {
+                entry.done = true;
+                entry.result = Some(result);
+                entry.finished_at = Some(std::time::SystemTime::now());
+            }
+        }
+        // Last, so a frontend woken by this sees the entry already settled.
+        waitouts.end();
     });
 }
 
@@ -1503,25 +1594,31 @@ impl Agent {
             // `self` — results are recorded with `&mut self` right after.
             let tools = self.tools.clone();
             let hooks = Arc::clone(&self.event_hooks);
-            // What the guard needs to move this call into the background if the
-            // turn is aborted while it runs: only a detachable tool's call can
-            // go, and a refused call never runs at all.
+            // What the guard needs to take this call out of the abort if the
+            // turn is interrupted while it runs. A refused call never runs, so
+            // it has nothing to take back; every other call carries a spec —
+            // a detachable tool's is parked (with the tool's own label), and a
+            // tool that cannot detach is waited out under its bare name.
             let refused = repeat.refusal(&name, raw_args);
             let park = if refused.is_some() {
                 None
             } else {
-                self.tools
-                    .get(&name)
-                    .filter(|tool| tool.detachable())
-                    .map(|tool| ParkSpec {
-                        label: tool.background_label(
-                            parsed.as_ref().unwrap_or(&serde_json::Value::Null),
-                            self.ctx.unix_style_paths,
-                        ),
-                        tool_id: ctx.call_id.clone(),
-                        background_tasks: Arc::clone(&ctx.background_tasks),
-                        cancel: Arc::new(tokio::sync::Notify::new()),
-                    })
+                let tool = self.tools.get(&name);
+                let detachable = tool.is_some_and(|tool| tool.detachable());
+                let label = match tool {
+                    Some(tool) if detachable => tool.background_label(
+                        parsed.as_ref().unwrap_or(&serde_json::Value::Null),
+                        self.ctx.unix_style_paths,
+                    ),
+                    _ => name.clone(),
+                };
+                Some(ParkSpec {
+                    label,
+                    tool_id: ctx.call_id.clone(),
+                    background_tasks: Arc::clone(&ctx.background_tasks),
+                    detachable,
+                    cancel: Arc::new(tokio::sync::Notify::new()),
+                })
             };
             // A refused call (repeat breaker) resolves immediately instead of
             // executing; boxing keeps the join order == call order.
@@ -1637,6 +1734,7 @@ impl Agent {
         let mut guard = ToolBatchGuard {
             tasks,
             intent: Arc::clone(&self.ctx.park_intent),
+            waitouts: Arc::clone(&self.ctx.park_waitouts),
         };
         let joined =
             futures_util::future::join_all(guard.tasks.iter_mut().map(|task| &mut task.handle));
@@ -2228,10 +2326,12 @@ mod tests {
                     label: "shell: sleep 1".to_string(),
                     tool_id: Some("call_parked".to_string()),
                     background_tasks: Arc::clone(&registry),
+                    detachable: true,
                     cancel: Arc::new(tokio::sync::Notify::new()),
                 }),
             }],
             intent: Arc::new(AtomicU8::new(hrdr_tools::ParkIntent::Park.as_u8())),
+            waitouts: Arc::new(hrdr_tools::ParkWaitOuts::default()),
         };
         drop(guard);
 
@@ -2330,10 +2430,8 @@ mod tests {
         }
     }
 
-    /// Kill is the default and stays the whole story for a call that cannot be
-    /// parked: the guard aborts the task — its work never finishes — and the
-    /// registry is left empty. Covers both arms: Kill intent with a detachable
-    /// tool, and Park intent with a non-detachable one.
+    /// Kill aborting, and a call that never ran, are still aborts: the guard
+    /// kills the task — its work never finishes — and the registry stays empty.
     #[tokio::test]
     async fn the_batch_guard_kills_when_parking_is_not_allowed() {
         let ran = || {
@@ -2351,10 +2449,11 @@ mod tests {
             label: label.to_string(),
             tool_id: Some(label.to_string()),
             background_tasks: Arc::clone(&registry),
+            detachable: true,
             cancel: Arc::new(tokio::sync::Notify::new()),
         };
         let (kill_mode, kill_ran) = ran();
-        let (not_detachable, not_detachable_ran) = ran();
+        let (refused, refused_ran) = ran();
 
         // Kill mode: a detachable call is aborted like it always was.
         drop(ToolBatchGuard {
@@ -2363,14 +2462,17 @@ mod tests {
                 park: Some(park_spec("kill mode")),
             }],
             intent: Arc::new(AtomicU8::new(hrdr_tools::ParkIntent::Kill.as_u8())),
+            waitouts: Arc::new(hrdr_tools::ParkWaitOuts::default()),
         });
-        // Park mode, but the tool was never detachable: same abort.
+        // A refused call never ran, so it has no spec to take it out of the
+        // abort with — still an abort.
         drop(ToolBatchGuard {
             tasks: vec![ToolCallTask {
-                handle: not_detachable,
+                handle: refused,
                 park: None,
             }],
             intent: Arc::new(AtomicU8::new(hrdr_tools::ParkIntent::Park.as_u8())),
+            waitouts: Arc::new(hrdr_tools::ParkWaitOuts::default()),
         });
 
         // Well past both sleeps: a detached task would have set its flag by now.
@@ -2380,12 +2482,84 @@ mod tests {
             "Kill mode aborts the task, it does not detach it"
         );
         assert!(
-            !not_detachable_ran.load(Ordering::Acquire),
-            "a non-detachable call is aborted even in Park mode"
+            !refused_ran.load(Ordering::Acquire),
+            "a call with no spec is aborted even in Park mode"
         );
         assert!(
             registry.lock().unwrap().is_empty(),
             "nothing was parked, so the registry stays empty"
+        );
+    }
+
+    /// Park mode with a tool that cannot detach: the call is **not** killed. It
+    /// keeps running under its bare name, its entry settles with its result, and
+    /// the agent's wait-out count is held until it does — that count is what the
+    /// flush awaits before launching the next turn.
+    #[tokio::test]
+    async fn the_batch_guard_waits_out_a_non_detachable_call() {
+        let registry = Arc::new(Mutex::new(Vec::new()));
+        let waitouts = Arc::new(hrdr_tools::ParkWaitOuts::default());
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            flag.store(true, Ordering::Release);
+            (
+                std::time::Duration::from_millis(80),
+                Ok("wrote it".to_string()),
+            )
+        });
+
+        drop(ToolBatchGuard {
+            tasks: vec![ToolCallTask {
+                handle,
+                park: Some(ParkSpec {
+                    label: "write".to_string(),
+                    tool_id: Some("call_write".to_string()),
+                    background_tasks: Arc::clone(&registry),
+                    detachable: false,
+                    cancel: Arc::new(tokio::sync::Notify::new()),
+                }),
+            }],
+            intent: Arc::new(AtomicU8::new(hrdr_tools::ParkIntent::Park.as_u8())),
+            waitouts: Arc::clone(&waitouts),
+        });
+
+        // The entry exists while the call runs, under the bare tool name, and
+        // the wait-out count is held.
+        let id = {
+            let v = registry.lock().unwrap();
+            assert_eq!(v.len(), 1, "the waited-out call is registered: {v:?}");
+            assert_eq!(v[0].kind, hrdr_tools::BackgroundKind::Tool);
+            assert_eq!(v[0].label, "write", "a wait-out has the minimal label");
+            assert!(!v[0].done);
+            v[0].id
+        };
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), waitouts.wait())
+                .await
+                .is_err(),
+            "the flush waits for this call"
+        );
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), waitouts.wait())
+            .await
+            .expect("the call's completion releases the wait");
+        assert!(
+            ran.load(Ordering::Acquire),
+            "the call ran to completion instead of being killed"
+        );
+        let v = registry.lock().unwrap();
+        let entry = v.iter().find(|t| t.id == id).expect("still registered");
+        assert!(entry.done);
+        assert_eq!(
+            entry.result.as_deref(),
+            Some("wrote it"),
+            "its result is kept, like a parked call's"
+        );
+        assert!(
+            entry.cancel_notify.is_none(),
+            "nothing can cancel a wait-out"
         );
     }
 }

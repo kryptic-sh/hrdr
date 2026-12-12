@@ -162,6 +162,10 @@ pub(crate) enum Action {
     OpenFile(std::path::PathBuf),
     /// Force a full clear + repaint (Ctrl+L), to fix terminal corruption.
     Redraw,
+    /// Send what is typed and deliver the focused pane's queued messages now
+    /// (Ctrl+Enter). Async — see [`App::interrupt_and_flush`] — so the driver
+    /// performs it rather than the key handler.
+    Flush,
 }
 
 /// A render-agnostic clickable rectangle (screen cells), for mouse hit-testing
@@ -874,6 +878,16 @@ pub(crate) struct App {
     /// Cancel is kill-only; [`Self::interrupt_and_flush`] sets `Park` first so
     /// a detachable call finishes in the background instead of dying.
     pub(crate) park_intent: Arc<AtomicU8>,
+    /// The calls that same `Park` abort is letting finish instead of killing — a
+    /// clone of the agent's `ctx.park_waitouts`. The flush waits for them before
+    /// it launches the turn it interrupted for.
+    pub(crate) park_waitouts: Arc<hrdr_tools::ParkWaitOuts>,
+    /// True while [`Self::interrupt_and_flush`] is between its abort and its
+    /// relaunch. The idle background-delivery wake must stay off in that window:
+    /// a call finishing inside it would otherwise launch a turn of its own and
+    /// take the queue the flush is holding. (In production the driver is blocked
+    /// inside the flush, so this is defence in depth rather than the guarantee.)
+    flush_in_flight: bool,
     /// Clickable screen rects for the live panels that close the transcript (the
     /// agent switcher's rows, the TODO list's "finished" row) → what a click on
     /// each one does. They scroll with the transcript, so the frame recomputes
@@ -997,6 +1011,7 @@ impl App {
         let registry = agent.registry();
         let background_tasks = agent.background_tasks();
         let park_intent = agent.park_intent();
+        let park_waitouts = agent.park_waitouts();
         let project_docs_loaded = agent.project_docs().is_some();
         // The agent has already answered "may this directory's files steer this
         // session" (it is jailed, or it is not). Take that answer rather than
@@ -1180,6 +1195,8 @@ impl App {
             toasts: HollerBus::new(),
             background_tasks,
             park_intent,
+            park_waitouts,
+            flush_in_flight: false,
             row_hits: Vec::new(),
             show_done_todos: false,
             show_all_todos: false,
@@ -1403,6 +1420,17 @@ impl App {
         if self.popup.is_some() {
             self.popup_key(key);
             return Action::None;
+        }
+
+        // Ctrl+Enter — "send now": submit the composer and deliver the focused
+        // pane's queued messages at once. Intercepted here, before the editor, so
+        // it works in plain mode and in vim Insert alike: plain's Enter submits
+        // (this has to be told apart from it, which is why `wants_submit`
+        // excludes `ctrl`), and the vim engine would insert a newline because it
+        // excludes Ctrl. A terminal that does not report modifiers cannot tell
+        // it from Enter, the same limitation Shift+Enter has.
+        if key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Action::Flush;
         }
 
         // Completion popup (slash command, `@` mention, argument): Tab and Enter
@@ -3195,19 +3223,75 @@ impl App {
         )));
     }
 
-    /// Interrupt the in-flight turn: a detachable tool call keeps running in the
-    /// background (its result is delivered like any other background task's),
-    /// everything else is killed, and the steering queue is left as it is.
+    /// Ctrl+Enter: send what is typed, then deliver the focused agent's queued
+    /// messages **now** instead of waiting for the turn in flight to reach its
+    /// next round.
     ///
-    /// This is the abort half of the planned Ctrl+Enter "send the queued
-    /// messages now" chord — submitting the composer, flushing the queue and
-    /// relaunching with it is the next slice, so only the tests call it today.
-    #[cfg(test)]
-    pub(crate) fn interrupt_and_flush(&mut self) {
+    /// The composer goes first and through `Enter`'s own path, so a message
+    /// typed while a turn runs rides in the flush. The queue is never drained
+    /// here: the turn is interrupted (a detachable tool call keeps running in
+    /// the background, one that cannot detach is waited out) and the next turn
+    /// is launched with the whole queue, so no message can be lost between the
+    /// abort and the relaunch. Nothing queued is a no-op — an interrupt with
+    /// nothing to deliver would only restart the turn — and so is a compaction,
+    /// which holds the agent and is rewriting the conversation.
+    ///
+    /// A live sub-agent pane is the one exception: its turn is its delegated
+    /// run, which is the thing that will *report back* to the main agent, so it
+    /// is not interrupted. `Enter`'s delivery is all this chord does there; the
+    /// message waits on that agent's own queue, which its turn loop drains at
+    /// its next round.
+    pub(crate) async fn interrupt_and_flush(&mut self) {
+        let key = self.panes.active().key();
+        // A compaction owns the agent and the conversation it is replacing;
+        // there is no turn to interrupt and nothing safe to launch on top.
+        if self.registry.is_compacting(key) {
+            return;
+        }
+        // Whether there was a turn to interrupt *before* the composer goes in:
+        // an idle submit starts its own turn, and that turn is not something to
+        // interrupt a beat later.
+        let was_running = self.running();
+        // Enter's path, exactly: a steer while a turn runs, a normal submit
+        // otherwise (and a command or `!command` still does what it always does).
+        if !self.editor.content().trim().is_empty() {
+            let input = self.editor.content();
+            self.submit_input(input);
+        }
+        if key != hrdr_agent::MAIN_KEY {
+            return;
+        }
+        if self.registry.pending_humans(key) == 0 {
+            // Nothing is waiting: an interrupt would restart the turn with
+            // nothing to add to it, so leave it alone.
+            return;
+        }
+        if !was_running {
+            // There was no turn to interrupt. A submit above started one that
+            // drains the queue itself; with nothing submitted, the leftover
+            // steer gets the turn it was waiting for.
+            if !self.running() {
+                self.launch_turn();
+            }
+            return;
+        }
         // Set before the abort: the batch guard reads it as it drops.
         self.park_intent
             .store(hrdr_tools::ParkIntent::Park.as_u8(), Ordering::Release);
+        self.flush_in_flight = true;
         self.abort_in_flight_turn();
+        // Await the aborted turn before anything else. Its batch guard's `Drop`
+        // is what takes the live calls out of the abort, and the next turn's
+        // `run` stores `Kill` again at its start — a relaunch that raced the
+        // drop would turn the park back into a kill.
+        self.reap_cancelled_turn().await;
+        // Calls that cannot detach keep running; wait them out rather than let
+        // the next turn work on a tree one of them is still writing.
+        self.park_waitouts.wait().await;
+        self.flush_in_flight = false;
+        // The queue survived the abort untouched, and `run` drains it as this
+        // turn's opener and steering messages.
+        self.launch_turn();
     }
 
     /// Abort the turn task and settle what it left open, leaving the steering
@@ -3887,6 +3971,12 @@ impl App {
     /// CANCELLED entry (`task_cancel`) never wakes anyone — the turn it would
     /// spawn has nothing to deliver.
     pub(crate) fn maybe_deliver_background(&mut self) {
+        // A flush in progress holds the queue for the turn it is about to start.
+        // A call that finishes inside that window (a waited-out tool does land
+        // exactly there) must not launch a turn of its own and take it.
+        if self.flush_in_flight {
+            return;
+        }
         // The user's `!command` slot follows the run: a finished or cancelled
         // one is no longer in flight, and its entry stays in the registry for
         // `/background` alone.
@@ -3904,6 +3994,12 @@ impl App {
         if ready {
             self.launch_turn();
         }
+    }
+
+    /// Stand in for a flush being between its abort and its relaunch.
+    #[cfg(test)]
+    pub(crate) fn set_flush_in_flight_for_test(&mut self, in_flight: bool) {
+        self.flush_in_flight = in_flight;
     }
 
     /// Messages handed to the running turn but not yet delivered.
@@ -5077,6 +5173,15 @@ mod tests {
         );
         let id = app.state().id.clone().expect("the session was saved");
         let path = hrdr_app::session_file_path(&app.current_cwd(), &id);
+        // The marker write is off-thread; wait for it to land rather than
+        // assuming `await_saves` means the file is visible (the CI leak-guard
+        // run caught that race). A genuine save failure still fails below.
+        for _ in 0..100 {
+            if path.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         let on_disk = hrdr_app::Session::load_path(&path, app.unix_style_paths())
             .expect("the graceful save is on disk");
         assert!(on_disk.state.clean_shutdown, "the marker is in the file");

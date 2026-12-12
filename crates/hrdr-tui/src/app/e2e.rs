@@ -60,6 +60,9 @@ enum MockReply {
 struct MockServer {
     base_url: String,
     requests: Arc<std::sync::atomic::AtomicUsize>,
+    /// The chat-completions bodies, in request order — what the model was
+    /// actually handed, for a test that has to prove a message reached it.
+    bodies: Arc<Mutex<Vec<String>>>,
     _handle: tokio::task::JoinHandle<()>,
 }
 
@@ -71,6 +74,8 @@ impl MockServer {
         let queue = Arc::new(Mutex::new(VecDeque::from(replies)));
         let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let request_count = Arc::clone(&requests);
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&bodies);
 
         let handle = tokio::spawn(async move {
             loop {
@@ -79,9 +84,17 @@ impl MockServer {
                 };
                 let queue = queue.clone();
                 let requests = Arc::clone(&request_count);
+                let bodies = Arc::clone(&captured);
                 tokio::spawn(async move {
                     requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let (head, _body) = read_request(&mut sock).await;
+                    let (head, body) = read_request(&mut sock).await;
+                    // A `GET …/models` has no body; only chat requests count.
+                    if !body.is_empty() {
+                        bodies
+                            .lock()
+                            .unwrap()
+                            .push(String::from_utf8_lossy(&body).to_string());
+                    }
                     let path = head
                         .lines()
                         .next()
@@ -113,12 +126,18 @@ impl MockServer {
         Self {
             base_url,
             requests,
+            bodies,
             _handle: handle,
         }
     }
 
     fn request_count(&self) -> usize {
         self.requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The chat-completions bodies, in request order.
+    fn bodies(&self) -> Vec<String> {
+        self.bodies.lock().unwrap().clone()
     }
 }
 
@@ -420,6 +439,19 @@ impl Harness {
     fn ctrl(&mut self, c: char) {
         self.app
             .on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    /// Ctrl+Enter, dispatched the way the event loop dispatches it: the key asks
+    /// for a flush and the driver performs it (it has to await the reaped turn).
+    async fn ctrl_enter(&mut self) {
+        let action = self
+            .app
+            .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        assert!(
+            matches!(action, Action::Flush),
+            "Ctrl+Enter is the flush chord"
+        );
+        self.app.interrupt_and_flush().await;
     }
 
     fn type_str(&mut self, s: &str) {
@@ -10962,13 +10994,13 @@ async fn esc_esc_cancels_a_turn_mid_tool_call_and_aborts_the_tool_task() {
     assert!(settled, "the cancelled tool block settled as failed");
 }
 
-/// The inverse of the test above: an interrupt that sets
-/// [`hrdr_tools::ParkIntent::Park`] before aborting does not kill a detachable
-/// call. The `shell` command runs on in the background — its `touch` lands —
-/// and its output becomes a [`hrdr_tools::BackgroundKind::Tool`] registry entry,
-/// `tool_id` matching the call so the dangling-call repair can name it.
+/// Ctrl+Enter delivers the whole queue at once, in a turn that starts
+/// immediately: the composer goes in as a steer, the turn in flight is
+/// interrupted, and everything queued reaches the model in the next request —
+/// none of it lost between the abort and the relaunch. The detachable `shell`
+/// call is parked rather than waited for, so the flush is immediate.
 #[tokio::test]
-async fn an_interrupt_parks_a_live_shell_call_in_the_background() {
+async fn ctrl_enter_flushes_every_queued_message_into_a_turn_started_at_once() {
     if no_user_shell() {
         return;
     }
@@ -10977,25 +11009,86 @@ async fn an_interrupt_parks_a_live_shell_call_in_the_background() {
             name: "shell".to_string(),
             args: r#"{"command":"sleep 2; touch parked-marker; echo parked-output"}"#.to_string(),
         },
-        // Consumed only if the interrupted turn survived: the follow-up round's
-        // request for another completion.
-        MockReply::Text("the interrupt should have prevented this".to_string()),
+        MockReply::Text("after the flush".to_string()),
     ])
     .await;
     let marker = h._tmp.path().join("parked-marker");
 
-    // Start the turn, but do NOT pump to idle — the tool runs for 2s.
+    // Start the turn, but do NOT pump to idle — the tool runs for 1s.
     h.type_str("run the sleep");
     h.press(KeyCode::Enter);
     h.await_tool_start("shell").await;
     // Let the child actually spawn before interrupting.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    h.app.interrupt_and_flush();
-    assert!(!h.app.running(), "the turn was interrupted");
-    // Await the aborted turn task so its future — and with it the batch guard,
-    // whose `Drop` is what parks the call — has run before we look.
-    h.app.reap_cancelled_turn().await;
+    // Two messages typed while the model works: both queue (adjacent human
+    // steers merge), and the flush sends them together.
+    h.type_str("first queued");
+    h.press(KeyCode::Enter);
+    h.type_str("second queued");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.app.steering_len_for_test(),
+        1,
+        "both lines are one queued message"
+    );
+
+    h.ctrl_enter().await;
+
+    // The turn starts now: the detachable call is parked, not waited for.
+    assert!(h.app.running(), "the flush launched its turn immediately");
+    let parked = h
+        .app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t.kind == hrdr_tools::BackgroundKind::Tool)
+        .cloned()
+        .expect("the shell call was parked");
+    assert!(
+        !parked.done,
+        "a detachable call is not waited for: {parked:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "its command is still running, as a parked call should be"
+    );
+
+    // The relaunched turn answers and ends.
+    h.pump().await;
+    assert_eq!(
+        h.app.steering_len_for_test(),
+        0,
+        "the queue was handed to the new turn"
+    );
+
+    // Both messages reached the model, in the request that started that turn.
+    let bodies = h._mock.bodies();
+    assert!(
+        bodies.len() >= 2,
+        "one request per turn: {} bodies",
+        bodies.len()
+    );
+    assert!(
+        bodies[1].contains("first queued") && bodies[1].contains("second queued"),
+        "both queued messages were sent: {}",
+        bodies[1]
+    );
+    assert!(
+        h.app.transcript().iter().any(|e| matches!(
+            &e.kind,
+            EntryKind::User(t) if t.contains("first queued") && t.contains("second queued")
+        )),
+        "and both are shown as delivered"
+    );
+    assert!(
+        h.app
+            .transcript()
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::Assistant(t) if t.contains("after the flush"))),
+        "the flushed turn ran to its reply"
+    );
 
     // The parked call finishes on its own schedule: wait for its entry rather
     // than sleeping a fixed time.
@@ -11048,6 +11141,7 @@ async fn an_interrupt_parks_a_live_shell_call_in_the_background() {
 /// `write`-with-a-slow-hook shape, without needing a hook.
 struct SlowMarkerTool {
     marker: std::path::PathBuf,
+    delay: std::time::Duration,
 }
 
 #[async_trait::async_trait]
@@ -11066,23 +11160,24 @@ impl hrdr_tools::Tool for SlowMarkerTool {
         _args: serde_json::Value,
         _ctx: &hrdr_tools::ToolContext,
     ) -> anyhow::Result<String> {
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::time::sleep(self.delay).await;
         std::fs::write(&self.marker, "ran")?;
         Ok("wrote the marker".to_string())
     }
 }
 
-/// Parking is only for a [`hrdr_tools::Tool::detachable`] call: interrupting a
-/// turn that is running anything else kills it exactly as Esc always has. The
-/// slow tool below never reaches its marker, and nothing is parked.
+/// A call that cannot detach is **waited out**, not killed: the flush holds the
+/// next turn until its tool finishes, so a `write` in flight never overlaps the
+/// model's next request. Its entry settles with its result, which that turn is
+/// then handed, and the composer text that triggered the flush rides with it.
 #[tokio::test]
-async fn an_interrupt_still_kills_a_non_detachable_call() {
+async fn a_non_detachable_call_is_waited_out_before_the_flush_turn_starts() {
     let mut h = Harness::new(vec![
         MockReply::ToolCall {
             name: "slow_marker".to_string(),
             args: "{}".to_string(),
         },
-        MockReply::Text("the interrupt should have prevented this".to_string()),
+        MockReply::Text("after the wait".to_string()),
     ])
     .await;
     let marker = h._tmp.path().join("slow-marker");
@@ -11093,6 +11188,7 @@ async fn an_interrupt_still_kills_a_non_detachable_call() {
             .await
             .register_tool(Arc::new(SlowMarkerTool {
                 marker: marker.clone(),
+                delay: std::time::Duration::from_secs(1),
             })),
         "the test tool is registered on the main agent"
     );
@@ -11103,27 +11199,201 @@ async fn an_interrupt_still_kills_a_non_detachable_call() {
     // Let the tool body actually start before interrupting.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    h.app.interrupt_and_flush();
-    assert!(!h.app.running(), "the turn was interrupted");
-    h.app.reap_cancelled_turn().await;
+    // The chord submits this and then has to wait for the tool before it can
+    // start the turn that carries it.
+    h.type_str("flush me");
+    h.ctrl_enter().await;
 
-    // Well past the tool's 2s deadline: a parked (or merely detached) task would
-    // have left its marker by now.
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     assert!(
-        !marker.exists(),
-        "a non-detachable call is killed, never parked: {} exists",
+        marker.exists(),
+        "the call was waited out, not killed: {} is missing",
         marker.display()
     );
+    let waited = h
+        .app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t.kind == hrdr_tools::BackgroundKind::Tool)
+        .cloned()
+        .expect("the waited-out call is registered");
+    assert_eq!(waited.label, "slow_marker", "a wait-out has a bare label");
+    assert!(waited.done, "it finished before the flush launched");
+    assert!(
+        waited
+            .result
+            .as_deref()
+            .is_some_and(|r| r.contains("wrote the marker")),
+        "and its result is kept: {waited:?}"
+    );
+    assert!(
+        h.app.running(),
+        "the flush's turn started once the call finished"
+    );
+
+    h.pump().await;
+
+    // Both the queued message and the waited-out call's result reached the
+    // model in that turn's request, so neither was lost to the interrupt.
+    let bodies = h._mock.bodies();
+    assert!(bodies.len() >= 2, "one request per turn: {}", bodies.len());
+    assert!(
+        bodies[1].contains("flush me"),
+        "the composer text was delivered: {}",
+        bodies[1]
+    );
+    assert!(
+        bodies[1].contains("wrote the marker"),
+        "the waited-out call's result was delivered: {}",
+        bodies[1]
+    );
+}
+
+/// An empty composer and an empty queue is a no-op: there is nothing to
+/// deliver, so the running turn is left alone rather than restarted.
+#[tokio::test]
+async fn ctrl_enter_with_nothing_to_deliver_does_not_interrupt() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+
+    h.ctrl_enter().await;
+
+    assert!(
+        h.app.running(),
+        "an empty queue and composer must not interrupt the turn"
+    );
+    assert_eq!(h.app.steering_len_for_test(), 0);
+}
+
+/// While the agent is compacting there is no turn to interrupt and the
+/// conversation it is rewriting is not something to launch a turn on top of:
+/// the chord is a no-op, and the queue is left exactly as it was.
+#[tokio::test]
+async fn ctrl_enter_is_a_no_op_while_compacting() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .registry
+        .update(hrdr_agent::MAIN_KEY, |e| e.compacting = true);
+
+    h.type_str("still queued");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.steering_len_for_test(), 1, "the message is queued");
+
+    h.ctrl_enter().await;
+
+    assert!(h.app.compacting(), "nothing stopped the compaction");
+    assert!(!h.app.running(), "and nothing launched a turn");
+    assert_eq!(h.app.steering_len_for_test(), 1, "the queue is untouched");
+}
+
+/// The chord is taken before the editor, so vim Insert gets it too — where
+/// Enter is a newline and the engine would insert one. With nothing running the
+/// chord simply sends, exactly as Enter would.
+#[tokio::test]
+async fn ctrl_enter_works_from_vim_insert() {
+    let mut h = Harness::new(vec![MockReply::Text("got it".to_string())]).await;
+    h.app.editor = Box::new(hrdr_editor::VimEngine::new());
+    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+    h.app.on_key(key('i'));
+    assert!(h.app.editor.is_insert(), "i entered Insert");
+    for c in "vim queued".chars() {
+        h.app.on_key(key(c));
+    }
+    assert_eq!(h.app.editor.content().trim_end(), "vim queued");
+
+    h.ctrl_enter().await;
+
+    assert_eq!(
+        h.app.editor.content().trim_end(),
+        "",
+        "the chord sent the draft; it did not edit it into a newline"
+    );
+    h.pump().await;
     assert!(
         h.app
-            .background_tasks
-            .lock()
-            .unwrap()
+            .transcript()
             .iter()
-            .all(|t| t.kind != hrdr_tools::BackgroundKind::Tool),
-        "nothing was parked"
+            .any(|e| matches!(&e.kind, EntryKind::User(t) if t.trim_end() == "vim queued")),
+        "and the message ran as a turn"
     );
+}
+
+/// A flush between its abort and its relaunch owns the queue. The idle
+/// background-delivery wake must not act on a call that finishes inside that
+/// window — a waited-out call lands exactly there — or it would launch a turn of
+/// its own and take the messages the flush is holding.
+#[tokio::test]
+async fn a_background_completion_cannot_steal_the_flush_queue() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: 1,
+            kind: hrdr_tools::BackgroundKind::Tool,
+            label: "slow_marker".to_string(),
+            done: true,
+            result: Some("wrote it".to_string()),
+            ..Default::default()
+        });
+
+    h.app.set_flush_in_flight_for_test(true);
+    h.app.maybe_deliver_background();
+    assert!(
+        !h.app.running(),
+        "the wake left the queue for the flush's own turn"
+    );
+
+    // Once the flush is over the wake does what it always did.
+    h.app.set_flush_in_flight_for_test(false);
+    h.app.maybe_deliver_background();
+    assert!(
+        h.app.running(),
+        "with nothing holding it back it wakes the model"
+    );
+}
+
+/// The chord acts on the focused pane: on a live sub-agent's pane the composer
+/// goes to *that* agent, and main's turn and queue are untouched. A sub-agent's
+/// turn is its delegated run, so it is not interrupted — its own loop drains the
+/// queue at its next round.
+#[tokio::test]
+async fn ctrl_enter_sends_to_the_focused_subagent_and_leaves_main_alone() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.type_str("for main");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.pending().len(), 1, "main has a queued message");
+
+    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "ok");
+    h.app.registry.update(sub_key, |e| {
+        e.running = true;
+        e.done = false;
+    });
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+
+    h.type_str("for the sub");
+    h.ctrl_enter().await;
+
+    assert!(
+        h.app
+            .registry
+            .pending(sub_key)
+            .iter()
+            .any(|m| m.contains("for the sub")),
+        "the focused sub-agent's queue got it"
+    );
+    assert_eq!(
+        h.app.pending().len(),
+        1,
+        "main's queue is untouched: {:?}",
+        h.app.pending()
+    );
+    assert!(h.app.running(), "and main's turn was not interrupted");
 }
 
 /// `/commands` opens a picker of the discovered commands; Enter inserts the

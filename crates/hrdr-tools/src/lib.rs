@@ -277,8 +277,9 @@ pub enum BackgroundKind {
     Cron,
     Command,
     /// A tool call moved to the background when the user interrupted the turn
-    /// instead of being killed. Only a tool whose [`Tool::detachable`] is true
-    /// can become one. For now it is retained and pruned like
+    /// instead of being killed. A call to a [`Tool::detachable`] tool becomes
+    /// one, and so does a call that is waited out instead (its entry is what
+    /// says a call is still finishing). For now it is retained and pruned like
     /// [`BackgroundKind::Task`], is not counted as a running command, and does
     /// not appear in the command panel.
     Tool,
@@ -417,17 +418,20 @@ impl BackgroundStatus {
 ///
 /// [`ToolContext::park_intent`] carries the choice as an `AtomicU8` so the
 /// frontend that aborts the turn can set it immediately before the abort,
-/// without taking the agent's lock. Only a call to a [`Tool::detachable`] tool
-/// can be parked; everything else is killed, exactly as it was before parking
-/// existed.
+/// without taking the agent's lock. A call to a [`Tool::detachable`] tool is
+/// moved into the background registry; one that cannot detach keeps running and
+/// is counted in [`ToolContext::park_waitouts`], so the frontend that issued the
+/// flush can wait for it before launching the turn it interrupted for. Both
+/// only apply to a `Park` abort; every other abort kills, as it always did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ParkIntent {
     /// Abort the in-flight call. The default, and what every abort did before
     /// parking existed.
     #[default]
     Kill,
-    /// Move each detachable in-flight call into the background registry
-    /// ([`BackgroundKind::Tool`]) and let it finish there.
+    /// Take back each in-flight call: a detachable one moves into the background
+    /// registry ([`BackgroundKind::Tool`]) and finishes there, and one that
+    /// cannot detach is left running and counted as a wait-out.
     Park,
 }
 
@@ -449,6 +453,75 @@ impl ParkIntent {
         } else {
             Self::Kill
         }
+    }
+}
+
+/// The live tool calls a `Park` abort let finish instead of killing.
+///
+/// A call to a tool that is not [`detachable`](Tool::detachable) is kept running
+/// by the turn's batch guard and counted here, because the turn that owned it is
+/// gone and the frontend that interrupted the turn is about to start another
+/// one. The frontend waits on [`wait`](Self::wait) so the next turn never
+/// overlaps the tree the call may still be writing — a `write` or an `edit`
+/// mid-flight, say.
+#[derive(Debug, Default)]
+pub struct ParkWaitOuts {
+    /// How many waited-out calls are still running.
+    live: Mutex<usize>,
+    /// Signalled when `live` returns to zero.
+    idle: tokio::sync::Notify,
+}
+
+impl ParkWaitOuts {
+    /// Record one call that will be waited out. Called before the call's task is
+    /// watched, so a `wait` after the abort cannot miss it.
+    pub fn begin(&self) {
+        *self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+    }
+
+    /// One waited-out call finished. Wakes every waiter once the last one does.
+    pub fn end(&self) {
+        let mut live = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *live = live.saturating_sub(1);
+        if *live == 0 {
+            self.idle.notify_waiters();
+        }
+    }
+
+    /// Wait until no waited-out call is running.
+    pub async fn wait(&self) {
+        loop {
+            // Registering before the count is read is what makes a completion
+            // between the two a wakeup rather than a missed message:
+            // `notify_waiters` stores no permit to be consumed later.
+            let notified = self.idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if *self
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                == 0
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Whether every waited-out call has finished.
+    pub fn is_empty(&self) -> bool {
+        *self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            == 0
     }
 }
 
@@ -540,6 +613,10 @@ pub struct ToolContext {
     /// and the agent's turn loop stores [`ParkIntent::Kill`] again when the next
     /// turn starts, so parking is a one-shot instruction for one abort.
     pub park_intent: Arc<std::sync::atomic::AtomicU8>,
+    /// Calls a `Park` abort is letting finish instead of killing — see
+    /// [`ParkWaitOuts`]. The frontend that issued the flush awaits them before
+    /// it launches the turn it interrupted for.
+    pub park_waitouts: Arc<ParkWaitOuts>,
     /// Post-edit hooks from `[[hooks]]` config (formatters, mostly), run by
     /// `edit`/`write` after a successful mutation.
     pub hooks: Arc<Vec<Hook>>,
@@ -603,6 +680,7 @@ impl ToolContext {
             memory_global: None,
             background_tasks: Arc::new(Mutex::new(Vec::new())),
             park_intent: Arc::new(std::sync::atomic::AtomicU8::new(ParkIntent::Kill.as_u8())),
+            park_waitouts: Arc::new(ParkWaitOuts::default()),
             hooks: Arc::new(Vec::new()),
             lsp: None,
             sandbox: Arc::new(SandboxPolicy::unconfined()),
@@ -1841,11 +1919,13 @@ pub trait Tool: Send + Sync {
     /// Whether a call to this tool that is already running may be moved to the
     /// background when the user interrupts the turn, instead of being killed.
     ///
-    /// Fast tools (read, write, edit, grep) keep the default: aborting them
-    /// loses nothing worth waiting for. A long-running call (`shell`, an MCP
-    /// tool) opts in so its work can finish detached and report through the
+    /// Fast tools (read, write, edit, grep) keep the default: their call is
+    /// **waited out** rather than killed or detached, so a write in flight
+    /// finishes before the next turn starts. A long-running call (`shell`, an
+    /// MCP tool) opts in so its work can finish detached and report through the
     /// background registry: the turn's `ToolBatchGuard` parks a live call there
-    /// when the interrupt intent is `Park`.
+    /// when the interrupt intent is `Park`, and the frontend does not wait for
+    /// it.
     fn detachable(&self) -> bool {
         false
     }
@@ -3652,8 +3732,8 @@ mod tests {
 
     // ---- detach defaults ----
 
-    /// Fast tools are never moved to the background: aborting them loses
-    /// nothing worth waiting for, and their label is their name.
+    /// Fast tools are never moved to the background: an interrupt waits them
+    /// out instead, and their label is their name.
     #[test]
     fn detachable_is_off_by_default_and_labels_the_tool_name() {
         for tool in [&ReadTool as &dyn Tool, &WriteTool, &EditTool, &GrepTool] {
@@ -3663,6 +3743,39 @@ mod tests {
                 tool.name()
             );
         }
+    }
+
+    /// A wait-out is not over until every started call has ended, and a call
+    /// started while one is already running is counted too — the flush that
+    /// awaits it must not launch a turn on top of either.
+    #[tokio::test]
+    async fn wait_outs_wait_for_every_live_call() {
+        let waitouts = ParkWaitOuts::default();
+        assert!(waitouts.is_empty(), "nothing is running yet");
+
+        waitouts.begin();
+        waitouts.begin();
+        assert!(!waitouts.is_empty(), "two calls are in flight");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), waitouts.wait())
+                .await
+                .is_err(),
+            "wait returns only once both have finished"
+        );
+
+        waitouts.end();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), waitouts.wait())
+                .await
+                .is_err(),
+            "one call is still running"
+        );
+
+        waitouts.end();
+        tokio::time::timeout(std::time::Duration::from_secs(1), waitouts.wait())
+            .await
+            .expect("the last completion releases the wait");
+        assert!(waitouts.is_empty());
     }
 
     // ---- tool scoping ----

@@ -303,21 +303,22 @@ Run `scripts/notes.sh` for the changelog draft.
 
 ### Keybindings
 
-| Key                       | Action                                                                                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Enter`                   | Send; **while a reply runs, queues it** (delivered with the next tool result, else sent as its own turn)                                   |
-| `Alt+Enter` / `\`+`Enter` | Insert a newline (`Shift+Enter` too, where supported)                                                                                      |
-| `Up` / `Down`             | Recall previous inputs (single-line); drive the `/` menu                                                                                   |
-| `@name` / `@path`         | Mention a sub-agent (routes to it), attach a file (an image or PDF goes as the file, not its bytes), or attach a directory's listing       |
-| `Ctrl+G`                  | Edit the input in `$EDITOR` / `$VISUAL`                                                                                                    |
-| `PageUp/Down`, mouse      | Scroll the transcript; `End` follows the newest output                                                                                     |
-| Drag in the transcript    | Select text; releasing copies it to the clipboard (a toast confirms)                                                                       |
-| `Ctrl+]`                  | Paste the clipboard: text into the input, image or PDF bytes as an attachment, a copied file (`text/uri-list`) read from disk and attached |
-| `Ctrl+L`                  | Clear + repaint the screen                                                                                                                 |
-| `Ctrl+S`                  | Stash the input (a stack); on an empty input, pop the newest stash back                                                                    |
-| `Ctrl+C`                  | Clear a non-empty input; on an empty one, interrupt the running turn or `!command`                                                         |
-| `Esc` twice               | Interrupt the running turn or `!command`                                                                                                   |
-| `Ctrl+C` twice            | Quit when idle with an empty input; `Ctrl+Q` quits at once                                                                                 |
+| Key                       | Action                                                                                                                                                                                                                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Enter`                   | Send; **while a reply runs, queues it** (delivered with the next tool result, else sent as its own turn)                                                                                                                                                                                                                              |
+| `Ctrl+Enter`              | **Send now**: submit what is typed, then deliver the whole queue at once by interrupting the reply in flight. A long `shell`/MCP call keeps running in the background; a fast tool call is waited out first. No-op with nothing queued, or while compacting. Without modifier reporting from the terminal it arrives as plain `Enter` |
+| `Alt+Enter` / `\`+`Enter` | Insert a newline (`Shift+Enter` too, where supported)                                                                                                                                                                                                                                                                                 |
+| `Up` / `Down`             | Recall previous inputs (single-line); drive the `/` menu                                                                                                                                                                                                                                                                              |
+| `@name` / `@path`         | Mention a sub-agent (routes to it), attach a file (an image or PDF goes as the file, not its bytes), or attach a directory's listing                                                                                                                                                                                                  |
+| `Ctrl+G`                  | Edit the input in `$EDITOR` / `$VISUAL`                                                                                                                                                                                                                                                                                               |
+| `PageUp/Down`, mouse      | Scroll the transcript; `End` follows the newest output                                                                                                                                                                                                                                                                                |
+| Drag in the transcript    | Select text; releasing copies it to the clipboard (a toast confirms)                                                                                                                                                                                                                                                                  |
+| `Ctrl+]`                  | Paste the clipboard: text into the input, image or PDF bytes as an attachment, a copied file (`text/uri-list`) read from disk and attached                                                                                                                                                                                            |
+| `Ctrl+L`                  | Clear + repaint the screen                                                                                                                                                                                                                                                                                                            |
+| `Ctrl+S`                  | Stash the input (a stack); on an empty input, pop the newest stash back                                                                                                                                                                                                                                                               |
+| `Ctrl+C`                  | Clear a non-empty input; on an empty one, interrupt the running turn or `!command`                                                                                                                                                                                                                                                    |
+| `Esc` twice               | Interrupt the running turn or `!command`                                                                                                                                                                                                                                                                                              |
+| `Ctrl+C` twice            | Quit when idle with an empty input; `Ctrl+Q` quits at once                                                                                                                                                                                                                                                                            |
 
 Pass `--vim` (or set `vim = true` in the config file) for an
 [hjkl](https://github.com/kryptic-sh/hjkl) vim editor in the input pane instead
@@ -333,8 +334,9 @@ of the default plain input. It starts in Normal mode, and:
 - `u` undoes a history recall or a stash pop, bringing the draft back.
 - Every yank and delete goes to the OS clipboard; a failed write raises a toast.
 - hrdr keeps some keys in every mode: `Up`/`Down` (history), `Ctrl+C`, `Ctrl+S`,
-  `Ctrl+G`, `Ctrl+L`, `Ctrl+Q` and `Ctrl+]` as in the table above.
-  `Ctrl+U`/`Ctrl+D` scroll the transcript from idle Normal mode.
+  `Ctrl+Enter` (send now, in Insert too), `Ctrl+G`, `Ctrl+L`, `Ctrl+Q` and
+  `Ctrl+]` as in the table above. `Ctrl+U`/`Ctrl+D` scroll the transcript from
+  idle Normal mode.
 - There is no `:` command line. hrdr's `/name` and `:name` commands are typed as
   text, in Insert mode.
 

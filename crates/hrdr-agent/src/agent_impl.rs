@@ -1624,6 +1624,13 @@ impl Agent {
         Arc::clone(&self.ctx.park_intent)
     }
 
+    /// The calls a `Park` abort is letting finish instead of killing — see
+    /// [`hrdr_tools::ParkWaitOuts`]. The frontend that issued the abort awaits
+    /// them before it starts the turn it interrupted for.
+    pub fn park_waitouts(&self) -> Arc<hrdr_tools::ParkWaitOuts> {
+        Arc::clone(&self.ctx.park_waitouts)
+    }
+
     /// The sub-agents this agent is holding — the frontend steers, displays, and
     /// drives further turns on them through this handle. See [`AgentRegistry`].
     pub fn registry(&self) -> AgentRegistry {

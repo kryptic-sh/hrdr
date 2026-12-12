@@ -218,14 +218,18 @@ impl EditorEngine for PlainEngine {
         // Enter sends — UNLESS it's a newline gesture: Shift+Enter (only on
         // terminals that report it), Alt+Enter (reported by far more
         // terminals), or a trailing backslash (`\`+Enter, works everywhere).
+        // Ctrl+Enter is not a submit either: the host takes it as its own
+        // "send the queued messages now" chord, once, at the app level.
         key.key == crate::EditorKeyCode::Enter
+            && !key.ctrl
             && !key.shift
             && !key.alt
             && !self.pending_backslash()
     }
 
     fn keybind_hint(&self) -> &'static str {
-        "Enter=send · Alt/Shift+Enter or \\+Enter=newline · Ctrl+G=$EDITOR · Ctrl+C×2=quit"
+        "Enter=send · Ctrl+Enter=send queued now · Alt/Shift+Enter or \\+Enter=newline · \
+         Ctrl+G=$EDITOR · Ctrl+C×2=quit"
     }
 
     fn desired_rows(&mut self, width: u16, max: u16) -> u16 {
@@ -326,6 +330,23 @@ mod tests {
             type_str(&mut e, "b");
             assert_eq!(e.content(), "a\nb", "shift={shift} alt={alt}");
         }
+    }
+
+    /// Ctrl+Enter belongs to the host: it is its "send the queued messages now"
+    /// chord, so the engine must not submit on it — and since the host takes the
+    /// key before the engine sees it, the engine's own Enter handling (a
+    /// newline) is only the fallback for a caller that feeds it directly.
+    #[test]
+    fn ctrl_enter_does_not_submit() {
+        let mut e = PlainEngine::new();
+        type_str(&mut e, "a");
+        let ctrl_enter = EditorKey {
+            ctrl: true,
+            ..enter(false, false)
+        };
+        assert!(!e.wants_submit(&ctrl_enter));
+        e.feed_key(ctrl_enter);
+        assert_eq!(e.content(), "a\n");
     }
 
     #[test]

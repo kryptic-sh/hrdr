@@ -14,12 +14,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   guard moves each running `detachable()` call (default `false`; `shell` and MCP
   tools opt in) into a `BackgroundKind::Tool` registry entry, labelled by
   `background_label()`, which settles with the call's own result and is
-  delivered like any other background task's. A non-detachable call is still
-  killed, and every existing abort — Esc-Esc, cancel, quit — stays kill-only.
-  The dangling-call repair answers a parked call with "moved to background task
-  #N" instead of `[interrupted]`, and `task_cancel` stops a parked call. No key
-  binding sets `Park` yet: this slice is the mechanism, so nothing in the UI
-  uses it. (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
+  delivered like any other background task's. A non-detachable call is kept
+  running and waited out before the flush's next turn, so the model never works
+  on a tree a tool is still writing. Every existing abort — Esc-Esc, cancel,
+  quit — stays kill-only. The dangling-call repair answers a parked call with
+  "moved to background task #N" instead of `[interrupted]`, and `task_cancel`
+  stops a parked call. (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-tui`).
+
+- **Ctrl+Enter sends the queued messages now.** It submits the composer through
+  Enter's own path, interrupts the reply in flight, awaits the reaped turn and
+  any waited-out tool call, then launches a turn with the whole queue — nothing
+  is lost. Detachable calls (`shell`, MCP) keep running in the background; fast
+  calls are waited out and their results are delivered. Empty queue plus empty
+  composer, and compaction, are no-ops; peer messages stay on the normal queue.
+  Plain mode no longer treats Ctrl+Enter as Enter, and the chord is intercepted
+  above the editor so vim Insert gets it too; a terminal that does not report
+  modifiers cannot distinguish it from Enter. (`crates/hrdr-editor`,
+  `crates/hrdr-tui`).
 
 ### Fixed
 

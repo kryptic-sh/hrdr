@@ -158,68 +158,24 @@ only the list. Delete a line when its question is answered.
   subscription) — keep `originator: hrdr`, identify the dashboard discrepancy,
   and decide whether to adopt `x-codex-turn-state` / `x-openai-subagent`.
   _Session coordination and queued work → Queue item 5._
-- **Send the queued messages now (Ctrl+Enter).** Decided 2026-12-12: Ctrl+Enter
-  submits the composer (if anything is typed, so it rides in the flush) and then
-  flushes **every** queued human message immediately — it interrupts the
-  in-flight model stream rather than waiting for a tool boundary. A **fast tool
-  call** (read/write/edit) is allowed to finish; a **long one** (shell, MCP) is
-  detached to the background and its output delivered when it finishes — the
-  detachability seam in the item below, ideally the same `BackgroundTask`
-  registration `shell background: true` already uses. A tool that can be neither
-  detached nor interrupted is **waited out**, and the flush fires as soon as it
-  finishes (before the next model request). That is what makes the interrupt
-  safe for a long build or command. Peer messages are not swept in; they follow
-  the normal queue. The queue already merges adjacent human steers, so the flush
-  delivers what that merge produced. Plain mode's `wants_submit` must exclude
-  `key.ctrl` so the chord is distinguishable (it currently accepts Ctrl+Enter as
-  a submit). The same chord works in vim Insert by intercepting `Enter` + `CTRL`
-  at the app level **before** the editor, not inside the engine (vim excludes
-  Ctrl and would insert a newline). Where the terminal does not report
-  modifiers, Ctrl+Enter arrives as plain Enter and cannot be distinguished — the
-  same limitation as Shift+Enter. The interrupted turn must relaunch with the
-  drained messages and lose none of them, and an empty queue plus empty composer
-  is a no-op, not an interrupt; an idle turn with a non-empty queue launches a
-  turn with it. It applies to the focused pane (main or a live sub-agent) and is
-  a no-op while compacting. The detach mechanism it depends on has landed (see
-  the item below); what is missing is the chord and the flush. _Session
-  coordination and queued work → Queue item 6._
-- **Detach a foreground task so a message can land** — the mechanism shipped
-  2026-12-12: `Tool::detachable()` (default false; `shell` and MCP opt in),
-  `ToolContext::park_intent` (`Arc<AtomicU8>`: `Kill` by default, `Park` set by
-  the frontend before aborting), `ToolBatchGuard` parking a live detachable call
-  into a `BackgroundKind::Tool` entry that its collector settles with
-  `done`/`result`/`finished_at`, and the dangling-call repair answering a parked
-  call with "moved to background task #N". `App::interrupt_and_flush` is the
-  park-setting abort half (no key binding yet). What is left: the Ctrl+Enter
-  chord — submit the composer, flush every queued human message, relaunch with
-  them and lose none: plain mode's `wants_submit` must exclude `key.ctrl` (it
-  accepts Ctrl+Enter as a submit today), vim Insert needs the chord intercepted
-  before the engine, and a terminal that does not report modifiers cannot tell
-  it from Enter. A **non-detachable** tool is still _killed_, not waited out, so
-  the flush slice has to decide whether to wait for one before relaunching. Two
-  races for that slice: (a) it must await the aborted turn
-  (`reap_cancelled_turn`) before launching the next one, because `Agent::run`
-  resets the intent to `Kill` when a turn starts — a relaunch raced ahead of the
-  guard's `Drop` would reset the flag before the park decision; make the await
-  structural in `interrupt_and_flush` (make it async) rather than trusting the
-  caller. (b) `maybe_deliver_background` on the idle tick can launch a turn by
-  itself right after the abort (any `done && !delivered` entry), so that wake
-  must be disarmed until the reap completes. Live log routing for an
-  already-running call is the optional last slice (the final result is complete;
-  the live tail is not). A parked call's transcript block is still settled as
-  interrupted by the abort while its panel row says running — decide how the
-  block should read ("moved to background #N") in the same slice. _Session
-  coordination and queued work → Queue item 7._
+- **Detaching a running call — two presentation leftovers.** The mechanism and
+  the Ctrl+Enter chord shipped 2026-12-12 (`Tool::detachable()`,
+  `ToolContext::park_intent`/`park_waitouts`, the `BackgroundKind::Tool` entry,
+  and `App::interrupt_and_flush`). What is still open: live log routing for an
+  already-running call (the final result is complete; the live tail is not), and
+  a parked call's transcript block is still settled as interrupted by the abort
+  while its panel row says running — decide how the block should read ("moved to
+  background #N").
 - **One messaging seam — remaining open design questions** — queue ownership
   (Q1), cross-session child discovery (Q2), sub-agent grant/revoke, DM
   surfacing, child-to-main visibility and sub-agent caps (Q4), in-process
   delivery rules (Q5), and `task_steer`/`drain_background` migration (Q6).
-  _Session coordination and queued work → Queue item 8 /
+  _Session coordination and queued work → Queue item 6 /
   [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md)._
 - **`git branch -D` guard vs explicit user approval** — build a per-call
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
-  coordination and queued work → Queue item 10._
+  coordination and queued work → Queue item 8._
 - **Background command deliveries can lose their spool pointer.**
   `run_background_command` re-truncates the already-bounded body with
   `truncate_middle(&formatted, COMMAND_REPORT_MAX_BYTES)`, which cuts from the
@@ -239,16 +195,16 @@ only the list. Delete a line when its question is answered.
   page-up, F-keys are free), a popup that refreshes live instead of a snapshot,
   and whether the panel reads the session-wide registry or the viewed agent's
   (sub-agent commands are invisible either way). _Session coordination and
-  queued work → Queue item 11._
+  queued work → Queue item 9._
 - **Sub-agent transcript restart** — covered by
   [plan 06](plan/06-subagent-lifecycle.md): persist each run's pointer, restore
   it as a row (read-only history first), retain a finished agent so work can be
   sent back, then headless parity. _Session coordination and queued work → Queue
-  item 12._
+  item 10._
 - **Gemini provider and Google AI subscription support** — choose ToS-compliant
   Path A (native Gemini API-key provider) and/or Path B (unmodified `agy` /
   `gemini-cli` headless/ACP). _Session coordination and queued work → Queue
-  item 13._
+  item 11._
 - **Persistent error/notice log and errors panel** — keybinding (`Ctrl+E` is the
   plain editor's end-of-line, `crates/hrdr-editor/src/plain.rs:173`, and vim may
   claim it, so prefer F2 or `/errors` unless that binding is displaced), whether
@@ -259,7 +215,7 @@ only the list. Delete a line when its question is answered.
   subscriber writes to a file (e.g. `$XDG_STATE_HOME/hrdr/hrdr.log`, falling
   back to a temp path) plus an in-memory ring the panel reads, never to stderr
   while the alt screen is up. Warnings are included; `RUST_LOG` still controls
-  the file's verbosity. _Session coordination and queued work → Queue item 14._
+  the file's verbosity. _Session coordination and queued work → Queue item 12._
 - **Forked session `named_by_user` pin** — whether `Session::fork` inherits
   `named_by_user` or starts auto-named so `rename_session` can rename it. _Known
   behaviour to revisit._
@@ -334,7 +290,8 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 4. **Start mode, and the mode after a submit.** [read + ran] The engine starts
    in Normal and `set_content("")` after a submit leaves it there, so every
    message starts with `i`. **Question:** start (and return after submit) in
-   Insert or Normal; and should Ctrl+Enter or Alt+Enter submit from Insert? S.
+   Insert or Normal; and should Alt+Enter submit from Insert? (Ctrl+Enter now
+   always submits — it is the flush chord.) S.
 5. **Which clipboard a yank or delete reaches.** [read] Every `x`/`d`/`c`/`y`
    goes to the OS clipboard (`record_yank_to_host` in hjkl-engine's
    `editor.rs`), as if `clipboard=unnamedplus` were always set, so deleting a
@@ -427,27 +384,7 @@ push each verified slice to `main` before proceeding to the next slice.
    (missing/mis-categorized/miscounted)? adopt `x-codex-turn-state` /
    `x-openai-subagent`? Then implement evidenced parity, and never log tokens or
    send private request contents as diagnostics.
-6. **Send a queued message now.** No binding exists; `drain_steering` delivers
-   at the top of the next round after the current tool calls finish
-   (`crates/hrdr-agent/src/turn_loop.rs:590`). The Ctrl-key handler uses
-   C/Q/L/S/]/G/U/D only, but Ctrl+Enter is not free: in plain mode
-   `PlainEngine::wants_submit` (`crates/hrdr-editor/src/plain.rs:217-225`)
-   accepts Enter without checking `key.ctrl`, so the key already submits and a
-   new chord would need `!key.ctrl` added there, or a different binding. Vim
-   mode excludes Ctrl. Decide: cancel the stream and re-request, finish running
-   tools then deliver, or reorder only; one message or the whole queue; whether
-   peer messages waiting behind a busy agent are included; what happens to
-   `Steered`/timestamps.
-7. **Detach a foreground task.** Detached-from-start shipped (`background: true`
-   → `BackgroundKind::Command`, streaming log, cancel). Detaching an
-   already-running foreground `shell` call still needs a supervisor task
-   outliving the tool call and a `ToolBatchGuard` handoff instead of abort
-   (`crates/hrdr-agent/src/turn_loop.rs:502`). The UI has somewhere for it to
-   land: the TUI renders running `BackgroundKind::Command` rows in the
-   background panel, with a clickable status-bar count. Decide detachable tools
-   (`shell` yes, MCP no), the "moved to background, id N" result, and how the
-   detached call joins the existing command panel.
-8. **One messaging seam.** Plan 01's code trace is complete (2026-12-08);
+6. **One messaging seam.** Plan 01's code trace is complete (2026-12-08);
    nothing implemented. **Decided 2026-12-03:** every agent — main and sub-agent
    alike — gets the same peer chat interface (`sessions` / `message_session`),
    but a sub-agent's peer access is off by default and is granted by the main
@@ -459,7 +396,7 @@ push each verified slice to `main` before proceeding to the next slice.
    was sent, a reply arrives as just another message (no read receipt, no
    blocking ask). That makes each sub-agent an addressable endpoint
    (`PeerIdentity.agent` is always `"main"` today); this seam and the
-   authenticated envelope (item 9) carry the identity. Still open, for the owner
+   authenticated envelope (item 7) carry the identity. Still open, for the owner
    (`docs/plan/01-messaging-seam.md:206-288`): Q1 queue ownership; Q2 child
    discovery outside its session; Q4 how the grant is represented and revoked,
    how the main agent sees a DM — a message, a notice or a transcript entry —
@@ -467,7 +404,7 @@ push each verified slice to `main` before proceeding to the next slice.
    means for per-repo sub-agent caps and provenance; Q5 in-process delivery
    rules; Q6 migration of `task_steer`/`drain_background`. Item 1's sub-agent
    peer parity belongs to this work.
-9. **Authenticated agent-to-agent messaging.** Decisions recorded:
+7. **Authenticated agent-to-agent messaging.** Decisions recorded:
    install→session→child Ed25519 chain, `0600` install key in the config
    directory, signed envelope on every transport, TCP+Noise IK first, configured
    peers + presence broadcast, `[[peers]]` trust store, text only
@@ -489,44 +426,44 @@ push each verified slice to `main` before proceeding to the next slice.
    there is no relay. Nothing implemented; starts after plan 01. Still open:
    same-machine token handshake vs key-only, and the attachment channel shape
    (`docs/plan/03-remote-messaging.md`).
-10. **`git branch -D` guard.** `branch -D`/`--delete --force` is still blocked
-    (`crates/hrdr-tools/src/guardrails.rs:228-244`). Plain `-d` is the intended
-    safe path: git deletes a fully pushed branch itself — its commits are on the
-    upstream — and refuses only what would be lost, and the guard's message
-    tells the agent to try `-d` first. `git push origin --delete` remains
-    unguarded (the push rules match only `--force` and `--no-verify`,
-    `guardrails.rs:98-108`). Decide: build a per-call approval channel, or
-    accept the user running `-D` themselves; and whether remote branch delete
-    gets the same gate. Keep `git branch -d` allowed, and do not open a hole
-    that makes an unapproved delete one flag away.
-11. **Background commands panel — presentation left.** Slices 1 and 2 shipped
-    (2026-12-11, 2026-12-12): a status-bar running count
-    (`StatusRole::Background`, rendered only while one runs, with its click rect
-    computed from the laid-out bar), a live panel of running
-    `BackgroundKind::Command` rows (clicking a row opens that command's detail),
-    `/background` (bare lists every command, `<id>` opens one; the popup is a
-    snapshot showing `log`, plus `result` when finished), and retention —
-    `BackgroundTask::finished_at` set on completion and on cancel,
-    `drain_background` keeping a finished command for
-    `BACKGROUND_COMMAND_RETENTION` (10 minutes) instead of pruning it at
-    delivery, with a running command never expiring. The idle auto-delivery turn
-    is kept, so the model still learns the command ended. What remains is
-    presentation: keyboard selection, a live popup, and whether the panel reads
-    the session-wide registry or the viewed agent's (sub-agent commands are
-    invisible either way). Plan:
-    [04-background-panel.md](plan/04-background-panel.md).
-12. **Let a sub-agent be restarted from its persisted transcript.** Only the
+8. **`git branch -D` guard.** `branch -D`/`--delete --force` is still blocked
+   (`crates/hrdr-tools/src/guardrails.rs:228-244`). Plain `-d` is the intended
+   safe path: git deletes a fully pushed branch itself — its commits are on the
+   upstream — and refuses only what would be lost, and the guard's message tells
+   the agent to try `-d` first. `git push origin --delete` remains unguarded
+   (the push rules match only `--force` and `--no-verify`,
+   `guardrails.rs:98-108`). Decide: build a per-call approval channel, or accept
+   the user running `-D` themselves; and whether remote branch delete gets the
+   same gate. Keep `git branch -d` allowed, and do not open a hole that makes an
+   unapproved delete one flag away.
+9. **Background commands panel — presentation left.** Slices 1 and 2 shipped
+   (2026-12-11, 2026-12-12): a status-bar running count
+   (`StatusRole::Background`, rendered only while one runs, with its click rect
+   computed from the laid-out bar), a live panel of running
+   `BackgroundKind::Command` rows (clicking a row opens that command's detail),
+   `/background` (bare lists every command, `<id>` opens one; the popup is a
+   snapshot showing `log`, plus `result` when finished), and retention —
+   `BackgroundTask::finished_at` set on completion and on cancel,
+   `drain_background` keeping a finished command for
+   `BACKGROUND_COMMAND_RETENTION` (10 minutes) instead of pruning it at
+   delivery, with a running command never expiring. The idle auto-delivery turn
+   is kept, so the model still learns the command ended. What remains is
+   presentation: keyboard selection, a live popup, and whether the panel reads
+   the session-wide registry or the viewed agent's (sub-agent commands are
+   invisible either way). Plan:
+   [04-background-panel.md](plan/04-background-panel.md).
+10. **Let a sub-agent be restarted from its persisted transcript.** Only the
     main agent resumes; a sub-agent's transcript is never read back and the id
     counter restarts per process. Needs a way to re-open a finished/interrupted
     run's transcript (the background-task registry would carry the path), a
     decision on continue-same-agent vs fresh-seeded, and how a resumed run
     appends to a file whose id counter restarted.
-13. **Gemini provider — ToS-compliant paths.** The owner must choose Path A
+11. **Gemini provider — ToS-compliant paths.** The owner must choose Path A
     (native `gemini://` API-key provider + `crates/hrdr-llm/src/gemini.rs`, SSE,
     `thoughtSignature`, effort→`thinkingConfig`, `inlineData`) or Path B
     (unmodified `agy`/`gemini-cli` as an opaque headless/ACP backend). No Gemini
     provider exists. Never reuse consumer OAuth (Google Clause 6).
-14. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
+12. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
     transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
     persist: a client warning and sandbox degradation each emit one
     (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds
@@ -1044,12 +981,13 @@ live here:
   `hrdr-tools` cleaner a fuzz target. Add a corpus from real `hudr`/`git`
   output.
 
-- **Popups become full-screen pages with a clickable close.** Requested
-  2026-12-12: the notice popup (goals, `/background <id>`, tool output) and the
-  selectors should render as a full-page overlay on top of the transcript, not a
-  small floating box, with an `[X]` in the top-right corner that closes on click
-  (Esc keeps working). The overlay owns the whole transcript area; the status
-  row and input stay as they are.
+- **Ctrl+Enter cannot interrupt a focused sub-agent.** The chord flushes the
+  main pane's queue, but on a sub-agent pane it only submits (the message is
+  drained by that run's own loop). A sub-agent's "turn" is its delegated
+  background run: aborting it discards the run's report and there is no relaunch
+  path (`send_prompt` refuses an idle agent). Making sub-agents interruptible
+  needs a supervisor that can park the run, keep its report, and relaunch it
+  with the queued message — the plan-06 slice-2 lifecycle work.
 
 - **LSP `auto` recovers a degraded server only after an idle sweep.** A server
   that wedges and is then reached by an edit before the sweeper removes it is
@@ -1058,6 +996,14 @@ live here:
   docs say so, but the recovery is timing-dependent — decide whether `auto`
   should always retry a degraded server, and if so when (per edit, per idle
   window, or behind a `/lsp restart`).
+
+- **`await_saves` ignores whether a save succeeded.** It waits on a `Notify`,
+  not on `TurnMsg::SaveDone`'s result, so a final save that fails (a lock
+  contention, a full disk) leaves no file and the quit proceeds as if it had
+  written one; a test that loads the file straight after can even race the write
+  (the CI leak-guard run caught the graceful-exit test doing exactly that, now
+  polling in the test). Make `await_saves` consume the results and have the
+  graceful exit report a failed marker write.
 
 - **hudr's in-process status line** — [plan 05](plan/05-statusline-usage.md)
   shipped 2026-12-12: the custom command (`statusline_command` /

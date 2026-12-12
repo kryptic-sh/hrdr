@@ -206,6 +206,20 @@ impl Tool for WebFetchTool {
     fn read_only(&self) -> bool {
         true
     }
+    /// A web request can block for the HTTP client's timeout, and it never
+    /// writes the tree — a flush should leave it running in the background
+    /// rather than freeze the UI waiting for it.
+    fn detachable(&self) -> bool {
+        true
+    }
+    fn background_label(&self, args: &serde_json::Value, _unix_style_paths: bool) -> String {
+        let what = args
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .map(|url| crate::truncate_inline(url, 60))
+            .unwrap_or_else(|| self.name().to_string());
+        format!("fetch: {what}")
+    }
     fn name(&self) -> &'static str {
         "fetch"
     }
@@ -315,6 +329,19 @@ impl Tool for WebSearchTool {
 
     fn read_only(&self) -> bool {
         true
+    }
+    /// Like [`WebFetchTool`], a search can block on the HTTP client and never
+    /// writes the tree, so a flush parks it instead of waiting it out.
+    fn detachable(&self) -> bool {
+        true
+    }
+    fn background_label(&self, args: &serde_json::Value, _unix_style_paths: bool) -> String {
+        let what = args
+            .get("query")
+            .and_then(serde_json::Value::as_str)
+            .map(|query| crate::truncate_inline(query, 60))
+            .unwrap_or_else(|| self.name().to_string());
+        format!("search: {what}")
     }
     fn name(&self) -> &'static str {
         "search"

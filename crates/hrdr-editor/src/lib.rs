@@ -532,7 +532,8 @@ impl EditorEngine for VimEngine {
     }
 
     fn keybind_hint(&self) -> &'static str {
-        "Esc=normal · Enter(normal)=send · Ctrl+G=$EDITOR · Ctrl+C×2=quit"
+        "Esc=normal · Enter(normal)=send · Ctrl+Enter=send queued now · Ctrl+G=$EDITOR · \
+         Ctrl+C×2=quit"
     }
 
     /// The screen rows the buffer wraps to at `width` — counted by the engine,

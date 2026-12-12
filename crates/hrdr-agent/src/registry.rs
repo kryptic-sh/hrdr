@@ -917,6 +917,23 @@ impl AgentRegistry {
         self.pending_peers(key) > 0
     }
 
+    /// How many **human** messages are waiting on agent `key`'s queue. Peer
+    /// deliveries are excluded: the Ctrl+Enter flush delivers what the user
+    /// queued and leaves a peer message to the normal queue.
+    pub fn pending_humans(&self, key: u64) -> usize {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .and_then(|e| {
+                    e.steering
+                        .lock()
+                        .ok()
+                        .map(|q| q.iter().filter(|steer| steer.peer.is_none()).count())
+                })
+                .unwrap_or(0)
+        })
+    }
+
     /// How many peer messages are waiting on the agent's queue.
     pub fn pending_peers(&self, key: u64) -> usize {
         self.with(|v| {
@@ -1403,6 +1420,26 @@ mod tests {
         live.prune();
         let keys = live.with(|v| v.iter().map(|e| e.key).collect::<Vec<_>>());
         assert_eq!(keys, vec![1, 2]);
+    }
+
+    #[test]
+    fn pending_humans_ignores_peer_messages() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+
+        // A peer delivery is not a human message: Ctrl+Enter must not flush it.
+        let mut peer = crate::Steer::plain("from another session");
+        peer.peer = Some(crate::PeerIdentity {
+            session_id: "s".to_string(),
+            session_name: "n".to_string(),
+            cwd: "/".to_string(),
+            agent: "main".to_string(),
+        });
+        live.enqueue(1, peer);
+        assert_eq!(live.pending_humans(1), 0, "a peer is not a human steer");
+
+        live.enqueue(1, crate::Steer::plain("typed by the user"));
+        assert_eq!(live.pending_humans(1), 1);
     }
 
     #[test]

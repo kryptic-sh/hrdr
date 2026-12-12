@@ -252,7 +252,8 @@ pub(crate) async fn run_loop(
             retention_activity.note_user_input();
         }
         Action::Redraw => terminal.clear()?,
-        Action::None => {}
+        // A launch line cannot ask for a flush; the chord is a key.
+        Action::Flush | Action::None => {}
     }
 
     loop {
@@ -381,6 +382,11 @@ pub(crate) async fn run_loop(
                                 terminal_title_sent = None;
                             }
                             Action::Redraw => terminal.clear()?,
+                            // Ctrl+Enter: send what is typed and deliver the
+                            // queued messages now. Awaited here because the
+                            // event loop is what can drive it (the app has to
+                            // reap the turn it interrupted before relaunching).
+                            Action::Flush => app.interrupt_and_flush().await,
                             Action::None => {}
                         }
                     }
