@@ -297,6 +297,14 @@ fn publish_background_report(
     if let Ok(mut v) = registry.lock()
         && let Some(t) = v.iter_mut().find(|t| t.id == id)
     {
+        // A cancelled row is terminal, so it never gains a result: the cancel
+        // took what it had, and `CancelledBackground::finished_on_its_own` is
+        // read off that. The cancel's bounded abort-await keeps the usual settle
+        // path out, but a worker whose abort timed out can still reach here, and
+        // writing then would revive a row the cancel already reported on.
+        if t.cancelled {
+            return;
+        }
         // The note and the cap describe the delivery, not a stretch: appended per
         // stretch the note repeats mid-text (after a truncation note that no
         // longer describes what follows it), and each stretch's own cap would add
@@ -2396,15 +2404,17 @@ fn already_finished_reply(id: u64, row: &hrdr_tools::FinishedBackground) -> Stri
     )
 }
 
-/// Mark background row `id` cancelled unless it owes a report right now, and
-/// say which happened: `true` means a report is owed, so the row was left
-/// deliverable — a report is not what a cancel takes.
+/// Mark background row `id` cancelled unless it is still live right now, and say
+/// which happened: `true` means a report is owed, or the row was re-armed and is
+/// running again, so it was left deliverable — a report is not what a cancel
+/// takes.
 ///
 /// The check and the mark share one acquisition. `cancel_background_task`
 /// decides under its own lock and returns, so re-locking to stamp the row
-/// leaves a window where a steered continuation publishes a new report in
-/// between: the row would then be marked cancelled and pruned with that report
-/// dropped, while the reply says it was delivered.
+/// leaves a window where a steered continuation re-arms it (`done` cleared while
+/// a new stretch runs) or publishes a new report: the row would then be marked
+/// cancelled and pruned with that report dropped, while the reply said nothing
+/// had changed. So only a row still finished, with nothing owed, is marked.
 fn mark_cancelled_unless_owed(
     tasks: &std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>,
     id: u64,
@@ -2413,7 +2423,7 @@ fn mark_cancelled_unless_owed(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match v.iter_mut().find(|t| t.id == id) {
-        Some(t) if hrdr_tools::report_is_owed(t) => true,
+        Some(t) if !t.done || hrdr_tools::report_is_owed(t) => true,
         Some(t) => {
             t.cancelled = true;
             false
@@ -2620,17 +2630,19 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 // whose answer is delivered.
                 Some(hrdr_tools::CancelOutcome::AlreadyFinished(_)) => {
                     if mark_cancelled_unless_owed(&ctx.background_tasks, id) {
-                        // A report landed between the decision above and this
-                        // mark: a steered continuation can publish in that
-                        // window. A report is not what a cancel takes, so the
-                        // row is left deliverable and the reply says so, rather
-                        // than the report being pruned under a "delivered" one.
+                        // Something landed between the decision above and this
+                        // mark: a steered continuation can publish a new report
+                        // in that window, or re-arm the row for another stretch
+                        // (`done` cleared with the earlier answer still on it).
+                        // Either way the cancel found a live row, and a report is
+                        // not what a cancel takes — so it is left deliverable,
+                        // and the reply does not claim the run was pruned.
                         return Ok(format!(
-                            "Background task #{id} published its report just as the cancel \
-                             reached it, so it was not stopped: that report is still owed to you \
-                             and will be delivered. It worked in YOUR working directory, so \
-                             anything it wrote is still there; check `git diff` and keep or \
-                             revert it yourself."
+                            "Background task #{id} was still live when the cancel reached it — a \
+                             report had just landed, or a steer had started another stretch — so \
+                             it was not stopped: its report is still owed to you and will be \
+                             delivered. It worked in YOUR working directory, so anything it wrote \
+                             is still there; check `git diff` and keep or revert it yourself."
                         ));
                     }
                     (hrdr_tools::BackgroundKind::Task, false)
@@ -3399,6 +3411,50 @@ mod background_publication_tests {
             delivered.matches(WRITE_HANDBACK_NOTE).count(),
             1,
             "the hand-back note rides once, on the delivery"
+        );
+    }
+
+    /// **A cancelled row never gains a result.** The cancel took what the row had
+    /// and its outcome is the terminal word on it; a settle that reaches the
+    /// publisher afterwards — a worker whose bounded abort-await timed out — must
+    /// not revive the row and make `CancelledBackground::finished_on_its_own`
+    /// describe state that arrived after the cancel.
+    #[test]
+    fn a_settle_after_the_cancel_does_not_revive_the_row() {
+        let ctx = hrdr_tools::ToolContext::new(tempfile::tempdir().unwrap().path());
+        let registry = Arc::clone(&ctx.background_tasks);
+        let id = 5151;
+        let finished_at = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(30))
+            .expect("the system clock is after 1970");
+        registry.lock().unwrap().push(hrdr_tools::BackgroundTask {
+            id,
+            kind: hrdr_tools::BackgroundKind::Task,
+            label: "explore".to_string(),
+            done: true,
+            cancelled: true,
+            delivered: true,
+            result: Some("taken by the cancel".to_string()),
+            finished_at: Some(finished_at),
+            ..Default::default()
+        });
+
+        publish_background_report(&registry, id, "late settle".to_string(), false);
+
+        let row = registry.lock().unwrap()[0].clone();
+        assert_eq!(
+            row.result.as_deref(),
+            Some("taken by the cancel"),
+            "the late settle is not written onto a row the cancel finished"
+        );
+        assert!(
+            !hrdr_tools::report_is_owed(&row),
+            "so the cancelled row stays undeliverable: {row:?}"
+        );
+        assert_eq!(
+            row.finished_at,
+            Some(finished_at),
+            "nor does it move the time the row ended at"
         );
     }
 
@@ -4689,6 +4745,37 @@ mod attachment_tests {
             "a row that owes a report is left deliverable: {v:?}"
         );
         assert!(hrdr_tools::report_is_owed(&v[1]));
+    }
+
+    /// **A row a steer re-armed as the cancel decides is not marked cancelled.**
+    /// The cancel decided on a finished row and returned; a steered continuation
+    /// then cleared `done` to run another stretch, with the answer it already
+    /// delivered still on the row. That row is live again, so the mark must leave
+    /// it alone instead of stamping it cancelled under a reply that says nothing
+    /// was discarded.
+    #[test]
+    fn a_row_rearmed_as_the_cancel_decides_is_not_marked_cancelled() {
+        let tasks = std::sync::Mutex::new(vec![hrdr_tools::BackgroundTask {
+            id: 1,
+            done: false,
+            delivered: true,
+            result: Some("the answer already read".to_string()),
+            ..Default::default()
+        }]);
+
+        assert!(
+            mark_cancelled_unless_owed(&tasks, 1),
+            "a re-armed row is live: it is left alone, not pruned"
+        );
+        let v = tasks.lock().unwrap();
+        assert!(
+            !v[0].cancelled,
+            "a row running another stretch is not a cancel's to take: {v:?}"
+        );
+        assert!(
+            !hrdr_tools::report_is_owed(&v[0]),
+            "its earlier answer was delivered, so nothing is owed yet — the new stretch will publish"
+        );
     }
 
     /// **A cancel of a sub-agent row whose report was delivered prunes it.** Its

@@ -1909,45 +1909,21 @@ impl App {
         // command can end between the running check above and the cancel, and
         // the cancel then reports that from the row as it found it — so this
         // never claims a stop for work that had already finished on its own.
-        let (message, note) = match hrdr_tools::cancel_background_task(
-            &self.background_tasks,
+        let (message, note) = cancel_reply(
+            hrdr_tools::cancel_background_task(
+                &self.background_tasks,
+                shell.bg_id,
+                std::time::SystemTime::now(),
+            ),
             shell.bg_id,
-            std::time::SystemTime::now(),
-        ) {
-            // The row finished — and handed its output to the model — before the
-            // cancel reached it. Nothing was stopped, so the delivery stands and
-            // no "I cancelled it" note belongs in history.
-            Some(hrdr_tools::CancelOutcome::AlreadyFinished(_)) => {
-                self.system(format!(
-                    "background command #{} had already finished — its output was already delivered",
-                    shell.bg_id
-                ));
-                return;
-            }
-            // It had finished, but nothing had read the result yet: the cancel
-            // takes that result away. Saying it was cancelled before it finished
-            // would claim a subprocess was stopped that had already exited.
-            Some(hrdr_tools::CancelOutcome::Cancelled(row)) if row.finished_on_its_own => (
-                format!(
-                    "background command #{} had already finished — its output was discarded, not \
-                     delivered",
-                    shell.bg_id
-                ),
-                format!(
-                    "I ran `{}` in the shell; it had already finished by the time I cancelled it, \
-                     so its output was discarded instead of reaching you.",
-                    shell.command
-                ),
-            ),
-            _ => (
-                format!("cancelled background command #{}", shell.bg_id),
-                format!(
-                    "I ran `{}` in the shell but cancelled it before it finished.",
-                    shell.command
-                ),
-            ),
-        };
+            &shell.command,
+        );
         self.system(message);
+        let Some(note) = note else {
+            // The output had already reached the model, so nothing was stopped
+            // and no "I cancelled it" note belongs in history.
+            return;
+        };
         match self.agent.try_lock() {
             Ok(mut a) => a.push_user_note(note),
             Err(_) => {
@@ -4237,6 +4213,51 @@ impl App {
     }
 }
 
+/// What a cancel of `!command` #`bg_id` actually did, worded for both audiences
+/// that hear it: the message on screen, and the note pushed into history —
+/// `None` when the output had already reached the model and nothing was
+/// stopped, so no "I cancelled it" note belongs there.
+fn cancel_reply(
+    outcome: Option<hrdr_tools::CancelOutcome>,
+    bg_id: u64,
+    command: &str,
+) -> (String, Option<String>) {
+    match outcome {
+        // The row finished — and handed its output to the model — before the
+        // cancel reached it: nothing was stopped, so the delivery stands.
+        Some(hrdr_tools::CancelOutcome::AlreadyFinished(_)) => (
+            format!(
+                "background command #{bg_id} had already finished — its output was already \
+                 delivered"
+            ),
+            None,
+        ),
+        // It had finished, but nothing had read the result yet: the cancel takes
+        // that result away. Saying it was cancelled before it finished would
+        // claim a subprocess was stopped that had already exited.
+        Some(hrdr_tools::CancelOutcome::Cancelled(row)) if row.finished_on_its_own => (
+            format!(
+                "background command #{bg_id} had already finished — its output was discarded, \
+                 not delivered"
+            ),
+            Some(format!(
+                "I ran `{command}` in the shell; it had already finished by the time I cancelled \
+                 it, so its output was discarded instead of reaching you."
+            )),
+        ),
+        // Still running when the cancel arrived, so it was stopped and the
+        // result it would have produced is gone. `None` is the row already
+        // pruned: the process outlived its registry entry, and the cancel is
+        // what the user asked for either way.
+        Some(hrdr_tools::CancelOutcome::Cancelled(_)) | None => (
+            format!("cancelled background command #{bg_id}"),
+            Some(format!(
+                "I ran `{command}` in the shell but cancelled it before it finished."
+            )),
+        ),
+    }
+}
+
 /// Wheel over an open picker: scroll lines move the highlight (which the view
 /// follows); any other event is swallowed — the modal owns the mouse.
 fn selector_wheel<T>(sel: &mut Selector<T>, kind: MouseEventKind) {
@@ -5574,5 +5595,76 @@ mod tests {
             vec![adopted],
             "and the adopted session's own list is what a save would write"
         );
+    }
+
+    /// **A cancel reply is worded for what the cancel actually did.** The TUI
+    /// built this choice inline and nothing pinned it, so the difference
+    /// between a stopped process, a result the cancel took away, and an output
+    /// the model had already read could drift unnoticed.
+    #[test]
+    fn a_cancel_reply_says_what_the_cancel_actually_did() {
+        let (message, note) = super::cancel_reply(
+            Some(hrdr_tools::CancelOutcome::Cancelled(
+                hrdr_tools::CancelledBackground {
+                    kind: hrdr_tools::BackgroundKind::Command,
+                    finished_on_its_own: true,
+                },
+            )),
+            7,
+            "cargo test",
+        );
+        assert_eq!(
+            message,
+            "background command #7 had already finished — its output was discarded, not delivered",
+            "a result the cancel took is described as discarded, not as a stopped process"
+        );
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "I ran `cargo test` in the shell; it had already finished by the time I \
+                 cancelled it, so its output was discarded instead of reaching you."
+            ),
+            "the model is told its output never arrives"
+        );
+
+        let (message, note) = super::cancel_reply(
+            Some(hrdr_tools::CancelOutcome::Cancelled(
+                hrdr_tools::CancelledBackground {
+                    kind: hrdr_tools::BackgroundKind::Command,
+                    finished_on_its_own: false,
+                },
+            )),
+            7,
+            "cargo test",
+        );
+        assert_eq!(message, "cancelled background command #7");
+        assert_eq!(
+            note.as_deref(),
+            Some("I ran `cargo test` in the shell but cancelled it before it finished."),
+            "a stopped command is described as stopped"
+        );
+
+        let (message, note) = super::cancel_reply(
+            Some(hrdr_tools::CancelOutcome::AlreadyFinished(
+                hrdr_tools::FinishedBackground {
+                    kind: hrdr_tools::BackgroundKind::Command,
+                    cancelled: false,
+                },
+            )),
+            7,
+            "cargo test",
+        );
+        assert_eq!(
+            message,
+            "background command #7 had already finished — its output was already delivered"
+        );
+        assert_eq!(note, None, "the delivery stands, so no note belongs there");
+
+        let (message, note) = super::cancel_reply(None, 7, "cargo test");
+        assert_eq!(
+            message, "cancelled background command #7",
+            "a pruned row is still the cancel the user asked for"
+        );
+        assert!(note.is_some(), "and the model is told it did not finish");
     }
 }

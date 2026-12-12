@@ -3128,6 +3128,19 @@ mod tests {
                 kind: BackgroundKind::Command,
                 ..Default::default()
             });
+            // Re-armed by a steered continuation: `done` is cleared while the
+            // earlier stretch's answer is still on the row. It is running again,
+            // so the cancel stops a live stretch — the same answer as row 3,
+            // which is what separates reading `done` before the marks below from
+            // reading it after.
+            v.push(BackgroundTask {
+                id: 4,
+                kind: BackgroundKind::Task,
+                done: false,
+                result: Some("earlier stretch".to_string()),
+                finished_at: Some(finished_at),
+                ..Default::default()
+            });
         }
 
         assert_eq!(
@@ -3189,6 +3202,21 @@ mod tests {
                 Some(now),
                 "a running entry is stamped with when it was stopped"
             );
+        }
+
+        assert_eq!(
+            cancel_background_task(&tasks, 4, now),
+            Some(CancelOutcome::Cancelled(CancelledBackground {
+                kind: BackgroundKind::Task,
+                finished_on_its_own: false,
+            })),
+            "a re-armed row was running again: `done` is set by the cancel, so reading it \
+             after the mark would call this a row that had ended by itself"
+        );
+        {
+            let v = tasks.lock().unwrap();
+            let rearmed = v.iter().find(|t| t.id == 4).expect("the row survives");
+            assert!(rearmed.cancelled && rearmed.done, "{rearmed:?}");
         }
     }
 
