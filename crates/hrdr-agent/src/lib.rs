@@ -6392,8 +6392,10 @@ mod tests {
     #[test]
     fn drain_background_retains_only_unexpired_commands() {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
-        let long_ago =
-            std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(2 * 60 * 60));
+        // Past the configured sub-agent window, whatever default the build uses.
+        let long_ago = std::time::SystemTime::now()
+            .checked_sub(2 * agent.registry.retention_window())
+            .expect("the system clock is after 1970");
         {
             let reg = agent.background_tasks();
             let mut v = reg.lock().unwrap();
@@ -6414,7 +6416,7 @@ mod tests {
                 kind: hrdr_tools::BackgroundKind::Command,
                 label: "watch: running".to_string(),
                 done: false,
-                finished_at: long_ago,
+                finished_at: Some(long_ago),
                 ..Default::default()
             });
             // Finished and delivered with no timestamp: no window to sit in.
@@ -6443,7 +6445,7 @@ mod tests {
                 label: "explore: old".to_string(),
                 done: true,
                 result: Some("old news".to_string()),
-                finished_at: long_ago,
+                finished_at: Some(long_ago),
                 ..Default::default()
             });
             // A cancelled sub-agent, finished just now: it cannot be steered and
@@ -6494,7 +6496,7 @@ mod tests {
     fn drain_background_keeps_the_row_of_a_still_addressable_run() {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         let long_ago = std::time::SystemTime::now()
-            .checked_sub(std::time::Duration::from_secs(2 * 60 * 60))
+            .checked_sub(2 * agent.registry.retention_window())
             .expect("the system clock is after 1970");
         {
             let reg = agent.background_tasks();
