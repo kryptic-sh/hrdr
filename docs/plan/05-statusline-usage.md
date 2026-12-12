@@ -1,10 +1,13 @@
 # 05 — Custom status line, usage stats and hudr
 
-Status: **slice B shipped 2026-12-12; native hudr mode pending a hudr release.**
-The custom `statusline_command` path is live (config/env/flag, payload on stdin,
-ANSI on stdout, spawn/timeout/failure handling, tests through a fake command).
-The `hudr` library feature split is still a prerequisite for the in-process path
-and is being done in that repo; see the backlog for what remains.
+Status: **shipped 2026-12-12.** The custom `statusline_command` path and the
+in-process hudr bar are live. hudr's renderer is the **default** status row
+(`statusbar_renderer = "hudr"`), and the built-in section layout is the
+`statusbar_renderer = "native"` opt-out; `statusline_command` outranks both. A
+hudr row is one row and publishes no click targets (the clickable `bg N` count
+belongs to the native bar), and a hudr `wrap` layout is not used yet. What
+remains — hudr learning the flat payload keys, the custom command's
+process-group kill — is in the [backlog](../backlog.md).
 
 ## What is wanted
 
@@ -27,9 +30,11 @@ returns the ANSI bar.
 ## What exists today (verified 2026-12-12)
 
 - **The status bar.** `StatusInputs` / `status_sections` / `StatusRole`
-  (`crates/hrdr-app/src/status.rs`) build the bar in-process; `draw_statusbar`
-  publishes a hit rect for the running-command count that `App::on_mouse`
-  dispatches. Modes are `none | truncate | wrap` (`statusbar` / `--statusbar`).
+  (`crates/hrdr-app/src/status.rs`) build the built-in bar in-process;
+  `draw_statusbar` publishes a hit rect for the running-command count that
+  `App::on_mouse` dispatches. Modes are `none | truncate | wrap` (`statusbar` /
+  `--statusbar`), and `statusbar_renderer` (`hudr` default, `native` opt-out)
+  picks what draws the row.
 - **Usage.** `AgentUsage` (`crates/hrdr-agent/src/usage.rs`) already accumulates
   `tokens_in`, `tokens_out`, `cache_read_tokens`, `cache_write_tokens`,
   `cache_measured_tokens`, `cost_usd`, `cost_partial`, and last-call/context
@@ -105,9 +110,9 @@ only when a call has been priced (`cost_usd > 0`; a zero with `cost_partial`
 means "unknown", not "free"), `vim` only when the input pane has vim modes,
 `subagents` only when there are any (running entries first, then idle — the
 counts are all this document knows). Omitting an unknown figure keeps hudr from
-rendering a zero, and `statusline_command = "hudr"` shows the real figures
-today. What remains is hudr learning the flat keys (and its 0.4.1 release for
-the in-process path); see the backlog.
+rendering a zero, and both paths — the custom command and hudr's in-process
+renderer — show the real figures today. What remains is hudr learning the flat
+keys; see the backlog.
 
 ## Design
 
@@ -189,7 +194,10 @@ the in-process path); see the backlog.
 2. hrdr: ANSI→spans parser + the JSON payload builder, with tests.
 3. Custom command: config/env/flag, spawn/timeout/refresh, failure handling,
    tests through a fake command script.
-4. `statusbar = "hudr"` in-process mode once hudr publishes the feature split.
+4. In-process hudr mode — **shipped 2026-12-12** as
+   `statusbar_renderer = "hudr"` (the default), with `native` as the opt-out.
+   hrdr keeps the `[hudr]` table as raw TOML and lets hudr's
+   `Config::apply_value` merge it.
 5. Provider quota/rate-limit fields, per provider, behind "reported" checks —
    Anthropic shipped 2026-12-12 (see "Provider-reported extras"); the other
    backends report no quota.

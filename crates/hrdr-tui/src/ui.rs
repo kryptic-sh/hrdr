@@ -15,6 +15,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::app::statusline;
 use crate::app::{App, Entry, EntryKind, HitRect, SelectionSpan, StatusBarMode};
 use crate::theme::Theme;
 use hrdr_agent::EntryId;
@@ -103,20 +104,26 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         })
     };
     let input_idx = section(&mut constraints, input_height).expect("the input pane always renders");
-    // Status bar: hidden (0 rows), one row (truncate), or wrapped (≤4 rows). It
-    // renders as a block, so it carries the same padding as the transcript's —
-    // two columns either side, and a blank row above and below. That top row is
-    // what separates it from the tinted input pane above.
-    let (sb_left, sb_right, sb_background) = build_status_sections(app);
-    let sb_inner = inner_width(area.width as usize);
-    // A custom status-line command renders exactly one row once it has something
-    // to say: its line, or — when no line has ever landed — the failure that
-    // explains why. Until then the native bar sizes the row, so start-up looks
-    // unchanged.
+    // Status bar: hidden (0 rows), one row (truncate or any custom line), or
+    // wrapped (≤4 rows). It renders as a block, so it carries the same padding
+    // as the transcript's — two columns either side, and a blank row above and
+    // below. That top row is what separates it from the tinted input pane above.
+    //
+    // A custom status-line command, once it has something to say, and the
+    // embedded hudr bar both own the row on their own terms and are one row
+    // tall: the built-in sections are not built at all then, since nothing
+    // would draw them.
     let custom_row = app.status_line.line().is_some() || app.status_line.shows_error();
+    let hudr_row = app.hudr_bar_active();
+    let (sb_left, sb_right, sb_background) = if custom_row || hudr_row {
+        (Vec::new(), Vec::new(), None)
+    } else {
+        build_status_sections(app)
+    };
+    let sb_inner = inner_width(area.width as usize);
     let sb_rows: u16 = match app.statusbar_mode {
         StatusBarMode::None => 0,
-        _ if custom_row => 1,
+        _ if custom_row || hudr_row => 1,
         StatusBarMode::Truncate => 1,
         StatusBarMode::Wrap => {
             // Wrap packs both sides into the flow; size for the combined set.
@@ -2340,6 +2347,36 @@ fn draw_statusbar(
             )),
             area,
         );
+        return;
+    }
+    // The embedded hudr bar: hrdr's default renderer, one row tall, painted with
+    // hudr's own layout and theme. Its spans are cached against the payload, the
+    // width and hrdr's `[hudr]` table, so a frame that changed nothing does not
+    // re-render. No hit rects are published — the row is hudr's, and
+    // select-to-copy reads the painted cells like any other block.
+    if app.hudr_bar_active() {
+        let (input, payload) = statusline::hudr_input(app);
+        {
+            let spans =
+                app.hudr_bar
+                    .line(&input, payload, inner as u16, app.hudr_overrides.as_ref());
+            // Only the first rendered line is painted: the row is one row, and
+            // hudr's default layout truncates to the width it was given.
+            f.render_widget(
+                Paragraph::new(render_block(
+                    vec![Line::from(spans.to_vec())],
+                    width,
+                    Color::Reset,
+                    None,
+                )),
+                area,
+            );
+        }
+        // A `[hudr]` table hudr rejects is reported once; the bar it paints is
+        // still the loaded config's.
+        if let Some(notice) = app.hudr_bar.take_notice() {
+            app.toasts.warn(notice);
+        }
         return;
     }
     let (lines, placed) = match app.statusbar_mode {

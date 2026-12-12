@@ -396,13 +396,14 @@ async fn a_hidden_bar_runs_no_command_and_re_showing_it_asks_again() {
     assert_eq!(runs(), 2, "re-showing the bar re-runs the command");
 }
 
-/// With no command configured the built-in bar is what draws, exactly as before
-/// this feature existed: no payload is built, nothing is spawned, and the model
-/// and session sections are where they always were.
+/// With no command configured and the native renderer selected, the built-in bar
+/// is what draws, exactly as before hudr became the default: no payload is
+/// built, nothing is spawned, and the model and session sections are where they
+/// always were.
 #[tokio::test]
 async fn the_native_bar_is_untouched_without_a_command() {
     let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::native().await;
     h.app.state_mut().name = "native".to_string();
 
     let painted = h.render();
@@ -418,4 +419,253 @@ async fn the_native_bar_is_untouched_without_a_command() {
     assert!(h.app.status_line.error().is_none(), "and nothing failed");
     // Nothing was spawned, so nothing arrives on the channel.
     assert!(h.rx.try_recv().is_err(), "no status-line run was started");
+}
+
+/// hudr's embedded bar is the default status row: it draws hudr's own segments,
+/// and publishes none of the built-in bar's hit rects — a running command's
+/// clickable ` bg N ` count included.
+#[tokio::test]
+async fn the_default_status_row_is_hudrs_bar_with_no_hit_rects() {
+    let mut h = Harness::new(vec![]).await;
+    // The native bar would draw a clickable count for this command.
+    push_background_command(&mut h, 41, "shell: sleep 30", "");
+
+    let painted = h.render();
+    let row = status_row(&painted);
+    // hudr's Nerd token icon: a segment the built-in bar never draws, so its
+    // presence is what proves hudr's renderer owns the row.
+    assert!(
+        row.contains('\u{f062}'),
+        "hudr's token segment is on the row: {row:?}\n{painted}"
+    );
+    assert!(
+        !row.contains(" bg 1 "),
+        "the built-in count is not on hudr's row: {row:?}\n{painted}"
+    );
+    assert!(
+        h.app.background_button.is_none(),
+        "hudr's row publishes no hit rects"
+    );
+}
+
+/// `statusbar_renderer = "native"` is the opt-out: the built-in bar is back,
+/// count rect and all, and none of hudr's segments are drawn.
+#[tokio::test]
+async fn the_native_renderer_draws_the_built_in_bar_and_its_count() {
+    let mut h = Harness::native().await;
+    h.app.state_mut().name = "native".to_string();
+    push_background_command(&mut h, 41, "shell: sleep 30", "");
+
+    let painted = h.render();
+    let row = status_row(&painted);
+    assert!(
+        row.contains(" bg 1 "),
+        "the built-in bar counts the running command: {row:?}\n{painted}"
+    );
+    assert!(
+        row.contains("native"),
+        "and right-aligns the session badge: {row:?}\n{painted}"
+    );
+    assert!(
+        h.app.background_button.is_some(),
+        "the count publishes its click rect"
+    );
+    assert!(
+        !row.contains('\u{f062}'),
+        "no hudr segment is drawn: {row:?}\n{painted}"
+    );
+}
+
+/// hrdr's `[hudr]` table is layered over hudr's own config: `layout.left`
+/// replaces the segment list, so the row is hudr's render and not the built-in
+/// bar's.
+#[tokio::test]
+async fn a_hudr_override_table_changes_the_row() {
+    let mut plain = Harness::new(vec![]).await;
+    let plain_screen = plain.render();
+    let plain_row = status_row(&plain_screen).trim().to_string();
+    assert!(
+        plain_row.contains('\u{f062}'),
+        "the default hudr layout draws its token segment: {plain_row:?}"
+    );
+
+    let mut overridden = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| {
+            ui.hudr = Some(
+                toml::from_str("color = \"never\"\nlayout.left = [\"model\"]")
+                    .expect("a valid override table"),
+            );
+        },
+    )
+    .await;
+    let screen = overridden.render();
+    let row = status_row(&screen).trim().to_string();
+    assert!(
+        row.contains("test-model"),
+        "the overridden layout still draws the model: {row:?}"
+    );
+    assert!(
+        !row.contains('\u{f062}'),
+        "the override replaced layout.left, not merged into it: {row:?}"
+    );
+    assert_ne!(row, plain_row, "the override changed the line hudr renders");
+}
+
+/// A config reload adopts the new `[hudr]` table: the row is redrawn from it,
+/// not carried over from the config it replaced. (The reload also drops the
+/// cached render outright, which the cache unit test pins.)
+#[tokio::test]
+async fn a_config_reload_applies_the_hudr_table() {
+    let mut h = Harness::new(vec![]).await;
+    let before = status_row(&h.render()).trim().to_string();
+    assert!(
+        before.contains('\u{f062}'),
+        "the default layout draws its token segment: {before:?}"
+    );
+
+    let ui = hrdr_app::UiConfig {
+        hudr: Some(
+            toml::from_str("color = \"never\"\nlayout.left = [\"model\"]")
+                .expect("a valid override table"),
+        ),
+        ..Default::default()
+    };
+    let cfg = h.app.cfg.clone();
+    h.app.apply_runtime_config(&cfg, &ui);
+
+    let after = status_row(&h.render()).trim().to_string();
+    assert!(
+        after.contains("test-model"),
+        "the reloaded layout draws the model: {after:?}"
+    );
+    assert!(
+        !after.contains('\u{f062}'),
+        "the reload replaced the layout, cached render included: {after:?}"
+    );
+    assert_ne!(after, before);
+}
+
+/// The row is re-rendered when the payload or the width moves: a changed token
+/// count reaches hudr's segments, and a narrower row truncates what it can show.
+#[tokio::test]
+async fn the_hudr_row_follows_the_payload_and_the_width() {
+    let mut h = Harness::new(vec![]).await;
+    let wide = h.render();
+
+    // Usage lives on the registry entry: every pane is rebuilt from it each
+    // frame, so a write to the pane alone is undone at the next draw.
+    h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+        entry.usage.tokens_in = 4_321;
+    });
+    let changed = h.render();
+    assert_ne!(status_row(&changed).trim(), status_row(&wide).trim());
+    assert!(
+        status_row(&changed).contains("4.3k"),
+        "the new count reaches hudr's token segment: {:?}",
+        status_row(&changed)
+    );
+
+    let mut narrow = Terminal::new(TestBackend::new(30, 30)).unwrap();
+    narrow.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let narrow = buffer_to_string(narrow.backend().buffer());
+    assert!(
+        status_row(&narrow).chars().count() < status_row(&changed).chars().count(),
+        "a narrower row shows less: {:?}",
+        status_row(&narrow)
+    );
+}
+
+/// A `[hudr]` table hudr rejects is reported once as a notice, and the row is
+/// still drawn from the config that loaded (here hudr's defaults).
+#[tokio::test]
+async fn a_rejected_hudr_override_is_noticed_once_and_still_paints() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| {
+            // `theme` is a palette name in hudr's schema, not a table.
+            ui.hudr =
+                Some(toml::from_str("theme = { name = \"nord\" }").expect("a valid TOML table"));
+        },
+    )
+    .await;
+
+    let painted = h.render();
+    assert!(
+        status_row(&painted).contains("test-model"),
+        "the loaded hudr config still paints the row:\n{painted}"
+    );
+    let notice = h
+        .app
+        .toasts
+        .last_body()
+        .expect("the rejected table is reported")
+        .to_string();
+    assert!(
+        notice.starts_with("hudr status bar:") && notice.contains("theme"),
+        "the notice names the rejected key: {notice}"
+    );
+
+    // A frame that changed nothing is not a second notice.
+    h.render();
+    let notices = h
+        .app
+        .toasts
+        .history()
+        .filter(|toast| toast.body.starts_with("hudr status bar:"))
+        .count();
+    assert_eq!(notices, 1, "reported once, not once per frame");
+}
+
+/// A configured `statusline_command` outranks the renderer: whichever of `hudr`
+/// or `native` is selected, the command's line is what the row shows.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_status_line_command_outranks_both_renderers() {
+    let _data_home = isolated_data_home();
+    for renderer in ["hudr", "native"] {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = script(
+            dir.path(),
+            "#!/bin/sh\ncat >/dev/null\nprintf 'custom outranks both'\n",
+        );
+        let mut h = Harness::build_with_ui(
+            vec![],
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            |_| {},
+            move |ui| {
+                ui.statusbar_renderer = Some(renderer.to_string());
+                ui.statusline_command = Some(path.display().to_string());
+                ui.statusline_interval_secs = 0;
+            },
+        )
+        .await;
+
+        h.render();
+        h.wait_for("the status line", |msg| {
+            matches!(msg, TurnMsg::StatusLine(..))
+        })
+        .await;
+
+        let painted = h.render();
+        assert_eq!(
+            status_row(&painted).trim(),
+            "custom outranks both",
+            "the command owns the row under the {renderer} renderer:\n{painted}"
+        );
+        assert!(
+            !status_row(&painted).contains('\u{f062}'),
+            "no hudr segment is left on the row:\n{painted}"
+        );
+    }
 }

@@ -275,6 +275,11 @@ struct Cli {
     #[arg(long, global = true)]
     statusbar: Option<String>,
 
+    /// Status-bar renderer: hudr (default, the embedded hudr bar) or native
+    /// (the built-in section layout).
+    #[arg(long = "statusbar-renderer", global = true, value_name = "RENDERER")]
+    statusbar_renderer: Option<String>,
+
     /// Shell command whose stdout replaces the status bar: it receives the
     /// session's JSON state on stdin and prints one ANSI line (`hudr`).
     #[arg(long = "statusline-command", global = true, value_name = "COMMAND")]
@@ -1084,6 +1089,9 @@ async fn main() -> Result<()> {
     }
     if let Some(s) = cli.statusbar {
         ui.statusbar = Some(s);
+    }
+    if let Some(s) = cli.statusbar_renderer {
+        ui.statusbar_renderer = Some(s);
     }
     // An empty command clears the config file's value: `--statusline-command ''`
     // is how you get the built-in bar back without editing the file.
@@ -2335,6 +2343,27 @@ mod retention_cli_tests {
         let cli = Cli::try_parse_from(["hrdr"]).unwrap();
         assert_eq!(cli.statusline_command, None);
         assert_eq!(cli.statusline_interval_secs, None);
+    }
+
+    /// `--statusbar-renderer` is a real flag: `native` selects the built-in
+    /// layout, and the value round-trips into the UI config unvalidated here
+    /// (`UiConfig::validate` warns about an unknown one, like the other enums).
+    #[test]
+    fn statusbar_renderer_flag_parses() {
+        let cli = Cli::try_parse_from(["hrdr", "--statusbar-renderer", "native"]).unwrap();
+        assert_eq!(cli.statusbar_renderer.as_deref(), Some("native"));
+        let ui = UiConfig {
+            statusbar_renderer: cli.statusbar_renderer,
+            ..Default::default()
+        };
+        assert_eq!(
+            hrdr_app::StatusBarRenderer::from_config(ui.statusbar_renderer.as_deref()),
+            hrdr_app::StatusBarRenderer::Native
+        );
+
+        // Omitted leaves the configured value alone.
+        let cli = Cli::try_parse_from(["hrdr"]).unwrap();
+        assert_eq!(cli.statusbar_renderer, None);
     }
 
     /// The deprecated `--session-*-after` flags are GONE: only the

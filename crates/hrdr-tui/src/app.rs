@@ -99,7 +99,7 @@ mod messaging_tools;
 mod selector;
 mod session;
 mod session_name;
-mod statusline;
+pub(crate) mod statusline;
 mod title;
 mod util;
 
@@ -191,6 +191,7 @@ pub(crate) enum LoginModal {
 // The display-mode enums live in the shared `hrdr-app` core so every frontend
 // resolve/persist these settings identically.
 pub(crate) use hrdr_app::StatusBarMode;
+pub(crate) use hrdr_app::StatusBarRenderer;
 
 /// What a key press asks the driver to do (for actions needing the terminal).
 /// Returned by [`App::on_key`] so the render/terminal layer stays outside `App`.
@@ -633,6 +634,14 @@ pub(crate) struct App {
     pub(crate) logo_visible: bool,
     /// Status-bar mode: none / truncate / wrap (`/statusbar`).
     pub(crate) statusbar_mode: StatusBarMode,
+    /// Which renderer draws the row when no `statusline_command` is set:
+    /// hudr's embedded bar (the default) or the built-in sections.
+    pub(crate) statusbar_renderer: StatusBarRenderer,
+    /// hrdr's `[hudr]` table, layered over hudr's own config file by hudr.
+    pub(crate) hudr_overrides: Option<toml::Value>,
+    /// The embedded hudr bar's current render, cached by the payload, width and
+    /// override table it was drawn from.
+    pub(crate) hudr_bar: statusline::HudrBar,
     /// The custom status-line command (`statusline_command`): its last good
     /// line, the run in flight, and any failure beside it. Idle — and the native
     /// bar is what renders — when no command is configured.
@@ -1002,6 +1011,7 @@ impl App {
         let todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         let scrollback = ui.scrollback;
         let statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());
+        let statusbar_renderer = StatusBarRenderer::from_config(ui.statusbar_renderer.as_deref());
         let status_line =
             statusline::StatusLine::new(ui.statusline_command.clone(), ui.statusline_interval_secs);
         // No portable terminal-font probe, so an unset/`auto` icons setting
@@ -1112,6 +1122,9 @@ impl App {
             header_anchor: Instant::now(),
             logo_visible: false,
             statusbar_mode,
+            statusbar_renderer,
+            hudr_overrides: ui.hudr.clone(),
+            hudr_bar: statusline::HudrBar::default(),
             status_line,
             terminal_width: 0,
             vim_mode,
@@ -3139,6 +3152,11 @@ impl App {
         self.todo_ttl = ui.todo_ttl;
         self.todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         self.statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());
+        self.statusbar_renderer = StatusBarRenderer::from_config(ui.statusbar_renderer.as_deref());
+        self.hudr_overrides = ui.hudr.clone();
+        // A reload can also mean hudr's own config file changed: drop the cached
+        // render, so the next frame draws the config that is loaded now.
+        self.hudr_bar.reset();
         self.status_line
             .reconfigure(ui.statusline_command.clone(), ui.statusline_interval_secs);
         self.icon_mode = ui

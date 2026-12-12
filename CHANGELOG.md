@@ -18,9 +18,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `0` = events only) while a turn is in flight. One run at a time, a 2 s
   timeout, and a failing or silent command keeps the last good line with a dim
   `status line failed` marker rather than blanking the bar. With no command
-  configured the built-in bar is unchanged; a custom line has no click targets,
-  including the running-command count. (`crates/hrdr-app`, `crates/hrdr-tui`,
-  `apps/hrdr`).
+  configured the row is whichever renderer is selected (see the hudr entry
+  below); a custom line has no click targets, including the running-command
+  count. (`crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
+- **hudr's own bar is the default status line.** `statusbar_renderer` (a
+  top-level config key, `$HRDR_STATUSBAR_RENDERER`, `--statusbar-renderer`)
+  picks what draws the row when no `statusline_command` is set: `hudr` — the
+  default — paints hudr's in-process render through the same ANSI→spans parser
+  the custom command uses, re-rendering only when the payload, the row's width
+  or hrdr's `[hudr]` table changes; `native` keeps the built-in section layout
+  with its `truncate`/`wrap` modes and clickable `bg N` count. hrdr's `[hudr]`
+  table is layered over `~/.config/hudr/config.toml` (hudr owns the schema and
+  the merge), a rejected table is reported once as a notice beside a bar that
+  still renders the loaded config, and the hudr row is one line — a hudr `wrap`
+  layout is not used yet. The hudr row publishes no click targets, so the
+  running-command count is no longer clickable by default; select-to-copy over
+  the row is unchanged. (`crates/hrdr-app`, `crates/hrdr-agent`,
+  `crates/hrdr-tui`, `apps/hrdr`).
 - **Anthropic's own rate-limit report reaches the status line.** Every native
   Messages API response carries
   `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`

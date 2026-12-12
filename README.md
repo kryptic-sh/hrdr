@@ -1382,11 +1382,51 @@ Configuration (CLI flags override env):
 built-in preset or a `[providers.<name>]` table — and nothing outside a provider
 definition can move it.)
 
+### Status line
+
+The status row is drawn by [hudr](https://github.com/kryptic-sh/hudr)'s renderer
+in-process by default: one row, in hudr's own layout and theme (dir, git,
+tokens, context gauge, model, effort, sub-agents, tasks, and the provider's
+quota when it reports one). It is re-rendered when the session's payload moves —
+turn start/finish, usage, the sub-agent and task counts, a rename, a resize — or
+the row's width changes; a frame that changed neither paints the render it
+already has.
+
+```toml
+statusbar_renderer = "hudr"   # the default; $HRDR_STATUSBAR_RENDERER, --statusbar-renderer
+statusbar = "truncate"        # none | truncate | wrap; $HRDR_STATUSBAR, --statusbar
+```
+
+The built-in section layout is the opt-out: `statusbar_renderer = "native"`
+draws hrdr's own bar, with its `truncate`/`wrap` modes and the clickable `bg N`
+running-command count that opens the command list. The hudr row is one row (a
+hudr `wrap` layout is not used by hrdr yet — only its first line would be
+painted) and publishes no click targets; select-to-copy still reads it, and a
+running count is simply not on it. `statusbar = "none"` hides the row either
+way.
+
+#### hudr overrides
+
+hudr's own config is `~/.config/hudr/config.toml`, and hrdr's `[hudr]` table is
+layered over it (precedence: hudr's file < hrdr's `[hudr]` < the hrdr keys
+above). Only the keys the table names change: hudr owns the schema and the
+merge, so a partial table never resets the rest to hudr's defaults.
+
+```toml
+[hudr]
+color = "never"
+layout.left = ["dir", "tokens_in", "context", "model", "effort"]
+```
+
+A table hudr rejects — an unknown key, a value of the wrong shape — is reported
+once as a notice, and the bar goes on rendering the config that loaded. Leave
+`layout.mode` at its `truncate` default: hrdr paints one row.
+
 ### Custom status line
 
-The built-in bar describes the session in hrdr's own layout. To hand that row to
-a program instead — [hudr](https://github.com/kryptic-sh/hudr) is one — set
-`statusline_command`:
+To hand the row to a program instead —
+[hudr](https://github.com/kryptic-sh/hudr) is one — set `statusline_command`,
+which outranks both renderers:
 
 ```toml
 # In ~/.config/hrdr/config.toml, beside the other UI keys (there is no [ui] table):

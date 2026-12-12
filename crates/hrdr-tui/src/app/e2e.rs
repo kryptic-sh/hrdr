@@ -397,6 +397,22 @@ impl Harness {
         }
     }
 
+    /// A harness whose status row is drawn by the built-in section layout.
+    /// hudr's embedded bar is the default renderer, so every test that asserts
+    /// the native sections, their truncate/wrap modes or the clickable count
+    /// asks for `native` here.
+    async fn native() -> Self {
+        Self::build_with_ui(
+            vec![],
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            |_| {},
+            |ui| ui.statusbar_renderer = Some("native".to_string()),
+        )
+        .await
+    }
+
     fn press(&mut self, code: KeyCode) {
         self.app.on_key(KeyEvent::new(code, KeyModifiers::empty()));
     }
@@ -7751,7 +7767,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
     // It picks a model below (`apply_model_choice_for_test` → `apply_choice`), which
     // records the last-used identity — never into the developer's real store.
     let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::native().await;
     h.app.state_mut().usage = hrdr_app::SessionUsage {
         tokens_in: 5_000,
         last_prompt_tokens: Some(5_000),
@@ -9436,7 +9452,7 @@ async fn the_prompt_and_input_wear_a_left_bar() {
 /// either side, and a blank row above and below it.
 #[tokio::test]
 async fn the_status_bar_is_a_padded_block() {
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::native().await;
     // One row, so the gauge label this test keys off can't be split across a
     // wrap. Where the bar wraps depends on the section widths, which vary with
     // the platform's temp paths — the padding under test does not.
@@ -13360,7 +13376,7 @@ async fn failed_model_switch_keeps_the_outgoing_identity_chrome() {
 #[tokio::test]
 async fn status_bar_shows_the_providers_default_effort_when_unset() {
     let _env = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::native().await;
 
     // `local` has no documented default, so the bar shows no effort section.
     let screen = h.render();
@@ -15478,7 +15494,7 @@ fn push_background_command(h: &mut Harness, id: u64, label: &str, log: &str) {
 /// row nor the count renders — no dead click targets.
 #[tokio::test]
 async fn a_running_background_command_shows_a_panel_row_and_status_count() {
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::native().await;
 
     let empty = h.render();
     assert!(
@@ -15530,7 +15546,7 @@ async fn a_running_background_command_shows_a_panel_row_and_status_count() {
 /// status-bar count opens the snapshot list.
 #[tokio::test]
 async fn clicking_a_background_row_or_the_count_opens_its_snapshot() {
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::native().await;
     push_background_command(&mut h, 42, "watch: cargo watch -x test", "watching\n");
     h.app
         .background_tasks
@@ -15656,7 +15672,7 @@ async fn clicking_a_row_whose_command_vanished_says_so() {
 /// and no rect is published, so a click cannot open the panel.
 #[tokio::test]
 async fn the_status_count_rect_names_its_cells_and_drops_on_a_narrow_bar() {
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::native().await;
     push_background_command(&mut h, 41, "shell: sleep 30", "");
 
     let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
@@ -15690,7 +15706,7 @@ async fn the_status_count_rect_names_its_cells_and_drops_on_a_narrow_bar() {
 /// layout points it at the branch's overflow row instead of the count's cells.
 #[tokio::test]
 async fn a_wrapped_status_section_pushes_the_count_rect_to_its_real_row() {
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::native().await;
     push_background_command(&mut h, 41, "shell: sleep 30", "");
     h.app.statusbar_mode = StatusBarMode::Wrap;
     // Nerd mode gives the branch an icon and a trailing space: wider than the

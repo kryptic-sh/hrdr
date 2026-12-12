@@ -1016,30 +1016,33 @@ live here:
   should always retry a degraded server, and if so when (per edit, per idle
   window, or behind a `/lsp restart`).
 
-- **hudr's in-process status line** — the custom-command half of
-  [plan 05](plan/05-statusline-usage.md) shipped 2026-12-12
-  (`statusline_command` / `statusline_interval_secs`). What remains:
-  - **`statusbar = "hudr"`**, the in-process renderer. Needs hudr 0.4.1+
-    published with its `cli` feature split, then a `default-features = false`
-    dependency; the payload and the ANSI→spans parser are already in place
-    (`hrdr_app::statusline_payload`, `hrdr_tui::ansi::parse_line`).
-  - **Open decision for the owner:** whether the in-process hudr bar becomes the
-    **default** status line (losing the clickable `bg N` count, as any custom
-    line already does — a custom line publishes no hit rects) or stays an opt-in
-    `statusbar` mode next to today's bar. The recommendation is opt-in first.
+- **hudr's in-process status line** — [plan 05](plan/05-statusline-usage.md)
+  shipped 2026-12-12: the custom command (`statusline_command` /
+  `statusline_interval_secs`), and hudr's renderer as the default status row
+  (`statusbar_renderer = "hudr"`, with `native` the opt-out and hrdr's `[hudr]`
+  table layered over hudr's file). What remains:
   - **hudr compatibility:** the payload now carries hudr 0.4.0's shapes —
     `cost.total_usd` (only when a call was priced), `vim.mode` (only when set),
     `subagents[{status}]` (only when any exist) and `quota` (only when the
     provider reported one) — alongside the canonical flat `cost_usd` /
-    `vim_mode` / `subagents_*`, so `statusline_command = "hudr"` shows the real
-    figures today. What remains is hudr learning the flat keys (and the
-    `cache_*` ones it ignores), plus the 0.4.1 release the in-process path
-    needs.
+    `vim_mode` / `subagents_*`, so both paths show the real figures today. What
+    remains is hudr learning the flat keys (and the `cache_*` ones it ignores).
+  - **A hudr `wrap` layout is not used by hrdr yet.** The status row is one
+    line, so only the first line of a wrapped hudr render would be painted; the
+    docs tell the user to leave `layout.mode` at `truncate`. Supporting wrap
+    means sizing the row from hudr's render the way the native wrap mode does,
+    and moving the `statusbar` mode decision behind the renderer.
+  - **Editing hudr's own config file does not refresh the row on its own.** The
+    render cache is keyed by the payload, the width and hrdr's `[hudr]` table,
+    and reset on hrdr's config reload; a change to `~/.config/hudr/config.toml`
+    alone shows up only when the payload moves or `/reload` runs. Fix: watch
+    hudr's file mtime alongside hrdr's, or include it in the cache key.
   - **Windows behaviour of the custom command is CI-only.** The `cmd /C` arm and
     the child/pipe/timeout path compile but were never exercised on this machine
     — Linux is what the slice's tests ran on. The status-line e2e tests are
     `#[cfg(unix)]` (they assert through a shell script), so a Windows-only
-    regression in the spawn path surfaces only in CI's runner.
+    regression in the spawn path surfaces only in CI's runner. The hudr render
+    path is platform-neutral (no child, no shell).
   - **The timeout kills the shell it started, not what that shell started.** A
     `statusline_command` that backgrounds a child (`hudr &`, a wrapper script
     that forks) keeps it alive past the 2 s timeout and past a panic in the
@@ -1072,9 +1075,10 @@ live here:
   Pre-existing for the older flags and newly inherited by the panel cap; fix by
   carrying the UI overrides through the same mechanism (or documenting that CLI
   display flags are start-up only). The custom status line's own flags
-  (`--statusline-command`, `--statusline-interval-secs`) inherit the same gap:
-  `apply_runtime_config` calls `StatusLine::reconfigure` with the freshly loaded
-  `UiConfig`, so a hot reload drops a command given on the command line.
+  (`--statusline-command`, `--statusline-interval-secs`, `--statusbar-renderer`)
+  inherit the same gap: `apply_runtime_config` calls `StatusLine::reconfigure`
+  with the freshly loaded `UiConfig`, so a hot reload drops a command or a
+  renderer given on the command line.
 
 - **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-02 and
   2026-12-03.** Repeated `main` runs ended red with macOS jobs `cancelled`

@@ -1199,6 +1199,11 @@ pub(crate) struct FileConfig {
     pub(crate) _ui_icons: Option<toml::Value>,
     #[serde(default, rename = "statusbar")]
     pub(crate) _ui_statusbar: Option<toml::Value>,
+    #[serde(default, rename = "statusbar_renderer")]
+    pub(crate) _ui_statusbar_renderer: Option<toml::Value>,
+    /// hrdr's `[hudr]` table is the UI reader's; the agent only has to accept it.
+    #[serde(default, rename = "hudr")]
+    pub(crate) _ui_hudr: Option<toml::Value>,
     #[serde(default, rename = "statusline_command")]
     pub(crate) _ui_statusline_command: Option<toml::Value>,
     #[serde(default, rename = "statusline_interval_secs")]

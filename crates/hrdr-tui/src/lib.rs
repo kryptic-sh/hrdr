@@ -18,9 +18,6 @@ extern crate hrdr_test_support;
 mod ansi;
 mod app;
 mod cursor_backend;
-// The native hudr bar is built here first; the status-bar wiring (the next
-// slice) is what calls in, so until it lands nothing outside these tests does.
-#[cfg_attr(not(test), allow(dead_code))]
 mod hudr_status;
 mod theme;
 mod trust_prompt;

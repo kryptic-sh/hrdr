@@ -1,6 +1,7 @@
-//! The custom `statusline_command` runner: one shell command at a time, its
-//! stdout parsed into the bar's spans, its failure kept beside the last good
-//! line instead of blanking the row.
+//! The status row's renderers: the custom `statusline_command` runner (one shell
+//! command at a time, its stdout parsed into the bar's spans, its failure kept
+//! beside the last good line instead of blanking the row) and the embedded hudr
+//! bar's cached render.
 //!
 //! Nothing here runs on the UI thread. [`App::refresh_statusline`] builds the
 //! payload and, when the line it describes has moved, spawns the command and
@@ -21,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::{App, TurnMsg};
+use super::{App, StatusBarRenderer, TurnMsg};
 
 /// How long one run may take before it is killed and its previous line kept.
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -198,6 +199,14 @@ impl StatusLine {
 }
 
 impl App {
+    /// Whether the embedded hudr bar owns the row: the renderer is `hudr` and no
+    /// `statusline_command` is configured. A custom command outranks the
+    /// renderer, so it keeps the row from its first run — and the built-in
+    /// sections draw until then.
+    pub(crate) fn hudr_bar_active(&self) -> bool {
+        !self.status_line.active() && self.statusbar_renderer == StatusBarRenderer::Hudr
+    }
+
     /// Let the status-line command render the session, if one is configured.
     ///
     /// Called once per frame by [`crate::ui::draw`], and only while the status
@@ -219,9 +228,34 @@ impl App {
 /// The JSON document the command reads on stdin, built from the same inputs the
 /// native bar is built from plus the figures the bar does not show.
 pub(super) fn payload_for(app: &App) -> String {
-    let pane = app.panes.active_pane();
     let session = crate::ui::truncate_chars(&app.state().name, 28);
-    let inputs = crate::ui::status_inputs(app, &session);
+    let (inputs, extras) = frame_inputs(app, &session);
+    hrdr_app::statusline_json(&hrdr_app::statusline_payload(&inputs, &extras))
+}
+
+/// The typed hudr input for this frame, with the payload document it describes.
+///
+/// The same [`StatusInputs`](hrdr_app::StatusInputs) and
+/// [`UsageExtras`](hrdr_app::UsageExtras) the custom command's document is built
+/// from, mapped into hudr's input instead of serialised: hudr then derives
+/// exactly what its JSON ingester would, without the round trip.
+pub(crate) fn hudr_input(app: &App) -> (hudr::state::HudInput, String) {
+    let session = crate::ui::truncate_chars(&app.state().name, 28);
+    let (inputs, extras) = frame_inputs(app, &session);
+    let payload = hrdr_app::statusline_payload(&inputs, &extras);
+    let json = hrdr_app::statusline_json(&payload);
+    (crate::hudr_status::input(&payload, &extras), json)
+}
+
+/// The bar's inputs plus the figures it does not show — the pair every
+/// status-line renderer is built from. Shared so the custom command's document
+/// and the embedded hudr bar cannot describe different sessions.
+fn frame_inputs<'a>(
+    app: &'a App,
+    session: &'a str,
+) -> (hrdr_app::StatusInputs<'a>, hrdr_app::UsageExtras) {
+    let pane = app.panes.active_pane();
+    let inputs = crate::ui::status_inputs(app, session);
     let rows = hrdr_app::pane_rows(&app.panes);
     let subs = rows.iter().filter(|row| !row.id.is_main());
     let task_count = app
@@ -276,7 +310,81 @@ pub(super) fn payload_for(app: &App) -> String {
             .as_ref()
             .and_then(hrdr_app::quota_from_rate_limits),
     };
-    hrdr_app::statusline_json(&hrdr_app::statusline_payload(&inputs, &extras))
+    (inputs, extras)
+}
+
+/// The embedded hudr bar's current render, cached by the payload, width and
+/// override table it was drawn from.
+///
+/// hudr's renderer re-reads its config file and re-detects the terminal's colour
+/// mode, so re-running it for a frame that changed nothing is pure waste: the
+/// cache is what makes "the payload is the staleness signal" cheap. It is
+/// invalidated on a config reload ([`HudrBar::reset`]), which is when hudr's own
+/// file may have moved too.
+#[derive(Default)]
+pub(crate) struct HudrBar {
+    /// The key the cached spans were rendered under; `None` before the first
+    /// render and after a reset.
+    key: Option<HudrKey>,
+    line: Vec<Span<'static>>,
+    /// The last problem reported to the reader, so a table hudr keeps rejecting
+    /// is one notice rather than one per frame.
+    notified: Option<String>,
+    /// A problem this frame raised and the reader has not been told yet.
+    notice: Option<String>,
+}
+
+/// What a rendered line is a function of. A frame that changes none of these
+/// paints the same spans.
+struct HudrKey {
+    payload: String,
+    width: u16,
+    overrides: Option<toml::Value>,
+}
+
+impl HudrBar {
+    /// Drop the cached render and the notice history: nothing painted describes
+    /// the config that is loaded now.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The spans to paint for this frame, rendering through hudr only when the
+    /// payload, the width or the override table moved.
+    pub(crate) fn line(
+        &mut self,
+        input: &hudr::state::HudInput,
+        payload: String,
+        width: u16,
+        overrides: Option<&toml::Value>,
+    ) -> &[Span<'static>] {
+        let stale = self.key.as_ref().is_none_or(|key| {
+            key.payload != payload || key.width != width || key.overrides.as_ref() != overrides
+        });
+        if stale {
+            let (line, problem) = crate::hudr_status::render(input, overrides, width);
+            // The bar still renders from the loaded config; only the report is
+            // news, and only the first time.
+            if problem.as_deref() != self.notified.as_deref() {
+                self.notice = problem
+                    .as_deref()
+                    .map(|problem| format!("hudr status bar: {problem}"));
+                self.notified = problem;
+            }
+            self.line = line;
+            self.key = Some(HudrKey {
+                payload,
+                width,
+                overrides: overrides.cloned(),
+            });
+        }
+        &self.line
+    }
+
+    /// The notice this frame's render raised, if it raised one.
+    pub(crate) fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
 }
 
 /// Run the command off-thread and post its parsed line back to the UI loop.
@@ -402,6 +510,38 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    /// The embedded hudr bar is rendered once per (payload, width, overrides):
+    /// an unchanged frame reuses the spans — the same allocation, so hudr's
+    /// renderer did not run again — and a moved key re-renders.
+    #[test]
+    fn the_hudr_render_is_cached_until_a_key_component_moves() {
+        let mut input = hudr::state::HudInput::default();
+        input.model = Some(hudr::state::RawModel::Name("test-model".to_string()));
+        input.tokens_in = Some(1_200);
+        let overrides = toml::from_str("color = \"never\"").expect("a valid table");
+        let mut bar = HudrBar::default();
+
+        let first = bar.line(&input, "{\"a\":1}".to_string(), 80, None).as_ptr();
+        let same = bar.line(&input, "{\"a\":1}".to_string(), 80, None).as_ptr();
+        assert_eq!(
+            first, same,
+            "an unchanged frame reuses the cached render instead of re-running hudr"
+        );
+
+        let payload = bar.line(&input, "{\"a\":2}".to_string(), 80, None).as_ptr();
+        assert_ne!(first, payload, "a changed payload re-renders");
+        let width = bar.line(&input, "{\"a\":2}".to_string(), 40, None).as_ptr();
+        assert_ne!(payload, width, "a changed width re-renders");
+        let overridden = bar
+            .line(&input, "{\"a\":2}".to_string(), 40, Some(&overrides))
+            .as_ptr();
+        assert_ne!(width, overridden, "a changed override table re-renders");
+
+        bar.reset();
+        assert!(bar.key.is_none(), "a config reload drops the cached render");
+        assert!(bar.notified.is_none(), "and re-arms the override notice");
     }
 
     /// A failure — a non-zero exit, a timeout, or an empty line — keeps the last

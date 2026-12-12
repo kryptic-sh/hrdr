@@ -6,8 +6,8 @@
 //!
 //! # Validation policy
 //!
-//! The enum-like display settings (`icons`, `statusbar`) are
-//! validated by [`UiConfig::validate`]: an unrecognized value produces a
+//! The enum-like display settings (`icons`, `statusbar`, `statusbar_renderer`)
+//! are validated by [`UiConfig::validate`]: an unrecognized value produces a
 //! **warning** that names the valid options, rather than silently falling back
 //! to the default. These are cosmetic per-frontend preferences — a typo should
 //! not refuse to start the whole app — so they warn and default, unlike the
@@ -46,6 +46,15 @@ pub struct UiConfig {
     /// Status-bar mode: `none`, `truncate` (default), or `wrap` (see
     /// [`StatusBarMode`]).
     pub statusbar: Option<String>,
+    /// Which renderer owns the status row when no `statusline_command` is set:
+    /// `hudr` (default) draws it with the embedded hudr renderer, `native`
+    /// keeps the built-in sections (see [`StatusBarRenderer`]). CLI
+    /// `--statusbar-renderer`.
+    pub statusbar_renderer: Option<String>,
+    /// hrdr's `[hudr]` table: overrides layered over hudr's own config file, as
+    /// raw TOML. hudr owns the schema and the merge, so a partial table changes
+    /// only the keys it names and hrdr never duplicates the schema.
+    pub hudr: Option<toml::Value>,
     /// Shell command whose stdout replaces the built-in status bar, e.g. `hudr`.
     /// It receives the JSON state document on stdin and prints one line of ANSI.
     /// `None` keeps the built-in bar. CLI `--statusline-command`.
@@ -79,6 +88,8 @@ impl Default for UiConfig {
             theme: None,
             icons: None,
             statusbar: None,
+            statusbar_renderer: None,
+            hudr: None,
             statusline_command: None,
             statusline_interval_secs: 1,
             bell: true,
@@ -99,6 +110,8 @@ struct UiFileConfig {
     theme: Option<String>,
     icons: Option<String>,
     statusbar: Option<String>,
+    statusbar_renderer: Option<String>,
+    hudr: Option<toml::Value>,
     statusline_command: Option<String>,
     statusline_interval_secs: Option<u64>,
     bell: Option<bool>,
@@ -146,9 +159,10 @@ impl UiConfig {
     }
 
     /// Warn about unrecognized enum-like settings, naming the valid options for
-    /// each (`icons`, `statusbar`). A warning, not an error: the
-    /// setting falls back to its default (see the [module docs](self)). Checks
-    /// the resolved value, so it covers both the config file and `HRDR_*` env.
+    /// each (`icons`, `statusbar`, `statusbar_renderer`). A warning, not an error:
+    /// the setting falls back to its default (see the [module docs](self)).
+    /// Checks the resolved value, so it covers both the config file and `HRDR_*`
+    /// env.
     pub fn validate(&self) -> Vec<String> {
         /// Recognized spellings for one setting, and the canonical options to
         /// print. `recognized` includes aliases the `from_config` mappings
@@ -185,6 +199,13 @@ impl UiConfig {
             &["none", "off", "hidden", "truncate", "wrap"],
             "none, truncate, wrap",
         );
+        check(
+            &mut warnings,
+            "statusbar_renderer",
+            self.statusbar_renderer.as_deref(),
+            &["hudr", "native"],
+            "hudr, native",
+        );
         warnings
     }
 
@@ -200,6 +221,12 @@ impl UiConfig {
         }
         if let Some(v) = fc.statusbar {
             self.statusbar = Some(v);
+        }
+        if let Some(v) = fc.statusbar_renderer {
+            self.statusbar_renderer = Some(v);
+        }
+        if let Some(v) = fc.hudr {
+            self.hudr = Some(v);
         }
         if let Some(v) = fc.statusline_command {
             self.set_statusline_command(v);
@@ -240,6 +267,9 @@ const UI_ENV_SETTERS: &[(&str, UiEnvSetter)] = &[
     ("HRDR_THEME", |c, v| c.theme = Some(v)),
     ("HRDR_ICONS", |c, v| c.icons = Some(v)),
     ("HRDR_STATUSBAR", |c, v| c.statusbar = Some(v)),
+    ("HRDR_STATUSBAR_RENDERER", |c, v| {
+        c.statusbar_renderer = Some(v)
+    }),
     ("HRDR_STATUSLINE_COMMAND", |c, v| {
         c.set_statusline_command(v)
     }),
@@ -303,6 +333,32 @@ impl StatusBarMode {
             Self::None => "none",
             Self::Truncate => "truncate",
             Self::Wrap => "wrap",
+        }
+    }
+}
+
+/// Which renderer draws the status row when no `statusline_command` is set.
+///
+/// `statusline_command` outranks both: a custom line is painted whenever one
+/// produces output, so the renderer only decides the built-in row. hrdr ships
+/// `Hudr` — the embedded hudr renderer, in hudr's own layout and theme — and
+/// keeps the section layout as `Native`, the opt-out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum StatusBarRenderer {
+    /// hudr's embedded renderer (`hudr::render`), the default.
+    #[default]
+    Hudr,
+    /// hrdr's built-in section layout.
+    Native,
+}
+
+impl StatusBarRenderer {
+    /// Resolve from a config string; anything unrecognized (incl. `None`) is
+    /// `Hudr` — the default.
+    pub fn from_config(s: Option<&str>) -> Self {
+        match s.map(|x| x.trim().to_ascii_lowercase()).as_deref() {
+            Some("native") => Self::Native,
+            _ => Self::Hudr,
         }
     }
 }
@@ -483,6 +539,8 @@ mod tests {
             theme = "tokyonight"
             icons = "nerd"
             statusbar = "truncate"
+            statusbar_renderer = "hudr"
+            hudr = { color = "never" }
             statusline_command = "hudr"
             statusline_interval_secs = 2
             bell = true
@@ -496,6 +554,15 @@ mod tests {
         let mut cfg = UiConfig::default();
         cfg.apply_file(ui);
         assert_eq!(cfg.statusbar.as_deref(), Some("truncate"));
+        assert_eq!(cfg.statusbar_renderer.as_deref(), Some("hudr"));
+        assert!(
+            cfg.hudr
+                .as_ref()
+                .and_then(|hudr| hudr.get("color"))
+                .is_some(),
+            "the [hudr] table is kept as raw TOML: {:?}",
+            cfg.hudr
+        );
         assert_eq!(cfg.statusline_command.as_deref(), Some("hudr"));
         assert_eq!(cfg.statusline_interval_secs, 2);
         assert_eq!(cfg.todo_panel_max_items, 8);
@@ -548,6 +615,80 @@ mod tests {
         cfg.icons = Some("ASCII".to_string());
         cfg.statusbar = None;
         assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
+    }
+
+    /// The status-bar renderer is an enum-like UI setting: unset (or unreadable)
+    /// resolves to hudr, the default; `native` is the opt-out and a misspelling
+    /// warns naming both rather than refusing to start.
+    #[test]
+    fn status_bar_renderer_resolves_and_warns_on_a_typo() {
+        assert_eq!(
+            StatusBarRenderer::from_config(None),
+            StatusBarRenderer::Hudr,
+            "hudr is the default renderer"
+        );
+        assert_eq!(
+            StatusBarRenderer::from_config(Some("hua")),
+            StatusBarRenderer::Hudr,
+            "an unrecognized value falls back to the default"
+        );
+        assert_eq!(
+            StatusBarRenderer::from_config(Some(" native ")),
+            StatusBarRenderer::Native,
+            "case and padding do not matter"
+        );
+
+        let cfg = UiConfig {
+            statusbar_renderer: Some("builtin".to_string()),
+            ..Default::default()
+        };
+        let warnings = cfg.validate();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("statusbar_renderer") && warnings[0].contains("hudr, native"),
+            "{warnings:?}"
+        );
+
+        let cfg = UiConfig {
+            statusbar_renderer: Some("NATIVE".to_string()),
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
+    }
+
+    /// `HRDR_STATUSBAR_RENDERER` sets the renderer, and an unset one stays unset
+    /// (resolving to hudr) rather than being pinned by the loader.
+    #[test]
+    fn statusbar_renderer_comes_from_env() {
+        const VAR: &str = "HRDR_STATUSBAR_RENDERER";
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore = RestoreEnv {
+            name: VAR,
+            previous: std::env::var_os(VAR),
+        };
+
+        // SAFETY: this test holds ENV_LOCK, and `_restore` puts the variable
+        // back even if an assertion below panics.
+        unsafe { std::env::set_var(VAR, "native") };
+        let mut cfg = UiConfig::default();
+        cfg.apply_env();
+        assert_eq!(cfg.statusbar_renderer.as_deref(), Some("native"));
+        assert_eq!(
+            StatusBarRenderer::from_config(cfg.statusbar_renderer.as_deref()),
+            StatusBarRenderer::Native
+        );
+
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(VAR) };
+        let mut cfg = UiConfig::default();
+        cfg.apply_env();
+        assert_eq!(cfg.statusbar_renderer, None);
+        assert_eq!(
+            StatusBarRenderer::from_config(cfg.statusbar_renderer.as_deref()),
+            StatusBarRenderer::Hudr
+        );
     }
 
     #[test]
