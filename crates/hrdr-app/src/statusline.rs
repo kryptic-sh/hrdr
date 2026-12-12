@@ -5,7 +5,8 @@
 //! `cost.total_usd`, `vim.mode`, `subagents` and `quota` instead, so the payload
 //! also carries those compatibility shapes — emitted only when the figure is
 //! known, so a missing one stays "unknown" rather than reading as zero or free.
-//! See plan 05 and the backlog.
+//! The sub-agent list is the exception: its counts are always known, so it is
+//! always emitted, empty at zero. See plan 05 and the backlog.
 
 use std::collections::BTreeMap;
 
@@ -119,7 +120,8 @@ pub fn quota_from_rate_limits(limits: &RateLimits) -> Option<BTreeMap<String, Qu
 
 /// The JSON document a status-line renderer consumes. Flat on purpose: hudr's
 /// adapter reads one level, and an unset field is `null` rather than absent —
-/// except the compatibility shapes below, which are omitted when unknown.
+/// except the compatibility shapes below, which are omitted when unknown; the
+/// sub-agent list, whose counts are always known, is always present.
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusLinePayload<'a> {
     pub product: &'static str,
@@ -162,10 +164,10 @@ pub struct StatusLinePayload<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vim: Option<VimShape>,
     /// hudr-compatibility shape: one `{"status": "running" | "idle"}` per
-    /// sub-agent, omitted when there are none. The flat `subagents_*` counts
-    /// stay canonical.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subagents: Option<Vec<SubagentShape>>,
+    /// sub-agent. The counts are always known, so the list is always present —
+    /// empty at zero, where hudr still draws the segment. The flat
+    /// `subagents_*` counts stay canonical.
+    pub subagents: Vec<SubagentShape>,
     /// The provider's own quota report as hudr reads it: one entry per window
     /// (`requests`, `tokens`, `input-tokens`, `output-tokens`), each with its
     /// `remaining_fraction`. Omitted when no provider reported one — an empty
@@ -229,18 +231,17 @@ fn cost_shape(extras: &UsageExtras) -> Option<CostShape> {
     })
 }
 
-/// The hudr-compatibility sub-agent list, when there are any. This document
-/// carries only counts, so the running ones come first and the rest are idle.
-fn subagent_shapes(extras: &UsageExtras) -> Option<Vec<SubagentShape>> {
-    if extras.subagents_total == 0 {
-        return None;
-    }
+/// The hudr-compatibility sub-agent list: the running ones first, the rest
+/// idle. A plain list, never an option: these counts are numbers, so an empty
+/// list is a reported zero rather than an unknown, and hudr draws its segment
+/// either way.
+fn subagent_shapes(extras: &UsageExtras) -> Vec<SubagentShape> {
     let idle = extras
         .subagents_total
         .saturating_sub(extras.subagents_running);
     let running = (0..extras.subagents_running).map(|_| SubagentShape { status: "running" });
     let idle = (0..idle).map(|_| SubagentShape { status: "idle" });
-    Some(running.chain(idle).collect())
+    running.chain(idle).collect()
 }
 
 /// Serialise `p` as one line of JSON, with no trailing newline.
@@ -443,14 +444,23 @@ mod tests {
     }
 
     /// Nothing known means nothing emitted: a missing key reads as unknown,
-    /// while a zero cost would read as free and an empty list as "no agents".
+    /// while a zero cost would read as free. The sub-agent list is the one
+    /// figure the payload always knows — its counts are plain numbers, so an
+    /// empty list is a reported zero, not an unknown.
     #[test]
-    fn hudr_compatibility_shapes_are_absent_when_unknown() {
+    fn hudr_compatibility_shapes_are_absent_when_unknown_except_subagents() {
         let v = json(&inputs(), &UsageExtras::default());
 
-        for key in ["cost", "vim", "subagents", "quota"] {
+        for key in ["cost", "vim", "quota"] {
             assert!(v.get(key).is_none(), "{key} is absent");
         }
+        let subagents = v["subagents"]
+            .as_array()
+            .expect("the sub-agent list is always carried");
+        assert!(
+            subagents.is_empty(),
+            "a known zero is an empty list: {subagents:?}"
+        );
         // The flat keys remain, with their own unknown values.
         assert_eq!(v["cost_usd"], 0.0);
         assert_eq!(v["vim_mode"], serde_json::Value::Null);

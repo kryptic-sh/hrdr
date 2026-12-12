@@ -1401,11 +1401,16 @@ definition can move it.)
 
 The status row is drawn by [hudr](https://github.com/kryptic-sh/hudr)'s renderer
 in-process by default: one row, in hudr's own layout and theme (dir, git,
-tokens, context gauge, model, effort, sub-agents, tasks, and the provider's
-quota when it reports one). It is re-rendered when the session's payload moves —
-turn start/finish, usage, the sub-agent and task counts, a rename, a resize — or
-the row's width changes; a frame that changed neither paints the render it
-already has.
+tokens, context gauge, model, effort, sub-agents, running background commands,
+tasks, and the provider's quota when it reports one). hrdr always reports its
+sub-agent count — a `0` included — so hudr 0.4.2 draws the robot segment, `0`
+with the default `active_only` (`0/0` without it), unless your hudr config hides
+it or a narrow row drops it, and a running background command draws hudr's
+`background` segment with its count (0.4.0/0.4.1 hide a zero sub-agent count and
+take no `background_running`). It is re-rendered when the session's payload
+moves — turn start/finish, usage, the sub-agent and task counts, the running
+background-command count, a rename, a resize — or the row's width changes; a
+frame that changed neither paints the render it already has.
 
 ```toml
 statusbar_renderer = "hudr"   # the default; $HRDR_STATUSBAR_RENDERER, --statusbar-renderer
@@ -1416,9 +1421,9 @@ The built-in section layout is the opt-out: `statusbar_renderer = "native"`
 draws hrdr's own bar, with its `truncate`/`wrap` modes and the clickable `bg N`
 running-command count that opens the command list. The hudr row is one row (a
 hudr `wrap` layout is not used by hrdr yet — only its first line would be
-painted) and publishes no click targets; select-to-copy still reads it, and a
-running count is simply not on it. `statusbar = "none"` hides the row either
-way.
+painted) and publishes no click targets; select-to-copy still reads it, and the
+running-command count it shows is not clickable. `statusbar = "none"` hides the
+row either way.
 
 #### hudr overrides
 
@@ -1470,7 +1475,8 @@ place, and the failure is raised as a notice once rather than on every frame.
 
 The document (one line; keys are only ever added, and an unknown value is
 `null`, never absent — except the hudr-compatibility keys below, which are
-omitted when unknown):
+omitted when unknown. `subagents` is not one of them: its counts are always
+known, so it is always present):
 
 ```json
 {
@@ -1527,15 +1533,17 @@ could not price. `agent_state` is `working`, `compacting` or `idle`.
 the bar's padding — not the terminal's own width.
 
 The flat keys are canonical. `cost`, `vim`, `subagents` and `quota` are the
-shapes [hudr](https://github.com/kryptic-sh/hudr) 0.4.0 reads instead of the
-flat ones, so `statusline_command = "hudr"` shows the real figures today; each
-is emitted only when its figure is known, because a zero would read as free or
-idle rather than unknown. `cost` is absent while no call has been priced
-(`cost_usd > 0` only), `vim` is absent when the input pane has no vim modes, and
-`subagents` holds one entry per sub-agent — `{"status": "running"}` first, then
-`{"status": "idle"}` — and is absent when there are none. Its `status` is
-matched case-insensitively against `running`; the flat `subagents_*` counts stay
-the canonical figures.
+shapes [hudr](https://github.com/kryptic-sh/hudr) 0.4.x reads instead of the
+flat ones, so `statusline_command = "hudr"` shows the real figures today.
+`cost`, `vim` and `quota` are emitted only when their figure is known, because a
+zero would read as free or idle rather than unknown: `cost` is absent while no
+call has been priced (`cost_usd > 0` only), and `vim` is absent when the input
+pane has no vim modes. `subagents` is always present, because its counts are
+always known: it holds one entry per sub-agent — `{"status": "running"}` first,
+then `{"status": "idle"}` — and an empty list at zero, which hudr 0.4.2 draws as
+the robot with a `0` (its default `active_only` label; `0/0` without it), while
+0.4.0/0.4.1 hide the segment. Its `status` is matched case-insensitively against
+`running`; the flat `subagents_*` counts stay the canonical figures.
 
 `quota` is the provider's own rate-limit report, and it is absent unless one
 reported it. **Anthropic** is the only backend that does: the native Messages

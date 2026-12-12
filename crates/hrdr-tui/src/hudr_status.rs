@@ -18,10 +18,13 @@ use ratatui::text::Span;
 /// The status-line payload as hudr's typed input.
 ///
 /// The fields [`StatusLinePayload`] serialises for a custom `statusline_command`,
-/// typed instead of encoded: [`HudState::from_input`] then derives exactly what
-/// hudr's JSON ingester would, without the round trip. A figure the payload does
-/// not carry stays `None` rather than becoming zero, so hudr shows "unknown"
-/// instead of "free" or "no agents".
+/// typed instead of encoded: [`HudState::from_input`] then derives the same state
+/// hudr's JSON ingester would from that document, without the round trip — except
+/// the payload's `ttft` and its `branch` fallback, which are not mapped: hudr's
+/// TTFT segment stays empty (it is off by default) and the branch is resolved from
+/// the same cwd. A figure the payload does not carry stays `None` rather than
+/// becoming zero, so hudr shows "unknown" instead of "free"; the background count
+/// is written only when nonzero, since hudr reads an absent count as the same zero.
 pub(crate) fn input(payload: &StatusLinePayload<'_>, extras: &UsageExtras) -> HudInput {
     let mut input = HudInput::default();
     input.product = Some(payload.product.to_string());
@@ -60,7 +63,13 @@ pub(crate) fn input(payload: &StatusLinePayload<'_>, extras: &UsageExtras) -> Hu
             total_cost_usd: None,
         });
     }
-    input.subagents = subagents(payload.subagents_running, payload.subagents_total);
+    // hudr reads an absent count as zero, so a zero is left unset.
+    input.background_running =
+        (payload.background_running > 0).then_some(payload.background_running as u64);
+    input.subagents = Some(subagents(
+        payload.subagents_running,
+        payload.subagents_total,
+    ));
     input.quota = payload.quota.as_ref().map(|quota| {
         quota
             .iter()
@@ -119,19 +128,17 @@ fn non_empty(value: &str) -> Option<String> {
 }
 
 /// hudr's sub-agent list from the payload's counts: the running ones first, the
-/// rest idle, matching the list the payload serialises. `None` when there are
-/// none, so hudr shows no sub-agent segment rather than "0/0".
-fn subagents(running: usize, total: usize) -> Option<Vec<RawSubagent>> {
-    if total == 0 {
-        return None;
-    }
+/// rest idle, matching the list the payload serialises. The count is known even
+/// at zero, so hudr always draws its segment with that count rather than hiding
+/// it.
+fn subagents(running: usize, total: usize) -> Vec<RawSubagent> {
     let idle = total.saturating_sub(running);
     let entry = |status: &str| RawSubagent {
         status: Some(status.to_string()),
     };
     let running = (0..running).map(|_| entry("running"));
     let idle = (0..idle).map(|_| entry("idle"));
-    Some(running.chain(idle).collect())
+    running.chain(idle).collect()
 }
 
 #[cfg(test)]
@@ -200,6 +207,12 @@ mod tests {
         (payload, input)
     }
 
+    /// The typed input for a payload built from `inputs` and `extras`.
+    fn typed_from(inputs: &StatusInputs<'_>, extras: &UsageExtras) -> HudInput {
+        let payload = hrdr_app::statusline_payload(inputs, extras);
+        input(&payload, extras)
+    }
+
     fn table(source: &str) -> toml::Value {
         toml::from_str(source).expect("a valid TOML override table")
     }
@@ -218,8 +231,9 @@ mod tests {
         (text(&spans), problem)
     }
 
-    /// Fill in the payload's fields and check hudr derives the same state the
-    /// payload's JSON shape would: this is the mapping `input` exists for.
+    /// Fill in the payload's fields and check hudr derives the payload's figures:
+    /// this is the mapping `input` exists for. TTFT and the branch fallback are
+    /// not mapped (see [`input`]).
     #[test]
     fn the_typed_input_derives_the_payloads_figures() {
         let (_, input) = typed();
@@ -248,6 +262,7 @@ mod tests {
                 trigger_tokens: 850,
             })
         );
+        assert!(state.subagents_reported);
         assert_eq!(state.subagents_running, 1);
         assert_eq!(state.subagents_total, 2);
         assert_eq!(state.task_count, 3);
@@ -255,6 +270,12 @@ mod tests {
         assert_eq!(state.vim_mode.as_deref(), Some("normal"));
         assert_eq!(state.cost_usd, Some(0.42));
         assert_eq!(state.terminal_width, Some(120));
+        // The two exceptions, asserted: neither the payload's `ttft` nor its
+        // `branch` string is mapped, so hudr's TTFT stays empty and the branch
+        // is resolved from the cwd — which does not exist here, so the
+        // payload's "main" must not survive as a typed branch.
+        assert_eq!(state.ttft_secs, None);
+        assert!(state.branch.is_none());
 
         let [quota] = state.quotas.as_slice() else {
             panic!("expected one quota bucket, got {:?}", state.quotas);
@@ -264,8 +285,38 @@ mod tests {
         assert_eq!(quota.reset_in_seconds, Some(340));
     }
 
-    /// Nothing known means nothing set: hudr shows no cost, quota or sub-agent
-    /// segments instead of a free session, an exhausted window, or 0/0.
+    /// The payload's background count and its sub-agent counts reach hudr's
+    /// state. A zero sub-agent count is still reported: the list is known and
+    /// empty, not missing.
+    #[test]
+    fn the_background_count_and_a_zero_subagent_count_are_reported() {
+        let inputs = StatusInputs {
+            background_running: 2,
+            ..inputs()
+        };
+        let extras = UsageExtras {
+            subagents_running: 0,
+            subagents_total: 0,
+            ..extras()
+        };
+        let input = typed_from(&inputs, &extras);
+        let state = HudState::from_input(
+            &input,
+            &IngestOptions {
+                harness_override: Some(HarnessKind::Hrdr),
+                ..IngestOptions::default()
+            },
+        );
+
+        assert_eq!(input.background_running, Some(2));
+        assert_eq!(state.background_running, 2);
+        assert!(state.subagents_reported);
+        assert_eq!((state.subagents_running, state.subagents_total), (0, 0));
+    }
+
+    /// Nothing known means nothing set: hudr shows no cost or quota segment
+    /// instead of a free session or an exhausted window. The sub-agent count is
+    /// not one of them — it is always reported, so the robot draws a zero.
     #[test]
     fn an_unset_payload_leaves_hudrs_optional_fields_unset() {
         let inputs = StatusInputs {
@@ -294,6 +345,11 @@ mod tests {
         assert_eq!(state.vim_mode, None);
         assert_eq!(state.terminal_width, None);
         assert!(state.quotas.is_empty());
+        assert_eq!(
+            input.background_running, None,
+            "a zero count is left unset; hudr reads it as zero"
+        );
+        assert!(state.subagents_reported);
         assert_eq!(state.subagents_total, 0);
         assert_eq!(state.task_count, 0);
     }
@@ -309,6 +365,55 @@ mod tests {
         assert!(text.contains("claude-sonnet-4-6"), "{text}");
         assert!(text.contains("(90%)"), "context gauge: {text}");
         assert!(text.contains("requests 82%"), "quota window: {text}");
+    }
+
+    /// A reported zero sub-agent count draws hudr's robot with that zero; the
+    /// count is known, so the segment does not disappear.
+    #[test]
+    fn a_reported_zero_draws_the_subagent_segment() {
+        let extras = UsageExtras {
+            subagents_running: 0,
+            subagents_total: 0,
+            ..extras()
+        };
+        let input = typed_from(&inputs(), &extras);
+        let (spans, _) = render(&input, Some(&table("color = \"never\"")), 120);
+        let rendered = text(&spans);
+
+        assert!(rendered.contains("🤖 0"), "zero sub-agents: {rendered}");
+        assert!(
+            !rendered.contains("0/0"),
+            "the default active_only label is the running count: {rendered}"
+        );
+    }
+
+    /// A running background command draws hudr's background segment with its
+    /// count; at zero the segment is gone.
+    #[test]
+    fn the_background_segment_follows_the_running_count() {
+        let overrides = table("color = \"never\"");
+
+        let running = typed_from(
+            &StatusInputs {
+                background_running: 2,
+                ..inputs()
+            },
+            &extras(),
+        );
+        let (spans, _) = render(&running, Some(&overrides), 120);
+        let rendered = text(&spans);
+        assert!(
+            rendered.contains("\u{f085} 2"),
+            "two background commands: {rendered}"
+        );
+
+        let idle = typed_from(&inputs(), &extras());
+        let (spans, _) = render(&idle, Some(&overrides), 120);
+        let rendered = text(&spans);
+        assert!(
+            !rendered.contains('\u{f085}'),
+            "nothing background is running: {rendered}"
+        );
     }
 
     /// Cost is a segment of its own, off by default: it appears when the session

@@ -42,13 +42,16 @@ returns the ANSI bar.
   OpenAI `stream_options.include_usage`, Codex) into `hrdr_llm::Usage`, and
   `hrdr-llm::catalog::ModelCost::call_cost` prices a call from the models.dev
   catalog, flagging unpriced calls.
-- **hudr** (0.4.0, crates.io): `pub mod state/config/render/segments/theme`;
+- **hudr** (0.4.2, crates.io): `pub mod state/config/render/segments/theme`;
   `state::ingest_bytes(&[u8]) -> HudState`, `config::Config::load_from`,
   `render::render(&HudState, &Config, width) -> String` (ANSI, truncate/wrap,
   priority drop), and public `segments::build_segments`/`StyledRun`/`Style`.
   `HudState` already carries `tokens_in/out`, `ctx_used/window`, `cost_usd`,
   `quota`, `subagents_*`, `task_count`, `sandbox`, `session_name`, `ttft_secs`,
-  `vim_mode`, `terminal_width`, and auto-compaction thresholds.
+  `vim_mode`, `terminal_width`, and auto-compaction thresholds. The bar relies
+  on `HudInput::background_running` and `HudState::subagents_reported` from
+  0.4.2: the running-command count reaches the renderer, and a reported `0`
+  draws the robot rather than hiding the segment.
 - **hudr's dependency split** (in progress): clap/clap_complete/
   clap_complete_nushell/clap_mangen/toml_edit move behind a default-on `cli`
   feature, so hrdr can depend with `default-features = false`.
@@ -58,7 +61,8 @@ returns the ANSI bar.
 One JSON document, the flat shape hudr's hrdr adapter consumes, written
 identically for both paths. The flat keys are **canonical**; the nested `cost` /
 `vim` / `subagents` shapes below are hudr-compatibility keys, emitted only when
-the figure is known:
+their figure is known — except the sub-agent list, whose counts are always
+known:
 
 ```json
 {
@@ -100,19 +104,19 @@ by `product` and additive changes only. `terminal_width` is the status row's
 content width — the terminal's columns less the bar's padding — because that,
 not the terminal, is the room the line has.
 
-**Why both shapes.** hudr 0.4.0's ingester (verified 2026-12-12 against its
+**Why both shapes.** hudr 0.4.2's ingester (verified 2026-12-12 against its
 checked-in hrdr adapter) reads `cost.total_usd`, `vim.mode` and
 `subagents[*].status` (matched case-insensitively against `running`), not this
 document's flat `cost_usd`, `vim_mode` and `subagents_*`; it takes no `cache_*`
 keys at all. So the payload carries both: the flat keys stay canonical and the
 nested objects are a shim, emitted only when they carry something real — `cost`
 only when a call has been priced (`cost_usd > 0`; a zero with `cost_partial`
-means "unknown", not "free"), `vim` only when the input pane has vim modes,
-`subagents` only when there are any (running entries first, then idle — the
-counts are all this document knows). Omitting an unknown figure keeps hudr from
-rendering a zero, and both paths — the custom command and hudr's in-process
-renderer — show the real figures today. What remains is hudr learning the flat
-keys; see the backlog.
+means "unknown", not "free"), `vim` only when the input pane has vim modes, and
+`subagents` always, because its counts are always known (running entries first,
+then idle; an empty list at zero, which hudr renders as a reported zero).
+Omitting an unknown figure keeps hudr from rendering a zero, and both paths —
+the custom command and hudr's in-process renderer — show the real figures today.
+What remains is hudr learning the flat keys; see the backlog.
 
 ## Design
 
@@ -144,7 +148,8 @@ keys; see the backlog.
 
 - `hrdr` depends on `hudr` with `default-features = false` and, in the default
   status line, builds the same payload as a typed `hudr::HudInput` (no JSON
-  round-trip), calls `hudr::HudState::from_input` +
+  round-trip — except the payload's `ttft` and its `branch` fallback, which are
+  not mapped), calls `hudr::HudState::from_input` +
   `hudr::config::Config::load_from` + `hudr::render::render`, and paints the
   ANSI result through the same parser. The built-in section layout remains the
   fallback and the opt-out.

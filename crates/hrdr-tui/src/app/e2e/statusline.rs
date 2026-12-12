@@ -438,6 +438,13 @@ async fn the_default_status_row_is_hudrs_bar_with_no_hit_rects() {
         row.contains('\u{f062}'),
         "hudr's token segment is on the row: {row:?}\n{painted}"
     );
+    // The command registered above is running, so hudr's background segment
+    // draws its icon and count — the `running_background_commands → StatusInputs
+    // → HudInput → segment` path, end to end.
+    assert!(
+        row.contains("\u{f085} 1"),
+        "hudr's background segment draws its icon and count: {row:?}\n{painted}"
+    );
     assert!(
         !row.contains(" bg 1 "),
         "the built-in count is not on hudr's row: {row:?}\n{painted}"

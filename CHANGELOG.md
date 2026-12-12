@@ -46,6 +46,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   run still refuses with the reason named. (`crates/hrdr-tools`,
   `crates/hrdr-agent`, `crates/hrdr-tui`).
 
+- **The embedded hudr bar shows running background commands and always shows the
+  sub-agent count.** hudr is bumped to 0.4.2, and hrdr now feeds the payload's
+  `background_running` into hudr's input: hudr's `background` segment appears
+  while detached commands are running and is gone at `0`. The status-line
+  document's `subagents` key is now always present — an empty list when there
+  are none — instead of being omitted, so a `statusline_command = "hudr"` sees
+  the same zero the embedded bar does. hrdr feeds that list to hudr too, so the
+  `subagents` segment draws the robot with a `0` instead of disappearing; the
+  bar's sub-agent count is therefore always known. (`crates/hrdr-app`,
+  `crates/hrdr-tui`).
+
 ### Fixed
 
 - **Inline code in the transcript reads as code again.** A code span was painted

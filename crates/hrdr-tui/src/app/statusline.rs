@@ -237,8 +237,9 @@ pub(super) fn payload_for(app: &App) -> String {
 ///
 /// The same [`StatusInputs`](hrdr_app::StatusInputs) and
 /// [`UsageExtras`](hrdr_app::UsageExtras) the custom command's document is built
-/// from, mapped into hudr's input instead of serialised: hudr then derives
-/// exactly what its JSON ingester would, without the round trip.
+/// from, mapped into hudr's input instead of serialised: hudr then derives the
+/// same state its JSON ingester would, without the round trip. The exceptions
+/// (TTFT and the branch fallback) are noted on the mapper in `hudr_status`.
 pub(crate) fn hudr_input(app: &App) -> (hudr::state::HudInput, String) {
     let session = crate::ui::truncate_chars(&app.state().name, 28);
     let (inputs, extras) = frame_inputs(app, &session);

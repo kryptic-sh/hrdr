@@ -1041,12 +1041,13 @@ live here:
   `statusline_interval_secs`), and hudr's renderer as the default status row
   (`statusbar_renderer = "hudr"`, with `native` the opt-out and hrdr's `[hudr]`
   table layered over hudr's file). What remains:
-  - **hudr compatibility:** the payload now carries hudr 0.4.0's shapes —
-    `cost.total_usd` (only when a call was priced), `vim.mode` (only when set),
-    `subagents[{status}]` (only when any exist) and `quota` (only when the
-    provider reported one) — alongside the canonical flat `cost_usd` /
-    `vim_mode` / `subagents_*`, so both paths show the real figures today. What
-    remains is hudr learning the flat keys (and the `cache_*` ones it ignores).
+  - **hudr compatibility:** the payload now carries the shapes hudr 0.4.x reads
+    — `cost.total_usd` (only when a call was priced), `vim.mode` (only when
+    set), `subagents[{status}]` (always carried, empty at zero) and `quota`
+    (only when the provider reported one) — alongside the canonical flat
+    `cost_usd` / `vim_mode` / `subagents_*`, so both paths show the real figures
+    today. What remains is hudr learning the flat keys (and the `cache_*` ones
+    it ignores).
   - **A hudr `wrap` layout is not used by hrdr yet.** The status row is one
     line, so only the first line of a wrapped hudr render would be painted; the
     docs tell the user to leave `layout.mode` at `truncate`. Supporting wrap
