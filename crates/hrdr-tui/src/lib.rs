@@ -29,6 +29,7 @@ mod ui;
 #[cfg(windows)]
 mod vt_input;
 
+use std::collections::HashSet;
 use std::io::{Stdout, stdout};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -44,7 +45,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use hrdr_agent::AgentConfig;
+use hrdr_agent::{AgentConfig, AgentRegistry};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
@@ -283,9 +284,10 @@ pub async fn run(
         tokio::spawn(run_retention_worker(schedule, activity, move || {
             let registry = registry.clone();
             async move {
-                let keep = registry.retained_transcript_stems();
                 let _ = tokio::task::spawn_blocking(move || {
-                    hrdr_app::sweep_sessions_with_policy_keeping(&policy, &keep)
+                    sweep_pass(&registry, &policy, |policy, keep| {
+                        hrdr_app::sweep_sessions_with_policy_keeping(policy, keep)
+                    });
                 })
                 .await;
             }
@@ -472,6 +474,21 @@ async fn run_retention_worker_with_sleep<S, SFut, F, Fut>(
         run_sweep().await;
         sleep(schedule.interval).await;
     }
+}
+
+/// Run one retention pass: hand the sweep the transcripts a live run still
+/// appends to, alongside the policy the worker captured at launch.
+///
+/// The sweep is a parameter so a test can see exactly what the pass hands over;
+/// production passes `hrdr_app::sweep_sessions_with_policy_keeping`. A pass that
+/// dropped the set would compress or purge a retained run's transcript under the
+/// writer still appending to it.
+fn sweep_pass<F>(registry: &AgentRegistry, policy: &hrdr_agent::RetentionPolicy, sweep: F)
+where
+    F: FnOnce(&hrdr_agent::RetentionPolicy, &HashSet<std::path::PathBuf>),
+{
+    let keep = registry.retained_transcript_stems();
+    sweep(policy, &keep);
 }
 
 /// Aborts a spawned background task on explicit [`Self::abort`] or on drop
@@ -698,7 +715,7 @@ mod retention_tests {
 
     use super::{
         App, RETENTION_BUSY_RETRY_DELAY, RetentionActivity, RetentionSchedule,
-        retention_schedule_from_config, run_retention_worker_with_sleep,
+        retention_schedule_from_config, run_retention_worker_with_sleep, sweep_pass,
     };
 
     type SleepFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
@@ -1069,5 +1086,65 @@ mod retention_tests {
         assert!(app.is_retention_busy());
         app.background_tasks.lock().unwrap()[0].done = true;
         assert!(!app.is_retention_busy());
+    }
+
+    /// The pass the worker runs hands the sweep the transcripts a live run still
+    /// appends to — and an empty set when nothing is held. Dropping the set from
+    /// the pass is how the round-1 loss happened: the sweep compressed or purged a
+    /// retained run's transcript under the writer still appending to it.
+    #[test]
+    fn a_retention_pass_keeps_the_transcripts_a_live_run_still_appends_to() {
+        let dir = std::path::Path::new("/sessions/p/subagents/s");
+        let live = AgentRegistry::new();
+        live.register(AgentEntry {
+            key: 1,
+            bg_id: Some(1),
+            tool_id: None,
+            label: "explore".to_string(),
+            model: String::new(),
+            provider: None,
+            base_url: String::new(),
+            effort: None,
+            auto_compact: true,
+            compaction_reserved: 0,
+            auto_compact_at: None,
+            sandbox: hrdr_tools::SandboxMode::None,
+            todos: Default::default(),
+            goals: Default::default(),
+            usage: Default::default(),
+            events: hrdr_agent::event_log(),
+            reasoning_open: false,
+            pending_notices: Vec::new(),
+            turn: hrdr_agent::TurnStats::default(),
+            agent: None,
+            steering: hrdr_agent::steering_queue(),
+            running: true,
+            compacting: false,
+            done: false,
+            delivered: false,
+            pinned: false,
+            transcript: None,
+            transcript_dir: Some(dir.to_path_buf()),
+            transcript_stem: Some("000-held".to_string()),
+            restored: None,
+            retention: Default::default(),
+        });
+
+        let policy = hrdr_agent::RetentionPolicy::default();
+        let mut handed = Vec::new();
+        sweep_pass(&live, &policy, |_, keep| handed.push(keep.clone()));
+        // Nothing held: the same pass hands over an empty set.
+        sweep_pass(&AgentRegistry::new(), &policy, |_, keep| {
+            handed.push(keep.clone());
+        });
+
+        assert_eq!(
+            handed,
+            vec![
+                std::iter::once(dir.join("000-held")).collect(),
+                std::collections::HashSet::new(),
+            ],
+            "a held run's transcript is kept; a pass with nothing held keeps nothing"
+        );
     }
 }

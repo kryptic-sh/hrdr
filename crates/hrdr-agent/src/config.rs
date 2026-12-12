@@ -501,6 +501,13 @@ pub struct AgentConfig {
     pub retention_subagent_compress_after: Option<u64>,
     /// Sub-agent transcript retention: purge a sub-agent transcript older than
     /// this many seconds. `None` or `0` disables purging. Default one week.
+    ///
+    /// The same setting is the live steer window
+    /// ([`subagent_retention_window`](Self::subagent_retention_window)): a finished
+    /// delegated run stays addressable, and one more prompt steers it, for this
+    /// long after it settles. A small value therefore shortens steering as well as
+    /// retention, and `None` or `0` also means **never release the run** — it stays
+    /// steerable until the process ends.
     pub retention_subagent_purge_after: Option<u64>,
     /// Background retention sweep: wall-clock seconds after launch before the
     /// first sweep (`0` = immediate). Default 600 (10 minutes).

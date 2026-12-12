@@ -481,9 +481,10 @@ impl AgentRegistry {
     /// [`Agent::new`](crate::Agent::new) sets it from
     /// [`AgentConfig::subagent_retention_window`], and the frontend re-resolves it
     /// on a config reload for what comes next: a run that settles afterwards, and
-    /// the sweep. A wait already inside [`Self::await_steer`] keeps the window it
-    /// read when it started, and no pane reads this value. Public for tests too,
-    /// which need to reach an expiry without waiting the shipped window out.
+    /// which transcripts the sweep is told to keep. A wait already inside
+    /// [`Self::await_steer`] keeps the window it read when it started, and no pane
+    /// reads this value. Public for tests too, which need to reach an expiry
+    /// without waiting the shipped window out.
     pub fn set_retention_window(&self, window: std::time::Duration) {
         *self
             .retention_window
@@ -492,8 +493,9 @@ impl AgentRegistry {
     }
 
     /// The retention window as a message reads it, or `None` for the config's
-    /// never-release sentinel — a sentence of its own, because "steerable for
-    /// until the process ends after it settles" describes no window at all.
+    /// never-release sentinel — which has no duration to quote, so a message
+    /// reads it as a case of its own rather than naming a window that never
+    /// closes.
     pub fn retention_window_label(&self) -> Option<String> {
         let window = self.retention_window();
         (window != std::time::Duration::MAX).then(|| crate::turn_loop::format_duration(window))
@@ -2303,7 +2305,7 @@ mod tests {
         });
 
         // The session's own agent: no run, and no transcript of its own here.
-        live.register(entry(5));
+        live.register(entry(MAIN_KEY));
 
         assert_eq!(
             live.retained_transcript_stems(),

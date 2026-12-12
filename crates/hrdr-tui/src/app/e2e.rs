@@ -15061,12 +15061,19 @@ async fn a_released_sub_agent_is_not_steered_and_the_draft_comes_back() {
             .with(|v| v.iter().any(|e| e.key == sub_key && e.running)),
         "and no fresh turn was started on it"
     );
+    let window = h
+        .app
+        .registry
+        .retention_window_label()
+        .expect("the shipped window is a duration, not the never-release sentinel");
+    let expected = format!(
+        "that sub-agent has finished and been released — a finished sub-agent is steerable \
+         only for its retention window ({window}) after its report. Send it to the main agent \
+         instead"
+    );
     assert_eq!(
         h.app.toasts.last_body(),
-        Some(
-            "that sub-agent has finished and been released — a finished sub-agent is steerable \
-             only for its retention window after its report. Send it to the main agent instead"
-        ),
+        Some(expected.as_str()),
         "the user is told it is released, which is what refuses"
     );
     assert_eq!(

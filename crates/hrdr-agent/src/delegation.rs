@@ -4184,9 +4184,7 @@ mod attachment_tests {
         let live = AgentRegistry::new();
         let ctx = hrdr_tools::ToolContext::new(dir.path());
         // Settled long ago, and its entry gone with the window.
-        let settled_at = std::time::SystemTime::now()
-            .checked_sub(live.retention_window().saturating_mul(2))
-            .expect("the system clock is after 1970");
+        let settled_at = crate::turn_state::settled_past(live.retention_window());
         ctx.background_tasks
             .lock()
             .unwrap()

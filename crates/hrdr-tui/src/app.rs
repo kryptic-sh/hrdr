@@ -2738,12 +2738,22 @@ impl App {
                             .to_string(),
                     );
                 } else {
-                    self.system(
-                        "that sub-agent has finished and been released — a finished sub-agent \
-                         is steerable only for its retention window after its report. Send it \
-                         to the main agent instead"
+                    // The window only explains the release when there is one to
+                    // name; under the never-release sentinel the release was not a
+                    // window closing, so the toast makes no window claim.
+                    let steerable = match self.registry.retention_window_label() {
+                        Some(window) => format!(
+                            "a finished sub-agent is steerable only for its retention window \
+                             ({window}) after its report"
+                        ),
+                        None => "a finished sub-agent is steerable only while its own turn is \
+                                 still waiting for a prompt"
                             .to_string(),
-                    );
+                    };
+                    self.system(format!(
+                        "that sub-agent has finished and been released — {steerable}. Send it \
+                         to the main agent instead"
+                    ));
                 }
             }
             // Released while we were looking at it (finished, delivered, and the
@@ -3181,9 +3191,11 @@ impl App {
         // The save path reads the naming policy (and the rest) straight from
         // `self.cfg`, so a reload has to land here, not only in the caller.
         // The live sub-agent retention window is the ordinary purge setting too:
-        // re-resolve it so the next settle and the sweep use the value the file
-        // now names. A wait already inside `await_steer` keeps the window it read
-        // when it started, and no pane reads this value.
+        // re-resolve it so the next settle, and the keep set the sweep is handed,
+        // use the value the file now names. The retention worker keeps the policy
+        // it captured at launch, so the sweep's own thresholds do not move here. A
+        // wait already inside `await_steer` keeps the window it read when it
+        // started, and no pane reads this value.
         self.registry
             .set_retention_window(cfg.subagent_retention_window());
         self.cfg = cfg.clone();
@@ -4607,8 +4619,8 @@ mod tests {
     }
 
     /// The live sub-agent retention window is the ordinary purge setting, and a
-    /// reload has to re-resolve it: the sweep, the run's wait and the panes must
-    /// not keep the value the process started with.
+    /// reload has to re-resolve it: the next settle, and the keep set the sweep is
+    /// handed, must not keep the value the process started with.
     #[tokio::test]
     async fn a_reload_reresolves_the_live_subagent_retention_window() {
         let tmp = tempfile::tempdir().unwrap();

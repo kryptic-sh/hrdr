@@ -258,3 +258,19 @@ pub(crate) fn retention_expired(
     };
     now.duration_since(at).is_ok_and(|age| age >= window)
 }
+
+/// A finish time old enough to be past `window`, for tests that need a settled run
+/// the process no longer holds.
+///
+/// It tracks the window in force, so a fixture stays past a default the build
+/// changes. The never-release sentinel has no instant past it, so the shipped
+/// default stands in there: nothing expires under a window that never closes.
+#[cfg(test)]
+pub(crate) fn settled_past(window: std::time::Duration) -> std::time::SystemTime {
+    let age = window.checked_mul(2).unwrap_or_else(|| {
+        std::time::Duration::from_secs(2 * crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER)
+    });
+    std::time::SystemTime::now()
+        .checked_sub(age)
+        .expect("the system clock is after 1970")
+}
