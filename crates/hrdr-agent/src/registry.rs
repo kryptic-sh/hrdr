@@ -512,9 +512,12 @@ impl AgentRegistry {
     /// [`AgentConfig::subagent_retention_window`], and the frontend re-resolves it
     /// on a config reload for what comes next: a run that settles afterwards, and
     /// which transcripts the sweep is told to keep. A wait already inside
-    /// [`Self::await_steer`] keeps the window it read when it started, and no pane
-    /// reads this value. Public for tests too, which need to reach an expiry
-    /// without waiting the shipped window out.
+    /// [`Self::await_steer`] keeps the window it read when it started, and a
+    /// refusal quotes that armed window rather than this one — what a refusal
+    /// reads from here is only whether the session is the never-release sentinel,
+    /// for an entry that armed no wait at all ([`Self::decline_reason`]). Public
+    /// for tests too, which need to reach an expiry without waiting the shipped
+    /// window out.
     pub fn set_retention_window(&self, window: std::time::Duration) {
         *self
             .retention_window
@@ -524,9 +527,11 @@ impl AgentRegistry {
 
     /// Why `key` has nothing left to steer, for the message a refused prompt
     /// (`PromptDelivery::Declined`) leaves behind. The end and, when a window
-    /// closed it, the duration that message quotes are read off the entry in one
-    /// look, so the two callers that word a refusal cannot name different ends or
-    /// quote a different window for the same state.
+    /// closed it, the duration that message quotes are read off the entry — the
+    /// window its own wait armed — so the two callers that word a refusal cannot
+    /// name different ends or quote a different window for the same state. Only
+    /// an entry that armed no wait reads the live window, and only to tell the
+    /// never-release sentinel from an ordinary one.
     ///
     /// `None` when the key names no entry. Call it for a prompt that was
     /// refused; a run that still waits ([`Retention::linger`]) took the prompt
@@ -538,9 +543,19 @@ impl AgentRegistry {
             let e = v.iter().find(|e| e.key == key)?;
             // The window its wait armed, not whatever the config says by now: a
             // reload after the settle must not reclassify a wait that is already
-            // over. An entry that never armed one settled with no wait (a failed
-            // turn), and the live window bounds it — the same one the prune reads.
-            let window = e.retention.armed_window.unwrap_or(live);
+            // over.
+            let Some(window) = e.retention.armed_window else {
+                // Nothing armed a wait, so no window can have released it: a
+                // failed turn settles with no wait behind it, and the live window
+                // must not type it — a reload that shortens the window would
+                // otherwise turn that failed turn into a closed one. The
+                // never-release sentinel still answers for itself.
+                return Some(if live == std::time::Duration::MAX {
+                    DeclineReason::NoWindow
+                } else {
+                    DeclineReason::NothingWaiting
+                });
+            };
             Some(if window == std::time::Duration::MAX {
                 DeclineReason::NoWindow
             } else if e.retention.finished_at.is_none() {
@@ -2302,6 +2317,8 @@ mod tests {
             "no wait left inside the window: its turn left nothing behind it"
         );
 
+        // A failed turn never armed a wait, so no window released it — not even
+        // once the live window has moved past its settle.
         live.update(1, |e| {
             e.retention.finished_at = Some(
                 std::time::SystemTime::now()
@@ -2311,21 +2328,44 @@ mod tests {
         });
         assert_eq!(
             live.decline_reason(1),
-            Some(DeclineReason::WindowClosed("1m 30s".to_string())),
-            "past the window: the window is what released it, quoted as the config's \
-             own label reads it"
+            Some(DeclineReason::NothingWaiting),
+            "an entry that armed no wait has no window to have run out of"
         );
-
         live.set_retention_window(std::time::Duration::MAX);
         assert_eq!(
             live.decline_reason(1),
             Some(DeclineReason::NoWindow),
-            "the sentinel has no window to be inside or past"
+            "and under the sentinel it names no window at all"
+        );
+
+        // Armed, the same settle past the same window is one that closed, and it
+        // quotes the window its wait armed however the config has moved since.
+        live.set_retention_window(std::time::Duration::from_secs(90));
+        live.update(1, |e| {
+            e.retention.armed_window = Some(std::time::Duration::from_secs(90));
+        });
+        assert_eq!(
+            live.decline_reason(1),
+            Some(DeclineReason::WindowClosed("1m 30s".to_string())),
+            "past the window: the window is what released it"
+        );
+        live.set_retention_window(std::time::Duration::MAX);
+        assert_eq!(
+            live.decline_reason(1),
+            Some(DeclineReason::WindowClosed("1m 30s".to_string())),
+            "a reload after the settle cannot un-close a window that ran out"
+        );
+        live.set_retention_window(std::time::Duration::from_secs(300));
+        assert_eq!(
+            live.decline_reason(1),
+            Some(DeclineReason::WindowClosed("1m 30s".to_string())),
+            "nor lengthen it into a run that never closed"
         );
 
         // An entry that never settled: no stamp and no wait, so no window could
         // have released it. The sentinel still answers for itself first.
         live.register(entry(2));
+        live.set_retention_window(std::time::Duration::MAX);
         assert_eq!(
             live.decline_reason(2),
             Some(DeclineReason::NoWindow),

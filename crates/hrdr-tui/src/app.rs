@@ -3213,7 +3213,8 @@ impl App {
         // use the value the file now names. The retention worker keeps the policy
         // it captured at launch, so the sweep's own thresholds do not move here. A
         // wait already inside `await_steer` keeps the window it read when it
-        // started, and no pane reads this value.
+        // started, and a refusal reads this value only to tell the never-release
+        // sentinel from an ordinary one for an entry that armed no wait.
         self.registry
             .set_retention_window(cfg.subagent_retention_window());
         self.cfg = cfg.clone();
