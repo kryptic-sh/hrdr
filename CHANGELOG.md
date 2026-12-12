@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A detach seam for tool calls (no behaviour change yet).** `Tool` gains
+  `detachable()` (default `false`; `shell` and MCP tools opt in) and
+  `background_label()`, and `BackgroundKind::Tool` names a call moved to the
+  background when the user interrupts a turn. This slice adds only the seam:
+  nothing moves a running call yet, and a `Tool` entry is retained and pruned
+  like a task. (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-app`).
+
 ### Fixed
 
 - **A `notify` watch warning no longer paints over the TUI.** The `@file`

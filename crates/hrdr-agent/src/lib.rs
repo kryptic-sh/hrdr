@@ -6137,6 +6137,58 @@ mod tests {
         assert_eq!(v[0].id, 2);
     }
 
+    /// A detached tool call is retained and pruned like a task: a delivered
+    /// result folds into the conversation and the entry is dropped, and a
+    /// cancelled one is dropped without delivering anything.
+    #[test]
+    fn drain_background_prunes_detached_tool_calls_like_tasks() {
+        let mut agent = Agent::new(AgentConfig::default()).unwrap();
+        let before = agent.message_count();
+        {
+            let reg = agent.background_tasks();
+            let mut v = reg.lock().unwrap();
+            v.push(hrdr_tools::BackgroundTask {
+                id: 11,
+                kind: hrdr_tools::BackgroundKind::Tool,
+                label: "shell: cargo test".to_string(),
+                done: true,
+                result: Some("tests passed".to_string()),
+                ..Default::default()
+            });
+            v.push(hrdr_tools::BackgroundTask {
+                id: 12,
+                kind: hrdr_tools::BackgroundKind::Tool,
+                label: "github_search: crash".to_string(),
+                done: true,
+                cancelled: true,
+                ..Default::default()
+            });
+        }
+        let mut events = Vec::new();
+        agent.drain_background(&mut |e| events.push(e));
+
+        assert_eq!(
+            agent.message_count(),
+            before + 1,
+            "only the finished call is delivered"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("#11")))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("#12"))),
+            "a cancelled call's result is never delivered"
+        );
+        assert!(
+            agent.background_tasks().lock().unwrap().is_empty(),
+            "delivered and cancelled tool entries are pruned like tasks"
+        );
+    }
+
     /// A finished background watch command is delivered exactly like a finished
     /// sub-agent — the entry flips done, `drain_background` folds its result in
     /// as a message — but it is *retained* for

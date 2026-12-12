@@ -267,14 +267,21 @@ impl ShellCommandType {
 
 /// Which producer a [`BackgroundTask`] entry belongs to. One variant per kind
 /// of background work in the shared registry (`task` sub-agents, `cron`
-/// reminders, detached `shell` commands); `task_cancel` reads it to say what
-/// cancelling means for that kind.
+/// reminders, detached `shell` commands, and tool calls moved to the
+/// background); `task_cancel` reads it to say what cancelling means for that
+/// kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackgroundKind {
     #[default]
     Task,
     Cron,
     Command,
+    /// A tool call moved to the background when the user interrupted the turn
+    /// instead of being killed. Only a tool whose [`Tool::detachable`] is true
+    /// can become one. For now it is retained and pruned like
+    /// [`BackgroundKind::Task`], is not counted as a running command, and does
+    /// not appear in the command panel.
+    Tool,
 }
 
 /// How long a finished background `shell` command stays in the registry after it
@@ -288,11 +295,12 @@ pub const BACKGROUND_COMMAND_RETENTION: std::time::Duration =
 /// [`BackgroundTask::next_id`].
 static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// A detached background sub-agent (every `task` runs detached) or background
-/// command/cron: it runs concurrently with the main agent, streaming into
-/// `log`; when `done`, its `result` is delivered into the conversation and the
-/// entry is pruned — except a finished [`BackgroundKind::Command`], which stays
-/// for [`BACKGROUND_COMMAND_RETENTION`] so `/background` can still show it.
+/// A detached background sub-agent (every `task` runs detached), background
+/// command/cron, or a detached tool call: it runs concurrently with the main
+/// agent, streaming into `log`; when `done`, its `result` is delivered into the
+/// conversation and the entry is pruned — except a finished
+/// [`BackgroundKind::Command`], which stays for [`BACKGROUND_COMMAND_RETENTION`]
+/// so `/background` can still show it.
 /// Shared via [`ToolContext::background_tasks`] so the frontend can show live
 /// progress.
 #[derive(Debug, Clone, Default)]
@@ -300,7 +308,8 @@ pub struct BackgroundTask {
     /// Stable id for the run — shown to the model and used for delivery matching.
     pub id: u64,
     /// Which producer this entry belongs to ([`BackgroundKind::Task`],
-    /// [`BackgroundKind::Cron`], or [`BackgroundKind::Command`]); `task_cancel`
+    /// [`BackgroundKind::Cron`], [`BackgroundKind::Command`], or
+    /// [`BackgroundKind::Tool`]); `task_cancel`
     /// reads it to describe what cancelling means for that kind. Defaults to
     /// `Task` so legacy constructions (tests) keep meaning "a sub-agent".
     pub kind: BackgroundKind,
@@ -350,9 +359,9 @@ pub enum BackgroundStatus {
 impl BackgroundTask {
     /// The next background-registry id, shared by every producer so ids never
     /// collide across kinds: `task` sub-agents, background `shell` commands,
-    /// and `cron` deliveries all register here, and `drain_background` /
-    /// `task_cancel` / the TUI wake all match on `id` alone. `fetch_add(1) + 1`
-    /// so ids start at 1.
+    /// `cron` deliveries and detached tool calls all register here, and
+    /// `drain_background` / `task_cancel` / the TUI wake all match on `id`
+    /// alone. `fetch_add(1) + 1` so ids start at 1.
     pub fn next_id() -> u64 {
         BG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
     }
@@ -1781,6 +1790,29 @@ pub trait Tool: Send + Sync {
     /// loop.
     fn repeatable(&self) -> bool {
         false
+    }
+
+    /// Whether a call to this tool that is already running may be moved to the
+    /// background when the user interrupts the turn, instead of being killed.
+    ///
+    /// Fast tools (read, write, edit, grep) keep the default: aborting them
+    /// loses nothing worth waiting for. A long-running call (`shell`, an MCP
+    /// tool) opts in so its work can finish detached and report through the
+    /// background registry. This is the seam only — nothing moves a running
+    /// call yet.
+    fn detachable(&self) -> bool {
+        false
+    }
+
+    /// The label a detached call of this tool carries in the background
+    /// registry ([`BackgroundKind::Tool`]).
+    ///
+    /// The default is the tool's name. A tool with a richer one-line summary of
+    /// its call overrides it, matching whatever its own background path writes;
+    /// `unix_style_paths` is for argument previews that contain filesystem
+    /// paths.
+    fn background_label(&self, _args: &serde_json::Value, _unix_style_paths: bool) -> String {
+        self.name().to_string()
     }
 
     /// Whether this tool wraps its own output in an untrusted-content envelope
@@ -3570,6 +3602,21 @@ mod tests {
         assert!(!RoTool.repeatable());
         assert!(!WriteTool.repeatable());
         assert!(!ReadTool.repeatable());
+    }
+
+    // ---- detach defaults ----
+
+    /// Fast tools are never moved to the background: aborting them loses
+    /// nothing worth waiting for, and their label is their name.
+    #[test]
+    fn detachable_is_off_by_default_and_labels_the_tool_name() {
+        for tool in [&ReadTool as &dyn Tool, &WriteTool, &EditTool, &GrepTool] {
+            assert!(!tool.detachable(), "{} is not detachable", tool.name());
+            assert_eq!(
+                tool.background_label(&serde_json::json!({"path": "x"}), true),
+                tool.name()
+            );
+        }
     }
 
     // ---- tool scoping ----

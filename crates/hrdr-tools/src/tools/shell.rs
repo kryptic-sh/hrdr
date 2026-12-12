@@ -555,6 +555,23 @@ impl Tool for ShellTool {
     fn shells(&self) -> Vec<Shell> {
         self.shells.clone()
     }
+    /// A foreground `shell` call can be parked as a background command when the
+    /// user interrupts the turn, so its work finishes rather than being killed.
+    fn detachable(&self) -> bool {
+        true
+    }
+    fn background_label(&self, args: &serde_json::Value, _unix_style_paths: bool) -> String {
+        let command_type = args
+            .get("type")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        let command = args
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        command_label(command_type, &command_preview(command))
+    }
     /// Self-managed: this tool kills the process group at its own deadline and
     /// returns what the command printed *before* it hung, with a note saying it
     /// timed out. Letting the dispatcher cancel it instead would replace that with
@@ -753,6 +770,19 @@ pub struct StartedBackgroundCommand {
     pub preview: String,
 }
 
+/// The one-line preview of `command` a background command's label and its
+/// start acknowledgement both carry.
+fn command_preview(command: &str) -> String {
+    crate::truncate(command.trim(), 60).replace(['\n', '\r'], " ")
+}
+
+/// The label a background command entry carries: `<command type>: <preview>`.
+/// Shared by [`start_background_command`] and [`Tool::background_label`], so a
+/// call moved to the background is labelled exactly like one started detached.
+fn command_label(command_type: crate::ShellCommandType, preview: &str) -> String {
+    format!("{}: {preview}", command_type.label_prefix())
+}
+
 /// Start `spec` detached: register its [`crate::BackgroundKind::Command`] entry,
 /// pump the run's live output into that entry's ring-buffered log, and spawn the
 /// supervisor that records its result on completion. Returns as soon as the
@@ -775,8 +805,8 @@ pub fn start_background_command(
     } = spec;
     let id = crate::BackgroundTask::next_id();
     let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
-    let preview = crate::truncate(command.trim(), 60).replace(['\n', '\r'], " ");
-    let label = format!("{}: {preview}", command_type.label_prefix());
+    let preview = command_preview(&command);
+    let label = command_label(command_type, &preview);
     {
         let mut v = ctx
             .background_tasks
@@ -2790,6 +2820,7 @@ mod tests {
         let task = wait_bg_done(&ctx, id, Duration::from_secs(10)).await;
         assert_eq!(task.kind, crate::BackgroundKind::Command);
         assert_eq!(task.command_type, crate::ShellCommandType::Normal);
+        assert_eq!(task.label, "shell: echo bg-hello");
         assert!(task.done && !task.delivered && !task.cancelled);
         let result = task.result.as_deref().unwrap_or("");
         assert!(result.contains("bg-hello"), "{result}");
@@ -3023,5 +3054,41 @@ mod tests {
             "{}",
             verify_task.label
         );
+    }
+
+    #[test]
+    fn shell_is_detachable_and_labels_calls_like_a_background_command() {
+        let tool = ShellTool::new(Shell::Bash);
+        assert!(tool.detachable());
+
+        // The exact label `start_background_command` writes for the same args
+        // (one type per prefix), including the existing byte-based truncation.
+        for (args, expected) in [
+            (
+                json!({"command": "  ls -la  "}),
+                "shell: ls -la".to_string(),
+            ),
+            (
+                json!({"command": "cargo test", "type": "watch"}),
+                "watch: cargo test".to_string(),
+            ),
+            (
+                json!({"command": "cargo test", "type": "verify"}),
+                "verify: cargo test".to_string(),
+            ),
+            (
+                json!({"command": "echo one\necho two"}),
+                "shell: echo one echo two".to_string(),
+            ),
+            (
+                json!({"command": "x".repeat(80)}),
+                format!(
+                    "shell: {}  … [output truncated, 20 bytes omitted]",
+                    "x".repeat(60)
+                ),
+            ),
+        ] {
+            assert_eq!(tool.background_label(&args, true), expected);
+        }
     }
 }

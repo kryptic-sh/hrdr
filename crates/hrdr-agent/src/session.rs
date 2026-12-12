@@ -89,6 +89,7 @@ impl PersistedBackgroundTask {
                 BackgroundKind::Task => "task",
                 BackgroundKind::Cron => "cron",
                 BackgroundKind::Command => "command",
+                BackgroundKind::Tool => "tool",
             }
             .to_string(),
             label: task.label.clone(),
@@ -6953,6 +6954,16 @@ mod migration_tests {
         let snapped_sub = PersistedBackgroundTask::from_task(&sub);
         assert_eq!(snapped_sub.command_type, None);
         assert_eq!(snapped_sub.last_log, None);
+
+        let detached = hrdr_tools::BackgroundTask {
+            id: 7,
+            kind: hrdr_tools::BackgroundKind::Tool,
+            label: "shell: cargo test".to_string(),
+            ..Default::default()
+        };
+        let snapped_tool = PersistedBackgroundTask::from_task(&detached);
+        assert_eq!(snapped_tool.kind, "tool");
+        assert_eq!(snapped_tool.command_type, None);
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! frontends.
 //!
 //! The live registry ([`hrdr_tools::ToolContext::background_tasks`]) holds every
-//! kind of detached work — sub-agents, crons and commands — under one lock.
+//! kind of detached work — sub-agents, crons, commands and tool calls moved to
+//! the background — under one lock.
 //! [`running_rows`] is the snapshot a live panel renders: it keeps only running
 //! commands, and copies just what a row shows (id, label and the log's last
 //! non-empty line) under the lock, so a panel can lay out and format
@@ -189,6 +190,12 @@ mod tests {
                 label: "reminder".to_string(),
                 ..Default::default()
             },
+            BackgroundTask {
+                id: 4,
+                kind: BackgroundKind::Tool,
+                label: "shell: cargo test".to_string(),
+                ..Default::default()
+            },
         ]);
         let ids: Vec<u64> = command_tasks(&registry).iter().map(|t| t.id).collect();
         assert_eq!(ids, vec![1]);
@@ -218,6 +225,12 @@ mod tests {
                 ..task(3, "shell: finished", "done\n")
             },
             task(4, "shell: cargo test", "first line\n\nlast line\n"),
+            BackgroundTask {
+                id: 5,
+                kind: BackgroundKind::Tool,
+                label: "github_search: crash".to_string(),
+                ..Default::default()
+            },
         ]);
 
         let rows = running_rows(&registry);

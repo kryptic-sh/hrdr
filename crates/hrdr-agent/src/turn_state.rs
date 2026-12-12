@@ -129,14 +129,17 @@ impl Agent {
             // leaves nothing addressable behind. A finished background *command*
             // does not: `/background` still shows its output, so it stays until
             // `BACKGROUND_COMMAND_RETENTION` has passed since it finished, and a
-            // running command is never pruned.
+            // running command is never pruned. A detached tool call is pruned
+            // like a task for now.
             let now = std::time::SystemTime::now();
-            v.retain(|t| {
-                if t.kind != hrdr_tools::BackgroundKind::Command {
-                    return !(t.delivered || t.cancelled);
+            v.retain(|t| match t.kind {
+                hrdr_tools::BackgroundKind::Command => {
+                    let finished = t.done || t.cancelled;
+                    !finished || !command_expired(t.finished_at, now)
                 }
-                let finished = t.done || t.cancelled;
-                !finished || !command_expired(t.finished_at, now)
+                hrdr_tools::BackgroundKind::Task
+                | hrdr_tools::BackgroundKind::Cron
+                | hrdr_tools::BackgroundKind::Tool => !(t.delivered || t.cancelled),
             });
             out
         };

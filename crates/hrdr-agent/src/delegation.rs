@@ -2159,6 +2159,9 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 "Cancelled cron reminder #{id} — this cancels only this one delivery; the cron \
                  itself keeps firing (cancel it with `cron cancel`)."
             )),
+            hrdr_tools::BackgroundKind::Tool => Ok(format!(
+                "Cancelled detached tool call #{id}. Its result will not be delivered."
+            )),
         }
     }
 }
@@ -2719,6 +2722,46 @@ mod background_publication_tests {
             "the worker mutated after cancellation returned"
         );
         assert_eq!(mutations.load(Ordering::SeqCst), 0);
+    }
+
+    /// A detached tool call is not a sub-agent or a command: its cancel reply
+    /// says exactly what it is.
+    #[tokio::test]
+    async fn cancelling_a_detached_tool_call_describes_it_as_one() {
+        let ctx = hrdr_tools::ToolContext::new(tempfile::tempdir().unwrap().path());
+        let id = hrdr_tools::BackgroundTask::next_id();
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id,
+                kind: hrdr_tools::BackgroundKind::Tool,
+                label: "shell: cargo test".to_string(),
+                ..Default::default()
+            });
+        let cancel_tool = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: AgentRegistry::new(),
+        };
+
+        let out = cancel_tool
+            .execute(serde_json::json!({"id": id}), &ctx)
+            .await
+            .expect("cancelling a known entry succeeds");
+
+        assert_eq!(
+            out,
+            format!("Cancelled detached tool call #{id}. Its result will not be delivered.")
+        );
+        let entry = ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|task| task.id == id)
+            .cloned()
+            .expect("the cancelled entry remains visible");
+        assert!(entry.cancelled && entry.done);
     }
 }
 

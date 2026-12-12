@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use crate::{Tool, ToolContext, truncate};
+use crate::{Tool, ToolContext, truncate, truncate_inline};
 
 use super::McpClient;
 
@@ -16,6 +16,30 @@ pub(crate) enum McpOp {
     ReadResource,
     ListPrompts,
     GetPrompt,
+}
+
+/// Width of the first-argument preview in a detached MCP call's label,
+/// matching the shell command preview's width.
+const BACKGROUND_LABEL_ARG_CHARS: usize = 60;
+
+/// The label a detached MCP call carries: `<exposed name>: <first argument>`.
+/// The preview is the call's first non-empty string argument (a tool's own
+/// field, or `uri`/`name` for a resource/prompt op), with newlines read as
+/// spaces. A call with no string argument falls back to the tool's name.
+fn mcp_background_label(exposed_name: &str, op: &McpOp, args: &Value) -> String {
+    let preview = args
+        .as_object()
+        .and_then(|args| args.values().find_map(Value::as_str))
+        .map(str::trim)
+        .filter(|preview| !preview.is_empty())
+        .map(|preview| truncate_inline(preview, BACKGROUND_LABEL_ARG_CHARS));
+    let detail = preview.unwrap_or_else(|| match op {
+        McpOp::Tool(name) => name.clone(),
+        McpOp::ListResources | McpOp::ReadResource | McpOp::ListPrompts | McpOp::GetPrompt => {
+            exposed_name.to_string()
+        }
+    });
+    format!("{exposed_name}: {detail}")
 }
 
 /// One MCP capability, exposed to the model as a native [`Tool`] — either a
@@ -49,6 +73,14 @@ impl Tool for McpTool {
     fn read_only(&self) -> bool {
         self.read_only
     }
+    /// An MCP call is remote and can take a while, so an interrupted turn parks
+    /// it in the background instead of killing it.
+    fn detachable(&self) -> bool {
+        true
+    }
+    fn background_label(&self, args: &Value, _unix_style_paths: bool) -> String {
+        mcp_background_label(self.exposed_name, &self.op, args)
+    }
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let out = match &self.op {
             McpOp::Tool(name) => self.client.call_tool(name, args).await?,
@@ -76,5 +108,79 @@ impl Tool for McpTool {
             &format!("mcp tool {}", self.exposed_name),
             &truncate(&out, ctx.max_output),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+
+    use super::*;
+    use crate::mcp::{HttpTransport, Transport};
+
+    fn tool(exposed_name: &'static str, op: McpOp) -> McpTool {
+        McpTool {
+            client: Arc::new(McpClient {
+                server: "test".to_string(),
+                next_id: AtomicU64::new(1),
+                transport: Transport::Http(HttpTransport {
+                    http: reqwest::Client::new(),
+                    url: "http://127.0.0.1:1/mcp".to_string(),
+                    headers: reqwest::header::HeaderMap::new(),
+                    session: std::sync::Mutex::new(None),
+                }),
+            }),
+            exposed_name,
+            description: "test tool",
+            schema: json!({}),
+            op,
+            read_only: false,
+        }
+    }
+
+    #[test]
+    fn detachable_is_true_for_mcp_calls() {
+        assert!(tool("github_create_issue", McpOp::Tool("create_issue".into())).detachable());
+    }
+
+    #[test]
+    fn background_label_previews_the_first_string_argument() {
+        let t = tool("github_search", McpOp::Tool("search".into()));
+        assert_eq!(
+            t.background_label(&json!({"query": "  crash on start  "}), false),
+            "github_search: crash on start"
+        );
+
+        let read = tool("fs_read_resource", McpOp::ReadResource);
+        assert_eq!(
+            read.background_label(&json!({"uri": "file:///notes.md"}), false),
+            "fs_read_resource: file:///notes.md"
+        );
+    }
+
+    #[test]
+    fn background_label_falls_back_to_the_tool_name() {
+        let t = tool("github_create_issue", McpOp::Tool("create_issue".into()));
+        assert_eq!(
+            t.background_label(&json!({}), false),
+            "github_create_issue: create_issue"
+        );
+
+        let list = tool("fs_list_resources", McpOp::ListResources);
+        assert_eq!(
+            list.background_label(&json!({"cursor": 7}), false),
+            "fs_list_resources: fs_list_resources",
+            "a non-string argument is not a preview"
+        );
+    }
+
+    #[test]
+    fn background_label_truncates_a_long_argument_to_one_line() {
+        let t = tool("github_search", McpOp::Tool("search".into()));
+        let long = format!("{}\nsecond line", "q".repeat(80));
+        assert_eq!(
+            t.background_label(&json!({"query": long}), false),
+            format!("github_search: {}…", "q".repeat(60))
+        );
     }
 }
