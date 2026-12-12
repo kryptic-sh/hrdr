@@ -11,6 +11,7 @@ cargo-fuzz = true
 hrdr-llm = { path = "../crates/hrdr-llm", features = ["fuzzing"] }
 hrdr-tools = { path = "../crates/hrdr-tools", features = ["fuzzing"] }
 hrdr-agent = { path = "../crates/hrdr-agent", features = ["fuzzing"] }
+hrdr-tui = { path = "../crates/hrdr-tui" }
 libfuzzer-sys = "0.4.13"
 serde_json = "1.0.157"
 
@@ -68,6 +69,13 @@ bench = false
 [[bin]]
 name = "transcript_replay"
 path = "fuzz_targets/transcript_replay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sgr_spans"
+path = "fuzz_targets/sgr_spans.rs"
 test = false
 doc = false
 bench = false

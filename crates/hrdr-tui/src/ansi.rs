@@ -12,7 +12,11 @@ use hrdr_tools::ansi::scan_escape;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
-/// Parse the first line of `input` into styled spans.
+/// The status-line ANSI parser: parse the first line of `input` into styled
+/// spans.
+///
+/// Re-exported as `hrdr_tui::parse_line` so it can be fuzzed against untrusted
+/// command output (`fuzz/fuzz_targets/sgr_spans.rs`).
 ///
 /// SGR — 16-colour, 256-colour and truecolour foreground/background, bold, dim,
 /// italic, underline, reverse and their off codes — becomes the span's style.
@@ -21,7 +25,7 @@ use ratatui::text::Span;
 /// either side of it stays one run because the style did not move. Only
 /// `;`-separated SGR parameters are understood; colon-form (`38:2::…`) is
 /// dropped whole and leaves the run's style alone.
-pub(crate) fn parse_line(input: &str) -> Vec<Span<'static>> {
+pub fn parse_line(input: &str) -> Vec<Span<'static>> {
     let first = input.split('\n').next().unwrap_or_default();
     // A mid-line CR is a redraw: the row shows what was written after it, the
     // same rule the `shell` tool's cleaner uses. A trailing CR is a CRLF's.

@@ -57,6 +57,7 @@ jobs:
             model_ref
             config_toml
             transcript_replay
+            sgr_spans
           )
           failed=()
           # install-action ships a musl-built cargo-fuzz whose default target

@@ -22,6 +22,7 @@ mod hudr_status;
 mod theme;
 mod trust_prompt;
 mod tui;
+pub use ansi::parse_line;
 pub use trust_prompt::ask_trust;
 mod ui;
 #[cfg(windows)]
