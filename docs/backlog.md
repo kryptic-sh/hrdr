@@ -251,6 +251,48 @@ only the list. Delete a line when its question is answered.
   opener is `apps/hrdr/src/logging.rs`'s `open_log`. Fixing it needs the writer
   to re-open the file per record (nothing then holds it), or a platform-specific
   cleanup that actually works on Windows.
+- **Goal/TODO nudges must not fire while a sub-agent is running.** The model
+  ends its turn because it is waiting for that run, so the turn-end TODO
+  reminder and goal nudge in `crates/hrdr-agent/src/turn_loop.rs` should be
+  gated on "a sub-agent is running" — the registry's running-sub-agent signal
+  (`AgentRegistry::is_running` for entries with a `bg_id`) — not on the main
+  agent's own state. `Agent::bg_handle_count() == 0` is not that signal: it also
+  counts a settled retained run's waiting task, so the nudge stays suppressed
+  for the whole retention window. `goal_nudge_timeout_secs` / `goal_nudge_due`
+  drive the separate mid-turn reminder.
+- **`ask` tool (user-facing question with options)** — planned as
+  `docs/plan/09-ask-user-tool.md`. Main-agent only: a full-page popup listing
+  the model's 2–5 options plus a fixed last option "Chat about this"; picking
+  the last returns "the user wants to talk about this" with the question echoed.
+  Esc/`[X]` cancels rather than hanging; headless `run`/`models` answers "no
+  interactive user". Sub-agents do **not** get the tool: they ask through the
+  messaging seam's child→parent direction
+  ([plan 01](plan/01-messaging-seam.md)), and until that lands they put the
+  question in their report and end the turn. No parent↔child ask/answer tool
+  pair — that would duplicate the seam (owner decision 2026-12-12).
+- **Transcript notices and diffs must come from watched files on disk, not only
+  from `edit`/`write` arguments.** Models that edit through `python`, `sed` or
+  shell redirection leave changes invisible today. On a watched-file change,
+  emit a notice line (`changed path (+12 −3)`, `created path (48 lines)`,
+  `deleted path`) plus a diff computed against a baseline snapshot taken at turn
+  start (or first sight), attributed to the tool call in flight or to the turn
+  when none is active. Dedupe against `edit`/`write`/`replace`'s own blocks.
+  Caps: bytes diffed per file and per turn, a debounce for formatter writes, the
+  watcher's existing ignores (`target/`, `.git/`, `node_modules`), and
+  binary/oversized files notice-only.
+- **Every clickable row/segment needs a hover state.** The TUI publishes click
+  rects (`RowHit`, `HIT_RECTS`, the `[X]` close, the TODO "finished" row, the
+  agent-switcher rows, the status bar's `bg N` segment, and whatever the `ask`
+  popup adds) but nothing tells the user a thing is clickable. Plan: track the
+  mouse position (`crossterm`'s `MouseEventKind::Moved`, with mouse capture
+  already enabled), keep `hover: Option<(u16, u16)>` in `App`, hit-test it
+  against the same rects clicks use each frame, and paint a theme hover style
+  (underline, a slightly raised background or brighter fg) on the hovered rect.
+  Cost: react to a move that lands on a different rect only, coalesced through
+  the existing dirty/frame machinery, and no hover where the terminal reports no
+  mouse. Cover every hit rect, with an e2e test that a move over a clickable row
+  changes its style and a move elsewhere does not. The `?` layout must keep it:
+  hover is a modifier, not a glyph, so it has to survive the ASCII pass.
 - **Forked session `named_by_user` pin** — whether `Session::fork` inherits
   `named_by_user` or starts auto-named so `rename_session` can rename it. _Known
   behaviour to revisit._
