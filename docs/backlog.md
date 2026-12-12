@@ -302,6 +302,20 @@ only the list. Delete a line when its question is answered.
 
 ---
 
+## Rustdoc warnings accumulate ungated — found 2026-12-12
+
+`cargo doc` on this tree reports 55 warnings in `hrdr-agent`, 5 in `hrdr-app`, 1
+in `hrdr-tui` and private-item links elsewhere. Named ones: a module link in
+`crates/hrdr-app/src/config.rs` and private links in
+`crates/hrdr-app/src/login.rs`; `AgentEvent` unresolved in
+`crates/hrdr-tui/src/lib.rs`; private-item links such as `untrusted_nonce`
+(`crates/hrdr-tools/src/lib.rs`) and `TurnEnd::Retained`
+(`crates/hrdr-agent/src/registry.rs`). No CI job runs `cargo doc`, so nothing
+notices them and the count only grows. Open: add a doc gate
+(`RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps`) to
+`.github/workflows/ci.yml` and fix the links it reports, or fix the links
+without the gate. The counts are that run's; they were not re-measured here.
+
 ## Terminal migration to ttyr — requested 2026-12-11
 
 The TUI still runs on crossterm 0.29 (`CrosstermBackend`, `EventStream`, raw
