@@ -1905,27 +1905,49 @@ impl App {
         let Some(shell) = self.user_shell.take() else {
             return;
         };
-        if let Some(hrdr_tools::CancelOutcome::AlreadyFinished(_)) =
-            hrdr_tools::cancel_background_task(
-                &self.background_tasks,
-                shell.bg_id,
-                std::time::SystemTime::now(),
-            )
-        {
-            // The row finished — and handed its output to the model — between the
-            // running check above and the cancel. Nothing was stopped, so the
-            // delivery stands and no "I cancelled it" note belongs in history.
-            self.system(format!(
-                "background command #{} had already finished — its output was already delivered",
-                shell.bg_id
-            ));
-            return;
-        }
-        self.system(format!("cancelled background command #{}", shell.bg_id));
-        let note = format!(
-            "I ran `{}` in the shell but cancelled it before it finished.",
-            shell.command
-        );
+        // What the cancel did, as the user and the model should hear it. A
+        // command can end between the running check above and the cancel, and
+        // the cancel then reports that from the row as it found it — so this
+        // never claims a stop for work that had already finished on its own.
+        let (message, note) = match hrdr_tools::cancel_background_task(
+            &self.background_tasks,
+            shell.bg_id,
+            std::time::SystemTime::now(),
+        ) {
+            // The row finished — and handed its output to the model — before the
+            // cancel reached it. Nothing was stopped, so the delivery stands and
+            // no "I cancelled it" note belongs in history.
+            Some(hrdr_tools::CancelOutcome::AlreadyFinished(_)) => {
+                self.system(format!(
+                    "background command #{} had already finished — its output was already delivered",
+                    shell.bg_id
+                ));
+                return;
+            }
+            // It had finished, but nothing had read the result yet: the cancel
+            // takes that result away. Saying it was cancelled before it finished
+            // would claim a subprocess was stopped that had already exited.
+            Some(hrdr_tools::CancelOutcome::Cancelled(row)) if row.finished_on_its_own => (
+                format!(
+                    "background command #{} had already finished — its output was discarded, not \
+                     delivered",
+                    shell.bg_id
+                ),
+                format!(
+                    "I ran `{}` in the shell; it had already finished by the time I cancelled it, \
+                     so its output was discarded instead of reaching you.",
+                    shell.command
+                ),
+            ),
+            _ => (
+                format!("cancelled background command #{}", shell.bg_id),
+                format!(
+                    "I ran `{}` in the shell but cancelled it before it finished.",
+                    shell.command
+                ),
+            ),
+        };
+        self.system(message);
         match self.agent.try_lock() {
             Ok(mut a) => a.push_user_note(note),
             Err(_) => {

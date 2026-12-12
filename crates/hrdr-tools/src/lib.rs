@@ -398,9 +398,10 @@ pub fn report_is_owed(task: &BackgroundTask) -> bool {
 pub struct FinishedBackground {
     /// What produced the row.
     pub kind: BackgroundKind,
-    /// It ended by being cancelled, so nothing it had was left to deliver: a
-    /// run stopped mid-flight never produced a result, and one that had already
-    /// reported did so before the cancel reached it.
+    /// It ended by being cancelled, so it holds no undelivered result: a run
+    /// stopped mid-flight never produced one, and one whose report had already
+    /// reached the parent had done so before the cancel arrived. (A steered
+    /// continuation still carries that earlier, delivered result on its row.)
     pub cancelled: bool,
 }
 
@@ -413,13 +414,26 @@ impl From<&BackgroundTask> for FinishedBackground {
     }
 }
 
+/// A background row a cancel marked cancelled: what produced it, and whether
+/// the work it was there to stop had already ended by then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelledBackground {
+    /// What produced the row.
+    pub kind: BackgroundKind,
+    /// The row had already ended with a result, which this cancel then took
+    /// away: nothing was running when it arrived, so no subprocess was stopped.
+    /// Read under the same lock that marked the row — a cancelled row never
+    /// gains a result, so the value cannot drift after the fact.
+    pub finished_on_its_own: bool,
+}
+
 /// What [`cancel_background_task`] did to the entry it found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelOutcome {
     /// There was still something to take — a running process, or a report
     /// nobody has read — so the entry is marked cancelled, and a running one is
     /// stamped with the time it ended.
-    Cancelled(BackgroundKind),
+    Cancelled(CancelledBackground),
     /// The entry had already finished with no report owed, so nothing was
     /// changed: it keeps the state and the finish time it had.
     AlreadyFinished(FinishedBackground),
@@ -436,7 +450,9 @@ pub enum CancelOutcome {
 /// would rewrite what `/background` shows — and its finish time is never
 /// re-stamped, which would slide its retention window forward for work that
 /// already reported. An entry that finished while its report is still owed
-/// stays cancellable: that report is what the cancel discards.
+/// stays cancellable: that report is what the cancel discards, and the outcome
+/// says the row had already ended ([`CancelledBackground::finished_on_its_own`])
+/// so a caller can describe a discarded result rather than a stopped process.
 ///
 /// Returns `None` when no such entry exists (it was already pruned). The caller
 /// decides what cancelling means for that kind.
@@ -454,6 +470,12 @@ pub fn cancel_background_task(
             &*entry,
         )));
     }
+    // Read before the marks below: this cancel sets `done` too, so afterwards
+    // there is no telling a row it stopped from one that had ended already.
+    let outcome = CancelledBackground {
+        kind: entry.kind,
+        finished_on_its_own: entry.done && entry.result.is_some(),
+    };
     entry.cancelled = true;
     entry.done = true;
     // A finished entry keeps the time it ended at; only a running one is
@@ -462,11 +484,10 @@ pub fn cancel_background_task(
     if entry.finished_at.is_none() {
         entry.finished_at = Some(at);
     }
-    let kind = entry.kind;
     if let Some(notify) = entry.cancel_notify.clone() {
         notify.notify_waiters();
     }
-    Some(CancelOutcome::Cancelled(kind))
+    Some(CancelOutcome::Cancelled(outcome))
 }
 
 impl BackgroundStatus {
@@ -3109,7 +3130,14 @@ mod tests {
             });
         }
 
-        assert!(cancel_background_task(&tasks, 1, now).is_some());
+        assert_eq!(
+            cancel_background_task(&tasks, 1, now),
+            Some(CancelOutcome::AlreadyFinished(FinishedBackground {
+                kind: BackgroundKind::Command,
+                cancelled: false,
+            })),
+            "a row with nothing owed is handed back untouched"
+        );
         {
             let v = tasks.lock().unwrap();
             let untouched = v.iter().find(|t| t.id == 1).expect("the row survives");
@@ -3125,7 +3153,14 @@ mod tests {
             );
         }
 
-        assert!(cancel_background_task(&tasks, 2, now).is_some());
+        assert_eq!(
+            cancel_background_task(&tasks, 2, now),
+            Some(CancelOutcome::Cancelled(CancelledBackground {
+                kind: BackgroundKind::Cron,
+                finished_on_its_own: true,
+            })),
+            "it produced its result before the cancel took it"
+        );
         {
             let v = tasks.lock().unwrap();
             let discarded = v.iter().find(|t| t.id == 2).expect("the row survives");
@@ -3137,7 +3172,14 @@ mod tests {
             );
         }
 
-        assert!(cancel_background_task(&tasks, 3, now).is_some());
+        assert_eq!(
+            cancel_background_task(&tasks, 3, now),
+            Some(CancelOutcome::Cancelled(CancelledBackground {
+                kind: BackgroundKind::Command,
+                finished_on_its_own: false,
+            })),
+            "a running row was stopped, not finished"
+        );
         {
             let v = tasks.lock().unwrap();
             let stopped = v.iter().find(|t| t.id == 3).expect("the row survives");

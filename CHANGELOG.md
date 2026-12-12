@@ -125,10 +125,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   follow-up — and it used to mark that row cancelled, so `/background` showed a
   cancelled command whose output was intact, slide its finish time (and with it
   its expiry) forward, and reply that its subprocess had been terminated. It now
-  says the command had already finished and leaves the row exactly as it was; a
+  says the command had already finished and leaves the row exactly as it was. A
   command that finished on its own just before the cancel is likewise not
-  reported as a killed subprocess, and the TUI's Esc-Esc on a `!command` says so
-  instead of noting a cancellation that did not happen. (`crates/hrdr-agent`,
+  reported as a killed subprocess: its output is discarded instead, and the
+  TUI's Esc-Esc on a `!command` says that, where it used to note a cancellation
+  that never happened. A sub-agent report published at the same instant is no
+  longer dropped under a reply that says it was delivered — the row is marked
+  cancelled only while it still owes nothing. (`crates/hrdr-agent`,
   `crates/hrdr-tools`, `crates/hrdr-tui`).
 
 ### Changed
