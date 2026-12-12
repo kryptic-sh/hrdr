@@ -827,7 +827,13 @@ async fn main() -> Result<()> {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+            // `notify`'s inotify backend warns whenever a recursively watched
+            // directory vanishes — a build removing `target/.../probe` does it
+            // constantly — and this subscriber writes to stderr, which lands on
+            // top of the TUI's alt screen. Keep its errors, drop its warnings;
+            // `RUST_LOG` still overrides.
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "warn,notify=error".into()),
         )
         .with_writer(std::io::stderr)
         .init();
