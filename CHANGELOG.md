@@ -63,17 +63,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A finished sub-agent stays addressable, so work can be sent back to it.**
   For its retention window — `retention_subagent_purge_after`, seven days by
-  default, with `0` meaning the run is never released — counted from the moment
-  it settles, a finished `task` run keeps its own agent — whether or not the
-  parent has drained its report yet: `task_steer` — or a message typed into its
-  pane — is accepted, wakes the run's waiting task and starts another turn on
-  the same `Agent`, with the context the first turn built. The report of each
+  default instead of the fixed ten minutes it used to be, counted from the
+  moment it settles — a finished `task` run keeps its own agent — whether or not
+  the parent has drained its report yet: `task_steer` — or a message typed into
+  its pane — is accepted, wakes the run's waiting task and starts another turn
+  on the same `Agent`, with the context the first turn built. `0` disables the
+  purge, and for a live run that means it is never released: its window never
+  closes, so it stays steerable until the process ends. The report of each
   settle is published immediately, so the parent's wake-up never waits on the
   window; the entry and its background row stay until it closes, then are pruned
   as before — a continuation still waiting for a sub-agent slot keeps its row
-  even past the window, so a report published after it is not lost. An expired
-  or cancelled run still refuses with the reason named. (`crates/hrdr-tools`,
-  `crates/hrdr-agent`, `crates/hrdr-tui`).
+  even past the window, so a report published after it is not lost. A refusal
+  now names which end the run had: a closed window quotes that window, a failed
+  turn or a cancelled run names none, and the never-release setting says so
+  rather than naming a window. The retention sweep leaves a transcript alone
+  while the run can still be steered into it — running, still waiting for a
+  prompt, or settled inside its window — so a steered stretch no longer appends
+  to a file the sweep compressed or purged. `/reload` re-resolves the live
+  window, so an edited `retention_subagent_purge_after` applies to the next
+  settle and to the sweep's keep set, while a wait already armed keeps the
+  window it started with. (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-tui`).
 
 - **The embedded hudr bar shows running background commands and always shows the
   sub-agent count.** hudr is bumped to 0.4.2, and hrdr now feeds the payload's
@@ -128,6 +138,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   box, with a title row and a clickable `[X]` at its right end; Esc and Ctrl+C
   still close them, and a click elsewhere on the page does not.
   (`crates/hrdr-tui`).
+- **`hrdr-app`'s public `MESSAGE_CAP` is renamed `MESSAGE_MAX_BYTES`.** The
+  constant caps how much of one stored diagnostics message the error ring keeps,
+  and the name now says what it counts; its value and behaviour are unchanged.
+  (`crates/hrdr-app`).
 
 ## [0.24.0] - 2026-12-12
 
