@@ -355,7 +355,8 @@ Fixed 2026-10-18 (`vim_editor`, pinned by `vim_tests::keys_drive_the_vim_fsm`).
 The hjkl engine itself is capable — `dw`, counts, `ciw`/`ci"`, `.`, undo/redo,
 visual delete, named registers, `/` search, macros, marks and `R` all worked in
 the probe; `:` is a no-op by design (ex commands are the host's). What remains
-is how hrdr hosts it. Every `hjkl-*` crate resolves to 0.46.0 (adopted
+is how hrdr hosts it. Every `hjkl-*` crate resolves to 0.46.0 except
+`hjkl-markdown` and `hjkl-markdown-tui`, which are on 0.47.0 (adopted
 2026-12-03; `hjkl-engine-tui` now adapts ttyr key events, so hrdr-editor
 converts crossterm's). Evidence is marked: **[ran]** observed, **[read]** from
 the code, **[inferred]** not confirmed.
