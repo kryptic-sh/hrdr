@@ -1044,11 +1044,14 @@ live here:
 
 ## Owed right now
 
-- **Dependency majors waiting for their own change:** `notify` 8 → 9 and
-  `windows-sys` 0.61 → 0.101 (`socket2` still pins 0.61), plus a `generic-array`
-  0.14.7 orphan in `Cargo.lock` that nothing reaches (`cargo tree -i` prints
-  nothing). Not part of a cut; each needs its own update and gate. Noted at the
-  0.24.0 cut.
+- **Dependency majors waiting for their own change:** `notify` 8 → 9,
+  `windows-sys` 0.61 → 0.101 (`socket2` still pins 0.61) and the `hjkl-*` crates
+  on 0.46 → 0.47 (`hjkl-markdown`/`hjkl-markdown-tui` are already on 0.47), plus
+  a `generic-array` 0.14.7 orphan in `Cargo.lock` that nothing reaches
+  (`cargo tree -i` prints nothing). Not part of a cut; each needs its own update
+  and gate. Noted at the 0.25.0 cut, after `cargo update` took every compatible
+  release (`aws-lc-rs` 1.19 → 1.20, `aws-lc-sys` 0.47 → 0.48, `indexmap` 2.14 →
+  2.15, `similar` 3.2 → 3.3).
 
 - **The SGR→spans parser is not fuzzed.** `crates/hrdr-tui/src/ansi.rs`
   (`parse_line`) reads the status-line command's untrusted stdout, but `fuzz/`
