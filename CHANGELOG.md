@@ -119,6 +119,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   command's type and its last log line, and the TODO items whose `waits_on`
   pointed at it, so the agent can re-run or drop them. (`crates/hrdr-agent`,
   `crates/hrdr-tui`).
+- **Cancelling an already-finished background command no longer rewrites its
+  row.** The row outlives its result for the configured command retention
+  window, so a cancel arriving after the output came back is a plausible
+  follow-up — and it used to mark that row cancelled, so `/background` showed a
+  cancelled command whose output was intact, slide its finish time (and with it
+  its expiry) forward, and reply that its subprocess had been terminated. It now
+  says the command had already finished and leaves the row exactly as it was; a
+  command that finished on its own just before the cancel is likewise not
+  reported as a killed subprocess, and the TUI's Esc-Esc on a `!command` says so
+  instead of noting a cancellation that did not happen. (`crates/hrdr-agent`,
+  `crates/hrdr-tools`, `crates/hrdr-tui`).
 
 ### Changed
 

@@ -2383,7 +2383,10 @@ fn already_finished_reply(id: u64, row: &hrdr_tools::FinishedBackground) -> Stri
         hrdr_tools::BackgroundKind::Tool => "detached tool call",
     };
     let ending = if row.cancelled {
-        "had already been cancelled, and its result was discarded then"
+        // Not "its result was discarded": a row cancelled mid-flight never
+        // produced one, and a cron delivery may have reached the parent before
+        // the cancel did.
+        "had already been cancelled, and nothing it had was left to deliver"
     } else {
         "had already finished, and its result already reached you"
     };
@@ -2554,33 +2557,17 @@ impl hrdr_tools::Tool for TaskCancelTool {
             h.abort();
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), h).await;
         }
-        // The task is aborted above, so no settle will ever stamp this row again:
-        // make it terminal here or it would sit there claiming to run for the rest
-        // of the session. Only the terminal stamps — what was running, and whether
-        // a report was owed, is the snapshot taken before the abort. An aborted
-        // worker's own drop stamps `done` and nothing else, so a row left without
-        // a finish time is filled in here; one that already carries its finish
-        // time keeps it, and a released row keeps everything it had.
-        if !already_released {
-            let mut v = ctx
-                .background_tasks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(t) = v.iter_mut().find(|t| t.id == id) {
-                if owed || mid_flight {
-                    t.done = true;
-                }
-                if t.done && t.finished_at.is_none() {
-                    t.finished_at = Some(cancelled_at);
-                }
-            }
-        }
         // Mark the registry entry cancelled. A write sub-agent or background
         // command works in the working dir directly, so cancelling it does NOT
         // undo what it already wrote — whatever it managed before the abort is
         // in the tree, and the caller is told so below rather than left to
         // assume a clean rollback. The kind field separates the kinds — never a
         // label sniff.
+        //
+        // This runs before the terminal stamps below: `cancel_background_task`
+        // hands back a row that had already finished with nothing owed without
+        // touching it, and that reply says it keeps the state and finish time it
+        // had — so nothing may stamp the row before that answer is formed.
         let kind = if owed || already_released {
             // A released row is already terminal and does not get its windows
             // stamped again by this cancel: there is nothing left to stop.
@@ -2588,7 +2575,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
         } else {
             match hrdr_tools::cancel_background_task(&ctx.background_tasks, id, cancelled_at) {
                 Some(hrdr_tools::CancelOutcome::Cancelled(kind)) => kind,
-                // The row ended between the snapshot above and the stamp: it
+                // The row ended between the snapshot above and the cancel: it
                 // had nothing left to take, so the call left it as it was, and
                 // claiming a cancel landed would rewrite what the caller reads.
                 Some(hrdr_tools::CancelOutcome::AlreadyFinished(row))
@@ -2596,10 +2583,21 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 {
                     return Ok(already_finished_reply(id, &row));
                 }
-                // A sub-agent that settled in that window keeps the arms below:
-                // the abort above is what this cancel did, and the report arms
-                // already describe a run that had finished.
+                // A sub-agent row whose report already reached the parent owes
+                // nothing, so the cancel itself took nothing from it — and the
+                // arms below say so. The row is still marked cancelled, with no
+                // new finish time: that is what `drain_background` reads to
+                // prune a sub-agent row at once instead of keeping it for its
+                // retention window, and there is nothing left to steer to a run
+                // whose answer is delivered.
                 Some(hrdr_tools::CancelOutcome::AlreadyFinished(_)) => {
+                    let mut v = ctx
+                        .background_tasks
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(t) = v.iter_mut().find(|t| t.id == id) {
+                        t.cancelled = true;
+                    }
                     hrdr_tools::BackgroundKind::Task
                 }
                 None if !aborted => anyhow::bail!(
@@ -2610,6 +2608,27 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 None => hrdr_tools::BackgroundKind::Task,
             }
         };
+        // The task is aborted above, so no settle will ever stamp this row again:
+        // make it terminal here or it would sit there claiming to run for the rest
+        // of the session. Only the terminal stamps — what was running, and whether
+        // a report was owed, is the snapshot taken before the abort. A row this
+        // cancel did not end is left alone: an aborted worker's own drop stamps
+        // `done` and nothing else, so a row left without a finish time is filled
+        // in here, while one that was already finished keeps the time it had
+        // (and a missing one is not invented for it, which would give it a
+        // window it never earned).
+        if !already_released && (owed || mid_flight) {
+            let mut v = ctx
+                .background_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(t) = v.iter_mut().find(|t| t.id == id) {
+                t.done = true;
+                if t.finished_at.is_none() {
+                    t.finished_at = Some(cancelled_at);
+                }
+            }
+        }
         // Clear its live panel entry. A retained run whose wait was aborted is not
         // addressable any more either: the retention marker is what `send_prompt`
         // accepts a prompt through, and its task is gone. A report it already
@@ -2646,11 +2665,35 @@ impl hrdr_tools::Tool for TaskCancelTool {
         )
         .unwrap_or_default();
         match kind {
-            hrdr_tools::BackgroundKind::Command => Ok(format!(
-                "Cancelled background command #{id}. Its subprocess was terminated and its \
-                 result will not be delivered; anything it had already written to your \
-                 working directory remains there.{dependents}"
-            )),
+            // A command can finish on its own between the snapshot above and the
+            // cancel, which then takes the result it had already produced. Its
+            // worker writes `result` under the same lock before it marks the row
+            // done, and a cancelled row never gains one, so a result here is what
+            // tells the two apart — `done` cannot, because the cancel sets it
+            // too. Claiming a subprocess was terminated would be false in the
+            // first case.
+            hrdr_tools::BackgroundKind::Command => {
+                let finished_on_its_own = ctx
+                    .background_tasks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_some_and(|t| t.result.is_some());
+                if finished_on_its_own {
+                    Ok(format!(
+                        "Stopped background command #{id}. It had just finished on its own, so \
+                         its result will not be delivered; anything it had already written to \
+                         your working directory remains there.{dependents}"
+                    ))
+                } else {
+                    Ok(format!(
+                        "Cancelled background command #{id}. Its subprocess was terminated and \
+                         its result will not be delivered; anything it had already written to \
+                         your working directory remains there.{dependents}"
+                    ))
+                }
+            }
             // The report is not the thing being cancelled: the run had already
             // finished, so its answer is still on its way and saying otherwise
             // would invite the parent to redo work it is about to receive.
@@ -4510,6 +4553,128 @@ mod attachment_tests {
             "the finished row keeps the time it finished at"
         );
         assert!(row.delivered, "the row still records its delivery: {row:?}");
+    }
+
+    /// **A command that finished on its own is not a killed subprocess.** The
+    /// cancel can land after the worker wrote its result but before the drain
+    /// handed it over: the result is then discarded, but nothing was terminated,
+    /// and the reply must not say otherwise.
+    #[tokio::test]
+    async fn a_command_that_finished_before_the_cancel_is_not_called_terminated() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        let id = 788;
+        let finished_at = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(5))
+            .expect("the system clock is after 1970");
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id,
+                kind: hrdr_tools::BackgroundKind::Command,
+                command_type: hrdr_tools::ShellCommandType::Normal,
+                label: "shell: cargo build".to_string(),
+                done: true,
+                result: Some("[exit status: 0]".to_string()),
+                finished_at: Some(finished_at),
+                ..Default::default()
+            });
+        let tool = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: AgentRegistry::new(),
+        };
+
+        let out = tool
+            .execute(serde_json::json!({"id": id}), &ctx)
+            .await
+            .expect("the cancel is answered, not refused");
+
+        assert!(
+            out.contains("It had just finished on its own, so its result will not be delivered"),
+            "the reply says the command finished rather than died: {out}"
+        );
+        assert!(
+            !out.contains("subprocess was terminated"),
+            "its subprocess had already exited on its own: {out}"
+        );
+        let row = ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .expect("the row survives");
+        assert!(row.cancelled, "the cancel took the result it produced");
+        assert_eq!(
+            row.finished_at,
+            Some(finished_at),
+            "the cancel keeps the time the command itself finished at"
+        );
+    }
+
+    /// **A cancel of a sub-agent row whose report was delivered prunes it.** Its
+    /// answer already reached the parent, so nothing is owed and there is nothing
+    /// to steer to: the row is marked cancelled — which `drain_background` reads
+    /// to prune it at once instead of holding it for its retention window —
+    /// without sliding the time it finished at.
+    #[tokio::test]
+    async fn cancelling_a_delivered_task_row_marks_it_cancelled_without_restamping() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        register_probe(&live, 96, false);
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        let settled_at = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(30))
+            .expect("the system clock is after 1970");
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 96,
+                label: "explore".to_string(),
+                done: true,
+                delivered: true,
+                result: Some("report".to_string()),
+                finished_at: Some(settled_at),
+                ..Default::default()
+            });
+        let cancel = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        };
+
+        let out = cancel
+            .execute(serde_json::json!({"id": 96}), &ctx)
+            .await
+            .expect("the cancel is answered, not refused");
+
+        assert!(
+            out.contains("Stopped retaining background task #96"),
+            "the reply names what it stopped: {out}"
+        );
+        let row = ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.id == 96)
+            .cloned()
+            .expect("the row survives the drain that prunes it");
+        assert!(
+            row.cancelled,
+            "the row is marked cancelled so the next drain prunes it: {row:?}"
+        );
+        assert_eq!(
+            row.finished_at,
+            Some(settled_at),
+            "the cancel does not slide the finish time, so no window is renewed"
+        );
+        assert!(
+            row.delivered,
+            "its report did reach the parent, and the row still says so: {row:?}"
+        );
     }
 
     /// A cancelled run's report was discarded, not delivered: once it is released,

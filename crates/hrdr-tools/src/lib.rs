@@ -398,8 +398,9 @@ pub fn report_is_owed(task: &BackgroundTask) -> bool {
 pub struct FinishedBackground {
     /// What produced the row.
     pub kind: BackgroundKind,
-    /// It ended by being cancelled, so its result was discarded rather than
-    /// delivered.
+    /// It ended by being cancelled, so nothing it had was left to deliver: a
+    /// run stopped mid-flight never produced a result, and one that had already
+    /// reported did so before the cancel reached it.
     pub cancelled: bool,
 }
 

@@ -1905,11 +1905,22 @@ impl App {
         let Some(shell) = self.user_shell.take() else {
             return;
         };
-        hrdr_tools::cancel_background_task(
-            &self.background_tasks,
-            shell.bg_id,
-            std::time::SystemTime::now(),
-        );
+        if let Some(hrdr_tools::CancelOutcome::AlreadyFinished(_)) =
+            hrdr_tools::cancel_background_task(
+                &self.background_tasks,
+                shell.bg_id,
+                std::time::SystemTime::now(),
+            )
+        {
+            // The row finished — and handed its output to the model — between the
+            // running check above and the cancel. Nothing was stopped, so the
+            // delivery stands and no "I cancelled it" note belongs in history.
+            self.system(format!(
+                "background command #{} had already finished — its output was already delivered",
+                shell.bg_id
+            ));
+            return;
+        }
         self.system(format!("cancelled background command #{}", shell.bg_id));
         let note = format!(
             "I ran `{}` in the shell but cancelled it before it finished.",
