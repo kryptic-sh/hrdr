@@ -1216,18 +1216,18 @@ dependencies = [
 
 [[package]]
 name = "hjkl-markdown"
-version = "0.46.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fa63e9e80168c311b16d9e7e6b82ca35c0cd3f2b7c10f923923ecf6235fa601"
+checksum = "4e34c9cb0da557ba429b38da0d0314a42c5313de75bec293085fa8824b9fa81d"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "hjkl-markdown-tui"
-version = "0.46.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f015de21b5ed435b1548b940567d0bb6fd377ffac3320801429277e3a8a73b5"
+checksum = "fda74613809cf62787e0892f247e525ce85a1c142bbd779078094d2fa6f43620"
 dependencies = [
  "hjkl-markdown",
  "ratatui",

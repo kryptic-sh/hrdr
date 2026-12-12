@@ -4393,12 +4393,18 @@ fn markdown_lines(
     // reply is the surface a prompt injection would ride; a raw ESC in it
     // must not reach the terminal.
     let text = hrdr_editor::sanitize_for_terminal(text);
+    // Inline code wears the block's normal text colour on a slightly lighter
+    // version of the block's background. hjkl's default paints the span in
+    // reverse video, which puts the block's background behind the glyph and a
+    // colour of its own as the glyph — a highlighted block, not a code span.
+    let mut md = md.clone().with_code_span_bg(lighten_block_bg(bg));
+    md.code_span = md.text;
     let mut buf = Vec::new();
     let mut ev_buf: Vec<hjkl_markdown::Event> = Vec::new();
     for ev in hjkl_markdown::parse(&text) {
         if let hjkl_markdown::Event::CodeBlock { lang, content } = ev {
             if !ev_buf.is_empty() {
-                buf.extend(hjkl_markdown_tui::to_lines(&ev_buf, md, width.max(1)));
+                buf.extend(hjkl_markdown_tui::to_lines(&ev_buf, &md, width.max(1)));
                 ev_buf.clear();
             }
             buf.extend(highlight_lines(&lang, &content, bg));
@@ -4407,9 +4413,29 @@ fn markdown_lines(
         }
     }
     if !ev_buf.is_empty() {
-        buf.extend(hjkl_markdown_tui::to_lines(&ev_buf, md, width.max(1)));
+        buf.extend(hjkl_markdown_tui::to_lines(&ev_buf, &md, width.max(1)));
     }
     buf
+}
+
+/// The surface an inline code span sits on: the block's own background lifted a
+/// touch toward white, so the span reads as a lighter patch of the block rather
+/// than as a colour of its own.
+///
+/// Only an RGB background can be lifted. A block on the terminal's own
+/// background ([`Color::Reset`], the assistant and reasoning surfaces) and a
+/// named/indexed colour have no components to blend, so both take a fixed dark
+/// surface.
+fn lighten_block_bg(bg: Color) -> Color {
+    const ON_TERMINAL_BG: Color = Color::Rgb(0x32, 0x34, 0x3c);
+    match bg {
+        // ~8% of the way to white, per channel.
+        Color::Rgb(r, g, b) => {
+            let lift = |c: u8| c + (255 - c) / 12;
+            Color::Rgb(lift(r), lift(g), lift(b))
+        }
+        _ => ON_TERMINAL_BG,
+    }
 }
 
 /// Tools that always render in full, whatever the collapse state: they return
@@ -7393,6 +7419,113 @@ mod block_tests {
             panic!("default theme resolves to RGB");
         };
         assert!(r2 < r1 && g2 < g1 && b2 < b1, "every channel is darkened");
+    }
+
+    /// The rendered span carrying `content`, so a test can read the style an
+    /// inline element was painted with.
+    fn span_content<'a>(lines: &'a [Line<'static>], content: &str) -> &'a Span<'static> {
+        lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|s| s.content.as_ref() == content)
+            .unwrap_or_else(|| panic!("no span {content:?} in {lines:?}"))
+    }
+
+    /// Inline code is the block's normal text colour on a slightly lighter
+    /// version of the block's background — not hjkl's default reverse video,
+    /// which paints the block background behind the glyph and a colour of its
+    /// own as the glyph.
+    #[test]
+    fn inline_code_wears_the_text_colour_on_a_lighter_block_surface() {
+        let t = Theme::default();
+        let md = t.md_theme();
+        let bg = BlockKind::Tool.bg(&t);
+        let lines = markdown_lines("run `cargo test` now", &md, bg, 40);
+        let span = span_content(&lines, "cargo test");
+
+        assert_eq!(
+            span.style.fg,
+            Some(md.text),
+            "the block's normal text colour"
+        );
+        // The tool block sits on #1e2030; lifted ~8% toward white.
+        assert_eq!(
+            span.style.bg,
+            Some(Color::Rgb(48, 50, 65)),
+            "lighter surface"
+        );
+        assert!(
+            !span.style.add_modifier.contains(Modifier::REVERSED),
+            "no reverse video: {:?}",
+            span.style
+        );
+    }
+
+    /// A block background with no channels to blend — the terminal's own
+    /// background, or a named/indexed colour — still gets a code surface.
+    #[test]
+    fn a_non_rgb_block_background_falls_back_to_the_fixed_code_surface() {
+        let t = Theme::default();
+        let md = t.md_theme();
+        for bg in [Color::Reset, Color::Blue] {
+            let lines = markdown_lines("a `x` b", &md, bg, 40);
+            let span = span_content(&lines, "x");
+            assert_eq!(
+                span.style.bg,
+                Some(Color::Rgb(0x32, 0x34, 0x3c)),
+                "fixed surface for {bg:?}"
+            );
+            assert_eq!(span.style.fg, Some(md.text), "text colour for {bg:?}");
+        }
+    }
+
+    /// Each block background lifts to its own code surface, so the span always
+    /// looks a step lighter than the block it is painted on.
+    #[test]
+    fn two_block_backgrounds_lighten_to_two_code_surfaces() {
+        let t = Theme::default();
+        let md = t.md_theme();
+        let (tool, command) = (BlockKind::Tool.bg(&t), BlockKind::Command.bg(&t));
+        assert_ne!(tool, command, "the two blocks really do differ");
+
+        let code_bg = |bg| {
+            let lines = markdown_lines("a `x` b", &md, bg, 40);
+            span_content(&lines, "x").style.bg
+        };
+
+        let (from_tool, from_command) = (code_bg(tool), code_bg(command));
+        assert_ne!(
+            from_tool, from_command,
+            "one surface for every block: {from_tool:?} vs {from_command:?}"
+        );
+        // #1e2030 and #24283b, each lifted ~8% toward white.
+        assert_eq!(from_tool, Some(Color::Rgb(48, 50, 65)));
+        assert_eq!(from_command, Some(Color::Rgb(54, 57, 75)));
+    }
+
+    /// Fenced code blocks keep the block's own background — the lighter surface
+    /// is inline code's alone.
+    #[test]
+    fn a_fenced_code_block_keeps_the_block_background() {
+        let t = Theme::default();
+        let bg = BlockKind::Tool.bg(&t);
+        let lines = markdown_lines("```\nlet x = 1;\n```\n", &t.md_theme(), bg, 40);
+        assert!(!lines.is_empty(), "the block rendered");
+        for span in lines.iter().flat_map(|line| &line.spans) {
+            assert_ne!(
+                span.style.bg,
+                Some(lighten_block_bg(bg)),
+                "inline code's surface on a fenced block: {:?}",
+                span.content
+            );
+        }
+        assert!(
+            lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .any(|s| s.style.bg == Some(bg)),
+            "the fenced block paints the block background: {lines:?}"
+        );
     }
 
     /// The animation path covers every glyph cell of whatever art it's given, so
