@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-12
+
 ### Added
 
 - **A custom status-line command.** `statusline_command` (a top-level config
@@ -17,9 +19,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `$HRDR_STATUSLINE_INTERVAL_SECS` / `--statusline-interval-secs` (default 1,
   `0` = events only) while a turn is in flight. One run at a time, a 2 s
   timeout, and a failing or silent command keeps the last good line with a dim
-  `status line failed` marker rather than blanking the bar. With no command
+  `status line failed` marker rather than blanking the bar. The document also
+  carries hudr 0.4's own shapes beside the flat keys — `cost.total_usd`,
+  `vim.mode` and one `subagents[*].status` per sub-agent — each omitted when it
+  is unknown, so a session that has priced nothing emits no `cost` (= unpriced,
+  not free), while the flat `cost_partial` still marks a floor. With no command
   configured the row is whichever renderer is selected (see the hudr entry
-  below); a custom line has no click targets, including the running-command
+  above); a custom line has no click targets, including the running-command
   count. (`crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
 - **hudr's own bar is the default status line.** `statusbar_renderer` (a
   top-level config key, `$HRDR_STATUSBAR_RENDERER`, `--statusbar-renderer`)
@@ -56,6 +62,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   command's output can still be re-read after the fact. A running command is
   never expired, and the live panel and status count still show running ones
   only. (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
+- **Saved sub-agent runs come back as rows.** A delegated run's transcript was
+  written but never read back, so a restart left no row, no transcript and no
+  address for it in the session. Each run's pointer — transcript directory and
+  stem, snapshot hint, spawn identity and scope, finish time — is now saved with
+  the session (`SessionState::subagent_runs`, `PersistedSubagentRun`), and
+  `/clear`, fork and session adoption keep the list honest instead of aliasing a
+  new run onto an old `000-…`; the file-id counter walks past what is already on
+  disk, so a resumed run never writes onto an existing transcript. A resumed
+  session shows a row per run with its history, loaded from the settled snapshot
+  (or the `.jsonl` when the run crashed first); a run with neither file says so
+  instead of opening an empty pane, and a live run is never duplicated by its
+  own saved pointer. The restored rows are view-only: `CommandHost::agent()` now
+  answers `Option<Arc<Mutex<Agent>>>`, so a conversation command refuses with
+  `VIEW_ONLY_PANE_MSG` rather than acting on another conversation. Public API
+  change, part of the 0.24.0 minor. (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`).
 
 ### Changed
 
@@ -8767,7 +8790,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/kryptic-sh/hrdr/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kryptic-sh/hrdr/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/kryptic-sh/hrdr/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/kryptic-sh/hrdr/compare/v0.20.0...v0.21.0
