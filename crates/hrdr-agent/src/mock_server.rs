@@ -239,11 +239,24 @@ impl MockServer {
                         buf.extend_from_slice(&body_buf);
                     }
                     let body =
-                        String::from_utf8_lossy(&buf[headers_end..headers_end + content_len]);
+                        String::from_utf8_lossy(&buf[headers_end..headers_end + content_len])
+                            .into_owned();
                     // Send the next queued response. Fire the hook first:
                     // it happens-before the client can observe this reply.
                     if let Some(reply) = queue.lock().await.pop_front() {
-                        on_request(idx, &hdrs, &body);
+                        // Off the runtime's workers: a hook that waits (a test
+                        // holding this reply until the run reaches some state)
+                        // would otherwise occupy a worker, and a starved worker
+                        // stops the runtime's timers — so the test that the hook
+                        // is waiting for could not make progress either.
+                        if tokio::task::spawn_blocking(move || on_request(idx, &hdrs, &body))
+                            .await
+                            .is_err()
+                        {
+                            // The hook panicked: no reply, exactly as if it had
+                            // panicked inline before the write.
+                            return;
+                        }
                         match reply {
                             Some(resp_bytes) => {
                                 let _ = stream.write_all(&resp_bytes).await;
@@ -8757,7 +8770,9 @@ async fn a_steer_before_the_parent_drains_keeps_the_first_stretch_report() {
             started_hook.store(true, Ordering::SeqCst);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !drained_hook.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-                std::thread::yield_now();
+                // The hook runs off the async runtime, so a blocking wait here
+                // is safe; sleeping hands the CPU back while the reply is held.
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
         },
     )
@@ -9152,7 +9167,9 @@ async fn cancelling_a_running_continuation_keeps_its_owed_report() {
             started_hook.store(true, Ordering::SeqCst);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !release_hook.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-                std::thread::yield_now();
+                // The hook runs off the async runtime, so a blocking wait here
+                // is safe; sleeping hands the CPU back while the reply is held.
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
         },
     )
