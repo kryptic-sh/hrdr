@@ -1,10 +1,13 @@
 # 06 — Sub-agent lifecycle: persist, resume, retain
 
-Status: **in progress** (requested 2026-12-12 as a priority bug). The
-persistence half of slice 1 shipped: every run's pointer (dir + stem, snapshot
-hint, spawn identity/scope, finish time) is saved with the session, survives
-`/clear`/fork/adoption correctly, and the transcript file-id counter walks past
-what is already on disk. Restoring the rows is next.
+Status: **in progress** (requested 2026-12-12 as a priority bug). Slice 1
+shipped: every run's pointer (dir + stem, snapshot hint, spawn identity/scope,
+finish time) is saved with the session, survives `/clear`/fork/adoption
+correctly, the transcript file-id counter walks past what is already on disk,
+and a resume restores each run as a **view-only row** with its history
+(snapshot, or the jsonl when the run crashed before settling). Retaining a
+finished agent so work can be sent back (slice 2) and headless parity (slice 3)
+are open.
 
 Investigation complete; the transcripts already exist on disk, nothing reads
 them back, and no sub-agent survives a restart as an addressable agent.
