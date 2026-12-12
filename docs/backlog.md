@@ -1046,8 +1046,12 @@ live here:
 
 - **Dependency majors waiting for their own change:** `notify` 8 → 9,
   `windows-sys` 0.61 → 0.101 (`socket2` still pins 0.61) and the `hjkl-*` crates
-  on 0.46 → 0.47 (`hjkl-markdown`/`hjkl-markdown-tui` are already on 0.47), plus
-  a `generic-array` 0.14.7 orphan in `Cargo.lock` that nothing reaches
+  still pinned at `"0.46"` in the root `Cargo.toml` — `hjkl-engine`,
+  `hjkl-engine-tui`, `hjkl-vim`, `hjkl-buffer`, `hjkl-buffer-tui`,
+  `hjkl-clipboard`, `hjkl-holler`, `hjkl-holler-tui`, `hjkl-theme`, `hjkl-xdg`,
+  `hjkl-icons` and `hjkl-splash` — moving to 0.47 to match
+  `hjkl-markdown`/`hjkl-markdown-tui`, which already moved, plus a
+  `generic-array` 0.14.7 orphan in `Cargo.lock` that nothing reaches
   (`cargo tree -i` prints nothing). Not part of a cut; each needs its own update
   and gate. Noted at the 0.25.0 cut, after `cargo update` took every compatible
   release (`aws-lc-rs` 1.19 → 1.20, `aws-lc-sys` 0.47 → 0.48, `indexmap` 2.14 →
