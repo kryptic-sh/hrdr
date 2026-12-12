@@ -15046,12 +15046,25 @@ async fn a_released_sub_agent_is_not_steered_and_the_draft_comes_back() {
     );
     h.app.clipboard = Some(hjkl_clipboard::Clipboard::with_backend(Box::new(m)));
 
-    // Finished, its answer already the main agent's, and its window over: no
-    // finish time (so expired) and no retention wait — the state that refuses.
-    let sub_key = 9_u64;
+    // Finished, its answer already the main agent's, and its window over: the
+    // wait it armed was 90 s and it settled three minutes ago, so no wait is left
+    // behind it — the window is what released it, and the refusal quotes it.
     h.app
         .registry
-        .register(finished_subagent_entry(sub_key, Default::default()));
+        .set_retention_window(std::time::Duration::from_secs(90));
+    let sub_key = 9_u64;
+    h.app.registry.register(finished_subagent_entry(
+        sub_key,
+        hrdr_agent::Retention {
+            finished_at: Some(
+                std::time::SystemTime::now()
+                    .checked_sub(std::time::Duration::from_secs(180))
+                    .expect("the clock is after 1970"),
+            ),
+            armed_window: Some(std::time::Duration::from_secs(90)),
+            ..Default::default()
+        },
+    ));
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
 
@@ -15070,20 +15083,14 @@ async fn a_released_sub_agent_is_not_steered_and_the_draft_comes_back() {
             .with(|v| v.iter().any(|e| e.key == sub_key && e.running)),
         "and no fresh turn was started on it"
     );
-    let window = h
-        .app
-        .registry
-        .retention_window_label()
-        .expect("the shipped window is a duration, not the never-release sentinel");
-    let expected = format!(
-        "that sub-agent has finished and been released — a finished sub-agent is steerable \
-         only for its retention window ({window}) after its report. Send it to the main agent \
-         instead"
-    );
     assert_eq!(
         h.app.toasts.last_body(),
-        Some(expected.as_str()),
-        "the user is told it is released, which is what refuses"
+        Some(
+            "that sub-agent has finished and been released — a finished sub-agent is steerable \
+             only for its retention window (1m 30s) after its report. Send it to the main agent \
+             instead"
+        ),
+        "the user is told it is released, and quoted the window that released it"
     );
     assert_eq!(
         h.app.panes.active(),
@@ -15169,8 +15176,9 @@ async fn a_failed_turn_steer_refusal_names_the_turn_not_a_window() {
         h.app.registry.take_pending(sub_key).is_none(),
         "nothing was handed to a run with no turn behind it"
     );
-    assert!(
-        h.app.registry.retention_window_label().is_some(),
+    assert_ne!(
+        h.app.registry.retention_window(),
+        std::time::Duration::MAX,
         "a finite window is in force here — the refusal still must not cite it"
     );
     assert_eq!(

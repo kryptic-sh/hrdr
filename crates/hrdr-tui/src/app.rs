@@ -2740,33 +2740,37 @@ impl App {
                 } else {
                     // Not every refusal is a window closing: a run whose turn failed
                     // settled with no wait left behind it, and a window it was never
-                    // steerable in explains nothing. The window is named only when
-                    // there is one to name — under the never-release sentinel there
-                    // is none, so the toast makes no window claim.
+                    // steerable in explains nothing. The end — and the window it
+                    // quotes, when one closed the run — comes from one read, so this
+                    // toast and `task_steer`'s refusal cannot name different ends for
+                    // the same state.
                     match self.registry.decline_reason(key) {
-                        Some(hrdr_agent::DeclineReason::TurnFailed) => self.system(
+                        Some(hrdr_agent::DeclineReason::NothingWaiting) => self.system(
                             "that sub-agent has finished with nothing left to steer: its turn \
                              failed, or a cancel took the wait it had, so no further prompt can \
                              reach it. Send it to the main agent instead"
                                 .to_string(),
                         ),
-                        _ => {
-                            let steerable = match self.registry.retention_window_label() {
-                                Some(window) => format!(
-                                    "a finished sub-agent is steerable only for its retention \
-                                     window ({window}) after its report"
-                                ),
-                                None => {
-                                    "a finished sub-agent is steerable only while its own turn \
-                                         is still waiting for a prompt"
-                                        .to_string()
-                                }
-                            };
+                        Some(hrdr_agent::DeclineReason::WindowClosed(window)) => {
                             self.system(format!(
-                                "that sub-agent has finished and been released — {steerable}. Send \
-                                 it to the main agent instead"
-                            ));
+                                "that sub-agent has finished and been released — a finished \
+                                 sub-agent is steerable only for its retention window ({window}) \
+                                 after its report. Send it to the main agent instead"
+                            ))
                         }
+                        Some(hrdr_agent::DeclineReason::NoWindow) => self.system(
+                            "that sub-agent has finished and been released — a finished sub-agent \
+                             is steerable only while its own turn is still waiting for a prompt. \
+                             Send it to the main agent instead"
+                                .to_string(),
+                        ),
+                        // Released between the refusal and this read: a prune won the
+                        // race, so there is no state left to describe.
+                        None => self.system(
+                            "that sub-agent has finished and been released. Send it to the main \
+                             agent instead"
+                                .to_string(),
+                        ),
                     }
                 }
             }

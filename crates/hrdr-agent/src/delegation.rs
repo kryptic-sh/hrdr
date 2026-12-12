@@ -2239,24 +2239,33 @@ impl hrdr_tools::Tool for SteerTool {
                 // failed — or which a cancel took with its report still owed —
                 // settled with no wait left behind it, and says so rather than
                 // naming a window it was never steerable in. Under the
-                // never-release sentinel there is likewise no window to name.
+                // never-release sentinel there is likewise no window to name. All
+                // three come from one read of the entry, so the toast in the pane
+                // and this refusal cannot name different ends for the same state.
                 let situation = match self.live.decline_reason(key) {
-                    Some(crate::DeclineReason::TurnFailed) => {
+                    Some(crate::DeclineReason::NothingWaiting) => {
                         "has finished with nothing left to steer — its turn failed, or a cancel \
                          took the wait it had, so no further prompt can reach it."
                             .to_string()
                     }
-                    _ => match self.live.retention_window_label() {
-                        Some(window) => format!(
-                            "has finished and is no longer retained — a run stays steerable only \
-                             within its retention window ({window}) from the moment it settles."
-                        ),
-                        None => "has finished and is no longer steerable — this session never \
-                                 releases a finished run, so one stays steerable only while its \
-                                 own turn is still waiting for a prompt; a turn that failed or \
-                                 was cancelled leaves nothing to steer."
-                            .to_string(),
-                    },
+                    Some(crate::DeclineReason::WindowClosed(window)) => format!(
+                        "has finished and is no longer retained — a run stays steerable only \
+                         within its retention window ({window}) from the moment it settles."
+                    ),
+                    Some(crate::DeclineReason::NoWindow) => {
+                        "has finished and is no longer steerable — this session never releases a \
+                         finished run, so one stays steerable only while its own turn is still \
+                         waiting for a prompt; a turn that failed or was cancelled leaves nothing \
+                         to steer."
+                            .to_string()
+                    }
+                    // Released between the refusal and this read: a prune won the race,
+                    // so there is no state left to describe.
+                    None => anyhow::bail!(
+                        "background task #{id} has finished and been released — there is \
+                         nothing left to steer. {}",
+                        running_tasks_hint(&self.live)
+                    ),
                 };
                 if delivered {
                     anyhow::bail!(
@@ -4001,18 +4010,20 @@ mod attachment_tests {
 
     /// **A released sub-agent is left alone, and told about.** The delivery rule
     /// is `AgentRegistry::send_prompt`'s, for this sender and for the user's pane
-    /// alike: a finished run that is no longer retained (here: one that never
-    /// retained — no linger marker, as a cancelled or restored row has none) is
-    /// refused, because there is no task left to run another turn. So no turn is
-    /// started, nothing is left on the queue to be picked up by something later,
-    /// and the model is told the result is already its own and the run is no
-    /// longer retained — with the window named, so it does not retry the same id.
-    /// It must not date the refusal as expiry: a cancel ends retention too.
+    /// alike: a finished run with nothing waiting behind it (here: the shape a
+    /// cancel leaves — a settle stamp, no linger marker) is refused, because
+    /// there is no task left to run another turn. So no turn is started, nothing
+    /// is left on the queue to be picked up by something later, and the model is
+    /// told the run has nothing left to steer — with no window named, so it does
+    /// not read the refusal as expiry.
     #[tokio::test]
     async fn steering_a_released_sub_agent_starts_nothing_and_queues_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let live = AgentRegistry::new();
         let key = register_probe(&live, 42, false);
+        live.update(key, |e| {
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+        });
         let tool = SteerTool {
             live: live.clone(),
             max_attachment_bytes: None,
@@ -4028,9 +4039,9 @@ mod attachment_tests {
             .expect_err("a released task cannot be steered")
             .to_string();
         assert!(err.contains("background task #42 has finished"), "{err}");
-        assert!(err.contains("no longer retained"), "{err}");
+        assert!(err.contains("nothing left to steer"), "{err}");
         assert!(
-            !err.contains("window has passed"),
+            !err.contains("retention window"),
             "retention can end without the window expiring (a cancel ends it), so the refusal \
              must not date it: {err}"
         );
@@ -4106,8 +4117,9 @@ mod attachment_tests {
             .await
             .expect_err("a run with nothing waiting cannot be steered")
             .to_string();
-        assert!(
-            live.retention_window_label().is_some(),
+        assert_ne!(
+            live.retention_window(),
+            std::time::Duration::MAX,
             "a finite window is in force here — the refusal still must not cite it"
         );
         assert!(
@@ -4183,6 +4195,76 @@ mod attachment_tests {
         assert!(
             live.with(|v| v[0].steering.lock().unwrap().is_empty()),
             "the refused message was not left on a queue"
+        );
+    }
+
+    /// The other end the "nothing left to steer" refusal names: a settle inside
+    /// its window with no wait left is not always a failed turn — a cancel takes
+    /// the wait of a run that had already settled. Its report is still owed, so
+    /// the refusal says the run lost its wait and not its answer.
+    #[tokio::test]
+    async fn a_cancel_that_takes_a_settled_runs_wait_is_named_by_the_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        let key = register_probe(&live, 66, false);
+        let window = live.retention_window();
+        live.update(key, |e| {
+            e.delivered = false;
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+            e.retention.linger = Some(Arc::new(tokio::sync::Notify::new()));
+            e.retention.armed_window = Some(window);
+        });
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        // Settled with its report owed: the cancel takes the wait and discards
+        // nothing.
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 66,
+                label: "explore".to_string(),
+                done: true,
+                delivered: false,
+                result: Some("report".to_string()),
+                ..Default::default()
+            });
+
+        let cancel = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        };
+        cancel
+            .execute(serde_json::json!({"id": 66}), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            live.with(|v| v[0].retention.linger.is_none()),
+            "the wait is what the cancel took"
+        );
+
+        let steer = SteerTool {
+            live: live.clone(),
+            max_attachment_bytes: None,
+        };
+        let err = steer
+            .execute(serde_json::json!({"id": 66, "prompt": "more"}), &ctx)
+            .await
+            .expect_err("a run whose wait a cancel took cannot be steered")
+            .to_string();
+        assert!(
+            err.contains(
+                "has finished with nothing left to steer — its turn failed, or a cancel took \
+                 the wait it had"
+            ),
+            "the refusal names the end a cancel leaves: {err}"
+        );
+        assert!(
+            err.contains("still owed to you and will be delivered"),
+            "and the report the cancel left alone is still coming: {err}"
+        );
+        assert!(
+            !err.contains("retention window"),
+            "no window released this run, so none is named: {err}"
         );
     }
 
