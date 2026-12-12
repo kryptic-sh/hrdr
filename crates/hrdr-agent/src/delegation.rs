@@ -2235,24 +2235,34 @@ impl hrdr_tools::Tool for SteerTool {
                         running_tasks_hint(&self.live)
                     )
                 }
+                // Why it is not steerable reads differently under the never-release
+                // sentinel: nothing was released by a window, the run simply has no
+                // turn left behind it to hand a prompt to.
+                let situation = match self.live.retention_window_label() {
+                    Some(window) => format!(
+                        "has finished and is no longer retained — a run stays steerable only \
+                         within its retention window ({window}) from the moment it settles."
+                    ),
+                    None => "has finished and is no longer steerable — this session never \
+                             releases a finished run, so one stays steerable only while its own \
+                             turn is still waiting for a prompt; a turn that failed or was \
+                             cancelled leaves nothing to steer."
+                        .to_string(),
+                };
                 if delivered {
                     anyhow::bail!(
-                        "background task #{id} has finished and is no longer retained — a run \
-                         stays steerable only within its retention window ({}) from the moment it \
-                         settles. Its result was delivered to you automatically when it settled; \
-                         to continue the work with its context, spawn a fresh task. {}",
-                        self.live.retention_window_label(),
+                        "background task #{id} {situation} Its result was delivered to you \
+                         automatically when it settled; to continue the work with its context, \
+                         spawn a fresh task. {}",
                         running_tasks_hint(&self.live)
                     )
                 }
                 // Released with its report still owed: saying it was delivered
                 // would send the parent looking for an answer it does not have.
                 anyhow::bail!(
-                    "background task #{id} has finished and is no longer retained — a run stays \
-                     steerable only within its retention window ({}) from the moment it settles. \
-                     Its result is still owed to you and will be delivered, so there is nothing \
-                     to redo; to continue the work with its context, spawn a fresh task. {}",
-                    self.live.retention_window_label(),
+                    "background task #{id} {situation} Its result is still owed to you and \
+                     will be delivered, so there is nothing to redo; to continue the work with \
+                     its context, spawn a fresh task. {}",
                     running_tasks_hint(&self.live)
                 )
             }
@@ -4024,6 +4034,41 @@ mod attachment_tests {
         assert_eq!(queued, 0, "and the message was not left on its queue");
     }
 
+    /// Under the never-release sentinel the refusal is not "outside its window":
+    /// the run was never released by time, it just has no turn left behind it, and
+    /// the model is told that instead of "steerable until the process ends after
+    /// it settles".
+    #[tokio::test]
+    async fn a_never_window_refusal_explains_why_the_run_cannot_be_steered() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        live.set_retention_window(std::time::Duration::MAX);
+        register_probe(&live, 43, false);
+        let tool = SteerTool {
+            live: live.clone(),
+            max_attachment_bytes: None,
+        };
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+
+        let err = tool
+            .execute(
+                serde_json::json!({"id": 43, "prompt": "one more thing"}),
+                &ctx,
+            )
+            .await
+            .expect_err("a run with no turn behind it cannot be steered")
+            .to_string();
+        assert!(err.contains("no longer steerable"), "{err}");
+        assert!(
+            err.contains("a turn that failed or was cancelled leaves nothing to steer"),
+            "the refusal says why there is nothing to steer: {err}"
+        );
+        assert!(
+            !err.contains("until the process ends") && !err.contains("retention window"),
+            "there is no window to name under the sentinel: {err}"
+        );
+    }
+
     /// Cancelling a finished-but-retained run takes its address away: the marker
     /// its wait holds is cleared, its result is not owed any more, and the next
     /// prompt is refused instead of queued into a task that is gone.
@@ -4140,7 +4185,7 @@ mod attachment_tests {
         let ctx = hrdr_tools::ToolContext::new(dir.path());
         // Settled long ago, and its entry gone with the window.
         let settled_at = std::time::SystemTime::now()
-            .checked_sub(2 * live.retention_window())
+            .checked_sub(live.retention_window().saturating_mul(2))
             .expect("the system clock is after 1970");
         ctx.background_tasks
             .lock()

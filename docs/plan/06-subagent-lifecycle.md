@@ -164,12 +164,16 @@ Shipped 2026-12-12.
   jsonl (no message history, no thinking blocks), so a crash-resumed run is at
   best view-only until it speaks again.
 - A retained run writes its transcript's `End` frame when it settles, then may
-  append a steered turn's events after it. The retention sweep treats a
-  transcript with an `End` as finished and compresses it without taking the
-  session's open-lock; the default `subagent_compress_after` (24 h) is now
-  shorter than the default `retention_subagent_purge_after` (seven days), so the
-  sweep can compress a file a retained run will append to again — see the
-  backlog's entry on the sweep versus a retained run.
+  append a steered turn's events after it — so `End` is not final while the
+  process still holds the run. The sweep skips such a file:
+  `AgentRegistry::retained_transcript_stems` names the transcripts still held
+  (running, waiting on `retention.linger`, or settled inside the window), the
+  TUI retention worker passes that set to `sweep_sessions_with_policy_keeping`,
+  and `sweep_subagents_dir` skips them on both the compress and the purge side.
+  Compressing or purging one would unlink the plaintext its writer still holds
+  and lose the steered stretch. `has_end` alone is final only for a run this
+  process no longer holds. The guard is same-process; a peer instance sweeping
+  the shared tree still sees only `has_end` (backlog).
 - `clear_all` resets the dir cell and detaches the main writer; a restored agent
   must be re-pointed at the new session's sub-agent dir or it appends onto
   nobody's session.

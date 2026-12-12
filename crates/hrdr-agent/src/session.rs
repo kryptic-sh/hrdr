@@ -2195,7 +2195,9 @@ impl Default for RetentionPolicy {
 ///   `policy.subagent_purge_after` based on their latest stored interaction
 ///   timestamp. Completed transcripts (with `Record::End`) can be swept even
 ///   while the parent session is open; interrupted transcripts without `End`
-///   require acquiring the parent session's open-lock first.
+///   require acquiring the parent session's open-lock first. Transcripts named
+///   by `keep` are left alone entirely — see
+///   [`sweep_sessions_with_policy_keeping`].
 /// - Files that cannot be parsed or carry no stored timestamp (`0` / absent)
 ///   are skipped rather than judged from filesystem mtime.
 ///
@@ -2204,6 +2206,21 @@ impl Default for RetentionPolicy {
 /// per-file error (a busy open-lock, an unreadable file) skips that file while
 /// the sweep continues.
 pub fn sweep_sessions_with_policy(policy: &RetentionPolicy) {
+    sweep_sessions_with_policy_keeping(policy, &HashSet::new());
+}
+
+/// [`sweep_sessions_with_policy`], but leaving the transcripts whose file stems
+/// are in `keep` (a `<dir>/<stem>` path, without the `.jsonl` suffix) untouched.
+///
+/// A finished sub-agent run's `End` frame is not final while this process still
+/// holds the run: a prompt inside its retention window runs another stretch that
+/// appends to the same file, and compressing or purging it would unlink the
+/// plaintext the writer still holds. The frontend's retention worker passes
+/// [`AgentRegistry::retained_transcript_stems`] here; a caller with no live runs
+/// (a headless sweep, a test) uses [`sweep_sessions_with_policy`] instead.
+///
+/// [`AgentRegistry::retained_transcript_stems`]: crate::AgentRegistry::retained_transcript_stems
+pub fn sweep_sessions_with_policy_keeping(policy: &RetentionPolicy, keep: &HashSet<PathBuf>) {
     let compress_after = policy.session_compress_after.filter(|&t| t > 0);
     let purge_after = policy.session_purge_after.filter(|&t| t > 0);
     let subagent_compress_after = policy.subagent_compress_after.filter(|&t| t > 0);
@@ -2296,7 +2313,7 @@ pub fn sweep_sessions_with_policy(policy: &RetentionPolicy) {
             );
         }
         if subagent_compress_after.is_some() || subagent_purge_after.is_some() {
-            sweep_subagents_dir(dir, subagent_compress_after, subagent_purge_after);
+            sweep_subagents_dir(dir, subagent_compress_after, subagent_purge_after, keep);
         }
     }
 }
@@ -2433,7 +2450,17 @@ fn sweep_dir(
 /// and will never be appended to again, so it can be swept even while the parent
 /// session is open. An interrupted transcript without `End` requires acquiring
 /// the parent session's open-lock and re-inspecting under it before acting.
-fn sweep_subagents_dir(dir: &Path, compress_after: Option<u64>, purge_after: Option<u64>) {
+///
+/// `keep` names the transcript file stems (`<dir>/<stem>`, no suffix) this
+/// process still holds a run for. Their `End` frame is not final — a steered
+/// stretch appends after it — so they are skipped whole, on both the compress
+/// and the purge side.
+fn sweep_subagents_dir(
+    dir: &Path,
+    compress_after: Option<u64>,
+    purge_after: Option<u64>,
+    keep: &HashSet<PathBuf>,
+) {
     let subagents_root = dir.join("subagents");
     if !subagents_root.is_dir() {
         return;
@@ -2464,6 +2491,14 @@ fn sweep_subagents_dir(dir: &Path, compress_after: Option<u64>, purge_after: Opt
             let is_jsonl = name.ends_with(".jsonl");
             let is_zst = name.ends_with(".jsonl.zst");
             if !is_jsonl && !is_zst {
+                continue;
+            }
+            // A file this process still writes to is not the sweep's: its `End`
+            // frame is not final, and a steered stretch appends after it.
+            let stem = name
+                .strip_suffix(".jsonl.zst")
+                .or_else(|| name.strip_suffix(".jsonl"));
+            if stem.is_some_and(|s| keep.contains(&session_sub_dir.join(s))) {
                 continue;
             }
             let Some(info) = crate::transcript_log::inspect_transcript_retention(&file_path) else {
@@ -4648,6 +4683,124 @@ mod tests {
                 "interrupted transcript purged once parent lock is free"
             );
             assert!(!sub_dir.exists(), "empty dir removed after purge");
+        });
+    }
+
+    /// A transcript whose run this process still holds is not the sweep's, even
+    /// with an `End` frame: a steered stretch appends after that frame, so
+    /// compressing it would unlink the plaintext the writer still holds — and the
+    /// stretch would be lost.
+    #[test]
+    fn a_retained_runs_transcript_is_not_compressed() {
+        use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let dir = session_dir(&cwd);
+            let sub_dir = dir.join("subagents").join("parent-retained");
+            let now = hrdr_tools::unix_now();
+            let day = 24 * 60 * 60;
+            // Settled two days ago: past the 24 h compress threshold.
+            {
+                let mut t = TranscriptLog::create(&sub_dir, "000-held").unwrap();
+                t.write(&Record::Start {
+                    model: "m".into(),
+                    label: "c".into(),
+                    prompt: "p".into(),
+                    ts: now.saturating_sub(2 * day + 100),
+                });
+                t.write(&Record::End {
+                    status: EndStatus::Ok,
+                    bytes: 0,
+                    ts: now.saturating_sub(2 * day),
+                });
+            }
+            let plain = sub_dir.join("000-held.jsonl");
+            let compressed = sub_dir.join("000-held.jsonl.zst");
+            let policy = RetentionPolicy {
+                session_compress_after: None,
+                session_purge_after: None,
+                subagent_compress_after: Some(day),
+                subagent_purge_after: Some(7 * day),
+                purge_named_sessions: false,
+                keep_recent: 0,
+            };
+            let keep = HashSet::from([sub_dir.join("000-held")]);
+
+            sweep_sessions_with_policy_keeping(&policy, &keep);
+            assert!(
+                plain.exists() && !compressed.exists(),
+                "a held run's transcript keeps the plaintext its writer still holds"
+            );
+
+            // The same file with nothing held behind it: the sweep acts.
+            sweep_sessions_with_policy(&policy);
+            assert!(
+                !plain.exists() && compressed.exists(),
+                "with no run behind it the same transcript is compressed"
+            );
+        });
+    }
+
+    /// The purge side of the same guard: past `subagent_purge_after` the file and
+    /// its sibling snapshot stay while the process still holds the run, and go
+    /// once nothing does.
+    #[test]
+    fn a_retained_runs_transcript_is_not_purged() {
+        use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let dir = session_dir(&cwd);
+            let sub_dir = dir.join("subagents").join("parent-retained");
+            let now = hrdr_tools::unix_now();
+            let day = 24 * 60 * 60;
+            // Settled ten days ago: past the 7 d purge threshold.
+            {
+                let mut t = TranscriptLog::create(&sub_dir, "000-held").unwrap();
+                t.write(&Record::Start {
+                    model: "m".into(),
+                    label: "c".into(),
+                    prompt: "p".into(),
+                    ts: now.saturating_sub(10 * day + 100),
+                });
+                t.write(&Record::End {
+                    status: EndStatus::Ok,
+                    bytes: 0,
+                    ts: now.saturating_sub(10 * day),
+                });
+            }
+            let plain = sub_dir.join("000-held.jsonl");
+            let snapshot = sub_dir.join("000-held.json");
+            std::fs::write(&snapshot, "{}").unwrap();
+            let policy = RetentionPolicy {
+                session_compress_after: None,
+                session_purge_after: None,
+                subagent_compress_after: Some(day),
+                subagent_purge_after: Some(7 * day),
+                purge_named_sessions: false,
+                keep_recent: 0,
+            };
+            let keep = HashSet::from([sub_dir.join("000-held")]);
+
+            sweep_sessions_with_policy_keeping(&policy, &keep);
+            assert!(
+                plain.exists() && snapshot.exists(),
+                "a held run's transcript and its snapshot survive the purge window"
+            );
+
+            // Nothing holds it any more: the next pass purges both.
+            sweep_sessions_with_policy(&policy);
+            assert!(
+                !plain.exists() && !snapshot.exists(),
+                "with no run behind it the same transcript is purged"
+            );
         });
     }
 

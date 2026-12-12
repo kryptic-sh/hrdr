@@ -24,3 +24,6 @@ phase file says what is intended, in what order, and what is still open; the
 - 08 — File log and errors panel — shipped 2026-12-12 — the process's `tracing`
   warnings and errors go to a rotated state-dir file and an in-memory ring
   instead of over the alt screen, and `/errors` lists them
+- [09 — `ask`: a user-facing question with options](09-ask-user-tool.md) — plan
+  (2026-12-12) — main-agent only; sub-agents ask through the messaging seam, and
+  there is no parent↔child ask/answer tool pair

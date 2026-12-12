@@ -3181,8 +3181,9 @@ impl App {
         // The save path reads the naming policy (and the rest) straight from
         // `self.cfg`, so a reload has to land here, not only in the caller.
         // The live sub-agent retention window is the ordinary purge setting too:
-        // re-resolve it so the sweep, the run's wait and the panes all read the
-        // value the file now names.
+        // re-resolve it so the next settle and the sweep use the value the file
+        // now names. A wait already inside `await_steer` keeps the window it read
+        // when it started, and no pane reads this value.
         self.registry
             .set_retention_window(cfg.subagent_retention_window());
         self.cfg = cfg.clone();

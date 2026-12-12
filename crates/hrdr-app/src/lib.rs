@@ -60,7 +60,7 @@ pub use hrdr_agent::{
     SessionUsage, acquire_open_lock, acquire_session_lock, child_transcript_dir, list_sessions,
     mint_session, resolve_session, sanitize_name, save_session, session_file_path,
     session_name_from, session_transcript_path, sessions_dir, sweep_sessions,
-    sweep_sessions_with_policy, unique_session_id,
+    sweep_sessions_with_policy, sweep_sessions_with_policy_keeping, unique_session_id,
 };
 pub use hrdr_agent::{Pane, PaneId, PaneSet, PaneStatus, PaneView};
 pub use sessions::*;

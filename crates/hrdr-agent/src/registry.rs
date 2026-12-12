@@ -479,10 +479,11 @@ impl AgentRegistry {
     /// Move the retention window away from the configured default.
     ///
     /// [`Agent::new`](crate::Agent::new) sets it from
-    /// [`AgentConfig::subagent_retention_window`] and the frontend re-resolves it
-    /// on a config reload, so the sweep, the wait, `send_prompt` and the messages
-    /// a caller reads all agree. Public for tests too, which need to reach an
-    /// expiry without waiting the shipped window out.
+    /// [`AgentConfig::subagent_retention_window`], and the frontend re-resolves it
+    /// on a config reload for what comes next: a run that settles afterwards, and
+    /// the sweep. A wait already inside [`Self::await_steer`] keeps the window it
+    /// read when it started, and no pane reads this value. Public for tests too,
+    /// which need to reach an expiry without waiting the shipped window out.
     pub fn set_retention_window(&self, window: std::time::Duration) {
         *self
             .retention_window
@@ -490,13 +491,48 @@ impl AgentRegistry {
             .unwrap_or_else(|p| p.into_inner()) = window;
     }
 
-    /// The retention window as a message reads it: its seconds, or a phrase for
-    /// the config's never-release sentinel.
-    pub fn retention_window_label(&self) -> String {
-        match self.retention_window() {
-            window if window == std::time::Duration::MAX => "until the process ends".to_string(),
-            window => format!("{}s", window.as_secs()),
-        }
+    /// The retention window as a message reads it, or `None` for the config's
+    /// never-release sentinel — a sentence of its own, because "steerable for
+    /// until the process ends after it settles" describes no window at all.
+    pub fn retention_window_label(&self) -> Option<String> {
+        let window = self.retention_window();
+        (window != std::time::Duration::MAX).then(|| crate::turn_loop::format_duration(window))
+    }
+
+    /// The transcript file stems (`<dir>/<stem>`, without a suffix) of every run
+    /// this process still holds, so the retention sweep can leave them alone.
+    ///
+    /// A finished run's `End` frame is not final while the run can still be
+    /// steered: a prompt inside the window runs another stretch, which appends to
+    /// the same file. Compressing or purging it then unlinks the plaintext the
+    /// writer still holds, and the stretch is lost. An entry is held while it is
+    /// `running`, while its task waits ([`Retention::linger`]), or while its
+    /// settle is still inside the live window; past that it is history the sweep
+    /// owns.
+    pub fn retained_transcript_stems(&self) -> std::collections::HashSet<std::path::PathBuf> {
+        let window = self.retention_window();
+        let now = std::time::SystemTime::now();
+        self.with(|v| {
+            v.iter()
+                .filter(|e| {
+                    e.bg_id.is_some()
+                        && (e.running
+                            || e.retention.linger.is_some()
+                            || !crate::turn_state::retention_expired(
+                                e.retention.finished_at,
+                                now,
+                                window,
+                            ))
+                })
+                .filter_map(|e| {
+                    Some(
+                        e.transcript_dir
+                            .as_ref()?
+                            .join(e.transcript_stem.as_deref()?),
+                    )
+                })
+                .collect()
+        })
     }
 
     /// Take the next frontend key.
@@ -1185,8 +1221,9 @@ impl AgentRegistry {
     /// run still gets a full window; a stamp in the future (a clock that stepped
     /// back) is clamped to "now" for the same reason, instead of being read as a
     /// wait that already ran out. A window that runs past any representable
-    /// instant — the config's never-release sentinel — comes back whole, and
-    /// [`Self::await_steer`] reads that as "no deadline".
+    /// settle-plus-window instant comes back whole — the config's never-release
+    /// sentinel is one, and so is any window too long to add — and
+    /// [`Self::await_steer`] arms no deadline for it.
     fn retention_remaining(
         &self,
         key: u64,
@@ -1226,8 +1263,14 @@ impl AgentRegistry {
         // started, so the prune and this wait cannot disagree about when the run
         // is over.
         let remaining = self.retention_remaining(key, window).unwrap_or_default();
-        let deadline = (remaining != std::time::Duration::MAX)
-            .then(|| tokio::time::Instant::now() + remaining);
+        // No deadline for the never-release sentinel, and none for a finite window
+        // no clock can reach: `checked_add` reports that before the addition
+        // panics.
+        let deadline = if remaining == std::time::Duration::MAX {
+            None
+        } else {
+            tokio::time::Instant::now().checked_add(remaining)
+        };
         loop {
             // Register interest BEFORE reading the queue: a `send_prompt` between
             // the two stores a permit in the `Notify`, and the select below then
@@ -2116,12 +2159,30 @@ mod tests {
         );
     }
 
-    /// The config's `0` (never purge) is a window that never closes: the entry is
-    /// never pruned and its waiting task is not released. The wait ends only when
-    /// a prompt lands, which is the state "stays steerable until the process
-    /// ends" describes.
-    #[tokio::test]
-    async fn a_never_window_keeps_a_settled_run_and_its_wait() {
+    /// The config's `0` (never purge) is a window that never closes: a settled
+    /// run is kept by the prune however old its stamp is, and `retention_remaining`
+    /// reports the whole window so `await_steer` arms no deadline for it.
+    ///
+    /// The entry has no `linger`, which is the shape a failed or cancelled turn
+    /// leaves — so a finite window would collect it, and the control below does.
+    /// That is what makes this a test of the sentinel rather than of a waiting
+    /// task that would hold the entry under any window.
+    #[test]
+    fn a_never_window_keeps_a_settled_run() {
+        let settled = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(30 * 24 * 60 * 60))
+            .expect("the clock is after 1970");
+        let settle = |live: &AgentRegistry| {
+            live.register(entry(1));
+            live.update(1, |e| {
+                e.bg_id = Some(7);
+                e.running = false;
+                e.done = true;
+                e.delivered = true;
+                e.retention.finished_at = Some(settled);
+            });
+        };
+
         let live = AgentRegistry::new();
         live.set_retention_window(
             AgentConfig {
@@ -2131,7 +2192,40 @@ mod tests {
             .subagent_retention_window(),
         );
         assert_eq!(live.retention_window(), std::time::Duration::MAX);
+        settle(&live);
 
+        live.prune();
+        assert_eq!(
+            live.len(),
+            1,
+            "a window that never closes is not a boundary the prune can pass"
+        );
+        assert_eq!(
+            live.retention_remaining(1, live.retention_window()),
+            Some(std::time::Duration::MAX),
+            "and the wait reads it as no deadline"
+        );
+
+        // The control: the same settled entry under an ordinary window.
+        let finite = AgentRegistry::new();
+        finite.set_retention_window(std::time::Duration::from_secs(7 * 24 * 60 * 60));
+        settle(&finite);
+        finite.prune();
+        assert_eq!(
+            finite.len(),
+            0,
+            "an ordinary window prunes the same entry, so the sentinel is what kept it"
+        );
+    }
+
+    /// A finite window no clock can reach is not a panic: `checked_add` reports
+    /// it, and the wait arms no deadline — the same state the never-release
+    /// sentinel leaves it in.
+    #[tokio::test]
+    async fn a_window_past_any_deadline_is_treated_as_no_deadline() {
+        let live = AgentRegistry::new();
+        let window = std::time::Duration::MAX - std::time::Duration::from_secs(1);
+        live.set_retention_window(window);
         live.register(entry(1));
         let notify = Arc::new(tokio::sync::Notify::new());
         live.update(1, |e| {
@@ -2143,33 +2237,80 @@ mod tests {
             e.retention.finished_at = Some(std::time::SystemTime::now());
         });
 
-        live.prune();
-        assert_eq!(
-            live.len(),
-            1,
-            "a window that never closes is not a boundary the prune can pass"
-        );
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(50),
-                live.await_steer(1, &notify, live.retention_window()),
+                live.await_steer(1, &notify, window),
             )
             .await
             .is_err(),
-            "a never-release wait has no deadline to end it"
+            "no deadline was armed, so the wait is still running"
         );
-        assert!(
-            live.with(|v| v[0].retention.linger.is_some()),
-            "and the marker is still there for the next prompt"
-        );
+    }
 
-        assert!(matches!(
-            live.send_prompt(1, crate::Steer::plain("more work")),
-            Some(PromptDelivery::Steered)
-        ));
-        assert!(
-            live.await_steer(1, &notify, live.retention_window()).await,
-            "the prompt is the run's next turn"
+    /// The sweep asks which transcripts this process still holds. A run being
+    /// written now, one still waiting for a prompt, and one inside its window are
+    /// all held; past the window — or with no transcript recorded — nothing is.
+    #[test]
+    fn retained_transcript_stems_cover_every_run_the_process_still_holds() {
+        let live = AgentRegistry::new();
+        live.set_retention_window(std::time::Duration::from_secs(60));
+        let dir = std::path::Path::new("/sessions/p/subagents/s");
+        let with_transcript = |key: u64, stem: &str| {
+            live.register(entry(key));
+            live.update(key, |e| {
+                e.bg_id = Some(key);
+                e.transcript_dir = Some(dir.to_path_buf());
+                e.transcript_stem = Some(stem.to_string());
+            });
+        };
+
+        // Running: appended to right now, no settle stamp yet.
+        with_transcript(1, "000-running");
+
+        // Settled and waiting for one more prompt.
+        with_transcript(2, "001-waiting");
+        let notify = Arc::new(tokio::sync::Notify::new());
+        live.update(2, |e| {
+            e.running = false;
+            e.done = true;
+            e.delivered = true;
+            e.retention.linger = Some(Arc::clone(&notify));
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+        });
+
+        // Settled inside the window with no wait left (a failed turn): still
+        // steerable, and the transcript is still the run's.
+        with_transcript(3, "002-inside");
+        live.update(3, |e| {
+            e.running = false;
+            e.done = true;
+            e.delivered = true;
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+        });
+
+        // Settled past the window: history the sweep owns.
+        with_transcript(4, "003-expired");
+        live.update(4, |e| {
+            e.running = false;
+            e.done = true;
+            e.delivered = true;
+            e.retention.finished_at = Some(
+                std::time::SystemTime::now()
+                    .checked_sub(std::time::Duration::from_secs(120))
+                    .expect("the clock is after 1970"),
+            );
+        });
+
+        // The session's own agent: no run, and no transcript of its own here.
+        live.register(entry(5));
+
+        assert_eq!(
+            live.retained_transcript_stems(),
+            ["000-running", "001-waiting", "002-inside"]
+                .into_iter()
+                .map(|stem| dir.join(stem))
+                .collect()
         );
     }
 

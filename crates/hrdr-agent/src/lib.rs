@@ -6394,7 +6394,7 @@ mod tests {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         // Past the configured sub-agent window, whatever default the build uses.
         let long_ago = std::time::SystemTime::now()
-            .checked_sub(2 * agent.registry.retention_window())
+            .checked_sub(agent.registry.retention_window().saturating_mul(2))
             .expect("the system clock is after 1970");
         {
             let reg = agent.background_tasks();
@@ -6496,7 +6496,7 @@ mod tests {
     fn drain_background_keeps_the_row_of_a_still_addressable_run() {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         let long_ago = std::time::SystemTime::now()
-            .checked_sub(2 * agent.registry.retention_window())
+            .checked_sub(agent.registry.retention_window().saturating_mul(2))
             .expect("the system clock is after 1970");
         {
             let reg = agent.background_tasks();

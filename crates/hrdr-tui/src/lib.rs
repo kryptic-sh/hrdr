@@ -265,25 +265,32 @@ pub async fn run(
     // session idleness (`retention_sweep_idle_after`), and `retention_sweep_interval`
     // (0 disables). Peer-safe via each session's open-lock, so several instances
     // coexist. The sweep is blocking fs I/O, so it runs on a blocking thread —
-    // `hrdr_app::sweep_sessions_with_policy` is the whole of it.
+    // `hrdr_app::sweep_sessions_with_policy_keeping` is the whole of it, with the
+    // registry naming the transcripts a live run still appends to.
     let retention_activity = Arc::new(RetentionActivity::new());
-    let mut retention_guard =
-        AbortOnDrop(retention_schedule_from_config(&config).map(|schedule| {
-            let policy = config.retention_policy();
-            let activity = retention_activity.clone();
-            tokio::spawn(run_retention_worker(
-                schedule,
-                activity,
-                move || async move {
-                    let _ = tokio::task::spawn_blocking(move || {
-                        hrdr_app::sweep_sessions_with_policy(&policy)
-                    })
-                    .await;
-                },
-            ))
-        }));
+    let retention_schedule = retention_schedule_from_config(&config);
+    let retention_policy = config.retention_policy();
 
     let mut app = App::new(config, ui, logo)?;
+    // Spawned after the App so the pass can ask its registry which transcripts
+    // this process still holds: a retained run's `End` frame is not final, and a
+    // steered stretch appends after it. The worker re-reads the registry every
+    // pass, so a run that settles or ages out is picked up on the next one.
+    let registry = app.registry.clone();
+    let mut retention_guard = AbortOnDrop(retention_schedule.map(|schedule| {
+        let activity = retention_activity.clone();
+        let policy = retention_policy;
+        tokio::spawn(run_retention_worker(schedule, activity, move || {
+            let registry = registry.clone();
+            async move {
+                let keep = registry.retained_transcript_stems();
+                let _ = tokio::task::spawn_blocking(move || {
+                    hrdr_app::sweep_sessions_with_policy_keeping(&policy, &keep)
+                })
+                .await;
+            }
+        }))
+    }));
     app.set_launch_overrides(launch_overrides);
     // A refused launch identity is the one thing to answer before the first frame:
     // say why, then put the user in front of the picker. The startup line runs after,

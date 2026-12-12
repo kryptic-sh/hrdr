@@ -1535,11 +1535,9 @@ impl AgentConfig {
     /// The shipped default is
     /// [`DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER`](crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER).
     ///
-    /// `Duration::MAX` is the never-release sentinel; the two readers that add
-    /// the window to an instant ([`AgentRegistry::retention_window`]) treat it as
-    /// "no deadline".
-    ///
-    /// [`AgentRegistry::retention_window`]: crate::AgentRegistry::retention_window
+    /// `Duration::MAX` is the never-release sentinel: `retention_expired` never
+    /// calls such a window expired, and `retention_remaining` reports it whole so
+    /// `await_steer` arms no deadline.
     pub fn subagent_retention_window(&self) -> std::time::Duration {
         match self.retention_policy().subagent_purge_after {
             Some(secs) if secs > 0 => std::time::Duration::from_secs(secs),

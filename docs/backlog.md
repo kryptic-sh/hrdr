@@ -206,21 +206,16 @@ only the list. Delete a line when its question is answered.
   sets no `child_transcript_dir`, so its sub-agents persist nothing). Plan:
   [06-subagent-lifecycle.md](plan/06-subagent-lifecycle.md). _Session
   coordination and queued work → Queue item 10._
-- **A retained sub-agent's transcript can be swept while it is still writable.**
-  `close_run_stretch` writes its `End` frame at every settle — including the
-  settle that retains the run for `retention_subagent_purge_after` — so a
-  steered continuation then appends a whole stretch after it.
-  `transcript_log::inspect_transcript_retention` reports `has_end`, and
-  `sweep_subagents_dir` reads that as "finished, never appended to again": it
-  compresses or purges the file without taking the parent session's open-lock.
-  The default `subagent_compress_after` (24 h) is now shorter than the default
-  `retention_subagent_purge_after` (seven days), so the overlap is the shipped
-  default rather than an obscure configuration: the sweep can compress a file a
-  retained run will later append to, and the run's writer then writes to the
-  unlinked plaintext. Fix: treat `has_end` as final only when the `End` is the
-  last record, or write the `End` when the run stops being retained rather than
-  at every settle. Plan trap:
-  [06-subagent-lifecycle.md → Traps](plan/06-subagent-lifecycle.md#traps).
+- **Another instance's sweep can still compress a live process's retained
+  transcript.** The guard that leaves a retained run's transcript alone
+  (`AgentRegistry::retained_transcript_stems` →
+  `sweep_sessions_with_policy_keeping` → `sweep_subagents_dir`) is same-process:
+  only the process that owns the run has the registry saying which runs are
+  still steerable. A second hrdr instance sweeping the shared `sessions/` tree
+  sees just `has_end` and compresses or purges the file, taking no open-lock for
+  an ended transcript. Closing it means the ended-transcript path consulting (or
+  taking) the parent session's open-lock, which it deliberately skips today, or
+  publishing per-run liveness where a peer can read it.
 - **Steer-then-cancel in one tool batch can lose a prompt it reported
   delivered.** `AgentRegistry::send_prompt` answers `Steered` as soon as it sees
   the linger marker, having pushed the prompt onto that run's steering queue;
@@ -277,11 +272,16 @@ only the list. Delete a line when its question is answered.
   `deleted path`) plus a diff computed against a baseline snapshot taken at turn
   start (or first sight), attributed to the tool call in flight or to the turn
   when none is active. Dedupe against `edit`/`write`/`replace`'s own blocks.
-  Caps: bytes diffed per file and per turn, a debounce for formatter writes, the
-  watcher's existing ignores (`target/`, `.git/`, `node_modules`), and
-  binary/oversized files notice-only.
+  Caps: bytes diffed per file and per turn, a debounce for formatter writes,
+  directory skips (`WALK_SKIP_DIRS` in `crates/hrdr-app/src/util.rs` names
+  `target/`, `.git/`, `node_modules` and the rest, for the `@file` walk), and
+  binary/oversized files notice-only. The only watcher today,
+  `App::arm_file_watcher` (`crates/hrdr-tui/src/app/completion.rs`), sends a
+  bare `FileIndexDirty` with no path and filters nothing, and it exists only in
+  the TUI: it has to emit per-path events before it can drive a diff.
 - **Every clickable row/segment needs a hover state.** The TUI publishes click
-  rects (`RowHit`, `HIT_RECTS`, the `[X]` close, the TODO "finished" row, the
+  rects (`App::row_hits: Vec<(HitRect, RowHit)>` for the rows,
+  `App::modal_close` for the modal's `[X]`, the TODO "finished" row, the
   agent-switcher rows, the status bar's `bg N` segment, and whatever the `ask`
   popup adds) but nothing tells the user a thing is clickable. Plan: track the
   mouse position (`crossterm`'s `MouseEventKind::Moved`, with mouse capture
