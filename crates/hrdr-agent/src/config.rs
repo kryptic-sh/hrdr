@@ -1197,6 +1197,10 @@ pub(crate) struct FileConfig {
     pub(crate) _ui_theme: Option<toml::Value>,
     #[serde(default, rename = "icons")]
     pub(crate) _ui_icons: Option<toml::Value>,
+    #[serde(default, rename = "glyph_mode")]
+    pub(crate) _ui_glyph_mode: Option<toml::Value>,
+    #[serde(default, rename = "color")]
+    pub(crate) _ui_color: Option<toml::Value>,
     #[serde(default, rename = "statusbar")]
     pub(crate) _ui_statusbar: Option<toml::Value>,
     #[serde(default, rename = "statusbar_renderer")]

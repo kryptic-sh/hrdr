@@ -986,19 +986,21 @@ live here:
   nothing). Not part of a cut; each needs its own update and gate. Noted at the
   0.24.0 cut.
 
-- **ASCII mode for the whole TUI.** Requested 2026-12-12. `icons = "ascii"`
-  already swaps the icon set, but box-drawing borders, spinner frames, context
-  gauge bars, bullets/arrows, panel rules, status separators and colours are
-  still Unicode/truecolour. When hrdr renders to a terminal that cannot take
-  them, it should fall back to compatible symbols **and** colours: detect
-  ASCII-only from the locale charset (`LC_ALL`/`LC_CTYPE`, non-UTF-8) and `TERM`
-  (`dumb`, `linux` without UTF-8), honour `NO_COLOR` and colour-depth detection
-  (`COLORTERM`, `TERM`), and let a config/env flag force a mode
-  (`glyph_mode = "auto" | "unicode" | "ascii"`). ASCII mode maps every rune
-  (`+ - |`, `\|/-`, `#`, `>`, `[====    ]`) and the native status bar; hudr's
-  own `icons`/`color` config covers its bar. Decide the interaction with
-  `icons = "ascii"` (subsume or keep as the icon-only subset) and whether
-  `TERM=dumb` also disables colour.
+- **ASCII mode for the whole TUI.** Requested 2026-12-12. Slice 1 shipped
+  2026-12-12 (the `glyph_mode` / `color` knobs and their detection). Open: slice
+  2, the buffer glyph pass, and slice 3, the colour-depth mapping with the
+  `icons`/hudr integration. Plan: [07-ascii-mode.md](plan/07-ascii-mode.md).
+
+- **The TUI's startup notice cannot see a display flag's typo.** A flag's
+  unknown value is validated by `apply_ui_flags` in `apps/hrdr/src/main.rs` and
+  joins `config_warnings`, which only the headless / models paths print to
+  stderr; the TUI's notice comes from `hrdr_app::startup_config_warning()`,
+  which re-loads the file and the environment and takes no arguments, so it
+  never sees the flags. `hrdr --glyph-mode ansii` in the TUI starts silently
+  while `hrdr --glyph-mode ansii run hi` warns. Fix (plumbing, not detection):
+  pass the flag-applied `UiConfig`, or the composed warning list, into
+  `startup_config_warning`/`hrdr_tui::run` instead of re-loading there. Found in
+  review of ASCII-mode slice 1; recorded in the plan's traps.
 
 - **The SGR→spans parser is not fuzzed.** `crates/hrdr-tui/src/ansi.rs`
   (`parse_line`) reads the status-line command's untrusted stdout, but `fuzz/`

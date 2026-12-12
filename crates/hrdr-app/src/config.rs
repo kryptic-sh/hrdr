@@ -6,8 +6,9 @@
 //!
 //! # Validation policy
 //!
-//! The enum-like display settings (`icons`, `statusbar`, `statusbar_renderer`)
-//! are validated by [`UiConfig::validate`]: an unrecognized value produces a
+//! The enum-like display settings (`icons`, `glyph_mode`, `color`,
+//! `statusbar`, `statusbar_renderer`) are validated by [`UiConfig::validate`]:
+//! an unrecognized value produces a
 //! **warning** that names the valid options, rather than silently falling back
 //! to the default. These are cosmetic per-frontend preferences — a typo should
 //! not refuse to start the whole app — so they warn and default, unlike the
@@ -17,6 +18,8 @@
 //! resolved value and does not distinguish the two sources.
 
 use hrdr_agent::parse_env_bool;
+
+use crate::display::{ColorDepth, ColorMode, GlyphMode, Glyphs};
 
 /// Default lifetime (in turns) a completed TODO item stays visible before it's
 /// pruned: the turn it finishes plus four more.
@@ -43,6 +46,13 @@ pub struct UiConfig {
     /// Icon set for the TUI: `nerd` (default), `unicode`, or `ascii`. `None`
     /// resolves to nerd (there's no portable way to probe the terminal font).
     pub icons: Option<String>,
+    /// Glyph set for the whole TUI: `auto` (default; detect from the locale and
+    /// `TERM`), `unicode`, or `ascii` (see [`GlyphMode`]). CLI `--glyph-mode`.
+    pub glyph_mode: Option<String>,
+    /// Colour depth: `auto` (default; detect from
+    /// `NO_COLOR`/`COLORTERM`/`WT_SESSION`/`TERM`), `always`, `256`, `16`, or
+    /// `never` (see [`ColorMode`]). CLI `--color`.
+    pub color: Option<String>,
     /// Status-bar mode: `none`, `truncate` (default), or `wrap` (see
     /// [`StatusBarMode`]).
     pub statusbar: Option<String>,
@@ -87,6 +97,8 @@ impl Default for UiConfig {
             vim_mode: false,
             theme: None,
             icons: None,
+            glyph_mode: None,
+            color: None,
             statusbar: None,
             statusbar_renderer: None,
             hudr: None,
@@ -109,6 +121,9 @@ struct UiFileConfig {
     vim: Option<bool>,
     theme: Option<String>,
     icons: Option<String>,
+    glyph_mode: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_string_or_int")]
+    color: Option<String>,
     statusbar: Option<String>,
     statusbar_renderer: Option<String>,
     hudr: Option<toml::Value>,
@@ -119,6 +134,28 @@ struct UiFileConfig {
     todo_ttl: Option<u64>,
     todo_panel_max_items: Option<u16>,
     scrollback: Option<usize>,
+}
+
+/// `Option<String>`, but a bare integer is accepted and stringified: TOML has no
+/// unquoted strings, so `color = 16` is an integer, and a plain `Option<String>`
+/// rejects the whole document — which `read_config_file` treats as an absent
+/// file, silently dropping *every* UI key, not just this one. The value reaches
+/// `ColorMode` as the same `"16"` its quoted spelling gives it.
+fn deserialize_string_or_int<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum StringOrInt {
+        String(String),
+        Integer(i64),
+    }
+    let value: Option<StringOrInt> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(value.map(|value| match value {
+        StringOrInt::String(text) => text,
+        StringOrInt::Integer(n) => n.to_string(),
+    }))
 }
 
 impl UiConfig {
@@ -142,6 +179,19 @@ impl UiConfig {
         (cfg, warnings)
     }
 
+    /// The glyph set the TUI should draw with, resolved against the live
+    /// environment. An explicit `glyph_mode` ignores it entirely.
+    pub fn glyphs(&self) -> Glyphs {
+        GlyphMode::from_config(self.glyph_mode.as_deref()).resolve()
+    }
+
+    /// The colour depth the TUI should draw with, resolved against the live
+    /// environment. An explicit `color` ignores it entirely (including
+    /// `NO_COLOR`, which a user asking for colour overrides).
+    pub fn color_depth(&self) -> ColorDepth {
+        ColorMode::from_config(self.color.as_deref()).resolve()
+    }
+
     /// Set the TODO panel's page size, clamped to at least one row: a zero page
     /// would hide every active task behind the `more` row. Every source (file,
     /// `HRDR_*` env, CLI flag) goes through here, so none can bypass the floor.
@@ -159,10 +209,10 @@ impl UiConfig {
     }
 
     /// Warn about unrecognized enum-like settings, naming the valid options for
-    /// each (`icons`, `statusbar`, `statusbar_renderer`). A warning, not an error:
-    /// the setting falls back to its default (see the [module docs](self)).
-    /// Checks the resolved value, so it covers both the config file and `HRDR_*`
-    /// env.
+    /// each (`icons`, `glyph_mode`, `color`, `statusbar`,
+    /// `statusbar_renderer`). A warning, not an error: the setting falls back to
+    /// its default (see the [module docs](self)). Checks the resolved value, so
+    /// it covers both the config file and `HRDR_*` env.
     pub fn validate(&self) -> Vec<String> {
         /// Recognized spellings for one setting, and the canonical options to
         /// print. `recognized` includes aliases the `from_config` mappings
@@ -194,6 +244,20 @@ impl UiConfig {
         );
         check(
             &mut warnings,
+            "glyph_mode",
+            self.glyph_mode.as_deref(),
+            &["auto", "unicode", "ascii"],
+            "auto, unicode, ascii",
+        );
+        check(
+            &mut warnings,
+            "color",
+            self.color.as_deref(),
+            &["auto", "always", "256", "16", "never"],
+            "auto, always, 256, 16, never",
+        );
+        check(
+            &mut warnings,
             "statusbar",
             self.statusbar.as_deref(),
             &["none", "off", "hidden", "truncate", "wrap"],
@@ -218,6 +282,12 @@ impl UiConfig {
         }
         if let Some(v) = fc.icons {
             self.icons = Some(v);
+        }
+        if let Some(v) = fc.glyph_mode {
+            self.glyph_mode = Some(v);
+        }
+        if let Some(v) = fc.color {
+            self.color = Some(v);
         }
         if let Some(v) = fc.statusbar {
             self.statusbar = Some(v);
@@ -266,6 +336,8 @@ type UiEnvSetter = fn(&mut UiConfig, String);
 const UI_ENV_SETTERS: &[(&str, UiEnvSetter)] = &[
     ("HRDR_THEME", |c, v| c.theme = Some(v)),
     ("HRDR_ICONS", |c, v| c.icons = Some(v)),
+    ("HRDR_GLYPH_MODE", |c, v| c.glyph_mode = Some(v)),
+    ("HRDR_COLOR", |c, v| c.color = Some(v)),
     ("HRDR_STATUSBAR", |c, v| c.statusbar = Some(v)),
     ("HRDR_STATUSBAR_RENDERER", |c, v| {
         c.statusbar_renderer = Some(v)
@@ -374,6 +446,8 @@ mod tests {
             vim = true
             theme = "dark"
             icons = "ascii"
+            glyph_mode = "ascii"
+            color = "256"
             statusbar = "wrap"
             bell = false
             auto_resume = false
@@ -392,6 +466,8 @@ mod tests {
         assert!(cfg.vim_mode);
         assert_eq!(cfg.theme.as_deref(), Some("dark"));
         assert_eq!(cfg.icons.as_deref(), Some("ascii"));
+        assert_eq!(cfg.glyph_mode.as_deref(), Some("ascii"));
+        assert_eq!(cfg.color.as_deref(), Some("256"));
         assert_eq!(cfg.statusbar.as_deref(), Some("wrap"));
         assert_eq!(cfg.statusline_command.as_deref(), Some("hudr --bar"));
         assert_eq!(cfg.statusline_interval_secs, 0);
@@ -404,10 +480,70 @@ mod tests {
         d.apply_file(UiFileConfig::default());
         assert!(!d.vim_mode);
         assert!(d.bell && d.auto_resume);
+        assert_eq!(d.glyph_mode, None);
+        assert_eq!(d.color, None);
         assert_eq!(d.todo_ttl, DEFAULT_TODO_TTL_TURNS);
         assert_eq!(d.todo_panel_max_items, DEFAULT_TODO_PANEL_MAX_ITEMS);
         assert_eq!(d.statusline_command, None);
         assert_eq!(d.statusline_interval_secs, 1);
+    }
+
+    /// `color = 16` unquoted is an integer in TOML, and a plain `Option<String>`
+    /// rejects it — which `read_config_file` swallows as "no file at all", so
+    /// one unquoted digit would silently drop *every* UI key, not just this one.
+    /// Both spellings mean the same `"16"`, the neighbouring keys survive, and
+    /// `ColorMode` parsing is unchanged (the value still has to be a string by
+    /// the time it gets there).
+    #[test]
+    fn color_accepts_a_quoted_or_unquoted_16() {
+        for text in [
+            "glyph_mode = \"ascii\"\ncolor = 16\nstatusbar = \"wrap\"\n",
+            "glyph_mode = \"ascii\"\ncolor = \"16\"\nstatusbar = \"wrap\"\n",
+        ] {
+            let fc: UiFileConfig = toml::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let mut cfg = UiConfig::default();
+            cfg.apply_file(fc);
+            assert_eq!(cfg.glyph_mode.as_deref(), Some("ascii"), "{text}");
+            assert_eq!(cfg.color.as_deref(), Some("16"), "{text}");
+            assert_eq!(cfg.statusbar.as_deref(), Some("wrap"), "{text}");
+            assert_eq!(
+                ColorMode::from_config(cfg.color.as_deref()),
+                ColorMode::Ansi16,
+                "{text}"
+            );
+            assert!(cfg.validate().is_empty(), "{text}: {:?}", cfg.validate());
+        }
+
+        // Every integer spelling the mode knows, and the other string values.
+        let fc: UiFileConfig = toml::from_str("color = 256").unwrap();
+        let mut cfg = UiConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(
+            ColorMode::from_config(cfg.color.as_deref()),
+            ColorMode::Ansi256
+        );
+        let fc: UiFileConfig = toml::from_str("color = \"always\"").unwrap();
+        let mut cfg = UiConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(
+            ColorMode::from_config(cfg.color.as_deref()),
+            ColorMode::Always
+        );
+
+        // A file without `color` still loads: the field stays optional.
+        let fc: UiFileConfig = toml::from_str("glyph_mode = \"ascii\"").unwrap();
+        let mut cfg = UiConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(cfg.color, None);
+        assert_eq!(ColorMode::from_config(None), ColorMode::Auto);
+
+        // The agent reads the same bytes and must keep accepting them: one
+        // config.toml, two readers.
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "glyph_mode = \"ascii\"\ncolor = 16\n").expect("written");
+        let errors = hrdr_agent::config_file_errors(&path);
+        assert!(errors.is_empty(), "the agent refused the file: {errors:?}");
     }
 
     /// Serializes every test in this module that touches the environment:
@@ -519,6 +655,98 @@ mod tests {
         assert_eq!(cfg.statusline_command, None);
     }
 
+    /// `HRDR_GLYPH_MODE` / `HRDR_COLOR` set the two knobs, and unset stays
+    /// unset (`None`), so detection runs instead of being pinned by the loader.
+    /// The config-file half of the keys is `ui_file_config_applies_over_defaults`.
+    #[test]
+    fn glyph_mode_and_color_come_from_env() {
+        const GLYPHS: &str = "HRDR_GLYPH_MODE";
+        const COLOR: &str = "HRDR_COLOR";
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore_glyphs = RestoreEnv {
+            name: GLYPHS,
+            previous: std::env::var_os(GLYPHS),
+        };
+        let _restore_color = RestoreEnv {
+            name: COLOR,
+            previous: std::env::var_os(COLOR),
+        };
+
+        // SAFETY: this test holds ENV_LOCK, and the guards above put both
+        // variables back even if an assertion below panics.
+        unsafe {
+            std::env::remove_var(GLYPHS);
+            std::env::remove_var(COLOR);
+        }
+        let (cfg, warnings) = UiConfig::load_diagnosed();
+        assert_eq!(cfg.glyph_mode, None);
+        assert_eq!(cfg.color, None);
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var(GLYPHS, "ascii");
+            std::env::set_var(COLOR, "16");
+        }
+        let (cfg, warnings) = UiConfig::load_diagnosed();
+        assert_eq!(cfg.glyph_mode.as_deref(), Some("ascii"));
+        assert_eq!(cfg.color.as_deref(), Some("16"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// An explicit mode is a decision for this run: it ignores the environment
+    /// (including `NO_COLOR` and `TERM=dumb`), while `auto` obeys it.
+    #[test]
+    fn explicit_glyph_and_colour_modes_ignore_the_environment() {
+        const GLYPHS: &str = "HRDR_GLYPH_MODE";
+        const COLOR: &str = "HRDR_COLOR";
+        const TERM: &str = "TERM";
+        const NO_COLOR: &str = "NO_COLOR";
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore_glyphs = RestoreEnv {
+            name: GLYPHS,
+            previous: std::env::var_os(GLYPHS),
+        };
+        let _restore_color = RestoreEnv {
+            name: COLOR,
+            previous: std::env::var_os(COLOR),
+        };
+        let _restore_term = RestoreEnv {
+            name: TERM,
+            previous: std::env::var_os(TERM),
+        };
+        let _restore_no_color = RestoreEnv {
+            name: NO_COLOR,
+            previous: std::env::var_os(NO_COLOR),
+        };
+
+        // SAFETY: this test holds ENV_LOCK, and the guards above put every
+        // variable back even if an assertion below panics.
+        unsafe {
+            std::env::set_var(GLYPHS, "unicode");
+            std::env::set_var(COLOR, "always");
+            std::env::set_var(TERM, "dumb");
+            std::env::set_var(NO_COLOR, "1");
+        }
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert_eq!(cfg.glyphs(), Glyphs::Unicode);
+        assert_eq!(cfg.color_depth(), ColorDepth::TrueColor);
+
+        // The same hostile environment under `auto` detection.
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var(GLYPHS);
+            std::env::remove_var(COLOR);
+        }
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert_eq!(cfg.glyphs(), Glyphs::Ascii);
+        assert_eq!(cfg.color_depth(), ColorDepth::None);
+    }
+
     /// ONE `config.toml`, TWO readers — and the agent's reader now refuses
     /// unknown keys, so it has to know the frontend's.
     ///
@@ -538,6 +766,8 @@ mod tests {
             vim = true
             theme = "tokyonight"
             icons = "nerd"
+            glyph_mode = "auto"
+            color = "always"
             statusbar = "truncate"
             statusbar_renderer = "hudr"
             hudr = { color = "never" }
@@ -554,6 +784,8 @@ mod tests {
         let mut cfg = UiConfig::default();
         cfg.apply_file(ui);
         assert_eq!(cfg.statusbar.as_deref(), Some("truncate"));
+        assert_eq!(cfg.glyph_mode.as_deref(), Some("auto"));
+        assert_eq!(cfg.color.as_deref(), Some("always"));
         assert_eq!(cfg.statusbar_renderer.as_deref(), Some("hudr"));
         assert!(
             cfg.hudr
@@ -614,6 +846,39 @@ mod tests {
         // nothing; unset fields are silent.
         cfg.icons = Some("ASCII".to_string());
         cfg.statusbar = None;
+        assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
+    }
+
+    /// The two new knobs are enum-like UI settings too: a misspelling warns
+    /// naming the valid options instead of refusing to start, and the accepted
+    /// spellings (case and padding included) are silent.
+    #[test]
+    fn unknown_glyph_and_colour_values_warn_naming_valid_options() {
+        let cfg = UiConfig {
+            glyph_mode: Some("ansii".to_string()),
+            color: Some("truecolor".to_string()),
+            ..Default::default()
+        };
+        let warnings = cfg.validate();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("glyph_mode") && w.contains("auto, unicode, ascii")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("color") && w.contains("auto, always, 256, 16, never")),
+            "{warnings:?}"
+        );
+
+        let cfg = UiConfig {
+            glyph_mode: Some(" ASCII ".to_string()),
+            color: Some("256".to_string()),
+            ..Default::default()
+        };
         assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
     }
 

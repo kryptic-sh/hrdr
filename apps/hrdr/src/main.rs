@@ -271,6 +271,18 @@ struct Cli {
     #[arg(long, global = true)]
     icons: Option<String>,
 
+    /// Glyph set for the whole TUI: auto (default; detect from the locale and
+    /// TERM), unicode, or ascii.
+    #[arg(long = "glyph-mode", global = true, value_name = "MODE")]
+    glyph_mode: Option<String>,
+
+    // The headless stderr chrome keeps its own `colour_stderr()` policy and
+    // never reads this knob: `--color` is the TUI's.
+    /// Colour depth for the TUI: auto (default; detect from
+    /// NO_COLOR/COLORTERM/WT_SESSION/TERM), always, 256, 16, or never.
+    #[arg(long, global = true, value_name = "DEPTH")]
+    color: Option<String>,
+
     /// Status-bar mode: none, truncate (default), or wrap.
     #[arg(long, global = true)]
     statusbar: Option<String>,
@@ -400,6 +412,80 @@ impl RetentionCliArgs {
             config.retention_keep_recent = n;
         }
     }
+}
+
+/// Apply the UI flags onto `ui`, and return any warnings about the values they
+/// carry.
+///
+/// Every display knob lives in [`hrdr_app::UiConfig`], not `AgentConfig`, and a
+/// flag lands *after* `UiConfig::load_diagnosed`, whose `validate` has already
+/// run over the file and the environment — so a flag's typo would otherwise be
+/// the one config value nothing reports. The caller adds these warnings to
+/// `config_warnings`, which reaches the headless paths' stderr; the TUI's
+/// startup notice re-loads the file and the environment and does not see a flag
+/// (`docs/backlog.md`).
+fn apply_ui_flags(ui: &mut hrdr_app::UiConfig, cli: &Cli) -> Vec<String> {
+    if cli.vim {
+        ui.vim_mode = true;
+    }
+    if let Some(t) = &cli.theme {
+        ui.theme = Some(t.clone());
+    }
+    if cli.no_auto_resume {
+        ui.auto_resume = false;
+    }
+    if cli.no_bell {
+        ui.bell = false;
+    }
+    if let Some(i) = &cli.icons {
+        ui.icons = Some(i.clone());
+    }
+    if let Some(g) = &cli.glyph_mode {
+        ui.glyph_mode = Some(g.clone());
+    }
+    if let Some(c) = &cli.color {
+        ui.color = Some(c.clone());
+    }
+    if let Some(s) = &cli.statusbar {
+        ui.statusbar = Some(s.clone());
+    }
+    if let Some(s) = &cli.statusbar_renderer {
+        ui.statusbar_renderer = Some(s.clone());
+    }
+    // An empty command clears the config file's value: `--statusline-command ''`
+    // is how you get the built-in bar back without editing the file.
+    if let Some(s) = &cli.statusline_command {
+        ui.set_statusline_command(s.clone());
+    }
+    if let Some(n) = cli.statusline_interval_secs {
+        ui.statusline_interval_secs = n;
+    }
+    if let Some(n) = cli.todo_ttl {
+        ui.todo_ttl = n;
+    }
+    if let Some(n) = cli.todo_panel_max_items {
+        ui.set_todo_panel_max_items(n);
+    }
+    // `from_config` trims and lowercases; `validate` accepts the same
+    // spellings, so an uppercase flag is silent and only a real typo warns.
+    //
+    // The probe is a copy of the resolved config, so a setting `validate` grows
+    // a check for later is covered here without a second field list to keep in
+    // step, with every field a flag sets overwritten by the flag's own value (or
+    // cleared when the flag is absent). Re-validating the merged result instead
+    // would report the file's and the environment's typos a second time; the
+    // one hole that leaves is a validated setting with no flag of its own, which
+    // would be checked from the loaded value here and has to be cleared below
+    // when it appears.
+    hrdr_app::UiConfig {
+        icons: cli.icons.clone(),
+        glyph_mode: cli.glyph_mode.clone(),
+        color: cli.color.clone(),
+        statusbar: cli.statusbar.clone(),
+        statusbar_renderer: cli.statusbar_renderer.clone(),
+        ..ui.clone()
+    }
+    .validate()
 }
 
 /// Shells `--completions` can generate for: clap_complete's five core shells
@@ -884,11 +970,18 @@ async fn main() -> Result<()> {
         eprintln!("{msg}");
         std::process::exit(2);
     }
-    let config_warnings: Vec<String> = config_diags
+    let mut config_warnings: Vec<String> = config_diags
         .warnings
         .into_iter()
         .chain(ui_warnings)
         .collect();
+    // The display flags (`--icons`, `--glyph-mode`, `--color`, …) land in
+    // `UiConfig` before anything reads it, and their unknown values join the
+    // loader's warnings here: `validate` ran before any flag existed, so nothing
+    // else would report them. This reaches the headless paths' stderr only — the
+    // TUI's startup notice re-loads the file and the environment and cannot see a
+    // flag, so a display flag's typo starts silently there (`docs/backlog.md`).
+    config_warnings.extend(apply_ui_flags(&mut ui, &cli));
 
     // ── The identity edge ───────────────────────────────────────────────────
     // config.toml, the environment and the CLI each name the model with ONE key —
@@ -969,12 +1062,6 @@ async fn main() -> Result<()> {
     let remote_provider = p.remote;
 
     config.model = identity;
-    if cli.vim {
-        ui.vim_mode = true;
-    }
-    if let Some(t) = cli.theme {
-        ui.theme = Some(t);
-    }
     let mut launch_overrides = hrdr_agent::LaunchOverrides::default();
     if let Some(e) = cli.effort {
         config.effort = Some(e);
@@ -1084,37 +1171,8 @@ async fn main() -> Result<()> {
     config
         .sandbox_writable_roots
         .extend(cli.sandbox_writable_root);
-    if cli.no_auto_resume {
-        ui.auto_resume = false;
-    }
-    if cli.no_bell {
-        ui.bell = false;
-    }
-    if let Some(i) = cli.icons {
-        ui.icons = Some(i);
-    }
-    if let Some(s) = cli.statusbar {
-        ui.statusbar = Some(s);
-    }
-    if let Some(s) = cli.statusbar_renderer {
-        ui.statusbar_renderer = Some(s);
-    }
-    // An empty command clears the config file's value: `--statusline-command ''`
-    // is how you get the built-in bar back without editing the file.
-    if let Some(s) = cli.statusline_command {
-        ui.set_statusline_command(s);
-    }
-    if let Some(n) = cli.statusline_interval_secs {
-        ui.statusline_interval_secs = n;
-    }
     if let Some(p) = cli.prompt_cache {
         config.prompt_cache = Some(p);
-    }
-    if let Some(n) = cli.todo_ttl {
-        ui.todo_ttl = n;
-    }
-    if let Some(n) = cli.todo_panel_max_items {
-        ui.set_todo_panel_max_items(n);
     }
     cli.retention.apply(&mut config);
 
@@ -1186,8 +1244,11 @@ async fn main() -> Result<()> {
     }
 
     // Surface non-fatal config warnings. On the headless / models paths stderr
-    // is the only channel, so print here; the TUI instead shows them as a
-    // startup notice (`hrdr_app::startup_config_warning`), so don't double-report.
+    // is the only channel, so print here — the display flags' own warnings
+    // included. The TUI shows a startup notice instead
+    // (`hrdr_app::startup_config_warning`, so don't double-report), but that
+    // notice re-loads the file and the environment: the flag warnings are not in
+    // it (`docs/backlog.md`).
     if cli.command.is_some() {
         for w in &config_warnings {
             eprintln!("hrdr: {w}");
@@ -1903,6 +1964,78 @@ mod cli_tests {
         assert_eq!(cli.model.as_deref(), Some("zen://kimi-k2"));
         assert!(cli.vim);
         assert_eq!(cli.input.join(" "), "/model");
+    }
+
+    /// The display flags all reach `UiConfig` through one path — the same one
+    /// `--icons` takes — and that path validates them: `UiConfig::load_diagnosed`
+    /// runs before any flag is parsed, so a mistyped `--glyph-mode` would
+    /// otherwise be reported nowhere. That report reaches the headless stderr
+    /// only; the TUI's startup notice cannot see the flags (`docs/backlog.md`).
+    #[test]
+    fn display_flags_reach_the_ui_config_and_are_validated() {
+        let cli = Cli::parse_from([
+            "hrdr",
+            "--icons",
+            "unicode",
+            "--glyph-mode",
+            "ascii",
+            "--color",
+            "256",
+        ]);
+        let mut ui = hrdr_app::UiConfig::default();
+        let warnings = apply_ui_flags(&mut ui, &cli);
+        assert_eq!(ui.icons.as_deref(), Some("unicode"));
+        assert_eq!(ui.glyph_mode.as_deref(), Some("ascii"));
+        assert_eq!(ui.color.as_deref(), Some("256"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        // Omitted flags leave the configured value alone.
+        let cli = Cli::parse_from(["hrdr"]);
+        let mut ui = hrdr_app::UiConfig {
+            glyph_mode: Some("ascii".to_string()),
+            color: Some("16".to_string()),
+            ..Default::default()
+        };
+        assert!(apply_ui_flags(&mut ui, &cli).is_empty());
+        assert_eq!(ui.glyph_mode.as_deref(), Some("ascii"));
+        assert_eq!(ui.color.as_deref(), Some("16"));
+
+        // A typo is the loader's blind spot, and the probe warns about it
+        // instead of the headless path starting silently. The value still lands
+        // (it resolves to `auto`, as documented).
+        let cli = Cli::parse_from(["hrdr", "--glyph-mode", "ansii"]);
+        let mut ui = hrdr_app::UiConfig::default();
+        let warnings = apply_ui_flags(&mut ui, &cli);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("glyph_mode")
+                && warnings[0].contains("ansii")
+                && warnings[0].contains("auto, unicode, ascii"),
+            "{warnings:?}"
+        );
+        assert_eq!(ui.glyph_mode.as_deref(), Some("ansii"));
+
+        // The probe validates the FLAGS, not the loaded config: a file or env
+        // value the loader already reported is not reported a second time,
+        // because an absent flag clears its field instead of leaving the
+        // configured value in. The probe carries the rest of the config through
+        // (`..ui.clone()`), which is what keeps a future `validate()` check
+        // covered without a second field list to keep in step.
+        let mut ui = hrdr_app::UiConfig {
+            icons: Some("nerdfont".to_string()),
+            glyph_mode: Some("ansii".to_string()),
+            color: Some("truecolor".to_string()),
+            statusbar: Some("compact".to_string()),
+            statusbar_renderer: Some("builtin".to_string()),
+            ..Default::default()
+        };
+        let loading_typos = ui.validate();
+        assert_eq!(loading_typos.len(), 5, "{loading_typos:?}");
+        let cli = Cli::parse_from(["hrdr"]);
+        assert!(
+            apply_ui_flags(&mut ui, &cli).is_empty(),
+            "the loader's own warnings must not be repeated"
+        );
     }
 
     /// A leading global flag must not push a subcommand into the TUI input:
