@@ -1,7 +1,7 @@
 //! App state, the async event loop, and agent orchestration.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
@@ -869,6 +869,11 @@ pub(crate) struct App {
     /// Shared registry of *detached background* sub-agents (a clone of the
     /// agent's `ctx.background_tasks`), read live for the panel.
     pub(crate) background_tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    /// What aborting the in-flight turn does with its running tool calls — a
+    /// clone of the agent's `ctx.park_intent` (see [`hrdr_tools::ParkIntent`]).
+    /// Cancel is kill-only; [`Self::interrupt_and_flush`] sets `Park` first so
+    /// a detachable call finishes in the background instead of dying.
+    pub(crate) park_intent: Arc<AtomicU8>,
     /// Clickable screen rects for the live panels that close the transcript (the
     /// agent switcher's rows, the TODO list's "finished" row) → what a click on
     /// each one does. They scroll with the transcript, so the frame recomputes
@@ -991,6 +996,7 @@ impl App {
         let crons = agent.crons();
         let registry = agent.registry();
         let background_tasks = agent.background_tasks();
+        let park_intent = agent.park_intent();
         let project_docs_loaded = agent.project_docs().is_some();
         // The agent has already answered "may this directory's files steer this
         // session" (it is jailed, or it is not). Take that answer rather than
@@ -1173,6 +1179,7 @@ impl App {
             pending_copy: false,
             toasts: HollerBus::new(),
             background_tasks,
+            park_intent,
             row_hits: Vec::new(),
             show_done_todos: false,
             show_all_todos: false,
@@ -3142,42 +3149,11 @@ impl App {
     /// Abort the in-flight agent task, returning queued human input to the
     /// composer and visibly discarding peers. Cancel never starts the next turn.
     fn cancel_turn(&mut self) {
-        if let Some(handle) = self.turn_handle.take() {
-            handle.abort();
-            // Keep the aborted handle so the quit path can await it (releasing
-            // the agent lock) before the final save. In the stay-in-app cancel
-            // case it's simply reaped by the next quit or overwritten by the
-            // next turn — harmless either way.
-            self.quit_reap = Some(handle);
-        }
-        self.registry.end_turn(hrdr_agent::MAIN_KEY);
-        // The turn never reached `Done`, so nothing has autosaved the visible
-        // user message + whatever partial reply streamed in before the
-        // cancel. Persist it now — the same best-effort save every other
-        // checkpoint uses (skips if the agent lock is still busy; a later
-        // save, or the one on quit, catches up).
-        self.autosave();
-        // If `autosave` skipped because the aborted task had not yet released
-        // the agent mutex, make sure `turn_in_progress` is still cleared on
-        // disk so a subsequent crash while idle never claims a restart mid-turn.
-        self.clear_turn_in_progress();
-        // Settle whatever the cancelled turn left open. The turn was aborted
-        // before `finish_tool_call` could emit a `ToolEnd` event, so those
-        // entries keep `done: false` and spin forever; a thought is in the same
-        // position, since only the next event closes a reasoning block and no
-        // next event is coming.
-        //
-        // The thought is closed first, and by the reducer's own routine, because
-        // these entries are the live ones the stream built: their timestamps are
-        // real open times, so the block gets the duration it actually ran rather
-        // than the placeholder a restored transcript has to settle for. (A
-        // thought reading `Thought for 0s` after twelve seconds of thinking is
-        // the exact bug that moved this measurement into the reducer.) Anything
-        // it does not reach — a tool call, or a thought some frontend-pushed
-        // entry has pushed off the tail — is then settled below.
-        self.sync_panes();
-        hrdr_agent::finish_open_reasoning(self.panes.main_mut().transcript_mut());
-        hrdr_agent::settle_restored_entries(self.panes.main_mut().transcript_mut());
+        // Cancel is kill-only: a `Park` left behind by an interrupt must not
+        // turn a later Esc-Esc into a detach.
+        self.park_intent
+            .store(hrdr_tools::ParkIntent::Kill.as_u8(), Ordering::Release);
+        self.abort_in_flight_turn();
         // If the user typed while the turn was running, those messages are still
         // in the steering queue. They are neither dropped nor sent: they go back
         // into the composer, where the user can edit, resend or clear them.
@@ -3217,6 +3193,64 @@ impl App {
         self.push_entry(Entry::system(hrdr_app::cancel_message_restored(
             restored_lines,
         )));
+    }
+
+    /// Interrupt the in-flight turn: a detachable tool call keeps running in the
+    /// background (its result is delivered like any other background task's),
+    /// everything else is killed, and the steering queue is left as it is.
+    ///
+    /// This is the abort half of the planned Ctrl+Enter "send the queued
+    /// messages now" chord — submitting the composer, flushing the queue and
+    /// relaunching with it is the next slice, so only the tests call it today.
+    #[cfg(test)]
+    pub(crate) fn interrupt_and_flush(&mut self) {
+        // Set before the abort: the batch guard reads it as it drops.
+        self.park_intent
+            .store(hrdr_tools::ParkIntent::Park.as_u8(), Ordering::Release);
+        self.abort_in_flight_turn();
+    }
+
+    /// Abort the turn task and settle what it left open, leaving the steering
+    /// queue untouched — the half [`Self::cancel_turn`] and
+    /// [`Self::interrupt_and_flush`] share. They differ only in the abort intent
+    /// set beforehand and in what happens to what was queued.
+    fn abort_in_flight_turn(&mut self) {
+        if let Some(handle) = self.turn_handle.take() {
+            handle.abort();
+            // Keep the aborted handle so the quit path can await it (releasing
+            // the agent lock) before the final save. In the stay-in-app cancel
+            // case it's simply reaped by the next quit or overwritten by the
+            // next turn — harmless either way.
+            self.quit_reap = Some(handle);
+        }
+        self.registry.end_turn(hrdr_agent::MAIN_KEY);
+        // The turn never reached `Done`, so nothing has autosaved the visible
+        // user message + whatever partial reply streamed in before the
+        // cancel. Persist it now — the same best-effort save every other
+        // checkpoint uses (skips if the agent lock is still busy; a later
+        // save, or the one on quit, catches up).
+        self.autosave();
+        // If `autosave` skipped because the aborted task had not yet released
+        // the agent mutex, make sure `turn_in_progress` is still cleared on
+        // disk so a subsequent crash while idle never claims a restart mid-turn.
+        self.clear_turn_in_progress();
+        // Settle whatever the cancelled turn left open. The turn was aborted
+        // before `finish_tool_call` could emit a `ToolEnd` event, so those
+        // entries keep `done: false` and spin forever; a thought is in the same
+        // position, since only the next event closes a reasoning block and no
+        // next event is coming.
+        //
+        // The thought is closed first, and by the reducer's own routine, because
+        // these entries are the live ones the stream built: their timestamps are
+        // real open times, so the block gets the duration it actually ran rather
+        // than the placeholder a restored transcript has to settle for. (A
+        // thought reading `Thought for 0s` after twelve seconds of thinking is
+        // the exact bug that moved this measurement into the reducer.) Anything
+        // it does not reach — a tool call, or a thought some frontend-pushed
+        // entry has pushed off the tail — is then settled below.
+        self.sync_panes();
+        hrdr_agent::finish_open_reasoning(self.panes.main_mut().transcript_mut());
+        hrdr_agent::settle_restored_entries(self.panes.main_mut().transcript_mut());
     }
 
     /// Quit the session. If a turn is running, cancel it first — which

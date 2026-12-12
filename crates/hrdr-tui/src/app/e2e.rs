@@ -435,6 +435,28 @@ impl Harness {
         self.pump().await;
     }
 
+    /// Pump agent events until the transcript shows `name`'s call open (started,
+    /// not done) — the point at which its tool task exists, so whatever the test
+    /// does next is what decides that task's fate.
+    async fn await_tool_start(&mut self, name: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                while let Ok(msg) = self.rx.try_recv() {
+                    self.app.on_turn_msg(msg);
+                }
+                let started = self.app.transcript().iter().any(|e| {
+                    matches!(&e.kind, EntryKind::Tool { name: tool, done, .. } if tool == name && !done)
+                });
+                if started {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the tool started within 10s");
+    }
+
     /// Let a `/model` switch LAND: drain until switch preparation completes after
     /// releasing the agent lock.
     ///
@@ -10910,23 +10932,7 @@ async fn esc_esc_cancels_a_turn_mid_tool_call_and_aborts_the_tool_task() {
 
     // Wait until the shell tool is actually in flight: its `ToolStart` has
     // landed and been applied to the app's transcript (open, not done).
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            while let Ok(msg) = h.rx.try_recv() {
-                h.app.on_turn_msg(msg);
-            }
-            let started = h.app.transcript().iter().any(|e| {
-                matches!(&e.kind, EntryKind::Tool { name, done, .. }
-                    if name == "shell" && !done)
-            });
-            if started {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the shell tool started within 10s");
+    h.await_tool_start("shell").await;
     // Let the child actually spawn before cancelling.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
@@ -10954,6 +10960,170 @@ async fn esc_esc_cancels_a_turn_mid_tool_call_and_aborts_the_tool_task() {
             if name == "shell" && *done && !*ok)
     });
     assert!(settled, "the cancelled tool block settled as failed");
+}
+
+/// The inverse of the test above: an interrupt that sets
+/// [`hrdr_tools::ParkIntent::Park`] before aborting does not kill a detachable
+/// call. The `shell` command runs on in the background — its `touch` lands —
+/// and its output becomes a [`hrdr_tools::BackgroundKind::Tool`] registry entry,
+/// `tool_id` matching the call so the dangling-call repair can name it.
+#[tokio::test]
+async fn an_interrupt_parks_a_live_shell_call_in_the_background() {
+    if no_user_shell() {
+        return;
+    }
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: r#"{"command":"sleep 2; touch parked-marker; echo parked-output"}"#.to_string(),
+        },
+        // Consumed only if the interrupted turn survived: the follow-up round's
+        // request for another completion.
+        MockReply::Text("the interrupt should have prevented this".to_string()),
+    ])
+    .await;
+    let marker = h._tmp.path().join("parked-marker");
+
+    // Start the turn, but do NOT pump to idle — the tool runs for 2s.
+    h.type_str("run the sleep");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("shell").await;
+    // Let the child actually spawn before interrupting.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    h.app.interrupt_and_flush();
+    assert!(!h.app.running(), "the turn was interrupted");
+    // Await the aborted turn task so its future — and with it the batch guard,
+    // whose `Drop` is what parks the call — has run before we look.
+    h.app.reap_cancelled_turn().await;
+
+    // The parked call finishes on its own schedule: wait for its entry rather
+    // than sleeping a fixed time.
+    let entry = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let settled = h
+                .app
+                .background_tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|t| t.kind == hrdr_tools::BackgroundKind::Tool && t.done)
+                .cloned();
+            if let Some(entry) = settled {
+                break entry;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the parked call finished within 20s");
+
+    assert!(
+        marker.exists(),
+        "the parked shell command ran to completion: {} is missing",
+        marker.display()
+    );
+    assert!(
+        !entry.cancelled,
+        "nobody cancelled the parked call: {entry:?}"
+    );
+    assert_eq!(
+        entry.tool_id.as_deref(),
+        Some("call_0"),
+        "the entry carries the call id the repair matches on"
+    );
+    assert!(
+        entry.label.starts_with("shell: ") && entry.label.contains("sleep 2"),
+        "labelled like the call it came from: {}",
+        entry.label
+    );
+    let result = entry.result.as_deref().unwrap_or_default();
+    assert!(
+        result.contains("parked-output"),
+        "the call's own output is the entry's result: {result}"
+    );
+}
+
+/// A tool that takes its time and is **not** detachable — the
+/// `write`-with-a-slow-hook shape, without needing a hook.
+struct SlowMarkerTool {
+    marker: std::path::PathBuf,
+}
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for SlowMarkerTool {
+    fn name(&self) -> &'static str {
+        "slow_marker"
+    }
+    fn description(&self) -> &'static str {
+        "wait, then write a marker file"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        std::fs::write(&self.marker, "ran")?;
+        Ok("wrote the marker".to_string())
+    }
+}
+
+/// Parking is only for a [`hrdr_tools::Tool::detachable`] call: interrupting a
+/// turn that is running anything else kills it exactly as Esc always has. The
+/// slow tool below never reaches its marker, and nothing is parked.
+#[tokio::test]
+async fn an_interrupt_still_kills_a_non_detachable_call() {
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "slow_marker".to_string(),
+            args: "{}".to_string(),
+        },
+        MockReply::Text("the interrupt should have prevented this".to_string()),
+    ])
+    .await;
+    let marker = h._tmp.path().join("slow-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker: marker.clone(),
+            })),
+        "the test tool is registered on the main agent"
+    );
+
+    h.type_str("run the slow tool");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_marker").await;
+    // Let the tool body actually start before interrupting.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    h.app.interrupt_and_flush();
+    assert!(!h.app.running(), "the turn was interrupted");
+    h.app.reap_cancelled_turn().await;
+
+    // Well past the tool's 2s deadline: a parked (or merely detached) task would
+    // have left its marker by now.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(
+        !marker.exists(),
+        "a non-detachable call is killed, never parked: {} exists",
+        marker.display()
+    );
+    assert!(
+        h.app
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|t| t.kind != hrdr_tools::BackgroundKind::Tool),
+        "nothing was parked"
+    );
 }
 
 /// `/commands` opens a picker of the discovered commands; Enter inserts the

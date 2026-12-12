@@ -701,6 +701,10 @@ impl SessionState {
             let repaired = crate::turn_loop::repair_dangling_tool_calls_with_reason(
                 &mut self.messages,
                 RESTART_TOOL_RESULT,
+                // A restored snapshot has no live background registry: nothing
+                // was parked in this process, so the generic reason is all it
+                // can say.
+                None,
             );
             crate::settle_restored_entries_with_reason(
                 &mut self.transcript,

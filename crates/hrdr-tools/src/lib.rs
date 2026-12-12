@@ -413,6 +413,45 @@ impl BackgroundStatus {
     }
 }
 
+/// What an aborted turn does with the tool calls it still has in flight.
+///
+/// [`ToolContext::park_intent`] carries the choice as an `AtomicU8` so the
+/// frontend that aborts the turn can set it immediately before the abort,
+/// without taking the agent's lock. Only a call to a [`Tool::detachable`] tool
+/// can be parked; everything else is killed, exactly as it was before parking
+/// existed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParkIntent {
+    /// Abort the in-flight call. The default, and what every abort did before
+    /// parking existed.
+    #[default]
+    Kill,
+    /// Move each detachable in-flight call into the background registry
+    /// ([`BackgroundKind::Tool`]) and let it finish there.
+    Park,
+}
+
+impl ParkIntent {
+    /// This intent as stored in [`ToolContext::park_intent`].
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Kill => 0,
+            Self::Park => 1,
+        }
+    }
+
+    /// The intent `value` in [`ToolContext::park_intent`] names. Anything but
+    /// [`Park`](Self::Park)'s value is [`Kill`](Self::Kill), so a flag nobody
+    /// set can only ever kill.
+    pub fn from_u8(value: u8) -> Self {
+        if value == Self::Park.as_u8() {
+            Self::Park
+        } else {
+            Self::Kill
+        }
+    }
+}
+
 /// Shared execution context handed to every tool call.
 #[derive(Clone)]
 pub struct ToolContext {
@@ -495,6 +534,12 @@ pub struct ToolContext {
     /// Detached background sub-agents (`task` with `background: true`), shared so
     /// the run loop can deliver their results and the frontend can show progress.
     pub background_tasks: Arc<Mutex<Vec<BackgroundTask>>>,
+    /// What an aborted turn does with the tool calls it has in flight — see
+    /// [`ParkIntent`]. Defaults to [`ParkIntent::Kill`]; the frontend that
+    /// interrupts a turn stores [`ParkIntent::Park`] just before aborting it,
+    /// and the agent's turn loop stores [`ParkIntent::Kill`] again when the next
+    /// turn starts, so parking is a one-shot instruction for one abort.
+    pub park_intent: Arc<std::sync::atomic::AtomicU8>,
     /// Post-edit hooks from `[[hooks]]` config (formatters, mostly), run by
     /// `edit`/`write` after a successful mutation.
     pub hooks: Arc<Vec<Hook>>,
@@ -557,6 +602,7 @@ impl ToolContext {
             memory_project: None,
             memory_global: None,
             background_tasks: Arc::new(Mutex::new(Vec::new())),
+            park_intent: Arc::new(std::sync::atomic::AtomicU8::new(ParkIntent::Kill.as_u8())),
             hooks: Arc::new(Vec::new()),
             lsp: None,
             sandbox: Arc::new(SandboxPolicy::unconfined()),
@@ -1798,8 +1844,8 @@ pub trait Tool: Send + Sync {
     /// Fast tools (read, write, edit, grep) keep the default: aborting them
     /// loses nothing worth waiting for. A long-running call (`shell`, an MCP
     /// tool) opts in so its work can finish detached and report through the
-    /// background registry. This is the seam only — nothing moves a running
-    /// call yet.
+    /// background registry: the turn's `ToolBatchGuard` parks a live call there
+    /// when the interrupt intent is `Park`.
     fn detachable(&self) -> bool {
         false
     }

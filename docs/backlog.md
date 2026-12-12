@@ -180,20 +180,36 @@ only the list. Delete a line when its question is answered.
   drained messages and lose none of them, and an empty queue plus empty composer
   is a no-op, not an interrupt; an idle turn with a non-empty queue launches a
   turn with it. It applies to the focused pane (main or a live sub-agent) and is
-  a no-op while compacting. Depends on detachable in-flight tool calls; land
-  that first or split the feature. _Session coordination and queued work → Queue
-  item 6._
-- **Detach a foreground task so a message can land** — explored 2026-12-12
-  (design in the conversation): `Tool::detachable()` default false with `shell`
-  and MCP true, a generic park in `ToolBatchGuard::drop` (park vs abort driven
-  by an `Arc<AtomicU8>` intent the frontend sets before aborting), a
-  `BackgroundKind::Tool` collector writing `done`/`result`/`finished_at`, and
-  the dangling-call repair learning "moved to background task #N". Fast tools
-  (read/write/edit) stay kill-on-abort; a non-detachable tool is waited out and
-  the flush fires after it. Live log routing for an already-running call is the
-  optional last slice (the final result is complete; the live tail is not).
-  Ctrl+Enter's safe interrupt depends on this. _Session coordination and queued
-  work → Queue item 7._
+  a no-op while compacting. The detach mechanism it depends on has landed (see
+  the item below); what is missing is the chord and the flush. _Session
+  coordination and queued work → Queue item 6._
+- **Detach a foreground task so a message can land** — the mechanism shipped
+  2026-12-12: `Tool::detachable()` (default false; `shell` and MCP opt in),
+  `ToolContext::park_intent` (`Arc<AtomicU8>`: `Kill` by default, `Park` set by
+  the frontend before aborting), `ToolBatchGuard` parking a live detachable call
+  into a `BackgroundKind::Tool` entry that its collector settles with
+  `done`/`result`/`finished_at`, and the dangling-call repair answering a parked
+  call with "moved to background task #N". `App::interrupt_and_flush` is the
+  park-setting abort half (no key binding yet). What is left: the Ctrl+Enter
+  chord — submit the composer, flush every queued human message, relaunch with
+  them and lose none: plain mode's `wants_submit` must exclude `key.ctrl` (it
+  accepts Ctrl+Enter as a submit today), vim Insert needs the chord intercepted
+  before the engine, and a terminal that does not report modifiers cannot tell
+  it from Enter. A **non-detachable** tool is still _killed_, not waited out, so
+  the flush slice has to decide whether to wait for one before relaunching. Two
+  races for that slice: (a) it must await the aborted turn
+  (`reap_cancelled_turn`) before launching the next one, because `Agent::run`
+  resets the intent to `Kill` when a turn starts — a relaunch raced ahead of the
+  guard's `Drop` would reset the flag before the park decision; make the await
+  structural in `interrupt_and_flush` (make it async) rather than trusting the
+  caller. (b) `maybe_deliver_background` on the idle tick can launch a turn by
+  itself right after the abort (any `done && !delivered` entry), so that wake
+  must be disarmed until the reap completes. Live log routing for an
+  already-running call is the optional last slice (the final result is complete;
+  the live tail is not). A parked call's transcript block is still settled as
+  interrupted by the abort while its panel row says running — decide how the
+  block should read ("moved to background #N") in the same slice. _Session
+  coordination and queued work → Queue item 7._
 - **One messaging seam — remaining open design questions** — queue ownership
   (Q1), cross-session child discovery (Q2), sub-agent grant/revoke, DM
   surfacing, child-to-main visibility and sub-agent caps (Q4), in-process

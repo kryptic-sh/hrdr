@@ -1613,6 +1613,17 @@ impl Agent {
         self.ctx.background_tasks.clone()
     }
 
+    /// The shared switch that decides what an aborted turn does with its
+    /// in-flight tool calls: [`hrdr_tools::ParkIntent::Kill`] (the default) or
+    /// [`hrdr_tools::ParkIntent::Park`]. A frontend stores `Park` immediately
+    /// before aborting a turn so the detachable calls it has running finish in
+    /// the background instead of dying with it; the agent stores `Kill` again
+    /// when the next turn starts, so a stale switch can never park a later
+    /// abort.
+    pub fn park_intent(&self) -> Arc<std::sync::atomic::AtomicU8> {
+        Arc::clone(&self.ctx.park_intent)
+    }
+
     /// The sub-agents this agent is holding — the frontend steers, displays, and
     /// drives further turns on them through this handle. See [`AgentRegistry`].
     pub fn registry(&self) -> AgentRegistry {

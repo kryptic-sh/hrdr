@@ -8,15 +8,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **A detach seam for tool calls (no behaviour change yet).** `Tool` gains
-  `detachable()` (default `false`; `shell` and MCP tools opt in) and
-  `background_label()`, and `BackgroundKind::Tool` names a call moved to the
-  background when the user interrupts a turn. This slice adds only the seam:
-  nothing moves a running call yet, and a `Tool` entry is retained and pruned
-  like a task. (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-app`).
+- **A running tool call can be handed to the background instead of killed.**
+  `ToolContext::park_intent` (an `Arc<AtomicU8>`, `Kill` by default) says what
+  aborting a turn does with the calls it has in flight; in `Park` mode the batch
+  guard moves each running `detachable()` call (default `false`; `shell` and MCP
+  tools opt in) into a `BackgroundKind::Tool` registry entry, labelled by
+  `background_label()`, which settles with the call's own result and is
+  delivered like any other background task's. A non-detachable call is still
+  killed, and every existing abort — Esc-Esc, cancel, quit — stays kill-only.
+  The dangling-call repair answers a parked call with "moved to background task
+  #N" instead of `[interrupted]`, and `task_cancel` stops a parked call. No key
+  binding sets `Park` yet: this slice is the mechanism, so nothing in the UI
+  uses it. (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Fixed
 
+- **Inline code in the transcript reads as code again.** A code span was painted
+  in reverse video — the block's background as the glyph and the success green
+  behind it — so `` `code` `` looked like a green highlight rather than code. It
+  now uses the block's normal text colour on a slightly lighter version of the
+  block's own background (a fixed dark surface when the block sits on the
+  terminal's background), while fenced code blocks keep their own background.
+  (`crates/hrdr-tui`).
 - **A `notify` watch warning no longer paints over the TUI.** The `@file`
   completion watcher is recursive, so a build removing `target/.../probe` makes
   inotify warn that it cannot drop the watch; the default `warn` filter sent
