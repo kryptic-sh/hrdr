@@ -392,29 +392,80 @@ pub fn report_is_owed(task: &BackgroundTask) -> bool {
     !task.delivered && !task.cancelled && task.result.is_some()
 }
 
+/// A background row a cancel found already ended with nothing left to take:
+/// what produced it, and how it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FinishedBackground {
+    /// What produced the row.
+    pub kind: BackgroundKind,
+    /// It ended by being cancelled, so its result was discarded rather than
+    /// delivered.
+    pub cancelled: bool,
+}
+
+impl From<&BackgroundTask> for FinishedBackground {
+    fn from(task: &BackgroundTask) -> Self {
+        Self {
+            kind: task.kind,
+            cancelled: task.cancelled,
+        }
+    }
+}
+
+/// What [`cancel_background_task`] did to the entry it found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// There was still something to take — a running process, or a report
+    /// nobody has read — so the entry is marked cancelled, and a running one is
+    /// stamped with the time it ended.
+    Cancelled(BackgroundKind),
+    /// The entry had already finished with no report owed, so nothing was
+    /// changed: it keeps the state and the finish time it had.
+    AlreadyFinished(FinishedBackground),
+}
+
 /// Cancel registry entry `id` at `at`: mark it cancelled — its result is then
 /// never delivered — record when it ended, and notify its supervisor so a
 /// running command's process tree dies now rather than at its deadline.
 ///
-/// Returns the entry's kind, or `None` when no such entry exists (it was
-/// already pruned). The caller decides what cancelling means for that kind.
+/// A cancel takes away only what is still there. A report that already reached
+/// the caller is out of its reach, and an entry whose work is over has nothing
+/// else to take, so it is handed back untouched
+/// ([`CancelOutcome::AlreadyFinished`]) rather than marked cancelled — which
+/// would rewrite what `/background` shows — and its finish time is never
+/// re-stamped, which would slide its retention window forward for work that
+/// already reported. An entry that finished while its report is still owed
+/// stays cancellable: that report is what the cancel discards.
+///
+/// Returns `None` when no such entry exists (it was already pruned). The caller
+/// decides what cancelling means for that kind.
 pub fn cancel_background_task(
     tasks: &Mutex<Vec<BackgroundTask>>,
     id: u64,
     at: std::time::SystemTime,
-) -> Option<BackgroundKind> {
+) -> Option<CancelOutcome> {
     let mut v = tasks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let entry = v.iter_mut().find(|t| t.id == id)?;
+    if entry.done && entry.delivered {
+        return Some(CancelOutcome::AlreadyFinished(FinishedBackground::from(
+            &*entry,
+        )));
+    }
     entry.cancelled = true;
     entry.done = true;
-    entry.finished_at = Some(at);
+    // A finished entry keeps the time it ended at; only a running one is
+    // stamped with the cancel. A worker's own terminal stamp carries no time,
+    // so a done entry without one gets it filled in here.
+    if entry.finished_at.is_none() {
+        entry.finished_at = Some(at);
+    }
     let kind = entry.kind;
     if let Some(notify) = entry.cancel_notify.clone() {
         notify.notify_waiters();
     }
-    Some(kind)
+    Some(CancelOutcome::Cancelled(kind))
 }
 
 impl BackgroundStatus {
@@ -3015,20 +3066,87 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    /// The finished-command window is configuration now
-    /// (`retention_command_purge_after`, resolved by
-    /// `AgentConfig::command_retention_window` and held by the agent registry),
-    /// so a hardcoded constant may not come back: nothing would resolve the
-    /// user's setting against it. The name is split so this file's own spelling
-    /// of the constant is not what the assertion matches.
+    /// A cancel takes away what is still there: a running process, or a report
+    /// nobody has read. An entry that finished with nothing owed has neither, so
+    /// it keeps its state and its finish time — re-stamping it would read
+    /// cancelled in `/background` and slide its expiry forward for work that
+    /// already reported.
     #[test]
-    fn no_hardcoded_command_retention_window() {
-        let removed = concat!("BACKGROUND", "_COMMAND_RETENTION");
-        assert!(
-            !include_str!("lib.rs").contains(removed),
-            "a fixed command retention window was removed: the window is \
-             `retention_command_purge_after` now"
-        );
+    fn a_cancel_leaves_an_entry_with_nothing_to_take_alone() {
+        let tasks = std::sync::Mutex::new(Vec::new());
+        let finished_at = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .expect("the system clock is after 1970");
+        let now = std::time::SystemTime::now();
+        {
+            let mut v = tasks.lock().unwrap();
+            // Finished, and its result already reached the parent.
+            v.push(BackgroundTask {
+                id: 1,
+                kind: BackgroundKind::Command,
+                done: true,
+                delivered: true,
+                result: Some("report".to_string()),
+                finished_at: Some(finished_at),
+                ..Default::default()
+            });
+            // Finished with its report still owed: the report is what a cancel
+            // discards, so that part still happens.
+            v.push(BackgroundTask {
+                id: 2,
+                kind: BackgroundKind::Cron,
+                done: true,
+                result: Some("reminder".to_string()),
+                finished_at: Some(finished_at),
+                ..Default::default()
+            });
+            // Running: the ordinary cancel.
+            v.push(BackgroundTask {
+                id: 3,
+                kind: BackgroundKind::Command,
+                ..Default::default()
+            });
+        }
+
+        assert!(cancel_background_task(&tasks, 1, now).is_some());
+        {
+            let v = tasks.lock().unwrap();
+            let untouched = v.iter().find(|t| t.id == 1).expect("the row survives");
+            assert!(untouched.done, "{untouched:?}");
+            assert!(
+                !untouched.cancelled,
+                "nothing was left to cancel: {untouched:?}"
+            );
+            assert_eq!(
+                untouched.finished_at,
+                Some(finished_at),
+                "a finished entry's window is not slid forward"
+            );
+        }
+
+        assert!(cancel_background_task(&tasks, 2, now).is_some());
+        {
+            let v = tasks.lock().unwrap();
+            let discarded = v.iter().find(|t| t.id == 2).expect("the row survives");
+            assert!(discarded.cancelled && discarded.done, "{discarded:?}");
+            assert_eq!(
+                discarded.finished_at,
+                Some(finished_at),
+                "nor is the window of one cancelled after it finished"
+            );
+        }
+
+        assert!(cancel_background_task(&tasks, 3, now).is_some());
+        {
+            let v = tasks.lock().unwrap();
+            let stopped = v.iter().find(|t| t.id == 3).expect("the row survives");
+            assert!(stopped.cancelled && stopped.done, "{stopped:?}");
+            assert_eq!(
+                stopped.finished_at,
+                Some(now),
+                "a running entry is stamped with when it was stopped"
+            );
+        }
     }
 
     #[test]

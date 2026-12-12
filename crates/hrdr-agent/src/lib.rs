@@ -6327,11 +6327,8 @@ mod tests {
             "an entry inside the window survives the second drain"
         );
         // A finish time past the window is what expires it (no sleeping).
-        let past_window = std::time::SystemTime::now()
-            .checked_sub(
-                agent.registry.command_retention_window() + std::time::Duration::from_secs(1),
-            )
-            .expect("the system clock is after 1970");
+        let past_window =
+            crate::turn_state::settled_past(agent.registry.command_retention_window());
         for t in agent.background_tasks().lock().unwrap().iter_mut() {
             t.finished_at = Some(past_window);
         }

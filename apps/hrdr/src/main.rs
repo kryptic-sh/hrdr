@@ -356,6 +356,11 @@ struct RetentionCliArgs {
     #[arg(long, global = true)]
     retention_subagent_purge_after: Option<u64>,
 
+    /// Keep a finished background command's row visible in `/background` for
+    /// this many seconds (0 keeps it until the process ends; default one week).
+    #[arg(long, global = true)]
+    retention_command_purge_after: Option<u64>,
+
     /// Wall-clock seconds after launch before the first background retention
     /// sweep (0 = immediate; default 600).
     #[arg(long, global = true)]
@@ -396,6 +401,9 @@ impl RetentionCliArgs {
         }
         if let Some(n) = self.retention_subagent_purge_after {
             config.retention_subagent_purge_after = Some(n);
+        }
+        if let Some(n) = self.retention_command_purge_after {
+            config.retention_command_purge_after = Some(n);
         }
         if let Some(n) = self.retention_sweep_start_after {
             config.retention_sweep_start_after = Some(n);
@@ -2403,6 +2411,8 @@ mod retention_cli_tests {
             "303",
             "--retention-subagent-purge-after",
             "404",
+            "--retention-command-purge-after",
+            "450",
             "--retention-sweep-start-after",
             "505",
             "--retention-sweep-idle-after",
@@ -2421,6 +2431,7 @@ mod retention_cli_tests {
         assert_eq!(cfg.retention_session_purge_after, Some(202));
         assert_eq!(cfg.retention_subagent_compress_after, Some(303));
         assert_eq!(cfg.retention_subagent_purge_after, Some(404));
+        assert_eq!(cfg.retention_command_purge_after, Some(450));
         assert_eq!(cfg.retention_sweep_start_after, Some(505));
         assert_eq!(cfg.retention_sweep_idle_after, Some(606));
         assert_eq!(cfg.retention_sweep_interval, Some(707));

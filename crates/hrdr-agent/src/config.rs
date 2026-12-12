@@ -1574,7 +1574,9 @@ impl AgentConfig {
     /// [`DEFAULT_RETENTION_COMMAND_PURGE_AFTER`](crate::DEFAULT_RETENTION_COMMAND_PURGE_AFTER).
     ///
     /// `Duration::MAX` is the never-purge sentinel: `retention_expired` never
-    /// calls such a window expired.
+    /// calls such a window expired. It holds only rows that recorded a finish
+    /// time, though — `retention_expired` reads a missing one as expired, so a
+    /// hand-built entry with no stamp is still pruned on the next drain.
     pub fn command_retention_window(&self) -> std::time::Duration {
         match self.retention_policy().command_purge_after {
             Some(secs) if secs > 0 => std::time::Duration::from_secs(secs),
