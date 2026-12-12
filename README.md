@@ -358,9 +358,10 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
   backend), `/reasoning`
 - **Files** — `/init` (write `AGENTS.md`), `/add`, `/edit <file>`, `/diff`,
   `/tools`, `/verbose`, `/paste`, `/background` (list background commands —
-  running ones, plus finished ones for 10 minutes — and open one's output),
-  `/goal` (set a tracked goal; bare shows the list; `pause`, `resume` or
-  `clear`)
+  running ones, plus finished ones for the retention window
+  (`retention_command_purge_after`, seven days by default) — and open one's
+  output), `/goal` (set a tracked goal; bare shows the list; `pause`, `resume`
+  or `clear`)
 - **Reply** — `/copy [code|all|msg N]`, `/export [--json]`, `/cost` (alias
   `/usage`; session tokens + estimated USD, priced from the models.dev catalog,
   sub-agents included)

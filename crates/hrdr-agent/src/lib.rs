@@ -148,6 +148,7 @@ pub use config::{
     DEFAULT_MODEL,
     DEFAULT_MODEL_REF,
     DEFAULT_PRESERVE_RECENT_TOKENS,
+    DEFAULT_RETENTION_COMMAND_PURGE_AFTER,
     DEFAULT_RETENTION_KEEP_RECENT,
     DEFAULT_RETENTION_PURGE_NAMED_SESSIONS,
     DEFAULT_RETENTION_SESSION_COMPRESS_AFTER,
@@ -6242,10 +6243,9 @@ mod tests {
 
     /// A finished background watch command is delivered exactly like a finished
     /// sub-agent — the entry flips done, `drain_background` folds its result in
-    /// as a message — but it is *retained* for
-    /// [`hrdr_tools::BACKGROUND_COMMAND_RETENTION`] so `/background` can still
-    /// show it: a second drain delivers nothing and keeps it, and only a
-    /// finish time past the window expires it.
+    /// as a message — but it is *retained* for the configured command retention
+    /// window so `/background` can still show it: a second drain delivers
+    /// nothing and keeps it, and only a finish time past the window expires it.
     #[tokio::test]
     async fn a_finished_watch_delivers_once_and_is_retained_until_it_expires() {
         let Some(shell) = hrdr_tools::Shell::detect() else {
@@ -6327,15 +6327,13 @@ mod tests {
             "an entry inside the window survives the second drain"
         );
         // A finish time past the window is what expires it (no sleeping).
+        let past_window = std::time::SystemTime::now()
+            .checked_sub(
+                agent.registry.command_retention_window() + std::time::Duration::from_secs(1),
+            )
+            .expect("the system clock is after 1970");
         for t in agent.background_tasks().lock().unwrap().iter_mut() {
-            t.finished_at = Some(
-                std::time::SystemTime::now()
-                    .checked_sub(
-                        hrdr_tools::BACKGROUND_COMMAND_RETENTION
-                            + std::time::Duration::from_secs(1),
-                    )
-                    .expect("the system clock is after 1970"),
-            );
+            t.finished_at = Some(past_window);
         }
         agent.drain_background(&mut |_| {});
         assert!(
@@ -6351,36 +6349,145 @@ mod tests {
 
     /// Retention is a window over `finished_at`, not a reprieve for every entry:
     /// a finish time inside it is live, one past it (and the boundary itself) is
-    /// expired, a missing timestamp has no window to sit in, and a clock that
-    /// stepped back keeps the entry its full window instead of dropping it.
+    /// expired, a missing timestamp has no window to sit in, a clock that stepped
+    /// back keeps the entry its full window instead of dropping it, and the
+    /// never-purge sentinel never expires anything.
     #[test]
-    fn command_expiry_is_the_retention_window() {
+    fn retention_is_a_window_over_the_finish_time() {
         let now = std::time::SystemTime::now();
-        let window = hrdr_tools::BACKGROUND_COMMAND_RETENTION;
-        assert!(!crate::turn_state::command_expired(
-            now.checked_sub(std::time::Duration::from_secs(60)),
-            now
+        let window = std::time::Duration::from_secs(60);
+        assert!(!crate::turn_state::retention_expired(
+            now.checked_sub(std::time::Duration::from_secs(59)),
+            now,
+            window
         ));
-        assert!(crate::turn_state::command_expired(
-            now.checked_sub(window)
-                .and_then(|at| at.checked_sub(std::time::Duration::from_secs(1))),
-            now
+        assert!(crate::turn_state::retention_expired(
+            now.checked_sub(std::time::Duration::from_secs(61)),
+            now,
+            window
         ));
         assert!(
-            crate::turn_state::command_expired(now.checked_sub(window), now),
+            crate::turn_state::retention_expired(now.checked_sub(window), now, window),
             "the window's edge is expired"
         );
         assert!(
-            crate::turn_state::command_expired(None, now),
+            crate::turn_state::retention_expired(None, now, window),
             "a finished entry with no finish time is pruned as before"
         );
         assert!(
-            !crate::turn_state::command_expired(
+            !crate::turn_state::retention_expired(
                 now.checked_add(std::time::Duration::from_secs(60)),
-                now
+                now,
+                window
             ),
             "a future finish time is not expired"
         );
+        assert!(
+            !crate::turn_state::retention_expired(
+                now.checked_sub(std::time::Duration::from_secs(10 * 365 * 24 * 60 * 60)),
+                now,
+                std::time::Duration::MAX
+            ),
+            "the never-purge sentinel expires nothing"
+        );
+    }
+
+    /// Push a finished, already-delivered command row — the shape
+    /// `drain_background` prunes by the command retention window and nothing
+    /// else, so a test can age it without sleeping.
+    fn push_finished_command(agent: &Agent, id: u64, finished_at: std::time::SystemTime) {
+        agent
+            .background_tasks()
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: format!("shell: #{id}"),
+                done: true,
+                delivered: true,
+                result: Some("done".to_string()),
+                finished_at: Some(finished_at),
+                ..Default::default()
+            });
+    }
+
+    fn background_ids(agent: &Agent) -> Vec<u64> {
+        agent
+            .background_tasks()
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.id)
+            .collect()
+    }
+
+    fn ago(secs: u64) -> std::time::SystemTime {
+        std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(secs))
+            .expect("the system clock is after 1970")
+    }
+
+    /// The finished-command window is the configured one: a row older than the
+    /// ten minutes it used to be fixed at is kept under the shipped default, and
+    /// a short configured window prunes a row that default would still hold.
+    #[test]
+    fn a_command_row_is_pruned_only_past_the_configured_window() {
+        let mut agent = Agent::new(AgentConfig::default()).unwrap();
+        assert_eq!(
+            agent.registry.command_retention_window(),
+            std::time::Duration::from_secs(crate::DEFAULT_RETENTION_COMMAND_PURGE_AFTER),
+            "startup resolves the window from the config"
+        );
+        push_finished_command(&agent, 1, ago(11 * 60));
+        agent.drain_background(&mut |_| {});
+        assert_eq!(
+            background_ids(&agent),
+            vec![1],
+            "the default week holds a row that outlived the old ten minutes"
+        );
+
+        let mut agent = Agent::new(AgentConfig {
+            retention_command_purge_after: Some(60),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            agent.registry.command_retention_window(),
+            std::time::Duration::from_secs(60)
+        );
+        push_finished_command(&agent, 2, ago(61));
+        agent.drain_background(&mut |_| {});
+        assert_eq!(
+            background_ids(&agent),
+            Vec::<u64>::new(),
+            "a row older than the configured window is pruned"
+        );
+    }
+
+    /// `0` and an unset `retention_command_purge_after` both disable the purge: a
+    /// finished command's row stays however old it is.
+    #[test]
+    fn a_zero_or_unset_command_window_keeps_the_row() {
+        for never in [Some(0), None] {
+            let mut agent = Agent::new(AgentConfig {
+                retention_command_purge_after: never,
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(
+                agent.registry.command_retention_window(),
+                std::time::Duration::MAX,
+                "a disabled purge ({never:?}) is the never-purge sentinel"
+            );
+            push_finished_command(&agent, 1, ago(10 * 365 * 24 * 60 * 60));
+            agent.drain_background(&mut |_| {});
+            assert_eq!(
+                background_ids(&agent),
+                vec![1],
+                "a disabled purge ({never:?}) never drops the row"
+            );
+        }
     }
 
     /// The registry prune applies each kind's window: a cancelled command stays

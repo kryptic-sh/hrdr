@@ -76,9 +76,9 @@ spawned ──run──▶ running ──settle──▶ completed (retained, ad
   `Session::load_path(<snapshot>.json)` already yields messages + the
   jsonl-folded transcript — no new reader is needed.
 - Retention building blocks: `BackgroundTask::finished_at`, `retention_expired`
-  (shared by `command_expired` and the sub-agent window), per-kind prune in
-  `drain_background`; `AgentEntry::retention` (`finished_at` + the `linger`
-  marker its own task waits on), `AgentEntry::disposable(window)` /
+  (shared by the finished-command window and the sub-agent window), per-kind
+  prune in `drain_background`; `AgentEntry::retention` (`finished_at` + the
+  `linger` marker its own task waits on), `AgentEntry::disposable(window)` /
   `AgentRegistry::prune`, `AgentRegistry::retention_window` (overridable so a
   test can reach the expiry), `send_prompt`'s retained branch and
   `await_steer`/`reopen_retained` on the registry.

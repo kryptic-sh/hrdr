@@ -190,12 +190,12 @@ only the list. Delete a line when its question is answered.
   exact and the result bounded; it cannot assert the pointer).
 - **Background commands panel — presentation left** — slices 1 and 2 shipped
   (2026-12-11, 2026-12-12: running count, live panel, click/`/background` popup,
-  and a 10-minute `BACKGROUND_COMMAND_RETENTION` window for finished commands).
-  Still open, all presentation: keyboard selection in the panel (Ctrl+B is vim
-  page-up, F-keys are free), a popup that refreshes live instead of a snapshot,
-  and whether the panel reads the session-wide registry or the viewed agent's
-  (sub-agent commands are invisible either way). _Session coordination and
-  queued work → Queue item 9._
+  and the configured `retention_command_purge_after` window for finished
+  commands). Still open, all presentation: keyboard selection in the panel
+  (Ctrl+B is vim page-up, F-keys are free), a popup that refreshes live instead
+  of a snapshot, and whether the panel reads the session-wide registry or the
+  viewed agent's (sub-agent commands are invisible either way). _Session
+  coordination and queued work → Queue item 9._
 - **Sub-agent transcript restart — what plan 06 still owes** — slices 1 (persist
   each run's pointer, restore it as a view-only history row) and 2 (retain a
   finished live agent for its configured sub-agent retention window
@@ -535,14 +535,13 @@ push each verified slice to `main` before proceeding to the next slice.
    `/background` (bare lists every command, `<id>` opens one; the popup is a
    snapshot showing `log`, plus `result` when finished), and retention —
    `BackgroundTask::finished_at` set on completion and on cancel,
-   `drain_background` keeping a finished command for
-   `BACKGROUND_COMMAND_RETENTION` (10 minutes) instead of pruning it at
-   delivery, with a running command never expiring. The idle auto-delivery turn
-   is kept, so the model still learns the command ended. What remains is
-   presentation: keyboard selection, a live popup, and whether the panel reads
-   the session-wide registry or the viewed agent's (sub-agent commands are
-   invisible either way). Plan:
-   [04-background-panel.md](plan/04-background-panel.md).
+   `drain_background` keeping a finished command for the configured
+   `retention_command_purge_after` window instead of pruning it at delivery,
+   with a running command never expiring. The idle auto-delivery turn is kept,
+   so the model still learns the command ended. What remains is presentation:
+   keyboard selection, a live popup, and whether the panel reads the
+   session-wide registry or the viewed agent's (sub-agent commands are invisible
+   either way). Plan: [04-background-panel.md](plan/04-background-panel.md).
 10. **Let a sub-agent be restarted from its persisted transcript.** Only the
     main agent resumes; a sub-agent's transcript is never read back and the id
     counter restarts per process. Needs a way to re-open a finished/interrupted

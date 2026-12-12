@@ -2141,7 +2141,9 @@ fn read_sweep_meta(path: &Path) -> Option<SweepMeta> {
     serde_json::from_str(&data).ok()
 }
 
-/// Policy governing session and sub-agent transcript retention sweeps.
+/// Policy governing session and sub-agent transcript retention sweeps, plus how
+/// long a finished background command keeps its registry row for `/background`
+/// (`command_purge_after`, which the sweeps themselves do not read).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionPolicy {
     /// Compress a session file whose stored [`Session::updated`] timestamp is
@@ -2156,6 +2158,10 @@ pub struct RetentionPolicy {
     /// Purge a sub-agent transcript older than this many seconds.
     /// `None` or `Some(0)` disables purging.
     pub subagent_purge_after: Option<u64>,
+    /// Drop a finished background `shell` command's registry row once it is
+    /// older than this many seconds, so `/background` can still show its output
+    /// for a while after it settles. `None` or `Some(0)` disables the purge.
+    pub command_purge_after: Option<u64>,
     /// Whether user-named sessions (`named_by_user == true`) may be purged when
     /// older than `session_purge_after`. `false` keeps them forever (they may
     /// still be compressed).
@@ -2173,6 +2179,7 @@ impl Default for RetentionPolicy {
             session_purge_after: Some(crate::DEFAULT_RETENTION_SESSION_PURGE_AFTER),
             subagent_compress_after: Some(crate::DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER),
             subagent_purge_after: Some(crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER),
+            command_purge_after: Some(crate::DEFAULT_RETENTION_COMMAND_PURGE_AFTER),
             purge_named_sessions: crate::DEFAULT_RETENTION_PURGE_NAMED_SESSIONS,
             keep_recent: crate::DEFAULT_RETENTION_KEEP_RECENT,
         }
@@ -2331,6 +2338,7 @@ pub fn sweep_sessions(compress_after: Option<u64>, purge_after: Option<u64>) {
         subagent_purge_after: None,
         purge_named_sessions: false,
         keep_recent: 0,
+        command_purge_after: None,
     });
 }
 
@@ -3911,6 +3919,7 @@ mod tests {
                 subagent_purge_after: None,
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             });
 
             let p = |id: &str| session_file_path(&cwd, id);
@@ -3928,6 +3937,7 @@ mod tests {
                 subagent_purge_after: None,
                 purge_named_sessions: true,
                 keep_recent: 0,
+                command_purge_after: None,
             });
             assert!(
                 !p("named-keep").exists() && !z("named-keep").exists(),
@@ -3962,6 +3972,7 @@ mod tests {
                 subagent_purge_after: None,
                 purge_named_sessions: false,
                 keep_recent: 2,
+                command_purge_after: None,
             });
 
             let p = |cwd: &str, id: &str| session_file_path(cwd, id);
@@ -3996,6 +4007,7 @@ mod tests {
                 subagent_purge_after: None,
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             });
             assert!(
                 !p(&cwd_a, "s1").exists() && !z(&cwd_a, "s1").exists(),
@@ -4053,6 +4065,7 @@ mod tests {
                 subagent_purge_after: None,
                 purge_named_sessions: false,
                 keep_recent: 2,
+                command_purge_after: None,
             });
 
             let p = |id: &str| session_file_path(&cwd, id);
@@ -4570,6 +4583,7 @@ mod tests {
                 subagent_purge_after: Some(week),
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             });
 
             let comp_plain = sub_dir.join("000-compress-me.jsonl");
@@ -4601,6 +4615,7 @@ mod tests {
                 subagent_purge_after: Some(day),
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             });
             assert!(
                 !comp_zst.exists() && !comp_snap.exists(),
@@ -4649,6 +4664,7 @@ mod tests {
                 subagent_purge_after: Some(week),
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             });
             assert!(
                 inflight.exists() && !inflight_zst.exists(),
@@ -4664,6 +4680,7 @@ mod tests {
                 subagent_purge_after: Some(week),
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             });
             assert!(
                 !inflight.exists() && inflight_zst.exists(),
@@ -4677,6 +4694,7 @@ mod tests {
                 subagent_purge_after: Some(day),
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             });
             assert!(
                 !inflight_zst.exists(),
@@ -4727,6 +4745,7 @@ mod tests {
                 subagent_purge_after: Some(7 * day),
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             };
             let keep = HashSet::from([sub_dir.join("000-held")]);
 
@@ -4786,6 +4805,7 @@ mod tests {
                 subagent_purge_after: Some(7 * day),
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             };
             let keep = HashSet::from([sub_dir.join("000-held")]);
 
@@ -4832,6 +4852,7 @@ mod tests {
                 subagent_purge_after: Some(week),
                 purge_named_sessions: false,
                 keep_recent: 0,
+                command_purge_after: None,
             });
 
             assert!(

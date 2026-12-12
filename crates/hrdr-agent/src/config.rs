@@ -104,6 +104,10 @@ pub const DEFAULT_RETENTION_SESSION_PURGE_AFTER: u64 = 30 * 24 * 60 * 60;
 /// purge after a week.
 pub const DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER: u64 = 24 * 60 * 60;
 pub const DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER: u64 = 7 * 24 * 60 * 60;
+/// Background command retention default (seconds): a finished background `shell`
+/// command keeps its registry row so `/background` can still show its output for
+/// a week after it settles.
+pub const DEFAULT_RETENTION_COMMAND_PURGE_AFTER: u64 = 7 * 24 * 60 * 60;
 /// Background retention sweep timing defaults (wall-clock seconds):
 /// wait 10 minutes after launch before the first sweep, require 2 minutes
 /// without user input to count as idle, and re-check hourly.
@@ -509,6 +513,12 @@ pub struct AgentConfig {
     /// retention, and `None` or `0` also means **never release the run** — it stays
     /// steerable until the process ends.
     pub retention_subagent_purge_after: Option<u64>,
+    /// Background command retention: how long a finished background `shell`
+    /// command keeps its registry row so `/background` can still show its
+    /// output, in seconds. `None` or `0` disables the purge, so the row stays
+    /// until the process ends. Default one week
+    /// ([`DEFAULT_RETENTION_COMMAND_PURGE_AFTER`]).
+    pub retention_command_purge_after: Option<u64>,
     /// Background retention sweep: wall-clock seconds after launch before the
     /// first sweep (`0` = immediate). Default 600 (10 minutes).
     pub retention_sweep_start_after: Option<u64>,
@@ -1133,6 +1143,7 @@ pub(crate) struct FileConfig {
     pub(crate) retention_session_purge_after: Option<u64>,
     pub(crate) retention_subagent_compress_after: Option<u64>,
     pub(crate) retention_subagent_purge_after: Option<u64>,
+    pub(crate) retention_command_purge_after: Option<u64>,
     pub(crate) retention_sweep_start_after: Option<u64>,
     pub(crate) retention_sweep_idle_after: Option<u64>,
     pub(crate) retention_sweep_interval: Option<u64>,
@@ -1452,6 +1463,7 @@ impl Default for AgentConfig {
             retention_session_purge_after: Some(DEFAULT_RETENTION_SESSION_PURGE_AFTER),
             retention_subagent_compress_after: Some(DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER),
             retention_subagent_purge_after: Some(DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER),
+            retention_command_purge_after: Some(DEFAULT_RETENTION_COMMAND_PURGE_AFTER),
             retention_sweep_start_after: Some(DEFAULT_RETENTION_SWEEP_START_AFTER),
             retention_sweep_idle_after: Some(DEFAULT_RETENTION_SWEEP_IDLE_AFTER),
             retention_sweep_interval: Some(DEFAULT_RETENTION_SWEEP_INTERVAL_SECS),
@@ -1526,6 +1538,7 @@ impl AgentConfig {
             session_purge_after: self.retention_session_purge_after,
             subagent_compress_after: self.retention_subagent_compress_after,
             subagent_purge_after: self.retention_subagent_purge_after,
+            command_purge_after: self.retention_command_purge_after,
             purge_named_sessions: self.retention_purge_named_sessions,
             keep_recent: self.retention_keep_recent,
         }
@@ -1547,6 +1560,23 @@ impl AgentConfig {
     /// `await_steer` arms no deadline.
     pub fn subagent_retention_window(&self) -> std::time::Duration {
         match self.retention_policy().subagent_purge_after {
+            Some(secs) if secs > 0 => std::time::Duration::from_secs(secs),
+            _ => std::time::Duration::MAX,
+        }
+    }
+
+    /// How long a finished background `shell` command keeps its registry row, so
+    /// `/background` can still show its output.
+    ///
+    /// The setting is [`retention_command_purge_after`](Self::retention_command_purge_after);
+    /// `None` or `0` disables the purge, and for a row that means **never**: it
+    /// stays until the process ends. The shipped default is
+    /// [`DEFAULT_RETENTION_COMMAND_PURGE_AFTER`](crate::DEFAULT_RETENTION_COMMAND_PURGE_AFTER).
+    ///
+    /// `Duration::MAX` is the never-purge sentinel: `retention_expired` never
+    /// calls such a window expired.
+    pub fn command_retention_window(&self) -> std::time::Duration {
+        match self.retention_policy().command_purge_after {
             Some(secs) if secs > 0 => std::time::Duration::from_secs(secs),
             _ => std::time::Duration::MAX,
         }
@@ -2216,6 +2246,9 @@ impl AgentConfig {
         if let Some(v) = fc.retention_subagent_purge_after {
             self.retention_subagent_purge_after = Some(v);
         }
+        if let Some(v) = fc.retention_command_purge_after {
+            self.retention_command_purge_after = Some(v);
+        }
         if let Some(v) = fc.retention_sweep_start_after {
             self.retention_sweep_start_after = Some(v);
         }
@@ -2641,6 +2674,11 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
     }),
     ("HRDR_RETENTION_SUBAGENT_PURGE_AFTER", |c, v| {
         c.retention_subagent_purge_after =
+            Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_RETENTION_COMMAND_PURGE_AFTER", |c, v| {
+        c.retention_command_purge_after =
             Some(env_parse(v, "a whole number of seconds (0 disables)")?);
         Ok(())
     }),
@@ -4224,6 +4262,7 @@ mod retention_config_tests {
             retention_session_purge_after = 200
             retention_subagent_compress_after = 300
             retention_subagent_purge_after = 400
+            retention_command_purge_after = 450
             retention_sweep_start_after = 500
             retention_sweep_idle_after = 600
             retention_sweep_interval = 700
@@ -4239,6 +4278,7 @@ mod retention_config_tests {
         assert_eq!(cfg.retention_session_purge_after, Some(200));
         assert_eq!(cfg.retention_subagent_compress_after, Some(300));
         assert_eq!(cfg.retention_subagent_purge_after, Some(400));
+        assert_eq!(cfg.retention_command_purge_after, Some(450));
         assert_eq!(cfg.retention_sweep_start_after, Some(500));
         assert_eq!(cfg.retention_sweep_idle_after, Some(600));
         assert_eq!(cfg.retention_sweep_interval, Some(700));
@@ -4278,6 +4318,7 @@ mod retention_config_tests {
         find("HRDR_RETENTION_SESSION_PURGE_AFTER")(&mut cfg, "202").unwrap();
         find("HRDR_RETENTION_SUBAGENT_COMPRESS_AFTER")(&mut cfg, "303").unwrap();
         find("HRDR_RETENTION_SUBAGENT_PURGE_AFTER")(&mut cfg, "404").unwrap();
+        find("HRDR_RETENTION_COMMAND_PURGE_AFTER")(&mut cfg, "405").unwrap();
         find("HRDR_RETENTION_SWEEP_START_AFTER")(&mut cfg, "505").unwrap();
         find("HRDR_RETENTION_SWEEP_IDLE_AFTER")(&mut cfg, "606").unwrap();
         find("HRDR_RETENTION_SWEEP_INTERVAL")(&mut cfg, "707").unwrap();
@@ -4288,6 +4329,7 @@ mod retention_config_tests {
         assert_eq!(cfg.retention_session_purge_after, Some(202));
         assert_eq!(cfg.retention_subagent_compress_after, Some(303));
         assert_eq!(cfg.retention_subagent_purge_after, Some(404));
+        assert_eq!(cfg.retention_command_purge_after, Some(405));
         assert_eq!(cfg.retention_sweep_start_after, Some(505));
         assert_eq!(cfg.retention_sweep_idle_after, Some(606));
         assert_eq!(cfg.retention_sweep_interval, Some(707));
@@ -4322,6 +4364,7 @@ mod retention_config_tests {
             retention_session_purge_after: Some(20),
             retention_subagent_compress_after: Some(30),
             retention_subagent_purge_after: Some(40),
+            retention_command_purge_after: Some(50),
             retention_purge_named_sessions: true,
             retention_keep_recent: 7,
             ..Default::default()
@@ -4333,6 +4376,7 @@ mod retention_config_tests {
                 session_purge_after: Some(20),
                 subagent_compress_after: Some(30),
                 subagent_purge_after: Some(40),
+                command_purge_after: Some(50),
                 purge_named_sessions: true,
                 keep_recent: 7,
             }
@@ -4366,6 +4410,37 @@ mod retention_config_tests {
                 .subagent_retention_window(),
                 Duration::MAX,
                 "a disabled purge ({never:?}) never releases the run"
+            );
+        }
+    }
+
+    /// The finished-command window is the purge setting too, and the `0`/`None`
+    /// that disables the purge means the row is never dropped.
+    #[test]
+    fn the_command_window_is_the_purge_setting_or_never() {
+        use std::time::Duration;
+
+        assert_eq!(
+            AgentConfig::default().command_retention_window(),
+            Duration::from_secs(DEFAULT_RETENTION_COMMAND_PURGE_AFTER)
+        );
+        assert_eq!(
+            AgentConfig {
+                retention_command_purge_after: Some(90),
+                ..Default::default()
+            }
+            .command_retention_window(),
+            Duration::from_secs(90)
+        );
+        for never in [Some(0), None] {
+            assert_eq!(
+                AgentConfig {
+                    retention_command_purge_after: never,
+                    ..Default::default()
+                }
+                .command_retention_window(),
+                Duration::MAX,
+                "a disabled purge ({never:?}) never drops the row"
             );
         }
     }

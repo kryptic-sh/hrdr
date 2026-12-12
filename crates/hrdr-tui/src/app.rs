@@ -3217,6 +3217,13 @@ impl App {
         // sentinel from an ordinary one for an entry that armed no wait.
         self.registry
             .set_retention_window(cfg.subagent_retention_window());
+        // The finished-command window is resolved in the same place, and the
+        // agent's `drain_background` reads it off this registry — so a reload
+        // moves when a retained `/background` row is pruned, too. Nothing else
+        // holds the value: the policy is read from the registry when the drain
+        // runs.
+        self.registry
+            .set_command_retention_window(cfg.command_retention_window());
         self.cfg = cfg.clone();
     }
 
@@ -4674,6 +4681,46 @@ mod tests {
             app.registry.retention_window(),
             std::time::Duration::MAX,
             "`0` means never release, through the same reload"
+        );
+    }
+
+    /// The finished-command window is the ordinary purge setting too, and a
+    /// reload has to re-resolve it: the agent prunes a retained `/background`
+    /// row by the window the registry carries, so an edit must land there.
+    #[tokio::test]
+    async fn a_reload_reresolves_the_finished_command_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = AgentConfig {
+            model: "local://test-model".parse().unwrap(),
+            cwd: tmp.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::None,
+            ..Default::default()
+        };
+        let ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            ..Default::default()
+        };
+        let mut app = App::new(cfg.clone(), ui.clone(), "logo").unwrap();
+        assert_eq!(
+            app.registry.command_retention_window(),
+            std::time::Duration::from_secs(hrdr_agent::DEFAULT_RETENTION_COMMAND_PURGE_AFTER),
+            "startup resolves the window from the config"
+        );
+
+        cfg.retention_command_purge_after = Some(1234);
+        app.apply_runtime_config(&cfg, &ui);
+        assert_eq!(
+            app.registry.command_retention_window(),
+            std::time::Duration::from_secs(1234),
+            "a reload moves the window with the file"
+        );
+
+        cfg.retention_command_purge_after = Some(0);
+        app.apply_runtime_config(&cfg, &ui);
+        assert_eq!(
+            app.registry.command_retention_window(),
+            std::time::Duration::MAX,
+            "`0` means never prune the row, through the same reload"
         );
     }
 

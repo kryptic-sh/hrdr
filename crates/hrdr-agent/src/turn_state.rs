@@ -97,8 +97,11 @@ impl Agent {
     /// context messages — so a background result folds in mid-turn (before the
     /// next model request) or at the next turn — pruning the entries that have
     /// nothing left to manage. A finished `shell` command is the exception: it
-    /// stays for [`hrdr_tools::BACKGROUND_COMMAND_RETENTION`] so `/background`
-    /// can still show its output. Emits a [`AgentEvent::Notice`] per delivery.
+    /// stays for the configured command retention window
+    /// (`retention_command_purge_after`, read off the registry — see
+    /// [`command_retention_window`](crate::AgentRegistry::command_retention_window))
+    /// so `/background` can still show its output. Emits a [`AgentEvent::Notice`]
+    /// per delivery.
     pub(crate) fn drain_background<F: FnMut(AgentEvent)>(&mut self, on_event: &mut F) {
         struct Finished {
             id: u64,
@@ -127,6 +130,7 @@ impl Agent {
         });
         let finished: Vec<Finished> = {
             let window = self.registry.retention_window();
+            let command_window = self.registry.command_retention_window();
             let mut v = self
                 .ctx
                 .background_tasks
@@ -151,8 +155,9 @@ impl Agent {
             // Prune an entry once there is nothing left to manage: delivered
             // (its answer is in the conversation) or cancelled. A finished
             // background *command* is the exception — `/background` still shows
-            // its output, so it stays until `BACKGROUND_COMMAND_RETENTION` has
-            // passed since it finished, and a running command is never pruned.
+            // its output, so it stays until the configured command retention
+            // window has passed since it finished, and a running command is never
+            // pruned.
             // A finished sub-agent is one too: it stays for the configured
             // sub-agent retention window (`retention_subagent_purge_after`) so
             // one more prompt can be steered to the agent that has the context.
@@ -161,7 +166,7 @@ impl Agent {
             v.retain(|t| match t.kind {
                 hrdr_tools::BackgroundKind::Command => {
                     let finished = t.done || t.cancelled;
-                    !finished || !command_expired(t.finished_at, now)
+                    !finished || !retention_expired(t.finished_at, now, command_window)
                 }
                 hrdr_tools::BackgroundKind::Task => {
                     // A cancelled sub-agent cannot be steered and its report is
@@ -227,27 +232,16 @@ impl Agent {
     }
 }
 
-/// Whether a finished background command has aged out of the registry: its
-/// `finished_at` is at least [`hrdr_tools::BACKGROUND_COMMAND_RETENTION`] old.
-///
-/// A missing timestamp (an entry built without one — legacy construction, a
-/// test) counts as expired, so such an entry keeps being pruned on delivery as
-/// it always was; retention is a window over a real finish time, never a way to
-/// hold an entry forever. A timestamp in the future (a clock that stepped back)
-/// is not expired, so the entry keeps its full window rather than vanishing.
-pub(crate) fn command_expired(
-    finished_at: Option<std::time::SystemTime>,
-    now: std::time::SystemTime,
-) -> bool {
-    retention_expired(finished_at, now, hrdr_tools::BACKGROUND_COMMAND_RETENTION)
-}
-
 /// Whether something that finished at `finished_at` has outlived `window` by
-/// `now` — the one retention rule [`command_expired`] and a finished sub-agent's
+/// `now` — the one retention rule a finished background command's
+/// `retention_command_purge_after` window and a finished sub-agent's
 /// `retention_subagent_purge_after` window both read.
 ///
-/// A missing timestamp counts as expired (nothing to hold it for); a timestamp
-/// in the future is not, so a clock that stepped back keeps the full window.
+/// A missing timestamp counts as expired (nothing to hold it for), so a
+/// hand-built entry is pruned on delivery as it always was: retention is a
+/// window over a real finish time, never a way to hold an entry forever. A
+/// timestamp in the future (a clock that stepped back) is not expired, so the
+/// entry keeps its full window rather than vanishing.
 pub(crate) fn retention_expired(
     finished_at: Option<std::time::SystemTime>,
     now: std::time::SystemTime,

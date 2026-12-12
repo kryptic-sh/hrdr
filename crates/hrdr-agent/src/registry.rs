@@ -478,6 +478,13 @@ pub struct AgentRegistry {
     /// when its `BackgroundTask` row may be pruned and when the run's own task
     /// stops waiting for one more prompt.
     retention_window: Arc<Mutex<std::time::Duration>>,
+    /// How long a finished background `shell` command keeps its registry row so
+    /// `/background` can still show its output
+    /// (`retention_command_purge_after`, resolved by
+    /// [`AgentConfig::command_retention_window`]) unless a test or a frontend
+    /// overrides it. [`std::time::Duration::MAX`] is the config's never-purge
+    /// sentinel: the row stays until the process ends.
+    command_retention_window: Arc<Mutex<std::time::Duration>>,
 }
 
 impl Default for AgentRegistry {
@@ -488,6 +495,9 @@ impl Default for AgentRegistry {
             runs: Default::default(),
             retention_window: Arc::new(Mutex::new(std::time::Duration::from_secs(
                 crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER,
+            ))),
+            command_retention_window: Arc::new(Mutex::new(std::time::Duration::from_secs(
+                crate::DEFAULT_RETENTION_COMMAND_PURGE_AFTER,
             ))),
         }
     }
@@ -521,6 +531,30 @@ impl AgentRegistry {
     pub fn set_retention_window(&self, window: std::time::Duration) {
         *self
             .retention_window
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = window;
+    }
+
+    /// How long a finished background `shell` command keeps its row for
+    /// `/background`.
+    pub fn command_retention_window(&self) -> std::time::Duration {
+        *self
+            .command_retention_window
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Move the finished-command window away from the configured default.
+    ///
+    /// [`Agent::new`](crate::Agent::new) sets it from
+    /// [`AgentConfig::command_retention_window`], and the frontend re-resolves it
+    /// on a config reload: the next `drain_background` prunes by the window the
+    /// file now names, which is where the policy is read — the agent's
+    /// `drain_background` holds no window of its own. Public for tests too, which
+    /// need a short window without waiting one out.
+    pub fn set_command_retention_window(&self, window: std::time::Duration) {
+        *self
+            .command_retention_window
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = window;
     }

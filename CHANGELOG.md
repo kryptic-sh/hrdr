@@ -122,6 +122,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The finished-command retention window is configuration now.** How long a
+  finished background `shell` command keeps its row so `/background` can still
+  show its output is `retention_command_purge_after`
+  (`$HRDR_RETENTION_COMMAND_PURGE_AFTER`, seconds) — seven days by default
+  instead of the fixed ten minutes, with `0` keeping the row until the process
+  ends — and a `/reload` re-resolves it for the next drain.
+  (`crates/hrdr-agent`, `crates/hrdr-tools`).
 - **A user-typed `!command` now runs in the background.** It registers the same
   detached command a `shell` call with `background: true` does — returning at
   once, streaming into the background panel row and the status-bar count, and

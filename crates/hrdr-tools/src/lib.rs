@@ -285,13 +285,6 @@ pub enum BackgroundKind {
     Tool,
 }
 
-/// How long a finished background `shell` command stays in the registry after it
-/// completes (or is cancelled), so `/background` can still show its output.
-/// The agent's `drain_background` expires a finished [`BackgroundKind::Command`]
-/// entry once it is older than this; a running command never expires.
-pub const BACKGROUND_COMMAND_RETENTION: std::time::Duration =
-    std::time::Duration::from_secs(10 * 60);
-
 /// The process-wide background-registry id counter — see
 /// [`BackgroundTask::next_id`].
 static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -300,10 +293,11 @@ static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// command/cron, or a detached tool call: it runs concurrently with the main
 /// agent, streaming into `log`; when `done`, its `result` is delivered into the
 /// conversation and the entry is pruned — except a finished
-/// [`BackgroundKind::Command`], which stays for [`BACKGROUND_COMMAND_RETENTION`]
-/// so `/background` can still show it, and a finished [`BackgroundKind::Task`],
-/// which stays for the configured sub-agent retention window
-/// (`retention_subagent_purge_after`, resolved by
+/// [`BackgroundKind::Command`], which stays for the configured command retention
+/// window (`retention_command_purge_after`, resolved by
+/// `AgentConfig::command_retention_window`) so `/background` can still show it,
+/// and a finished [`BackgroundKind::Task`], which stays for the configured
+/// sub-agent retention window (`retention_subagent_purge_after`, resolved by
 /// `AgentConfig::subagent_retention_window`) so one more prompt can be steered
 /// to the agent that produced it.
 /// Shared via [`ToolContext::background_tasks`] so the frontend can show live
@@ -340,8 +334,9 @@ pub struct BackgroundTask {
     pub cancelled: bool,
     /// When this entry last became finished — `done` or `cancelled` — or `None`
     /// while it is still running. [`BackgroundKind::Command`] reads it to keep a
-    /// finished command for [`BACKGROUND_COMMAND_RETENTION`] so `/background` can
-    /// still show its output; [`BackgroundKind::Task`] reads it to keep a finished
+    /// finished command for the configured command retention window
+    /// (`retention_command_purge_after`) so `/background` can still show its
+    /// output; [`BackgroundKind::Task`] reads it to keep a finished
     /// sub-agent for the configured sub-agent retention window
     /// (`retention_subagent_purge_after`) so one more prompt can be steered to
     /// it. Every other kind is pruned on delivery.
@@ -3019,6 +3014,22 @@ pub fn floor_char_boundary(s: &str, max: usize) -> usize {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// The finished-command window is configuration now
+    /// (`retention_command_purge_after`, resolved by
+    /// `AgentConfig::command_retention_window` and held by the agent registry),
+    /// so a hardcoded constant may not come back: nothing would resolve the
+    /// user's setting against it. The name is split so this file's own spelling
+    /// of the constant is not what the assertion matches.
+    #[test]
+    fn no_hardcoded_command_retention_window() {
+        let removed = concat!("BACKGROUND", "_COMMAND_RETENTION");
+        assert!(
+            !include_str!("lib.rs").contains(removed),
+            "a fixed command retention window was removed: the window is \
+             `retention_command_purge_after` now"
+        );
+    }
 
     #[test]
     fn root_command_run_remains_the_shell_result() {

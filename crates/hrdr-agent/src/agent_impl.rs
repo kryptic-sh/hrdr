@@ -77,6 +77,11 @@ impl Agent {
         // carries the config's sub-agent retention window from the start — the
         // same value the transcript sweep reads.
         registry.set_retention_window(config.subagent_retention_window());
+        // A finished command's row is kept for `/background`, and for how long is
+        // configuration too (`retention_command_purge_after`): the registry
+        // carries it so a frontend reload can move it without re-building this
+        // agent, and `drain_background` reads it from there.
+        registry.set_command_retention_window(config.command_retention_window());
         tools.register(Arc::new(ModelsTool {
             runtime: Arc::clone(&delegation_runtime),
             available: available_models(&config, Some(config.model.provider().as_str())),

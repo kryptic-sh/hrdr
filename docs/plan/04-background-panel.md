@@ -2,9 +2,10 @@
 
 Status: **slices 1–2 shipped** (2026-12-11, 2026-12-12). Running commands show a
 status count and a live panel, with a click or `/background` opening a snapshot
-of the command's output; finished commands are retained for 10 minutes so
-`/background` can still show them. What remains open is presentation — keyboard
-selection, a live popup, and the view scope.
+of the command's output; finished commands are retained for the configured
+`retention_command_purge_after` window (seven days by default) so `/background`
+can still show them. What remains open is presentation — keyboard selection, a
+live popup, and the view scope.
 
 ## Goal
 
@@ -61,8 +62,8 @@ available on demand.
 - **Lifecycle.** `Agent::drain_background`
   (`crates/hrdr-agent/src/turn_state.rs`) marks finished entries delivered and
   prunes the ones nothing is owed: delivered or cancelled. _(As of slice 2 a
-  finished `BackgroundKind::Command` is the exception — it is kept for
-  `BACKGROUND_COMMAND_RETENTION` instead, see
+  finished `BackgroundKind::Command` is the exception — it is kept for the
+  configured `retention_command_purge_after` window instead, see
   [Slice 2](#slice-2--finished-commands-shipped).)_ A resume from
   `PersistedBackgroundTask` (`crates/hrdr-agent/src/session.rs`, keeping only
   `id`, `kind`, `label`) renders a "stopped and will not report back" notice in
@@ -124,14 +125,14 @@ row/popup helpers), `crates/hrdr-tui/src/ui.rs`, and
   `BackgroundKind::Command` reads it.
 - `drain_background` still delivers a finished command, so the model learns it
   ended — the idle auto-delivery turn is kept, not exempted. What changed is the
-  prune: a `BackgroundKind::Command` entry is kept until
-  `BACKGROUND_COMMAND_RETENTION` (`crates/hrdr-tools/src/lib.rs`, 10 minutes)
-  has passed since its `finished_at`, while a running command is never pruned.
-  Every other kind keeps the delivered-or-cancelled prune.
+  prune: a `BackgroundKind::Command` entry is kept until the configured
+  `retention_command_purge_after` window has passed since its `finished_at`,
+  while a running command is never pruned. Every other kind keeps the
+  delivered-or-cancelled prune.
 - A cancelled command lives in the same window as a finished one. A finished
   entry with no `finished_at` (a legacy or hand-built entry) has no window to
   sit in and is pruned as before. The expiry is the pure helper
-  `command_expired` in `crates/hrdr-agent/src/turn_state.rs`, so tests use
+  `retention_expired` in `crates/hrdr-agent/src/turn_state.rs`, so tests use
   crafted times, never sleeps.
 - Retention is agent-side, so the expiry runs in `drain_background`, not in the
   panel: a retained entry disappears on the first drain after its window, which
