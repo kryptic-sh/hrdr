@@ -163,30 +163,48 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         app.status_line.invalidate();
     }
 
-    // The `/model` selector and `/resume` picker are full modals; when one is
-    // open it owns the screen (and every key), so the completion popup stands
-    // down.
-    if let Some(sel) = &app.model_selector {
-        draw_model_selector(f, &app.theme, sel, app.model_loading, app.model_source);
+    // The `/model` selector, the `/resume` picker and the notice popup are full
+    // modals: when one is open it owns the transcript page (and every key), so
+    // the completion popup stands down. Each returns the screen rect of its
+    // `[X]`, which the mouse handler closes it with.
+    app.modal_close = if let Some(sel) = &app.model_selector {
+        draw_model_selector(
+            f,
+            &app.theme,
+            chunks[0],
+            sel,
+            app.model_loading,
+            app.model_source,
+        )
     } else if let Some(sel) = &app.session_selector {
         let unix_style_paths = app.unix_style_paths();
-        draw_session_selector(f, &app.theme, sel, &mut app.session_rows, unix_style_paths);
+        draw_session_selector(
+            f,
+            &app.theme,
+            chunks[0],
+            sel,
+            &mut app.session_rows,
+            unix_style_paths,
+        )
     } else if let Some(sel) = &app.theme_selector {
-        draw_theme_selector(f, &app.theme, sel);
+        draw_theme_selector(f, &app.theme, chunks[0], sel)
     } else if let Some(sel) = &app.effort_selector {
-        draw_effort_selector(f, &app.theme, sel);
+        draw_effort_selector(f, &app.theme, chunks[0], sel)
     } else if let Some(sel) = &app.command_selector {
-        draw_command_selector(f, &app.theme, sel);
+        draw_command_selector(f, &app.theme, chunks[0], sel)
     } else if let Some(modal) = &app.login_modal {
-        draw_login_modal(f, &app.theme, modal);
+        draw_login_modal(f, &app.theme, chunks[0], modal)
     } else if let Some(popup) = &mut app.popup {
         // A slash command's data output (`/status`, `/cost`, `/help`, …).
-        draw_notice_popup(f, &app.theme, popup);
-    } else if let Some(comp) = app.active_completions() {
-        // Completion popup (slash command or `@file`), overlaid above the input.
-        app.completion_idx = app.completion_idx.min(comp.items.len() - 1);
-        draw_completion(f, app, chunks[input_idx], &comp);
-    }
+        draw_notice_popup(f, &app.theme, popup, chunks[0])
+    } else {
+        if let Some(comp) = app.active_completions() {
+            // Completion popup (slash command or `@file`), overlaid above the input.
+            app.completion_idx = app.completion_idx.min(comp.items.len() - 1);
+            draw_completion(f, app, chunks[input_idx], &comp);
+        }
+        None
+    };
 
     // Last, over everything: the mouse selection (which reads the cells the rest
     // of the frame just painted) and the toast stack.
@@ -259,44 +277,74 @@ struct PickRow {
     right: String,
 }
 
-/// The shared, centered picker-modal frame: solid background, 1×2 padding, no
-/// border — the same chrome as the blocks and the completion popup. Clears the
-/// region, draws the block, and returns the inner drawing rect, or `None` when
-/// the terminal is too small (inner height `< min_h` or width `< 6`) to draw
-/// into. `width_max`/`height_max` clamp the modal against the available area.
+/// The shared full-page modal frame: the whole `area` (the transcript region)
+/// cleared and filled with the popup surface, wearing the block chrome — a ┃
+/// left bar, one padded column either side and a blank row above and below. The
+/// top row carries `title` at the left and, when `closable`, a `[X]` hard right
+/// that closes the modal on click. Returns the content rect under the title row
+/// and the `[X]` hit rect, or `None` when the page is too small to lay out.
 fn modal_frame(
     f: &mut Frame,
     theme: &Theme,
-    width_max: u16,
-    height_max: u16,
-    min_h: u16,
-) -> Option<Rect> {
-    let area = f.area();
-    let width = area.width.saturating_sub(4).clamp(1, width_max);
-    let height = area.height.saturating_sub(2).clamp(1, height_max);
-    let rect = Rect {
-        x: (area.width.saturating_sub(width)) / 2,
-        y: (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    };
-    f.render_widget(Clear, rect);
+    area: Rect,
+    title: &str,
+    closable: bool,
+) -> Option<(Rect, HitRect)> {
+    f.render_widget(Clear, area);
     let block = Block::default()
         .style(Style::default().bg(theme.user_bg))
         .padding(Padding::new(BLOCK_PAD_X as u16, BLOCK_PAD_X as u16, 1, 1));
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
-    // The popup wears the same ┃ left edge as every other surface — drawn on
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    // The page wears the same ┃ left edge as every other surface — drawn on
     // the background box, inside it, in the status bar's cwd color.
     f.render_widget(
-        Paragraph::new(popup_bar(theme, rect.height)),
-        Rect { width: 1, ..rect },
+        Paragraph::new(popup_bar(theme, area.height)),
+        Rect { width: 1, ..area },
     );
-    if inner.height < min_h || inner.width < 6 {
+    if inner.height < 2 || inner.width < 6 {
         return None;
     }
-    Some(inner)
+    // The title row: heading left, close button at the row's right end. The
+    // button's cells are exactly the hit rect published to the mouse handler,
+    // so a click lands on what it looks like it lands on.
+    let close_w = CLOSE_MARK.len() as u16;
+    let close = HitRect {
+        x: inner.x + inner.width - close_w,
+        y: inner.y,
+        w: close_w,
+        h: 1,
+    };
+    let title = truncate_columns(title, inner.width.saturating_sub(close_w + 1) as usize);
+    let gap = inner.width.saturating_sub(close_w) as usize - UnicodeWidthStr::width(title.as_str());
+    let mut spans = vec![
+        Span::styled(
+            title,
+            Style::default()
+                .fg(theme.user)
+                .bg(theme.user_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ".repeat(gap), Style::default().bg(theme.user_bg)),
+    ];
+    if closable {
+        spans.push(Span::styled(
+            CLOSE_MARK,
+            Style::default().fg(theme.dim).bg(theme.user_bg),
+        ));
+    }
+    let title_row = Rect { height: 1, ..inner };
+    f.render_widget(Paragraph::new(Line::from(spans)), title_row);
+    let content = Rect {
+        y: inner.y + 1,
+        height: inner.height - 1,
+        ..inner
+    };
+    Some((content, close))
 }
+
+/// The `[X]` a modal page carries in the top-right of its title row.
+const CLOSE_MARK: &str = "[X]";
 
 /// The ┃ left edge a popup wears inside its background box: one bar per row,
 /// in the status bar's cwd color (`theme.user`) on the popup's background —
@@ -312,19 +360,56 @@ fn popup_bar(theme: &Theme, height: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// A slash command's data output (`/status`, `/cost`, `/help`, …) in a
-/// centered, Esc-dismissible popup — the same modal chrome as the pickers,
-/// rendering the command's text as-is with a dim hint. Scrolls with Up/Down and
-/// PgUp/PgDn when the text is taller than the popup; the render pass is what
-/// knows the wrapped content height, so it records the furthest scroll for the
-/// key handler to clamp against.
-fn draw_notice_popup(f: &mut Frame, theme: &Theme, popup: &mut crate::app::NoticePopup) {
-    let Some(inner) = modal_frame(f, theme, 92, 30, 3) else {
-        return;
-    };
+/// Split a notice popup's text into the page title and the scrolling body.
+///
+/// A popup that opens with a heading line (`/help`'s "Commands", the goals
+/// summary, a background command's label) shows that line in the title row and
+/// scrolls the rest. A single-line popup (`/cost`, `/status`) has no heading —
+/// it is one line of data — so it keeps the whole line in the body under a
+/// generic title instead of having the data cut to the title row's width.
+fn popup_title_and_body(text: &str) -> (&str, &str) {
+    match text.split_once('\n') {
+        Some((head, body)) => (head, body),
+        None => ("output", text),
+    }
+}
+
+#[cfg(test)]
+mod popup_title_tests {
+    use super::popup_title_and_body;
+
+    /// A popup that opens with a heading line shows it in the title row and
+    /// scrolls the rest; a single-line data popup (`/cost`) keeps its whole line
+    /// in the body under a generic title, so the data is not cut to one row.
+    #[test]
+    fn a_heading_line_becomes_the_title_but_a_single_line_stays_in_the_body() {
+        assert_eq!(
+            popup_title_and_body("Commands\n/help — show this list"),
+            ("Commands", "/help — show this list")
+        );
+        assert_eq!(
+            popup_title_and_body("session tokens: ↑1 input · ↓2 output"),
+            ("output", "session tokens: ↑1 input · ↓2 output")
+        );
+    }
+}
+
+/// A slash command's data output (`/status`, `/cost`, `/help`, …) as a full page
+/// over the transcript, with the same modal chrome and close button as the
+/// pickers. The body renders the command's text as-is under its heading line,
+/// plus a dim hint; it scrolls with Up/Down and PgUp/PgDn when taller than the
+/// page, and the render pass is what knows the wrapped content height, so it
+/// records the furthest scroll for the key handler to clamp against.
+fn draw_notice_popup(
+    f: &mut Frame,
+    theme: &Theme,
+    popup: &mut crate::app::NoticePopup,
+    area: Rect,
+) -> Option<HitRect> {
+    let (title, body) = popup_title_and_body(&popup.text);
+    let (inner, close) = modal_frame(f, theme, area, title, true)?;
     let bg = theme.user_bg;
-    let mut lines: Vec<Line> = popup
-        .text
+    let mut lines: Vec<Line> = body
         .lines()
         .map(|l| {
             Line::from(Span::styled(
@@ -335,7 +420,7 @@ fn draw_notice_popup(f: &mut Frame, theme: &Theme, popup: &mut crate::app::Notic
         .collect();
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Esc to dismiss · Up/Down, PgUp/PgDn to scroll",
+        "Esc to dismiss · click [X] · Up/Down, PgUp/PgDn to scroll",
         Style::default().fg(theme.dim).bg(bg),
     )));
     let mut para = Paragraph::new(lines).wrap(Wrap { trim: false });
@@ -351,6 +436,7 @@ fn draw_notice_popup(f: &mut Frame, theme: &Theme, popup: &mut crate::app::Notic
         para = para.scroll((popup.scroll, 0));
     }
     f.render_widget(para, inner);
+    Some(close)
 }
 
 /// Render the shared two-column picker body into `inner`: an optionally-prefixed
@@ -441,13 +527,12 @@ fn draw_pick_body(
 fn draw_model_selector(
     f: &mut Frame,
     theme: &Theme,
+    area: Rect,
     sel: &crate::app::ModelSelector,
     loading: bool,
     source: Option<hrdr_agent::CatalogSource>,
-) {
-    let Some(inner) = modal_frame(f, theme, 92, 32, 3) else {
-        return;
-    };
+) -> Option<HitRect> {
+    let (inner, close) = modal_frame(f, theme, area, "models", true)?;
     let rows: Vec<PickRow> = sel
         .rows()
         .map(|c| PickRow {
@@ -484,6 +569,7 @@ fn draw_model_selector(
         &rows,
         (1, 2),
     );
+    Some(close)
 }
 
 /// The `/commands` picker modal: a search line, a hint, and a two-column list
@@ -492,10 +578,13 @@ fn draw_model_selector(
 /// `:name` namespace — commands and skills, the shadowed and invalid skills
 /// included and labelled by
 /// [`PromptEntry::detail`](hrdr_app::PromptEntry::detail).
-fn draw_command_selector(f: &mut Frame, theme: &Theme, sel: &crate::app::CommandSelector) {
-    let Some(inner) = modal_frame(f, theme, 92, 24, 3) else {
-        return;
-    };
+fn draw_command_selector(
+    f: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    sel: &crate::app::CommandSelector,
+) -> Option<HitRect> {
+    let (inner, close) = modal_frame(f, theme, area, "commands & skills", true)?;
     let rows: Vec<PickRow> = sel
         .rows()
         .map(|entry| PickRow {
@@ -519,19 +608,24 @@ fn draw_command_selector(f: &mut Frame, theme: &Theme, sel: &crate::app::Command
         &rows,
         (2, 3),
     );
+    Some(close)
 }
 
 /// The `/login` modal. Provider phase: the same two-column picker chrome as
 /// every other picker (label · auth method). Key phase: a masked input field
 /// under the plaintext-storage warning — the key never touches the editor,
-/// history, or transcript.
-fn draw_login_modal(f: &mut Frame, theme: &Theme, modal: &crate::app::LoginModal) {
-    let width = f.area().width.saturating_sub(4).clamp(1, 76);
+/// history, or transcript. The final `Switching` transaction is the one page
+/// with no `[X]`: it is deliberately not cancellable.
+fn draw_login_modal(
+    f: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    modal: &crate::app::LoginModal,
+) -> Option<HitRect> {
+    let closable = !matches!(modal, crate::app::LoginModal::Switching { .. });
     match modal {
         crate::app::LoginModal::Providers(sel) => {
-            let Some(inner) = modal_frame(f, theme, 76, 16, 3) else {
-                return;
-            };
+            let (inner, close) = modal_frame(f, theme, area, "login", closable)?;
             let rows: Vec<PickRow> = sel
                 .rows()
                 .map(|c| PickRow {
@@ -556,6 +650,7 @@ fn draw_login_modal(f: &mut Frame, theme: &Theme, modal: &crate::app::LoginModal
                 &rows,
                 (1, 2),
             );
+            Some(close)
         }
         crate::app::LoginModal::Key {
             label,
@@ -563,13 +658,7 @@ fn draw_login_modal(f: &mut Frame, theme: &Theme, modal: &crate::app::LoginModal
             input,
             ..
         } => {
-            // Title + wrapped warning + masked field + hint.
-            let warn_rows = (warning.chars().count() / (width.saturating_sub(6) as usize).max(1)
-                + warning.matches('\n').count()
-                + 1) as u16;
-            let Some(inner) = modal_frame(f, theme, 76, warn_rows + 6, 4) else {
-                return;
-            };
+            let (inner, close) = modal_frame(f, theme, area, "login", closable)?;
             let masked: String = std::iter::repeat_n('•', input.chars().count())
                 .take(inner.width.saturating_sub(2) as usize)
                 .collect();
@@ -595,13 +684,12 @@ fn draw_login_modal(f: &mut Frame, theme: &Theme, modal: &crate::app::LoginModal
                 )),
             ];
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            Some(close)
         }
         crate::app::LoginModal::Authorizing { label, .. }
         | crate::app::LoginModal::Switching { label, .. } => {
             let switching = matches!(modal, crate::app::LoginModal::Switching { .. });
-            let Some(inner) = modal_frame(f, theme, 76, 5, 2) else {
-                return;
-            };
+            let (inner, close) = modal_frame(f, theme, area, "login", closable)?;
             let (title, hint) = if switching {
                 (
                     format!("🔑 {label} — switching…"),
@@ -619,6 +707,9 @@ fn draw_login_modal(f: &mut Frame, theme: &Theme, modal: &crate::app::LoginModal
                 Line::from(Span::styled(hint, Style::default().fg(theme.dim))),
             ];
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            // No `[X]` was drawn for the final switch, so publish no hit rect:
+            // a click there must not reach a close path.
+            closable.then_some(close)
         }
     }
 }
@@ -627,10 +718,13 @@ fn draw_login_modal(f: &mut Frame, theme: &Theme, modal: &crate::app::LoginModal
 /// (level label · detail) of the reasoning levels the current model accepts,
 /// highest first with "Default" on top, narrowed by the fuzzy filter. Same
 /// chrome as the other pickers.
-fn draw_effort_selector(f: &mut Frame, theme: &Theme, sel: &crate::app::EffortSelector) {
-    let Some(inner) = modal_frame(f, theme, 64, 20, 3) else {
-        return;
-    };
+fn draw_effort_selector(
+    f: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    sel: &crate::app::EffortSelector,
+) -> Option<HitRect> {
+    let (inner, close) = modal_frame(f, theme, area, "reasoning effort", true)?;
     let rows: Vec<PickRow> = sel
         .rows()
         .map(|c| PickRow {
@@ -655,6 +749,7 @@ fn draw_effort_selector(f: &mut Frame, theme: &Theme, sel: &crate::app::EffortSe
         &rows,
         (1, 2),
     );
+    Some(close)
 }
 
 /// The `/theme` picker modal: a search line, a hint, and a two-column list
@@ -662,10 +757,13 @@ fn draw_effort_selector(f: &mut Frame, theme: &Theme, sel: &crate::app::EffortSe
 /// narrowed by the fuzzy filter. Same chrome as the `/model` selector — and
 /// since the highlighted theme is live-previewed, the modal itself repaints in
 /// the candidate's colors as the highlight moves.
-fn draw_theme_selector(f: &mut Frame, theme: &Theme, sel: &crate::app::ThemeSelector) {
-    let Some(inner) = modal_frame(f, theme, 92, 32, 3) else {
-        return;
-    };
+fn draw_theme_selector(
+    f: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    sel: &crate::app::ThemeSelector,
+) -> Option<HitRect> {
+    let (inner, close) = modal_frame(f, theme, area, "themes", true)?;
     let rows: Vec<PickRow> = sel
         .rows()
         .map(|c| PickRow {
@@ -690,6 +788,7 @@ fn draw_theme_selector(f: &mut Frame, theme: &Theme, sel: &crate::app::ThemeSele
         &rows,
         (1, 2),
     );
+    Some(close)
 }
 
 /// Pre-rendered rows + column widths for the `/resume` picker, recomputed when
@@ -699,7 +798,7 @@ pub(crate) struct SessionRows {
     /// The filter these rows and widths were derived from.
     pub(crate) filter: String,
     /// The modal inner width they were laid out for (changes on terminal
-    /// resize, which narrows the modal below its 110-column cap).
+    /// resize, since the page is the whole transcript width).
     pub(crate) inner_w: usize,
     unix_style_paths: bool,
     /// id · name · age · cwd · error, in filtered display order.
@@ -770,15 +869,14 @@ impl SessionRows {
 fn draw_session_selector(
     f: &mut Frame,
     theme: &Theme,
+    area: Rect,
     sel: &crate::app::SessionSelector,
     cache: &mut Option<SessionRows>,
     unix_style_paths: bool,
-) {
-    // A wider modal than the two-column pickers, and a custom four-column body,
-    // so it keeps its own layout on top of the shared `modal_frame` chrome.
-    let Some(inner) = modal_frame(f, theme, 110, 32, 3) else {
-        return;
-    };
+) -> Option<HitRect> {
+    // A custom four-column body on top of the shared full-page `modal_frame`
+    // chrome: the page is the transcript area, whatever the terminal's width.
+    let (inner, close) = modal_frame(f, theme, area, "sessions", true)?;
     let inner_w = inner.width as usize;
 
     // Keep per-frame work to the highlight window while the cache key matches.
@@ -870,6 +968,7 @@ fn draw_session_selector(
         }
     }
     f.render_widget(Paragraph::new(lines), inner);
+    Some(close)
 }
 
 /// Truncate `s` to at most `max` characters, appending `…` when it was cut.

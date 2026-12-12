@@ -749,12 +749,13 @@ async fn idle_logo_overlays_do_not_suppress_production_wait() {
         Wake::Animation
     ));
 
-    // The centered popup leaves the logo's left columns exposed on a wide frame.
+    // A full-page popup covers the logo on a wide frame too — the page is the
+    // whole transcript area, not a centered box — and the overlay still does
+    // not suppress the animation eligibility the production wait runs on.
     let mut wide = Terminal::new(TestBackend::new(140, 30)).unwrap();
     h.app.popup.as_mut().unwrap().text = "overlay".into();
     wide.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    let partial = glyphs(wide.backend().buffer());
-    assert!(partial > 0);
+    assert_eq!(glyphs(wide.backend().buffer()), 0);
     assert!(h.app.logo_visible);
     assert!(matches!(
         tokio::time::timeout(
@@ -762,12 +763,12 @@ async fn idle_logo_overlays_do_not_suppress_production_wait() {
             wait_for_event(&h.app, &mut events, &mut h.rx, &mut ticker),
         )
         .await
-        .expect("uncovered logo glyphs must keep animating"),
+        .expect("a page covering the logo must not suppress the production timer"),
         Wake::Animation
     ));
     h.app.popup = None;
     wide.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    assert!(glyphs(wide.backend().buffer()) > partial);
+    assert!(glyphs(wide.backend().buffer()) > 0);
 }
 
 #[tokio::test]
@@ -15855,4 +15856,119 @@ async fn notice_popup_scroll_clamps_to_the_wrapped_content() {
         max.saturating_sub(page),
         "PgUp moves one page back"
     );
+}
+
+/// The notice popup is a full page over the transcript, not a floating box: it
+/// covers every row the conversation was drawn in, leaves the input and status
+/// rows below it alone, and carries a `[X]` at the right end of its title row.
+#[tokio::test]
+async fn notice_popup_is_a_full_page_over_the_transcript() {
+    let mut h = Harness::new(vec![MockReply::Text("TRANSCRIPT-MARKER".to_string())]).await;
+    h.submit("say the marker").await;
+    let before = h.render();
+    assert!(
+        before.contains("TRANSCRIPT-MARKER"),
+        "the reply is in the transcript:\n{before}"
+    );
+    let page_height = h.app.transcript_height as usize;
+
+    h.type_str("/cost");
+    h.press(KeyCode::Enter);
+    // Toasts paint over everything, including the page's top-right corner; clear
+    // the turn's so the frame under test is the page itself.
+    h.app.toasts = hjkl_holler::HollerBus::new();
+    let screen = h.render();
+    let rows: Vec<&str> = screen.lines().collect();
+
+    assert!(
+        screen.contains("session tokens:"),
+        "the popup body renders:\n{screen}"
+    );
+    assert!(
+        !screen.contains("TRANSCRIPT-MARKER"),
+        "the page covers the transcript under it:\n{screen}"
+    );
+    // The page owns every row of the transcript area: its ┃ edge runs through
+    // the area's last row, and the next row down (the separator above the
+    // input) is outside it.
+    assert!(
+        rows[page_height - 1].starts_with(crate::ui::BORDER_BAR),
+        "the page reaches the bottom of the transcript area: {:?}",
+        rows[page_height - 1]
+    );
+    assert!(
+        !rows[page_height].starts_with(crate::ui::BORDER_BAR),
+        "the page stops above the input: {:?}",
+        rows[page_height]
+    );
+    // Title row: the heading on the left, `[X]` at the far right.
+    let title_row = rows[1].trim_end();
+    assert!(
+        title_row.ends_with("[X]"),
+        "the close button is at the title row's right end: {title_row:?}"
+    );
+    assert!(
+        title_row.starts_with("┃ output"),
+        "the single-line cost popup keeps its data under a generic heading: {title_row:?}"
+    );
+}
+
+/// Clicking the page's `[X]` closes it, and clicking anywhere else in the page
+/// dismisses nothing: the overlay owns the transcript, so a click cannot reach a
+/// block it is covering.
+#[tokio::test]
+async fn notice_popup_closes_on_the_close_button_and_ignores_page_clicks() {
+    let mut h = Harness::new(vec![MockReply::Text("reply".to_string())]).await;
+    h.submit("hello").await;
+    h.type_str("/cost");
+    h.press(KeyCode::Enter);
+    h.render();
+    let close = h.app.modal_close.expect("the page publishes its [X]");
+    click_at(&mut h.app, close.x + 1, close.y);
+    assert!(h.app.popup.is_none(), "clicking [X] closes the page");
+
+    // Reopen it and click in the body instead: the page stays up.
+    h.type_str("/cost");
+    h.press(KeyCode::Enter);
+    h.render();
+    let middle = h.app.transcript_height / 2;
+    click_at(&mut h.app, 10, middle);
+    assert!(
+        h.app.popup.is_some(),
+        "a click in the page dismisses nothing"
+    );
+    assert!(
+        h.render().contains("session tokens:"),
+        "the page is still drawn after the click"
+    );
+}
+
+/// `/model` renders as the same full page and its `[X]` closes the picker — the
+/// shared modal frame's click path, not a second one of its own.
+#[tokio::test]
+async fn model_selector_is_a_full_page_closed_by_its_close_button() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.model_selector = Some(crate::app::model_selector(vec![hrdr_agent::ModelChoice {
+        provider: "zen".into(),
+        model: "claude-fable-5".into(),
+        provider_label: "OpenCode Zen".into(),
+        model_label: "Claude Fable 5.0".into(),
+        context_window: None,
+    }]));
+    let screen = h.render();
+    let row = screen
+        .lines()
+        .nth(1)
+        .expect("the page's title row")
+        .trim_end();
+    assert!(row.ends_with("[X]"), "the close button is drawn: {row:?}");
+    assert!(row.starts_with("┃ models"), "the page heading: {row:?}");
+
+    let close = h.app.modal_close.expect("the page publishes its [X]");
+    click_at(&mut h.app, close.x + 1, close.y);
+    assert!(
+        h.app.model_selector.is_none(),
+        "clicking [X] closes the picker"
+    );
+    assert!(!h.render().contains("Search"), "the page is gone");
 }

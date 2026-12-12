@@ -128,19 +128,20 @@ pub(crate) struct UserShell {
     handle: tokio::task::JoinHandle<()>,
 }
 
-/// A slash command's data output (`/status`, `/cost`, `/help`, …), shown in
-/// an Esc-dismissible popup rather than the transcript. Scrolls with Up/Down and
-/// PgUp/PgDn when the text is taller than the popup, clamped to the content.
+/// A slash command's data output (`/status`, `/cost`, `/help`, …), shown as a
+/// full page over the transcript rather than a floating box: Esc (or a click on
+/// its `[X]`) dismisses it. Scrolls with Up/Down and PgUp/PgDn when the text is
+/// taller than the page, clamped to the content.
 pub(crate) struct NoticePopup {
     /// The command's output, as-is (the popup renders it as plain text).
     pub(crate) text: String,
     /// Scroll offset from the top, in rows.
     pub(crate) scroll: u16,
-    /// Furthest `scroll` can go — the wrapped content height minus the popup's
+    /// Furthest `scroll` can go — the wrapped content height minus the page's
     /// height. Set by `draw_notice_popup`, which is the only place that knows
     /// the wrap width; zero until the first render.
     pub(crate) max_scroll: u16,
-    /// One page: the popup's visible row count, for PgUp/PgDn.
+    /// One page: the page's body row count, for PgUp/PgDn.
     pub(crate) page: u16,
 }
 
@@ -896,6 +897,10 @@ pub(crate) struct App {
     /// `/background`). `None` when no command is running, or when the section was
     /// dropped by truncation — the counts section is laid out, not assumed.
     pub(crate) background_button: Option<HitRect>,
+    /// Screen rect of the open modal page's `[X]`, set during draw. A click on
+    /// it dismisses the modal exactly as Esc does. `None` when no modal is open,
+    /// or when the open one has no close button (the `/login` switch).
+    pub(crate) modal_close: Option<HitRect>,
     /// Clickable screen rects for each visible tool block → the transcript
     /// entry it toggles, set during draw. A click anywhere on a tool group
     /// (its summary or any of its rendered calls) toggles the whole group;
@@ -1196,6 +1201,7 @@ impl App {
             popup: None,
             end_button: None,
             background_button: None,
+            modal_close: None,
             tool_hits: Vec::new(),
             tool_groups: HashMap::new(),
             thinking_open: std::collections::HashSet::new(),
@@ -2151,6 +2157,23 @@ impl App {
             self.note_user_input();
         }
         self.disarm();
+        // A modal page's `[X]` is the mouse's Esc: dismiss the modal before any
+        // other click handling, so the surface underneath it never takes the
+        // click. The rect is cleared so a second click before the next frame
+        // cannot fire Esc again at whatever the layout puts under the pointer.
+        if let MouseEventKind::Down(MouseButton::Left) = m.kind
+            && self.modal_owns_page()
+            && let Some(rect) = self.modal_close
+            && rect.contains(m.column, m.row)
+        {
+            self.modal_close = None;
+            self.selection = None;
+            let _ = self.on_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Esc,
+                crossterm::event::KeyModifiers::empty(),
+            ));
+            return;
+        }
         if let Some(sel) = &mut self.model_selector {
             selector_wheel(sel, m.kind);
             return;
@@ -2188,17 +2211,21 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.selection = None;
-                if let Some(rect) = self.end_button
-                    && rect.contains(m.column, m.row)
-                {
-                    self.scroll_offset = 0; // jump to the newest output
-                    return;
-                }
-                if let Some(rect) = self.home_button
-                    && rect.contains(m.column, m.row)
-                {
-                    self.scroll_offset = self.max_scroll; // jump to the top
-                    return;
+                // The END/HOME buttons ride on the transcript, so a page over it
+                // hides them; the status bar's count below the page stays live.
+                if !self.modal_owns_page() {
+                    if let Some(rect) = self.end_button
+                        && rect.contains(m.column, m.row)
+                    {
+                        self.scroll_offset = 0; // jump to the newest output
+                        return;
+                    }
+                    if let Some(rect) = self.home_button
+                        && rect.contains(m.column, m.row)
+                    {
+                        self.scroll_offset = self.max_scroll; // jump to the top
+                        return;
+                    }
                 }
                 // The status bar's running-command count opens the command list.
                 // Its rect is published from the laid-out bar, so this only fires
@@ -2270,10 +2297,28 @@ impl App {
         }
     }
 
+    /// Whether a full-page modal owns the transcript area. The popup and the
+    /// selectors render over that whole region, so a click there belongs to the
+    /// page and never reaches the blocks the page is covering.
+    fn modal_owns_page(&self) -> bool {
+        self.model_selector.is_some()
+            || self.session_selector.is_some()
+            || self.theme_selector.is_some()
+            || self.effort_selector.is_some()
+            || self.command_selector.is_some()
+            || self.login_modal.is_some()
+            || self.popup.is_some()
+    }
+
     /// Answer a click inside the transcript. The live panels ride at its bottom,
     /// so their rows are hit-tested first — they are the specific targets; a tool
     /// block is the general one.
     fn click_transcript(&mut self, col: u16, row: u16) {
+        // A full-page modal covers the transcript: a click in it belongs to the
+        // page, never to the blocks it is hiding.
+        if self.modal_owns_page() {
+            return;
+        }
         if let Some(hit) = self
             .row_hits
             .iter()

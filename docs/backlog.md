@@ -987,6 +987,29 @@ live here:
 
 ## Owed right now
 
+- **ASCII mode for the whole TUI.** Requested 2026-12-12. `icons = "ascii"`
+  already swaps the icon set, but box-drawing borders, spinner frames, context
+  gauge bars, bullets/arrows, panel rules, status separators and colours are
+  still Unicode/truecolour. When hrdr renders to a terminal that cannot take
+  them, it should fall back to compatible symbols **and** colours: detect
+  ASCII-only from the locale charset (`LC_ALL`/`LC_CTYPE`, non-UTF-8) and `TERM`
+  (`dumb`, `linux` without UTF-8), honour `NO_COLOR` and colour-depth detection
+  (`COLORTERM`, `TERM`), and let a config/env flag force a mode
+  (`glyph_mode = "auto" | "unicode" | "ascii"`). ASCII mode maps every rune
+  (`+ - |`, `\|/-`, `#`, `>`, `[====    ]`) and the native status bar; hudr's
+  own `icons`/`color` config covers its bar. Decide the interaction with
+  `icons = "ascii"` (subsume or keep as the icon-only subset) and whether
+  `TERM=dumb` also disables colour.
+
+- **The SGR→spans parser is not fuzzed.** `crates/hrdr-tui/src/ansi.rs`
+  (`parse_line`) reads the status-line command's untrusted stdout, but `fuzz/`
+  does not depend on `hrdr-tui`, so only its 500-case property test covers it.
+  Options: add `hrdr-tui` to the fuzz workspace (pulls ratatui into the fuzz
+  build) or move the shared escape scanner/parser into a light crate `fuzz/` can
+  depend on and fuzz `parse_line` directly; the latter also gives the
+  `hrdr-tools` cleaner a fuzz target. Add a corpus from real `hudr`/`git`
+  output.
+
 - **A restart's background notice is thin and is not crash-only.** `restored()`
   tells the agent that active background tasks died and that TODO `waits_on`
   references will never fire, but a command is identified by `{id, kind, label}`

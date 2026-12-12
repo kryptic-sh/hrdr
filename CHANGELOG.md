@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Popups and selectors are full pages with a clickable close.** The notice
+  popup (`/status`, `/cost`, `/help`, `/tools`, goals, `/background <id>`) and
+  the `/model`, `/resume`, `/theme`, `/effort`, `/commands` and `/login` pages
+  now cover the whole transcript area instead of floating in a small centered
+  box, with a title row and a clickable `[X]` at its right end; Esc and Ctrl+C
+  still close them, and a click elsewhere on the page does not.
+  (`crates/hrdr-tui`).
+
 ## [0.24.0] - 2026-12-12
 
 ### Added
