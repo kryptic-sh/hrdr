@@ -2369,6 +2369,71 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 running_tasks_hint(&self.live)
             )
         })?;
+        // **Snapshot the classification BEFORE aborting.** This is the state the
+        // caller asked to stop, and the abort below races the worker's own settle:
+        // aborting drops the worker's future, and `RunGuard::drop` stamps
+        // `done = true` on the way out. Read after the abort, a genuinely running
+        // continuation therefore looks settled, and the cancel answers "nothing was
+        // discarded" for a report it just threw away instead of naming the aborted
+        // stretch. (Seen on macOS, where the dropped future won that race; on Linux
+        // teardown usually lost it.)
+        //
+        // A row that is already `done` but not yet delivered is a **settled,
+        // retained** run: an answer the parent has not read. So is a row back in
+        // flight on a steered continuation — `done` is cleared for the new stretch
+        // while the earlier stretch's answer stays owed. Stopping either cancels
+        // the retention (no further prompt reaches a task that is gone), but it
+        // must not cancel the report — `cancel_background_task` marks the row
+        // cancelled, which suppresses its delivery for good.
+        //
+        // `mid_flight` is the same distinction from the row's own state, and the
+        // two answer differently: a settled run lost nothing but its retention,
+        // while a running stretch is aborted below.
+        //
+        // `already_released` is a cancel that finds nothing left to stop: a
+        // repeated cancel (of a run cancelled mid-flight too, whose row is
+        // terminal but still marked cancelled), or the first one to arrive after
+        // the retention window closed. The row is terminal and its entry no longer
+        // waits for a prompt, so there is nothing here to discard. Re-stamping
+        // would slide both retention windows forward and answer as though the run
+        // had just been stopped.
+        let cancelled_at = std::time::SystemTime::now();
+        let (owed, mid_flight, already_released) = {
+            let v = ctx
+                .background_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match v.iter().find(|t| t.id == id) {
+                Some(t)
+                    if t.kind == hrdr_tools::BackgroundKind::Task
+                        && hrdr_tools::report_is_owed(t) =>
+                {
+                    let mid_flight = !t.done;
+                    // Released means no entry holds a wait any more: an entry
+                    // pruned after its window closed is exactly that, and so is no
+                    // entry at all. Looking only for an entry *without* a linger
+                    // read a pruned one as still stopping — re-stamping the row's
+                    // window and answering as though the cancel had just landed.
+                    let already_released = !mid_flight
+                        && self.live.with(|entries| {
+                            !entries
+                                .iter()
+                                .any(|e| e.bg_id == Some(id) && e.retention.linger.is_some())
+                        });
+                    (true, mid_flight, already_released)
+                }
+                // A task row with nothing owed: either it has not produced an
+                // answer yet (its first stretch is still running) or its answer
+                // already reached the parent. `mid_flight` is what tells the two
+                // apart, and only the first is a stretch this cancel discards.
+                // `cancelled` is a repeat cancel of a run one already stopped:
+                // nothing is left to stop, and its report was discarded then.
+                Some(t) if t.kind == hrdr_tools::BackgroundKind::Task => {
+                    (false, !t.done, t.cancelled)
+                }
+                _ => (false, false, false),
+            }
+        };
         // Abort the worker if it is still running, and AWAIT the aborted task so
         // its future is fully dropped before we report — otherwise the worker could
         // still be mid-write while we tell the caller it has stopped. Bounded so a
@@ -2386,69 +2451,21 @@ impl hrdr_tools::Tool for TaskCancelTool {
             h.abort();
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), h).await;
         }
-        // A row that is already `done` but not yet delivered is a **settled,
-        // retained** run: an answer the parent has not read. So is a row back in
-        // flight on a steered continuation — `done` is cleared for the new stretch
-        // while the earlier stretch's answer stays owed. Stopping either cancels
-        // the retention (no further prompt reaches a task that is gone), but it
-        // must not cancel the report — `cancel_background_task` marks the row
-        // cancelled, which suppresses its delivery for good.
-        //
-        // `mid_flight` is the same distinction from the row's own state, and the
-        // two answer differently: a settled run lost nothing but its retention,
-        // while a running stretch is aborted by the `abort` above.
-        //
-        // `already_released` is a cancel that finds nothing left to stop: a
-        // repeated cancel (of a run cancelled mid-flight too, whose row is
-        // terminal but still marked cancelled), or the first one to arrive after
-        // the retention window closed. The row is terminal and its entry no longer
-        // waits for a prompt, so there is nothing here to discard. Re-stamping
-        // would slide both retention windows forward and answer as though the run
-        // had just been stopped.
-        let cancelled_at = std::time::SystemTime::now();
-        let (owed, mid_flight, already_released) = {
+        // The task is aborted above, so no settle will ever stamp this row again:
+        // make it terminal here or it would sit there claiming to run for the rest
+        // of the session. Only the terminal stamps — what was running, and whether
+        // a report was owed, is the snapshot taken before the abort. A released row
+        // is already terminal and keeps its original finish time.
+        if owed && !already_released {
             let mut v = ctx
                 .background_tasks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match v.iter_mut().find(|t| t.id == id) {
-                Some(t)
-                    if t.kind == hrdr_tools::BackgroundKind::Task
-                        && hrdr_tools::report_is_owed(t) =>
-                {
-                    let mid_flight = !t.done;
-                    // Released means no entry holds a wait any more: an entry
-                    // pruned after its window closed is exactly that, and so is no
-                    // entry at all. Looking only for an entry *without* a linger
-                    // read a pruned one as still stopping — re-stamping the row's
-                    // window and answering as though the cancel had just landed.
-                    let already_released = !mid_flight
-                        && self.live.with(|entries| {
-                            !entries
-                                .iter()
-                                .any(|e| e.bg_id == Some(id) && e.retention.linger.is_some())
-                        });
-                    if !already_released {
-                        // The task is aborted below, so no settle will ever stamp
-                        // this row again: make it terminal here or it would sit
-                        // there claiming to run for the rest of the session.
-                        t.done = true;
-                        t.finished_at = Some(cancelled_at);
-                    }
-                    (true, mid_flight, already_released)
-                }
-                // A task row with nothing owed: either it has not produced an
-                // answer yet (its first stretch is still running) or its answer
-                // already reached the parent. `mid_flight` is what tells the two
-                // apart, and only the first is a stretch this cancel discards.
-                // `cancelled` is a repeat cancel of a run one already stopped:
-                // nothing is left to stop, and its report was discarded then.
-                Some(t) if t.kind == hrdr_tools::BackgroundKind::Task => {
-                    (false, !t.done, t.cancelled)
-                }
-                _ => (false, false, false),
+            if let Some(t) = v.iter_mut().find(|t| t.id == id) {
+                t.done = true;
+                t.finished_at = Some(cancelled_at);
             }
-        };
+        }
         // Mark the registry entry cancelled. A write sub-agent or background
         // command works in the working dir directly, so cancelling it does NOT
         // undo what it already wrote — whatever it managed before the abort is
@@ -4285,6 +4302,94 @@ mod attachment_tests {
         assert!(
             !err.contains("Its result was delivered"),
             "no report ever reached the parent: {err}"
+        );
+    }
+
+    /// **A cancel classifies the run it is stopping, not the row the abort leaves
+    /// behind.** Dropping an aborted worker's future runs its `RunGuard`, which
+    /// stamps `done = true` on the way out — so a classification read *after* the
+    /// abort and its await sees a settled row for a stretch that was running, and
+    /// answers "nothing was discarded" instead of naming the aborted stretch. That
+    /// is the flake the mock server's macOS run hit. The snapshot is taken before
+    /// the abort, so the worker's own terminal stamp cannot rewrite the verdict.
+    #[tokio::test]
+    async fn cancelling_a_running_stretch_classifies_it_before_the_abort_stamps_it_done() {
+        /// What `RunGuard::drop` does to the row when an aborted worker's future
+        /// is dropped.
+        struct StampDoneOnDrop(Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>, u64);
+
+        impl Drop for StampDoneOnDrop {
+            fn drop(&mut self) {
+                let mut v = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(t) = v.iter_mut().find(|t| t.id == self.1) {
+                    t.done = true;
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        let id = 96;
+        // A first stretch, running with no answer owed yet.
+        register_probe(&live, id, true);
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id,
+                label: "explore".to_string(),
+                ..Default::default()
+            });
+        let handles = bg_handles();
+        let (started, started_wait) = tokio::sync::oneshot::channel();
+        let worker = {
+            let registry = Arc::clone(&ctx.background_tasks);
+            tokio::spawn(async move {
+                let _stamp = StampDoneOnDrop(registry, id);
+                let _ = started.send(());
+                std::future::pending::<()>().await;
+            })
+        };
+        started_wait.await.expect("the worker holds its row open");
+        handles.lock().unwrap().push((id, worker));
+
+        let cancel = TaskCancelTool {
+            bg_handles: Arc::clone(&handles),
+            live: live.clone(),
+        };
+        let out = cancel
+            .execute(serde_json::json!({"id": id}), &ctx)
+            .await
+            .expect("a running first stretch can be cancelled");
+
+        assert!(
+            out.contains(&format!("Cancelled background task #{id}")),
+            "the running stretch is what was stopped, so its report is discarded: {out}"
+        );
+        assert!(out.contains("this aborted the run"), "{out}");
+        assert!(
+            !out.contains("nothing was discarded"),
+            "the abort threw away a stretch that was running: {out}"
+        );
+        let row = ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .expect("the row survives");
+        assert!(
+            row.done && row.finished_at.is_some(),
+            "the aborted row is stamped terminal: {row:?}"
+        );
+        assert!(
+            live.with(|v| v[0].retention.cancelled),
+            "the entry records that the running stretch's report was discarded"
         );
     }
 
