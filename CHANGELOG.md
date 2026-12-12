@@ -6,6 +6,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-12
+
+### Breaking
+
+- **The background-retention constants and entry points are the configurable
+  window's now.** `hrdr_tools::BACKGROUND_COMMAND_RETENTION` is gone — the fixed
+  ten minutes it held is `retention_command_purge_after`, seven days by default
+  (see the retention entry below) — and `run_user_command` is replaced by
+  `start_user_command`, which registers the detached command and returns at once
+  instead of awaiting it. `start_background_command`, `BackgroundCommand` and
+  `StartedBackgroundCommand` are the public entry points beside it.
+  (`crates/hrdr-tools`).
+- **`AgentRegistry::continue_or_finish` returns a `TurnEnd`, not a `bool`.** Its
+  arms say continue, retained for its window (carrying the notify a steer wakes)
+  and released, which a flag could not distinguish. (`crates/hrdr-agent`).
+- **`startup_config_warning` takes the resolved `UiConfig`.** A config warning
+  now also covers a display flag's typo, which only the frontend's
+  already-merged config can see (`hrdr_app::startup_config_warning`).
+  (`crates/hrdr-app`).
+- **`StatusLinePayload::subagents` is a plain list that is always emitted.**
+  `Option<Vec<SubagentShape>>` with `skip_serializing_if` became
+  `Vec<SubagentShape>`, published empty where there are no sub-agents: the
+  counts are always known, so an empty list is a reported zero rather than an
+  unknown, and hudr draws its segment either way
+  (`hrdr_app::StatusLinePayload::subagents`, `crates/hrdr-app`).
+- **`hrdr_tui::ask_trust` takes the resolved `UiConfig` too.** The trust prompt
+  that runs before the TUI starts now paints in the session's glyph mode and
+  colour depth, so `ui: &hrdr_app::UiConfig` replaces `theme: Option<&str>`.
+  (`crates/hrdr-tui`).
+
 ### Added
 
 - **A diagnostics page, and diagnostics that stay off the screen.** The TUI's
@@ -39,10 +69,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A running tool call can be handed to the background instead of killed.**
   `ToolContext::park_intent` (an `Arc<AtomicU8>`, `Kill` by default) says what
   aborting a turn does with the calls it has in flight; in `Park` mode the batch
-  guard moves each running `detachable()` call (default `false`; `shell` and MCP
-  tools opt in) into a `BackgroundKind::Tool` registry entry, labelled by
-  `background_label()`, which settles with the call's own result and is
-  delivered like any other background task's. A non-detachable call is kept
+  guard moves each running `detachable()` call (default `false`; `shell`, the
+  web tools and MCP tools opt in) into a `BackgroundKind::Tool` registry entry,
+  labelled by `background_label()`, which settles with the call's own result and
+  is delivered like any other background task's. A non-detachable call is kept
   running and waited out before the flush's next turn, so the model never works
   on a tree a tool is still writing. Every existing abort — Esc-Esc, cancel,
   quit — stays kill-only. The dangling-call repair answers a parked call with
@@ -53,37 +83,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Ctrl+Enter sends the queued messages now.** It submits the composer through
   Enter's own path, interrupts the reply in flight, awaits the reaped turn and
   any waited-out tool call, then launches a turn with the whole queue — nothing
-  is lost. Detachable calls (`shell`, MCP) keep running in the background; fast
-  calls are waited out and their results are delivered. Empty queue plus empty
-  composer, and compaction, are no-ops; peer messages stay on the normal queue.
-  Plain mode no longer treats Ctrl+Enter as Enter, and the chord is intercepted
-  above the editor so vim Insert gets it too; a terminal that does not report
-  modifiers cannot distinguish it from Enter. (`crates/hrdr-editor`,
-  `crates/hrdr-tui`).
+  is lost. Detachable calls (`shell`, the web tools, MCP) keep running in the
+  background; fast calls are waited out and their results are delivered. Empty
+  queue plus empty composer, and compaction, are no-ops; peer messages stay on
+  the normal queue. Plain mode no longer treats Ctrl+Enter as Enter, and the
+  chord is intercepted above the editor so vim Insert gets it too; a terminal
+  that does not report modifiers cannot distinguish it from Enter.
+  (`crates/hrdr-editor`, `crates/hrdr-tui`).
 
 - **A finished sub-agent stays addressable, so work can be sent back to it.**
   For its retention window — `retention_subagent_purge_after`, seven days by
-  default instead of the fixed ten minutes it used to be, counted from the
-  moment it settles — a finished `task` run keeps its own agent — whether or not
-  the parent has drained its report yet: `task_steer` — or a message typed into
-  its pane — is accepted, wakes the run's waiting task and starts another turn
-  on the same `Agent`, with the context the first turn built. `0` disables the
-  purge, and for a live run that means it is never released: its window never
-  closes, so it stays steerable until the process ends. The report of each
-  settle is published immediately, so the parent's wake-up never waits on the
-  window; the entry and its background row stay until it closes, then are pruned
-  as before — a continuation still waiting for a sub-agent slot keeps its row
-  even past the window, so a report published after it is not lost. A refusal
-  now names which end the run had: a closed window quotes that window, a failed
-  turn or a cancelled run names none, and the never-release setting says so
-  rather than naming a window. The retention sweep leaves a transcript alone
-  while the run can still be steered into it — running, still waiting for a
-  prompt, or settled inside its window — so a steered stretch no longer appends
-  to a file the sweep compressed or purged. `/reload` re-resolves the live
-  window, so an edited `retention_subagent_purge_after` applies to the next
-  settle and to the sweep's keep set, while a wait already armed keeps the
-  window it started with. (`crates/hrdr-tools`, `crates/hrdr-agent`,
-  `crates/hrdr-tui`).
+  default instead of exiting at once, counted from the moment it settles — a
+  finished `task` run keeps its own agent — whether or not the parent has
+  drained its report yet: `task_steer` — or a message typed into its pane — is
+  accepted, wakes the run's waiting task and starts another turn on the same
+  `Agent`, with the context the first turn built. `0` disables the purge, and
+  for a live run that means it is never released: its window never closes, so it
+  stays steerable until the process ends. The report of each settle is published
+  immediately, so the parent's wake-up never waits on the window; the entry and
+  its background row stay until it closes, then are pruned as before — a
+  continuation still waiting for a sub-agent slot keeps its row even past the
+  window, so a report published after it is not lost. A refusal now names which
+  end the run had: a closed window quotes that window, a failed turn or a
+  cancelled run names none, and the never-release setting says so rather than
+  naming a window. The retention sweep leaves a transcript alone while the run
+  can still be steered into it — running, still waiting for a prompt, or settled
+  inside its window — so a steered stretch no longer appends to a file the sweep
+  compressed or purged. `/reload` re-resolves the live window, so an edited
+  `retention_subagent_purge_after` applies to the next settle and to the sweep's
+  keep set, while a wait already armed keeps the window it started with.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
 
 - **The embedded hudr bar shows running background commands and always shows the
   sub-agent count.** hudr is bumped to 0.4.2, and hrdr now feeds the payload's
@@ -160,10 +189,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   box, with a title row and a clickable `[X]` at its right end; Esc and Ctrl+C
   still close them, and a click elsewhere on the page does not.
   (`crates/hrdr-tui`).
-- **`hrdr-app`'s public `MESSAGE_CAP` is renamed `MESSAGE_MAX_BYTES`.** The
-  constant caps how much of one stored diagnostics message the error ring keeps,
-  and the name now says what it counts; its value and behaviour are unchanged.
-  (`crates/hrdr-app`).
 
 ## [0.24.0] - 2026-12-12
 
@@ -8949,7 +8974,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/kryptic-sh/hrdr/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/kryptic-sh/hrdr/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kryptic-sh/hrdr/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/kryptic-sh/hrdr/compare/v0.21.0...v0.22.0
