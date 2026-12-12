@@ -412,8 +412,11 @@ fn draw_notice_popup(
     let mut lines: Vec<Line> = body
         .lines()
         .map(|l| {
+            // Command output and spooled logs reach a popup verbatim — a raw ESC
+            // in one must not become a buffer symbol, or writing the frame would
+            // clear the screen or spoof a cursor.
             Line::from(Span::styled(
-                l.to_string(),
+                expand_tabs(l),
                 Style::default().fg(theme.assistant).bg(bg),
             ))
         })
@@ -1812,9 +1815,11 @@ fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
             text.push_str(last);
         }
         // Truncated, not wrapped: one command is one click target, and a
-        // wrapped row would shift every hit below it.
+        // wrapped row would shift every hit below it. Sanitized first: the log
+        // line is the command's own raw output, and a raw ESC in it must not
+        // reach the terminal as a live escape.
         lines.push(Line::from(Span::styled(
-            truncate_columns(&text, inner),
+            truncate_columns(&expand_tabs(&text), inner),
             Style::default().fg(app.theme.warn).bg(bg),
         )));
         hits.push((row, RowHit::Background(command.id)));

@@ -548,11 +548,7 @@ impl App {
             }
             return;
         }
-        if self
-            .user_shell
-            .as_ref()
-            .is_some_and(|shell| !shell.handle.is_finished())
-        {
+        if self.user_command_running() {
             if trace {
                 trace_wake(format_args!(
                     "maybe_deliver_peer user_shell pending={pending}"

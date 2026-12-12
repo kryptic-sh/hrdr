@@ -619,58 +619,21 @@ impl Tool for ShellTool {
             if !ctx.cwd.is_dir() {
                 bail!("working directory does not exist: {}", ctx.cwd.display());
             }
-            let id = crate::BackgroundTask::next_id();
-            let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
-            let preview = crate::truncate(a.command.trim(), 60).replace(['\n', '\r'], " ");
-            let label = format!("{}: {preview}", a.command_type.label_prefix());
-            // Push BEFORE spawning so `task_cancel {id}` and the panel can see
-            // the entry as soon as this call returns.
-            {
-                let mut v = ctx
-                    .background_tasks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                v.push(crate::BackgroundTask {
-                    id,
-                    kind: crate::BackgroundKind::Command,
+            let started = start_background_command(
+                ctx,
+                BackgroundCommand {
+                    cmd,
+                    command: a.command,
+                    timeout,
+                    raised_from,
+                    keep_ansi: a.keep_ansi,
                     command_type: a.command_type,
                     tool_id: ctx.call_id.clone(),
-                    label,
-                    log: String::new(),
-                    done: false,
-                    result: None,
-                    delivered: false,
-                    cancelled: false,
-                    finished_at: None,
-                    cancel_notify: Some(std::sync::Arc::clone(&cancel)),
-                });
-            }
-            // Detached context: replace the foreground tool call's stream sink
-            // with a private bounded channel that feeds `BackgroundTask.log`, so
-            // the foreground call's stream closes immediately when we return.
-            let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<String>(128);
-            let mut bg_ctx = ctx.clone();
-            bg_ctx.stream = Some(log_tx);
-            let log_tasks = std::sync::Arc::clone(&bg_ctx.background_tasks);
-            tokio::spawn(async move {
-                while let Some(chunk) = log_rx.recv().await {
-                    append_background_log(&log_tasks, id, &chunk);
-                }
-            });
-            let job = BackgroundCommandJob {
-                id,
-                cmd,
-                command: a.command,
-                timeout,
-                raised_from,
-                keep_ansi: a.keep_ansi,
-                cancel,
-                bg_ctx,
-            };
-            tokio::spawn(async move {
-                run_background_command(job).await;
-            });
+                },
+            );
             let type_label = a.command_type.as_str();
+            let id = started.id;
+            let preview = started.preview;
             return Ok(format!(
                 "started background command #{id} ({type_label}) — running `{preview}`; you'll \
                  be woken with its output and exit status when it finishes. Cancel with \
@@ -761,6 +724,105 @@ fn append_background_log(
         entry.log = entry.log[start..].to_string();
     }
     entry.log.push_str(chunk);
+}
+
+/// A command to run detached: everything [`start_background_command`] needs
+/// besides the [`ToolContext`] whose registry it lands in.
+pub struct BackgroundCommand {
+    /// The configured process — sandboxed by `shell`, unconfined for a
+    /// user-typed `!command`.
+    pub cmd: tokio::process::Command,
+    /// The command string as written, for the label and the wake report.
+    pub command: String,
+    pub timeout: Duration,
+    /// The deadline the caller asked for, when the tool timeout floor raised it
+    /// (see `crate::floored_timeout_secs`); reported in the result.
+    pub raised_from: Option<u64>,
+    pub keep_ansi: bool,
+    /// Panel classification (`normal`, `watch` or `verify`).
+    pub command_type: crate::ShellCommandType,
+    /// The tool call that started it, so the panel can jump to that call.
+    pub tool_id: Option<String>,
+}
+
+/// What [`start_background_command`] hands back.
+pub struct StartedBackgroundCommand {
+    /// Registry id: the panel row, `/background <id>`, the wake notice.
+    pub id: u64,
+    /// The one-line command preview carried in the entry's label.
+    pub preview: String,
+}
+
+/// Start `spec` detached: register its [`crate::BackgroundKind::Command`] entry,
+/// pump the run's live output into that entry's ring-buffered log, and spawn the
+/// supervisor that records its result on completion. Returns as soon as the
+/// entry exists — neither caller waits for the command.
+///
+/// Push before spawning: `task_cancel {id}` and the panel have to see the entry
+/// as soon as this returns.
+pub fn start_background_command(
+    ctx: &ToolContext,
+    spec: BackgroundCommand,
+) -> StartedBackgroundCommand {
+    let BackgroundCommand {
+        cmd,
+        command,
+        timeout,
+        raised_from,
+        keep_ansi,
+        command_type,
+        tool_id,
+    } = spec;
+    let id = crate::BackgroundTask::next_id();
+    let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
+    let preview = crate::truncate(command.trim(), 60).replace(['\n', '\r'], " ");
+    let label = format!("{}: {preview}", command_type.label_prefix());
+    {
+        let mut v = ctx
+            .background_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        v.push(crate::BackgroundTask {
+            id,
+            kind: crate::BackgroundKind::Command,
+            command_type,
+            tool_id,
+            label,
+            log: String::new(),
+            done: false,
+            result: None,
+            delivered: false,
+            cancelled: false,
+            finished_at: None,
+            cancel_notify: Some(std::sync::Arc::clone(&cancel)),
+        });
+    }
+    // Detached context: replace the caller's stream sink with a private bounded
+    // channel that feeds `BackgroundTask.log`, so the caller's stream closes
+    // immediately when this returns.
+    let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<String>(128);
+    let mut bg_ctx = ctx.clone();
+    bg_ctx.stream = Some(log_tx);
+    let log_tasks = std::sync::Arc::clone(&bg_ctx.background_tasks);
+    tokio::spawn(async move {
+        while let Some(chunk) = log_rx.recv().await {
+            append_background_log(&log_tasks, id, &chunk);
+        }
+    });
+    let job = BackgroundCommandJob {
+        id,
+        cmd,
+        command,
+        timeout,
+        raised_from,
+        keep_ansi,
+        cancel,
+        bg_ctx,
+    };
+    tokio::spawn(async move {
+        run_background_command(job).await;
+    });
+    StartedBackgroundCommand { id, preview }
 }
 
 struct BackgroundCommandJob {
@@ -1411,26 +1473,39 @@ fn finish(
     })
 }
 
-/// Run a user-typed shell command with no sandbox and no guardrails — the
-/// user's own shell, not the model's. Returns the full [`CommandRun`] so the
-/// caller can format the history note and result.
+/// Start a user-typed shell command detached, with no sandbox and no guardrails
+/// — the user's own shell, not the model's. It registers the same
+/// [`crate::BackgroundKind::Command`] entry a `shell` call with
+/// `background: true` does, so it returns immediately, streams into the
+/// background panel, and its output reaches the conversation as a normal
+/// background delivery when it finishes.
 ///
 /// "No guardrails" means the configured command rules in [`ToolContext`], which
 /// the caller empties. It does **not** mean unfiltered: the secret-file line
-/// filter and the diff redactor live in [`run_streamed_command`] itself and
-/// apply here too, so `!ls` will not show the user a line naming `.env` and
-/// `!git diff` comes back redacted. That is deliberate — this output is put
+/// filter and the diff redactor live in `run_streamed_command` itself and
+/// apply here too, so a `!command` will not show the user a line naming `.env`
+/// and `!git diff` comes back redacted. That is deliberate — this output is put
 /// into the model's history as well as on the user's screen — but it is not
 /// what "no guardrails" says on its own.
-pub async fn run_user_command(
+pub fn start_user_command(
     shell: Shell,
     command: &str,
     timeout: Duration,
     keep_ansi: bool,
     ctx: &ToolContext,
-) -> Result<CommandRun> {
-    let cmd = shell.command(command);
-    run_streamed_command(cmd, command, timeout, keep_ansi, ctx).await
+) -> StartedBackgroundCommand {
+    start_background_command(
+        ctx,
+        BackgroundCommand {
+            cmd: shell.command(command),
+            command: command.to_string(),
+            timeout,
+            raised_from: None,
+            keep_ansi,
+            command_type: crate::ShellCommandType::Normal,
+            tool_id: None,
+        },
+    )
 }
 
 /// Trim already-bounded display text down to `max_bytes` and `max_lines`,
@@ -1577,6 +1652,80 @@ mod tests {
                 .to_string();
             assert!(error.contains("not available"), "{error}");
         }
+    }
+
+    /// A user-typed `!command` starts the same detached
+    /// [`crate::BackgroundKind::Command`] entry a `shell` call with
+    /// `background: true` does — the `<type>: <preview>` label, no tool call
+    /// behind it, a live log, and a result + finish time once it completes.
+    #[tokio::test]
+    async fn start_user_command_registers_a_detached_command() {
+        let Some(shell) = super::Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = crate::ToolContext::new(dir.path());
+        // What the TUI does for the user's own shell: no guardrails, and the
+        // session agent's registry so the panel and `drain_background` see it.
+        ctx.guardrails = std::sync::Arc::new(Vec::new());
+        let started = super::start_user_command(
+            shell,
+            "echo user-bg",
+            std::time::Duration::from_secs(30),
+            true,
+            &ctx,
+        );
+        assert_eq!(started.preview, "echo user-bg");
+
+        let entry = {
+            let tasks = ctx.background_tasks.lock().unwrap();
+            tasks
+                .iter()
+                .find(|t| t.id == started.id)
+                .cloned()
+                .expect("the entry is registered before the call returns")
+        };
+        assert_eq!(entry.kind, crate::BackgroundKind::Command);
+        assert_eq!(entry.label, "shell: echo user-bg");
+        assert_eq!(entry.tool_id, None, "no tool call started it");
+        assert!(entry.cancel_notify.is_some(), "a cancel can stop it");
+        assert!(!entry.done, "it is registered as running");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let done = ctx
+                .background_tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t.id == started.id && t.done);
+            if done {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the command never finished"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let entry = {
+            let tasks = ctx.background_tasks.lock().unwrap();
+            tasks
+                .iter()
+                .find(|t| t.id == started.id)
+                .cloned()
+                .expect("a finished command is retained")
+        };
+        assert!(!entry.cancelled);
+        assert!(entry.finished_at.is_some(), "the completion is stamped");
+        assert!(
+            entry
+                .result
+                .as_deref()
+                .is_some_and(|r| r.contains("user-bg")),
+            "the result carries the output: {:?}",
+            entry.result
+        );
     }
 
     /// With Git installed, Windows sessions get Git Bash ahead of PowerShell.

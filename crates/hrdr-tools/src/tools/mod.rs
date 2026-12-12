@@ -134,7 +134,10 @@ pub use ls::LsTool;
 pub use read::ReadTool;
 pub use replace::ReplaceTool;
 pub use secret_diff::redact_secret_diffs;
-pub use shell::{CommandRun, Shell, ShellTool, available_shell_tools, run_user_command};
+pub use shell::{
+    BackgroundCommand, CommandRun, Shell, ShellTool, StartedBackgroundCommand,
+    available_shell_tools, start_background_command, start_user_command,
+};
 pub use todo::{TodoTool, todo_is_blocked, waits_on_running_watch, watch_dependents_note};
 pub use tree::TreeTool;
 pub use write::WriteTool;

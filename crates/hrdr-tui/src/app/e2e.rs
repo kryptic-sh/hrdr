@@ -7917,8 +7917,8 @@ async fn an_empty_turn_does_not_mint_a_blank_session() {
     let mut h = Harness::new(vec![]).await;
     assert!(h.app.state().id.is_none(), "nothing saved yet");
 
-    // What `finish_user_shell` does once a `!command` ends: the note is already in the
-    // agent's history, and an empty turn hands it to the model.
+    // What the background wake does once a `!command` ends: the delivery is
+    // already in the agent's history, and an empty turn hands it to the model.
     h.app.reserve_session_id("");
     assert!(
         h.app.state().id.is_none(),
@@ -10290,27 +10290,72 @@ fn no_user_shell() -> bool {
     )
 }
 
-/// `!command` runs the shell directly: the output streams into a transcript
-/// tool block, and on ToolEnd the command + output are committed through the
-/// same plumbing as a finished turn — the user note enters the agent's
-/// history synchronously and an autosave writes the session, so nothing rides
-/// a later turn's save. No model turn is spawned.
+/// Poll the shared background registry until `pred` holds for entry `id`.
+///
+/// A detached command's supervisor is a spawned task, so its entry flips to done
+/// on its own schedule — the test waits for the state it is about rather than
+/// sleeping a fixed time.
+async fn wait_for_background_entry(
+    h: &Harness,
+    id: u64,
+    what: &str,
+    pred: impl Fn(&hrdr_tools::BackgroundTask) -> bool,
+) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let hit = h
+            .app
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.id == id)
+            .is_some_and(&pred);
+        if hit {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// A `!command` runs detached — exactly the run `shell` with `background: true`
+/// gets. It returns at once (the composer takes the next prompt), registers a
+/// background panel row and the status count, and its output reaches the model
+/// as one normal background delivery when it finishes. It is not a tool call:
+/// no transcript tool block opens.
 #[tokio::test]
-async fn bang_runs_a_user_shell_command_and_records_it() {
+async fn bang_command_runs_in_the_background_and_delivers_its_result_once() {
     if no_user_shell() {
         return;
     }
     let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    h.type_str("!echo hello-from-shell");
+    // A native status bar so the running count is part of the render, and a
+    // reply per turn: the second prompt's turn, then the wake-up turn that
+    // delivers the command's result.
+    let mut h = Harness::build_with_ui(
+        vec![
+            MockReply::Text("first".to_string()),
+            MockReply::Text("second".to_string()),
+            MockReply::Text("third".to_string()),
+        ],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.statusbar_renderer = Some("native".to_string()),
+    )
+    .await;
+
+    h.type_str("!sleep 1; echo user-bg");
     h.press(KeyCode::Enter);
     assert!(!h.app.running(), "no model turn spawns for a !command");
     assert!(
-        h.app
+        !h.app
             .transcript()
             .iter()
             .any(|e| matches!(&e.kind, EntryKind::Tool { .. })),
-        "the tool block opened synchronously: {:?}",
+        "a !command is not a tool call and opens no transcript block: {:?}",
         h.app
             .transcript()
             .iter()
@@ -10318,80 +10363,123 @@ async fn bang_runs_a_user_shell_command_and_records_it() {
             .collect::<Vec<_>>()
     );
 
-    // Drain the events the spawned shell task sends until the block closes.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !h
+    let (id, label) = h
         .app
-        .transcript()
+        .background_tasks
+        .lock()
+        .unwrap()
         .iter()
-        .any(|e| matches!(&e.kind, EntryKind::Tool { done: true, .. }))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "shell events never arrived"
-        );
-        match tokio::time::timeout(std::time::Duration::from_secs(5), h.rx.recv()).await {
-            Ok(Some(msg)) => h.app.on_turn_msg(msg),
-            Ok(None) => panic!("channel closed before the shell finished"),
-            Err(_) => panic!("timed out waiting for shell events"),
-        }
-    }
-    // The lone tool call collapses behind its summary; fan it out so the
-    // shell output renders.
-    h.app.verbose = true;
-    let screen = h.render();
+        .find(|t| t.kind == hrdr_tools::BackgroundKind::Command)
+        .map(|t| (t.id, t.label.clone()))
+        .expect("the command registered a BackgroundKind::Command entry");
+    assert_eq!(
+        label, "shell: sleep 1; echo user-bg",
+        "the label is the same `<type>: <preview>` a detached `shell` writes"
+    );
+    assert_eq!(
+        h.app.running_background_commands(),
+        1,
+        "the status bar counts it as a running command"
+    );
+    let screen = h.render_h(50);
     assert!(
-        screen.contains("hello-from-shell"),
-        "output in the transcript:\n{screen}"
+        screen.contains(&format!("#{id} {label}")),
+        "the command has a background panel row:\n{screen}"
+    );
+    assert!(
+        screen.contains(" bg 1 "),
+        "the status bar shows the running count:\n{screen}"
     );
 
-    // ToolEnd committed the note synchronously — same plumbing as a turn.
-    let noted = h.app.agent.try_lock().is_ok_and(|a| {
-        a.messages_owned().iter().any(|m| {
-            m.content
-                .as_deref()
-                .is_some_and(|c| c.contains("hello-from-shell") && c.contains("I ran"))
-        })
-    });
-    assert!(noted, "the history note landed with ToolEnd");
+    // The composer came back at once: a second prompt is typed and sent while
+    // the command is still running, and it opens its own turn immediately.
+    h.type_str("second prompt");
+    assert_eq!(
+        h.app.editor.content(),
+        "second prompt",
+        "the composer takes input while the command runs"
+    );
+    h.press(KeyCode::Enter);
+    assert!(
+        h.app.running(),
+        "the second prompt started its own turn at once"
+    );
+    h.pump().await;
 
-    // …and autosaved: the session file already carries the note and the
-    // closed tool block, not "whenever the next turn saves". The write is
-    // off-thread; wait for its SaveDone first.
+    // The command finishes on its own; whatever that turn delivered, the idle
+    // wake delivers the rest.
+    wait_for_background_entry(&h, id, "the !command never finished", |t| t.done).await;
+    h.app.maybe_deliver_background();
+    h.pump().await;
+
+    // The result is a normal background delivery, and it lands exactly once.
+    let delivery_prefix = format!("[Background task #{id} (");
+    let messages = h.app.agent.try_lock().expect("idle").messages_owned();
+    let deliveries: Vec<&str> = messages
+        .iter()
+        .filter_map(|m| m.content.as_deref())
+        .filter(|c| c.contains(&delivery_prefix))
+        .collect();
+    assert_eq!(
+        deliveries.len(),
+        1,
+        "the completion is delivered to the agent exactly once: {deliveries:?}"
+    );
+    assert!(
+        deliveries[0].contains(&label) && deliveries[0].contains("user-bg"),
+        "the delivery names the command and carries its output: {}",
+        deliveries[0]
+    );
+
+    let (result, finished_at, delivered) = {
+        let tasks = h.app.background_tasks.lock().unwrap();
+        let t = tasks
+            .iter()
+            .find(|t| t.id == id)
+            .expect("a finished command is retained for /background");
+        (t.result.clone(), t.finished_at, t.delivered)
+    };
+    assert!(
+        result.as_deref().is_some_and(|r| r.contains("user-bg")),
+        "the entry carries the command's output: {result:?}"
+    );
+    assert!(
+        finished_at.is_some(),
+        "the completion stamped the entry's finish time"
+    );
+    assert!(delivered, "the entry is marked delivered");
+
+    // The delivery is part of the conversation, so it is in the saved session:
+    // a resume sees that the command ran and what it printed.
     h.save_drain().await;
-    // The ToolEnd autosave filed the session under the session's own cwd (the
-    // state mirror it wrote); `current_cwd()` would fall back to the process
-    // cwd while the follow-up turn still holds the agent lock, so load where
-    // the save actually went.
-    let cwd = h.app.state().cwd.clone();
     let id = h
         .app
         .state()
         .id
         .clone()
-        .expect("the !command's autosave assigned a session id");
-    let loaded = hrdr_app::Session::load(&cwd, &id, true).expect("session file written on ToolEnd");
+        .expect("the delivery turn autosaved a session");
+    let loaded =
+        hrdr_app::Session::load(&h.app.current_cwd(), &id, true).expect("session file written");
     assert!(
-        loaded.state.messages.iter().any(|m| {
-            m.content
-                .as_deref()
-                .is_some_and(|c| c.contains("hello-from-shell") && c.contains("I ran"))
-        }),
-        "the note persisted"
-    );
-    assert!(
-        loaded.state.transcript.iter().any(|e| {
-            matches!(&e.kind, EntryKind::Tool { done: true, result, .. }
-                if result.contains("hello-from-shell"))
-        }),
-        "the tool block persisted"
+        loaded.state.transcript.iter().any(|e| matches!(
+            &e.kind,
+            EntryKind::Notice(t) if t.contains("user-bg")
+        )) || loaded
+            .state
+            .messages
+            .iter()
+            .any(|m| m.content.as_deref().is_some_and(|c| c.contains("user-bg"))),
+        "the command's result survives the resume, in the transcript or the history"
     );
 }
 
 /// A `!command` printing raw ESC sequences must not reach the terminal as a
 /// live escape — the render sanitizer replaces control bytes with a visible
-/// cell before they become buffer symbols. Without it, `\x1b[2J` (clear
-/// screen) or `\x1b[?25l` (hide cursor) would be written straight through.
+/// cell before they become buffer symbols. A `!command`'s output reaches the
+/// screen through the background panel row and its `/background` detail popup,
+/// so those are the surfaces that have to defuse it; without the sanitizer,
+/// `\x1b[2J` (clear screen) or `\x1b[?25l` (hide cursor) would be written
+/// straight through.
 #[tokio::test]
 async fn a_hostile_shell_outputs_esc_never_reaches_the_terminal_buffer() {
     if no_user_shell() {
@@ -10403,30 +10491,41 @@ async fn a_hostile_shell_outputs_esc_never_reaches_the_terminal_buffer() {
     h.type_str(r"!printf 'esc:\x1b[2J\x1b[?25l done'");
     h.press(KeyCode::Enter);
 
-    // Drain the shell's events until the block closes.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !h
+    let id = h
         .app
-        .transcript()
+        .background_tasks
+        .lock()
+        .unwrap()
         .iter()
-        .any(|e| matches!(&e.kind, EntryKind::Tool { done: true, .. }))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "shell events never arrived"
-        );
-        match tokio::time::timeout(std::time::Duration::from_secs(5), h.rx.recv()).await {
-            Ok(Some(msg)) => h.app.on_turn_msg(msg),
-            Ok(None) => panic!("channel closed before the shell finished"),
-            Err(_) => panic!("timed out waiting for shell events"),
-        }
-    }
-    h.app.verbose = true;
-    let screen = h.render();
-    assert!(screen.contains("esc:"), "the output is on screen: {screen}");
+        .find(|t| t.kind == hrdr_tools::BackgroundKind::Command)
+        .map(|t| t.id)
+        .expect("the command registered a background entry");
+    // Wait for the output to reach the entry's live log and for the run to end,
+    // so the assertions below read a settled log rather than a partial one.
+    wait_for_background_entry(&h, id, "the command's output never streamed", |t| {
+        t.log.contains("esc:")
+    })
+    .await;
+    wait_for_background_entry(&h, id, "the command never finished", |t| t.done).await;
+
+    // The panel row shows the log's last line while it runs.
+    let screen = h.render_h(50);
     assert!(
-        screen.contains("done"),
-        "the output after the escape is on screen: {screen}"
+        !screen.contains('\x1b'),
+        "no raw ESC byte reaches the rendered panel: {screen:?}"
+    );
+
+    h.submit(&format!("/background {id}")).await;
+    let popup = h.app.popup.as_ref().expect("the detail popup opened");
+    assert!(
+        popup.text.contains("esc:"),
+        "the popup shows the command's log: {}",
+        popup.text
+    );
+    let screen = h.render();
+    assert!(
+        screen.contains("esc:") && screen.contains("done"),
+        "the output is on screen: {screen}"
     );
     assert!(
         !screen.contains('\x1b'),
@@ -10441,8 +10540,8 @@ async fn a_hostile_shell_outputs_esc_never_reaches_the_terminal_buffer() {
 
 /// `:!command` is the `!` shell escape under the ex-style prefix — vim
 /// muscle memory types `:!git status` and means the shell, not a command
-/// named `!`. It takes the exact `!` path: no model turn spawns, the
-/// output streams into a tool block, and ToolEnd commits the note.
+/// named `!`. It takes the exact `!` path: no model turn spawns, and the
+/// command registers the same detached background run.
 #[tokio::test]
 async fn colon_bang_runs_the_same_user_shell_command() {
     if no_user_shell() {
@@ -10453,55 +10552,44 @@ async fn colon_bang_runs_the_same_user_shell_command() {
     h.type_str(":!echo hello-from-colon-bang");
     h.press(KeyCode::Enter);
     assert!(!h.app.running(), "no model turn spawns for a :!command");
+
+    let (id, label) = h
+        .app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t.kind == hrdr_tools::BackgroundKind::Command)
+        .map(|t| (t.id, t.label.clone()))
+        .expect("the :!command registered a background entry");
+    assert_eq!(label, "shell: echo hello-from-colon-bang", "{label}");
     assert!(
-        h.app
+        !h.app
             .transcript()
             .iter()
             .any(|e| matches!(&e.kind, EntryKind::Tool { .. })),
-        "the tool block opened synchronously"
+        "no transcript tool block opens"
     );
 
-    // Drain the events the spawned shell task sends until the block closes.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !h
+    wait_for_background_entry(&h, id, "the :!command never finished", |t| t.done).await;
+    let result = h
         .app
-        .transcript()
+        .background_tasks
+        .lock()
+        .unwrap()
         .iter()
-        .any(|e| matches!(&e.kind, EntryKind::Tool { done: true, .. }))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "shell events never arrived"
-        );
-        match tokio::time::timeout(std::time::Duration::from_secs(5), h.rx.recv()).await {
-            Ok(Some(msg)) => h.app.on_turn_msg(msg),
-            Ok(None) => panic!("channel closed before the shell finished"),
-            Err(_) => panic!("timed out waiting for shell events"),
-        }
-    }
-    // The lone tool call collapses behind its summary; fan it out so the
-    // shell output renders.
-    h.app.verbose = true;
-    let screen = h.render();
+        .find(|t| t.id == id)
+        .and_then(|t| t.result.clone())
+        .expect("the entry carries its result");
     assert!(
-        screen.contains("hello-from-colon-bang"),
-        "output in the transcript:\n{screen}"
+        result.contains("hello-from-colon-bang"),
+        "the command's output is the entry's result: {result}"
     );
-    let noted = h.app.agent.try_lock().is_ok_and(|a| {
-        a.messages_owned().iter().any(|m| {
-            m.content
-                .as_deref()
-                .is_some_and(|c| c.contains("hello-from-colon-bang") && c.contains("I ran"))
-        })
-    });
-    assert!(noted, "the history note landed with ToolEnd");
 }
 
 /// A second `!command` typed while one is already running is refused before
-/// anything is minted or recorded: no tool id, no session reservation, no
-/// ToolStart. On the pre-fix code the refused submission opened a second
-/// `done: false` block that nothing ever closed, and it resurfaced as a
-/// settled-failed block on resume.
+/// anything is registered: no panel row, no delivery owed, no transcript
+/// artifact — the slot frees when the first one finishes.
 #[tokio::test]
 async fn a_second_bang_command_while_one_runs_leaves_no_phantom_block() {
     if no_user_shell() {
@@ -10512,23 +10600,30 @@ async fn a_second_bang_command_while_one_runs_leaves_no_phantom_block() {
     // A command that stays alive long enough for a second submission.
     h.type_str("!sleep 2");
     h.press(KeyCode::Enter);
-    assert!(
-        h.app
-            .transcript()
-            .iter()
-            .any(|e| matches!(&e.kind, EntryKind::Tool { done: false, .. })),
-        "the first !command's block opened"
-    );
-    // The second !command is refused, with no transcript artifact.
+    let first = h
+        .app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t.kind == hrdr_tools::BackgroundKind::Command)
+        .map(|t| t.id)
+        .expect("the first !command registered an entry");
+    // The second !command is refused, with no registry artifact.
     h.type_str("!echo hi");
     h.press(KeyCode::Enter);
-    let open = h
+    let commands = h
         .app
-        .transcript()
+        .background_tasks
+        .lock()
+        .unwrap()
         .iter()
-        .filter(|e| matches!(&e.kind, EntryKind::Tool { done: false, .. }))
+        .filter(|t| t.kind == hrdr_tools::BackgroundKind::Command)
         .count();
-    assert_eq!(open, 1, "the rejected command must not open a second block");
+    assert_eq!(
+        commands, 1,
+        "the rejected command must not register a second entry"
+    );
     assert!(
         h.app
             .toasts
@@ -10536,41 +10631,24 @@ async fn a_second_bang_command_while_one_runs_leaves_no_phantom_block() {
             .is_some_and(|t| t.contains("already running")),
         "the refusal message is shown"
     );
-    // Drain until the first block closes; there must still be exactly one
-    // tool block total — the rejected command never appears.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !h
-        .app
-        .transcript()
-        .iter()
-        .any(|e| matches!(&e.kind, EntryKind::Tool { done: true, .. }))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "shell events never arrived"
-        );
-        match tokio::time::timeout(std::time::Duration::from_secs(5), h.rx.recv()).await {
-            Ok(Some(msg)) => h.app.on_turn_msg(msg),
-            Ok(None) => panic!("channel closed before the shell finished"),
-            Err(_) => panic!("timed out waiting for shell events"),
-        }
-    }
-    let total = h
-        .app
-        .transcript()
-        .iter()
-        .filter(|e| matches!(&e.kind, EntryKind::Tool { .. }))
-        .count();
-    assert_eq!(
-        total,
-        1,
-        "only the first command's block exists: {:?}",
-        h.app
+    assert!(
+        !h.app
             .transcript()
             .iter()
-            .map(|e| &e.kind)
-            .collect::<Vec<_>>()
+            .any(|e| matches!(&e.kind, EntryKind::Tool { .. })),
+        "neither command opened a transcript tool block"
     );
+
+    // Once the first finishes, the slot frees and a new command is accepted.
+    wait_for_background_entry(&h, first, "the first !command never finished", |t| t.done).await;
+    h.type_str("!echo after");
+    h.press(KeyCode::Enter);
+    let accepted = h.app.background_tasks.lock().unwrap().iter().any(|t| {
+        t.kind == hrdr_tools::BackgroundKind::Command
+            && t.id != first
+            && t.label == "shell: echo after"
+    });
+    assert!(accepted, "a new !command is accepted once the slot is free");
 }
 
 /// **`!command` runs as the user, with no OS confinement — and nothing else does.**
@@ -10614,23 +10692,16 @@ async fn a_bang_command_runs_unsandboxed() {
     h.type_str(&format!("!touch {}", probe.display()));
     h.press(KeyCode::Enter);
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !h
+    let id = h
         .app
-        .transcript()
+        .background_tasks
+        .lock()
+        .unwrap()
         .iter()
-        .any(|e| matches!(&e.kind, EntryKind::Tool { done: true, .. }))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "shell events never arrived"
-        );
-        match tokio::time::timeout(std::time::Duration::from_secs(5), h.rx.recv()).await {
-            Ok(Some(msg)) => h.app.on_turn_msg(msg),
-            Ok(None) => panic!("channel closed before the shell finished"),
-            Err(_) => panic!("timed out waiting for shell events"),
-        }
-    }
+        .find(|t| t.kind == hrdr_tools::BackgroundKind::Command)
+        .map(|t| t.id)
+        .expect("the command registered a background entry");
+    wait_for_background_entry(&h, id, "the !command never finished", |t| t.done).await;
 
     assert!(
         probe.exists(),
@@ -10639,48 +10710,12 @@ async fn a_bang_command_runs_unsandboxed() {
     );
 }
 
-/// The live-output cap itself, with nothing racing it: twice the cap is already
-/// waiting in the stream and the consumer never falls behind, so every byte the
-/// forwarder lets through arrives. Without the cap all of it would.
+/// A `!command` that dumps far more than the result cap must not grow memory to
+/// match: the entry's live log stays inside its ring, the pipes are drained for
+/// the whole run (so nothing backs up and deadlocks), and the settled result
+/// stays bounded while the complete output sits in the spool.
 #[tokio::test]
-async fn live_bang_output_stops_growing_at_the_cap() {
-    let chunk = format!("{}\n", "x".repeat(1023));
-    let chunks = 2 * super::USER_SHELL_LIVE_OUTPUT_CAP / chunk.len();
-    let (stream_tx, stream_rx) = tokio::sync::mpsc::channel(chunks);
-    for _ in 0..chunks {
-        stream_tx.try_send(chunk.clone()).unwrap();
-    }
-    drop(stream_tx);
-    let (tx, mut rx) = tokio::sync::mpsc::channel(chunks);
-    super::forward_user_shell_output(stream_rx, tx, "bang".to_string()).await;
-
-    let mut forwarded = 0;
-    while let Ok(TurnMsg::UserShell(hrdr_agent::AgentEvent::ToolOutput { chunk, .. }, _)) =
-        rx.try_recv()
-    {
-        forwarded += chunk.len();
-    }
-    assert!(
-        forwarded >= super::USER_SHELL_LIVE_OUTPUT_CAP,
-        "everything up to the cap is shown live: {forwarded}"
-    );
-    assert!(
-        forwarded <= super::USER_SHELL_LIVE_OUTPUT_CAP + chunk.len(),
-        "nothing past the chunk that crossed the cap: {forwarded}"
-    );
-}
-
-/// A `!command` that dumps far more than `USER_SHELL_LIVE_OUTPUT_CAP` must not
-/// grow the in-memory buffer to match: the bytes actually forwarded over the
-/// channel for display stay bounded well below what the command wrote, and
-/// the process still runs to completion — the pipes are drained the whole
-/// time regardless of the cap, so nothing backs up and deadlocks.
-///
-/// On Linux the stream channel dropping what a slow consumer missed kept this
-/// green with no cap at all; the Windows runner, where the consumer keeps up,
-/// forwarded 700 KB and showed the cap was gone.
-#[tokio::test]
-async fn bang_command_output_is_capped_while_streaming_not_just_at_the_end() {
+async fn bang_command_output_is_bounded_and_spooled_exactly() {
     if no_user_shell() {
         return;
     }
@@ -10702,65 +10737,66 @@ async fn bang_command_output_is_capped_while_streaming_not_just_at_the_end() {
     };
     h.type_str(&command);
     h.press(KeyCode::Enter);
-    assert!(h.app.user_shell.is_some(), "the shell task is tracked");
+    assert!(h.app.user_shell.is_some(), "the command is tracked");
 
-    let mut forwarded_bytes = 0usize;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h
-        .app
-        .transcript()
-        .iter()
-        .any(|e| matches!(&e.kind, EntryKind::Tool { done: true, .. }))
-    {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let done = h
+            .app
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.kind == hrdr_tools::BackgroundKind::Command && t.done);
+        if done {
+            break;
+        }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "shell events never arrived — the pipes may have backed up and deadlocked"
+            "the command never finished — the pipes may have backed up and deadlocked"
         );
-        match tokio::time::timeout_at(deadline, h.rx.recv()).await {
-            Ok(Some(msg)) => {
-                if let TurnMsg::UserShell(hrdr_agent::AgentEvent::ToolOutput { chunk, .. }, _) =
-                    &msg
-                {
-                    forwarded_bytes += chunk.len();
-                }
-                h.app.on_turn_msg(msg);
-            }
-            Ok(None) => panic!("channel closed before the shell finished"),
-            Err(_) => panic!("timed out waiting for shell events"),
-        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 
-    assert!(forwarded_bytes > 0, "the command streamed live output");
+    let (id, log_len, result) = {
+        let tasks = h.app.background_tasks.lock().unwrap();
+        let t = tasks
+            .iter()
+            .find(|t| t.kind == hrdr_tools::BackgroundKind::Command)
+            .expect("the command's entry");
+        (
+            t.id,
+            t.log.len(),
+            t.result.clone().expect("the command finished"),
+        )
+    };
+    // `COMMAND_LOG_MAX_BYTES` in hrdr-tools: the ring the live log is kept in.
     assert!(
-        // The cap, plus the one line (and its newline) that crossed it.
-        forwarded_bytes <= super::USER_SHELL_LIVE_OUTPUT_CAP + line.len() + 1,
-        "streaming forwarded {forwarded_bytes} bytes for a {}-byte command — the \
-         in-memory cap did not stop growth while the process was running",
+        log_len <= 64 * 1024,
+        "the live log is ring-bounded, not the whole {}-byte output: {log_len} bytes",
         payload.len()
     );
-    let result = h
-        .app
-        .transcript()
-        .iter()
-        .find_map(|e| match &e.kind {
-            EntryKind::Tool {
-                done: true,
-                ok: true,
-                result,
-                ..
-            } => Some(result),
-            _ => None,
-        })
-        .expect("the command finished cleanly");
-    assert!(result.len() < 60_000, "the command has a bounded result");
-    // The bang task owns its ToolContext, so locate the real spool by the
-    // filename in the settled result rather than another context's history.
+    assert!(
+        result.len() < 60_000,
+        "the reported result is bounded: {} bytes",
+        result.len()
+    );
+    assert!(
+        result.contains("[exit status: 0]"),
+        "the result is the run's own report, not an empty body: {result:?}"
+    );
+    assert!(log_len > 0, "the live log streamed the output");
+    // The run spilled its full output to one spool file under the tool output
+    // dir; the report itself is the bounded head/tail view.
     let spools: Vec<_> = std::fs::read_dir(hrdr_tools::tool_output_dir())
         .expect("output spool directory exists")
         .map(|entry| entry.expect("read output spool entry"))
-        .filter(|entry| result.contains(entry.file_name().to_str().expect("UTF-8 spool filename")))
         .collect();
-    assert_eq!(spools.len(), 1, "the result names its output spool");
+    assert_eq!(
+        spools.len(),
+        1,
+        "the run wrote exactly one output spool (#{id})"
+    );
     let saved = std::fs::read(spools[0].path()).expect("read complete output spool");
     assert_eq!(
         saved.len(),
@@ -10778,83 +10814,9 @@ async fn bang_command_output_is_capped_while_streaming_not_just_at_the_end() {
     );
 }
 
-/// A `!command`'s output settles *inside* its block, and a person's own shell
-/// output is not cut to the model's line budget.
-///
-/// Two regressions from routing `!` through the model's shell path. The live
-/// stream is forwarded by a second task pushing onto the same channel as the
-/// settle, so `ToolEnd` could overtake output still in flight and leave it
-/// landing in a closed block. And `max_output` was raised to 50_000 bytes while
-/// `max_output_lines` kept its default of 50, so `!seq 1 500` — or any `!git
-/// log` — settled to 50 lines and a spool pointer.
-#[tokio::test]
-async fn bang_command_output_lands_before_the_block_closes_and_is_not_line_capped() {
-    if no_user_shell() {
-        return;
-    }
-    let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    h.type_str("!seq 1 500");
-    h.press(KeyCode::Enter);
-
-    let mut ended = false;
-    let mut output_after_end = 0usize;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h
-        .app
-        .transcript()
-        .iter()
-        .any(|e| matches!(&e.kind, EntryKind::Tool { done: true, .. }))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "shell events never arrived"
-        );
-        match tokio::time::timeout(std::time::Duration::from_secs(10), h.rx.recv()).await {
-            Ok(Some(msg)) => {
-                match &msg {
-                    TurnMsg::UserShell(hrdr_agent::AgentEvent::ToolOutput { .. }, _) if ended => {
-                        output_after_end += 1;
-                    }
-                    TurnMsg::UserShell(hrdr_agent::AgentEvent::ToolEnd { .. }, _) => ended = true,
-                    _ => {}
-                }
-                h.app.on_turn_msg(msg);
-            }
-            Ok(None) => panic!("channel closed before the shell finished"),
-            Err(_) => panic!("timed out waiting for shell events"),
-        }
-    }
-
-    assert_eq!(
-        output_after_end, 0,
-        "output arrived after the block had already settled"
-    );
-    let result = h
-        .app
-        .transcript()
-        .iter()
-        .find_map(|e| match &e.kind {
-            EntryKind::Tool {
-                done: true, result, ..
-            } => Some(result.clone()),
-            _ => None,
-        })
-        .expect("a settled tool block");
-    // Not `contains("500")`: over the cap the head/tail view keeps the *last*
-    // lines, so the final line is present either way. The count is what tells
-    // truncation from the whole thing.
-    assert!(
-        result.lines().count() >= 500,
-        "all 500 lines survived, not just the model's default 50 plus a spool \
-         pointer — got {} lines:\n{result}",
-        result.lines().count()
-    );
-}
-
-/// A double Esc cancels a running `!command`: the child is killed, the tool
-/// block closes as "(cancelled)", the cancellation note commits to history +
-/// disk like any other transcript entry, and the slot frees for the next
+/// A double Esc cancels a running `!command`: its background entry is marked
+/// cancelled (so the result is never delivered), its supervisor kills the child,
+/// the cancellation note commits to history, and the slot frees for the next
 /// command.
 #[tokio::test]
 async fn esc_cancels_a_running_user_shell_command() {
@@ -10865,7 +10827,16 @@ async fn esc_cancels_a_running_user_shell_command() {
     let mut h = Harness::new(vec![]).await;
     h.type_str("!sleep 30");
     h.press(KeyCode::Enter);
-    assert!(h.app.user_shell.is_some(), "the shell task is tracked");
+    assert!(h.app.user_shell.is_some(), "the command is tracked");
+    let id = h
+        .app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t.kind == hrdr_tools::BackgroundKind::Command)
+        .map(|t| t.id)
+        .expect("the command registered a background entry");
 
     h.press(KeyCode::Esc);
     assert!(h.app.user_shell.is_some(), "the first Esc only arms");
@@ -10873,6 +10844,26 @@ async fn esc_cancels_a_running_user_shell_command() {
     assert!(
         h.app.user_shell.is_none(),
         "the second Esc cleared the slot"
+    );
+    let cancelled = {
+        let tasks = h.app.background_tasks.lock().unwrap();
+        let t = tasks.iter().find(|t| t.id == id).expect("the entry");
+        (t.cancelled, t.finished_at.is_some(), t.result.clone())
+    };
+    assert!(cancelled.0, "the entry is marked cancelled");
+    assert!(cancelled.1, "the cancel stamped its finish time");
+    assert!(
+        cancelled.2.is_none(),
+        "a cancelled command never settles a result to deliver: {:?}",
+        cancelled.2
+    );
+    // Cancelling still autosaves the session (the old path reserved an id up
+    // front; the detached path mints it on the autosave instead).
+    h.app.autosave();
+    h.app.await_saves().await;
+    assert!(
+        h.app.state().id.is_some(),
+        "a cancelled !command still leaves a saved session"
     );
     let noted = h.app.agent.try_lock().is_ok_and(|a| {
         a.messages_owned().iter().any(|m| {
@@ -10882,129 +10873,11 @@ async fn esc_cancels_a_running_user_shell_command() {
         })
     });
     assert!(noted, "the cancellation note landed with the cancel");
-    assert!(
-        h.app.state().id.is_some(),
-        "the cancel autosaved the session"
-    );
-    let cancelled = h.app.transcript().iter().any(|e| {
-        matches!(&e.kind, EntryKind::Tool { done: true, ok: false, result, .. }
-            if result.contains("cancelled"))
-    });
-    assert!(cancelled, "the tool block closed as cancelled");
 
     // The slot is free: a new command runs fine.
     h.type_str("!echo after-cancel");
     h.press(KeyCode::Enter);
     assert!(h.app.user_shell.is_some(), "a new command is accepted");
-}
-
-/// The abort in [`App::cancel_user_shell`] can race the shell task's own final
-/// `ToolEnd`: the send completes a moment before the task is marked finished,
-/// so the real `ToolEnd` is still in the channel when the cancel runs — and
-/// when it drains, the `UserShell` handler must not re-run the end-of-shell
-/// plumbing. Re-finishing would push a second (success) history note after the
-/// cancel note, autosave twice, and launch a turn the user just cancelled.
-/// The cancel's id-marker (`cancelled_user_shell`) must make that drained
-/// `ToolEnd` a no-op.
-#[tokio::test]
-async fn a_raced_tool_end_after_cancel_does_not_double_finish() {
-    let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    h.type_str("!sleep 30");
-    h.press(KeyCode::Enter);
-    assert!(h.app.user_shell.is_some(), "the shell task is tracked");
-
-    // Simulate the race: the task sent its `ToolEnd` to the channel, but the
-    // cancel runs before the handler drains it.
-    let id = h.app.user_shell.as_ref().expect("shell tracked").id.clone();
-    h.app.cancel_user_shell();
-    assert!(
-        h.app.user_shell.is_none(),
-        "the cancel took the slot as if the abort won"
-    );
-    h.app.on_turn_msg(TurnMsg::UserShell(
-        hrdr_agent::AgentEvent::ToolEnd {
-            id: id.clone(),
-            name: "shell".to_string(),
-            result: "real output that must not re-finish the block".to_string(),
-            ok: true,
-        },
-        Some("I ran `sleep 30` in the shell (exit 0)…".to_string()),
-    ));
-
-    let noted = h.app.agent.try_lock().is_ok_and(|a| {
-        a.messages_owned().iter().any(|m| {
-            m.content
-                .as_deref()
-                .is_some_and(|c| c.contains("cancelled"))
-        })
-    });
-    assert!(noted, "the cancellation note is in the agent history");
-    let success_note_absent = h.app.agent.try_lock().is_ok_and(|a| {
-        a.messages_owned().iter().all(|m| {
-            m.content
-                .as_deref()
-                .is_some_and(|c| !c.contains("(exit 0)"))
-        })
-    });
-    assert!(
-        success_note_absent,
-        "the raced success ToolEnd must not push its note after the cancel"
-    );
-    assert!(
-        !h.app.running(),
-        "no turn is launched by the raced ToolEnd after a cancel"
-    );
-}
-
-/// A stale `ToolEnd` drained after a *newer* `!command` took the slot must not
-/// null the newer shell's tracking (`user_shell = None` in the handler would
-/// make the newer command uncancellable and stop its spinner). The id-marker
-/// check covers the cancelled-first shape; a ToolEnd for a shell that is no
-/// longer the tracked one is dropped regardless of how it ended.
-#[tokio::test]
-async fn a_stale_tool_end_does_not_null_a_newer_shell() {
-    let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    h.type_str("!sleep 30");
-    h.press(KeyCode::Enter);
-    assert!(h.app.user_shell.is_some(), "the first shell is tracked");
-
-    // First shell races its own ToolEnd; cancel marks it.
-    let first = h.app.user_shell.as_ref().expect("shell tracked").id.clone();
-    h.app.cancel_user_shell();
-    assert!(
-        h.app.user_shell.is_none(),
-        "the cancel released the first slot"
-    );
-
-    // A second command starts before the first's ToolEnd drains.
-    h.type_str("!echo newer");
-    h.press(KeyCode::Enter);
-    assert!(h.app.user_shell.is_some(), "the second shell is tracked");
-    let second = h.app.user_shell.as_ref().expect("shell tracked").id.clone();
-    assert_ne!(first, second, "each command mints its own tool id");
-
-    // Now the first shell's already-sent ToolEnd drains.
-    h.app.on_turn_msg(TurnMsg::UserShell(
-        hrdr_agent::AgentEvent::ToolEnd {
-            id: first,
-            name: "shell".to_string(),
-            result: "stale output".to_string(),
-            ok: true,
-        },
-        Some("I ran `sleep 30` in the shell (exit 0)…".to_string()),
-    ));
-
-    assert!(
-        h.app.user_shell.is_some(),
-        "the stale ToolEnd must not clear the newer shell's slot"
-    );
-    assert_eq!(
-        h.app.user_shell.as_ref().map(|s| &s.id),
-        Some(&second),
-        "the newer shell's tracking survives the stale ToolEnd"
-    );
 }
 
 /// Esc-Esc cancels a turn whose *model-driven* tool is mid-flight: the batch

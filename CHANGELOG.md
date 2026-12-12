@@ -25,6 +25,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A user-typed `!command` now runs in the background.** It registers the same
+  detached command a `shell` call with `background: true` does — returning at
+  once, streaming into the background panel row and the status-bar count, and
+  delivering its output to the model as a normal background result when it
+  finishes. It is no longer a transcript tool block, so the composer stays
+  usable while it runs; Esc Esc still cancels it (its result is then never
+  delivered). The background panel and its popups now neutralize terminal
+  control characters in command output, which previously reached the terminal
+  verbatim. (`crates/hrdr-tools`, `crates/hrdr-tui`).
 - **Popups and selectors are full pages with a clickable close.** The notice
   popup (`/status`, `/cost`, `/help`, `/tools`, goals, `/background <id>`) and
   the `/model`, `/resume`, `/theme`, `/effort`, `/commands` and `/login` pages

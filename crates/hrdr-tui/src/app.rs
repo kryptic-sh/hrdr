@@ -28,44 +28,6 @@ const MOUSE_SCROLL_LINES: usize = 3;
 /// process outliving the session.
 const USER_SHELL_TIMEOUT_SECS: u64 = 60 * 60 * 24;
 
-/// How much of a running `!command`'s output is forwarded live into its block.
-///
-/// Everything past it still reaches the spool and the settled result, which
-/// replaces the live text on `ToolEnd`; this bounds only what accumulates in the
-/// transcript while the command runs, so `!cat huge.log` cannot grow the TUI
-/// without limit. The stream channel's own capacity is not that bound: it drops
-/// only what a busy consumer falls behind on, and a consumer that keeps up — as
-/// it did on the Windows runner — receives every byte.
-const USER_SHELL_LIVE_OUTPUT_CAP: usize = 256 * 1024;
-
-/// Forward a running `!command`'s live output into its block as `ToolOutput`
-/// events, up to [`USER_SHELL_LIVE_OUTPUT_CAP`], until the run closes the stream.
-///
-/// Past the cap it keeps draining: the run is still producing, and only the
-/// live view stops growing.
-async fn forward_user_shell_output(
-    mut stream_rx: mpsc::Receiver<String>,
-    tx: mpsc::Sender<TurnMsg>,
-    id: String,
-) {
-    let mut forwarded = 0usize;
-    while let Some(chunk) = stream_rx.recv().await {
-        if forwarded >= USER_SHELL_LIVE_OUTPUT_CAP {
-            continue;
-        }
-        forwarded += chunk.len();
-        let _ = tx
-            .send(TurnMsg::UserShell(
-                AgentEvent::ToolOutput {
-                    id: id.clone(),
-                    chunk,
-                },
-                None,
-            ))
-            .await;
-    }
-}
-
 /// The most characters a single paste may insert — editor buffer or login key
 /// field. A poisoned clipboard (a web page can set it) must not grow the buffer
 /// into a multi-MB re-wrap-per-frame cost, and a pasted API key is small by
@@ -115,17 +77,14 @@ pub(crate) use selector::{
 // can reach these terminal-facing helpers.
 pub(crate) use util::{draft_from_editor, run_editor};
 
-/// A running user `!command`: enough to cancel it (abort the task — the
-/// child is `kill_on_drop`) and close its transcript block coherently.
+/// A running user `!command`: the background-registry entry it registered, and
+/// the command itself for the history note a cancel writes.
 pub(crate) struct UserShell {
-    /// Tool-block id, to mark the entry cancelled.
-    id: String,
-    /// Tool name shown on the block (always "shell").
-    name: String,
-    /// The command, for the model's history note on cancel.
+    /// Registry id of the detached run — the panel row, the wake notice, and
+    /// what a cancel marks cancelled.
+    bg_id: u64,
+    /// The command as typed, for the model's history note on cancel.
     command: String,
-    /// The streaming task; aborting it kills the child process.
-    handle: tokio::task::JoinHandle<()>,
 }
 
 /// A slash command's data output (`/status`, `/cost`, `/help`, …), shown as a
@@ -296,12 +255,6 @@ pub(crate) enum TurnMsg {
     SwitchEvent(hrdr_app::PaneId, AgentEvent),
     /// Switch preparation finished after releasing the pane's agent mutex.
     SwitchComplete(hrdr_app::PaneId, hrdr_app::SwitchCompletion),
-    /// A user-initiated `!command` shell event. Separate from [`TurnMsg::Event`]
-    /// so it bypasses the "ignore buffered events after cancellation" guard —
-    /// these aren't turn events and arrive while no turn is running. The
-    /// `ToolEnd` carries the history note (command + bounded output) so the
-    /// UI loop can commit it through the same plumbing as a finished turn.
-    UserShell(AgentEvent, Option<String>),
     /// Turn finished; `Some` carries an error string.
     Done(Option<String>),
     /// Session messaging started, publishing this registration; `true` when it
@@ -768,14 +721,6 @@ pub(crate) struct App {
     pub(crate) browser_login_task: Option<tokio::task::JoinHandle<()>>,
     /// The running user `!command`, if any — Esc cancels it.
     pub(crate) user_shell: Option<UserShell>,
-    /// The id of a `!command` this frontend already aborted, whose real
-    /// `ToolEnd` may still be draining from the channel (the abort raced the
-    /// task's own final send). Drop that ToolEnd when it arrives — the cancel
-    /// already closed the block as `(cancelled)` and wrote its history note,
-    /// so re-finishing would double-note, autosave twice and launch a turn
-    /// the user cancelled. Ids are monotonic per process, so a marker that
-    /// never meets its ToolEnd (abort beat the send) is harmless.
-    pub(crate) cancelled_user_shell: Option<String>,
     /// Discovered `:command` prompt templates for the current cwd, for the
     /// completion popup (refreshed on cwd change and `/reload`; the send path
     /// re-discovers on its own, so a stale list only affects completion).
@@ -1169,7 +1114,6 @@ impl App {
             next_login_id: 0,
             browser_login_task: None,
             user_shell: None,
-            cancelled_user_shell: None,
             commands: hrdr_app::discover_commands(&cwd_for_commands, project_instructions),
             skills: hrdr_app::discover_skills(&cwd_for_commands, project_instructions),
             completion_cache: None,
@@ -1702,11 +1646,12 @@ impl App {
                 self.request_quit();
                 return Action::None;
             }
-            // `!command` — the user-initiated shell escape: run it directly
-            // (bash/PowerShell), stream the output into a transcript tool
-            // block, and record command + output into the model's history.
-            // `:!command` is the same escape under the ex-style prefix —
-            // vim muscle memory means the shell, never a command named `!`.
+            // `!command` — the user-initiated shell escape: run it detached as a
+            // background command (no sandbox, no guardrails, no transcript tool
+            // block), and let its output reach the model as a normal background
+            // delivery. `:!command` is the same escape under the ex-style
+            // prefix — vim muscle memory means the shell, never a command named
+            // `!`.
             let trimmed = input.trim();
             if let Some(cmd) = trimmed
                 .strip_prefix('!')
@@ -1801,30 +1746,33 @@ impl App {
         self.submit_input_routed(input, true)
     }
 
-    /// Run a user-typed `!command`: spawn the shell in the agent's cwd,
-    /// stream its output through the normal tool-event pipeline (so it renders
-    /// as a live tool block), and, when it finishes, commit the command +
-    /// (bounded) output to the model's history and autosave — the same
-    /// end-of-work plumbing a turn gets (see [`Self::finish_user_shell`]).
-    /// User-initiated, so hrdr's shell guardrails don't apply — this is the
-    /// user's own shell. Rejected while a turn is running: its tool blocks
-    /// would interleave with the model's.
+    /// Run a user-typed `!command` as a detached background command — the same
+    /// run a `shell` call with `background: true` gets. The composer comes back
+    /// at once, the command streams into a background panel row and the status
+    /// count, and its output reaches the model as a normal background delivery
+    /// ([`Self::maybe_deliver_background`] → `drain_background`) when it
+    /// finishes. It is not a tool call and leaves no transcript block.
+    ///
+    /// User-initiated, so hrdr's shell guardrails and sandbox don't apply — this
+    /// is the user's own shell. Rejected while a turn is running, and while
+    /// another `!command` is still running.
     pub(crate) fn user_shell_command(&mut self, command: String) {
         if self.running() {
             self.system(
-                "a turn is running — wait for it (or interrupt with Esc Esc) before running                  !commands"
+                "a turn is running — wait for it (or interrupt with Esc Esc) before running \
+                 !commands"
                     .to_string(),
             );
             return;
         }
-        // Reject a second `!command` before anything is minted or recorded: a
-        // refused command must leave no id, no session reservation, and no
-        // tool block in the transcript.
-        if self
-            .user_shell
-            .as_ref()
-            .is_some_and(|u| !u.handle.is_finished())
-        {
+        // A finished command keeps its registry entry for `/background`, so the
+        // slot being taken says nothing about whether it is still running.
+        if !self.user_command_running() {
+            self.user_shell = None;
+        }
+        // Refuse a second `!command` before anything is registered: a refused
+        // command must leave no panel row and no delivery owed.
+        if self.user_shell.is_some() {
             self.system(
                 "a !command is already running — wait for it (or cancel with Esc Esc)".to_string(),
             );
@@ -1838,174 +1786,71 @@ impl App {
             );
             return;
         };
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = format!(
-            "user-shell-{}",
-            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        // Mint the session id — and with it attach the main transcript writer —
-        // before the tool block opens, so a `!command` run as the very first
-        // action in a brand-new session still records to the durable jsonl. The
-        // same reservation a normal turn makes in `spawn_turn`; a no-op once the
-        // session already has an id. Without it, the ToolStart/ToolEnd below fire
-        // through `record(MAIN_KEY)` while no writer is attached, and the block is
-        // absent from the transcript on resume.
-        self.reserve_session_id(&format!("! {command}"));
-        // Open the tool block immediately (synchronously, so it lands before
-        // any streamed output). It renders as the `shell` tool.
-        self.record_local(AgentEvent::ToolStart {
-            id: id.clone(),
-            name: "shell".to_string(),
-            args: serde_json::json!({"command": command}).to_string(),
-        });
-        let task_id = id.clone();
         let cwd = self.tools_cwd();
-        let (stream_tx, stream_rx) = tokio::sync::mpsc::channel::<String>(256);
         let mut ctx = hrdr_tools::ToolContext::new(&cwd);
-        ctx.stream = Some(stream_tx);
         ctx.max_output = 50_000;
         // Raised in step with `max_output`. The default is 50 lines, which is a
         // sensible read for the *model* and absurd for a person who just typed
-        // `!git log`: the block would settle to 50 lines and a spool pointer.
+        // `!git log`: the result would settle to 50 lines and a spool pointer.
         ctx.max_output_lines = 5_000;
         ctx.guardrails = Arc::new(Vec::new()); // user's own shell — no guardrails
-        let tx = self.tx.clone();
-        let task_command = command.clone();
+        // The registry the panel, `/background` and the agent's
+        // `drain_background` all read is the session agent's — not the private
+        // one a fresh context starts with.
+        ctx.background_tasks = Arc::clone(&self.background_tasks);
         // The user's own shell is not on a leash. The model's tools time out
         // because a stuck tool call hangs a turn; `!command` is the user sitting
         // at their own prompt, and `!tail -f` or `!npm run dev` must not be
-        // killed at five minutes. Ctrl+C is how this one ends.
+        // killed at five minutes. Esc Esc is how this one ends.
         let timeout = std::time::Duration::from_secs(USER_SHELL_TIMEOUT_SECS);
-        let handle = tokio::spawn(async move {
-            // Forward live output to the TUI as ToolOutput events.
-            let forwarder = tokio::spawn(forward_user_shell_output(
-                stream_rx,
-                tx.clone(),
-                task_id.clone(),
-            ));
-            let finished =
-                hrdr_tools::run_user_command(shell, &task_command, timeout, true, &ctx).await;
-            // Close the stream and let the forwarder drain before `ToolEnd`.
-            // Both tasks push onto the same channel, so without this the settle
-            // can overtake output still in flight and land in a closed block.
-            drop(ctx);
-            let _ = forwarder.await;
-            match finished {
-                Ok(run) => {
-                    let exit = run
-                        .exit_code
-                        .map_or_else(|| "?".to_string(), |c| c.to_string());
-                    // Bound what lands in the transcript result + history (the
-                    // live stream already showed everything).
-                    //
-                    // `truncate`, not `truncate_inline`: the latter is for
-                    // one-line previews and replaces every newline with a
-                    // space, which turned a `!git log` or `!seq 1 500` into a
-                    // single wrapped line in the settled block — and handed the
-                    // model the same flattened blob inside a fence.
-                    let bounded = hrdr_tools::truncate(&run.output, 50_000);
-                    let note = format!(
-                        "I ran `{task_command}` in the shell (exit {exit}). Output:\n\n```\n{}\n```",
-                        bounded.trim_end()
-                    );
-                    let result = if bounded.trim().is_empty() {
-                        format!("(no output — exit {exit})")
-                    } else {
-                        bounded
-                    };
-                    let _ = tx
-                        .send(TurnMsg::UserShell(
-                            AgentEvent::ToolEnd {
-                                id: task_id,
-                                name: "shell".to_string(),
-                                result,
-                                ok: run.passed,
-                            },
-                            Some(note),
-                        ))
-                        .await;
-                }
-                Err(e) => {
-                    let _ = tx
-                        .send(TurnMsg::UserShell(
-                            AgentEvent::ToolEnd {
-                                id: task_id,
-                                name: "shell".to_string(),
-                                result: format!("(error: {e})"),
-                                ok: false,
-                            },
-                            None,
-                        ))
-                        .await;
-                }
-            }
-        });
+        let started = hrdr_tools::start_user_command(shell, &command, timeout, true, &ctx);
+        self.system(format!(
+            "started background command #{} — running `{}`; it streams in the background panel, \
+             and its output reaches the model when it finishes. Esc Esc cancels it.",
+            started.id,
+            crate::ui::expand_tabs(&started.preview)
+        ));
         self.user_shell = Some(UserShell {
-            id,
-            name: "shell".to_string(),
+            bg_id: started.id,
             command,
-            handle,
         });
     }
 
-    /// Cancel the running `!command`: abort its task (killing the child via
-    /// `kill_on_drop`), close the transcript block as cancelled, and leave a
-    /// history note so the model knows the command didn't finish.
+    /// Cancel the running `!command`: mark its background entry cancelled — so
+    /// its result is never delivered, and its supervisor kills the process tree
+    /// — and leave a history note saying the command didn't finish.
     pub(crate) fn cancel_user_shell(&mut self) {
+        if !self.user_command_running() {
+            self.user_shell = None; // it finished; the delivery is already owed
+            return;
+        }
         let Some(shell) = self.user_shell.take() else {
             return;
         };
-        if shell.handle.is_finished() {
-            return; // it completed; the ToolEnd event already closed the block
-        }
-        shell.handle.abort();
-        // Remember which shell was aborted: its final `ToolEnd` may already be
-        // in the channel (the abort raced the task's own send), and when it
-        // drains the handler must drop it rather than re-finish the cancel —
-        // see the `TurnMsg::UserShell` arm.
-        self.cancelled_user_shell = Some(shell.id.clone());
-        self.record_local(AgentEvent::ToolEnd {
-            id: shell.id,
-            name: shell.name,
-            result: "(cancelled)".to_string(),
-            ok: false,
-        });
+        hrdr_tools::cancel_background_task(
+            &self.background_tasks,
+            shell.bg_id,
+            std::time::SystemTime::now(),
+        );
+        self.system(format!("cancelled background command #{}", shell.bg_id));
         let note = format!(
             "I ran `{}` in the shell but cancelled it before it finished.",
             shell.command
         );
-        self.finish_user_shell(Some(note), false);
-    }
-
-    /// End-of-`!command` plumbing, mirroring what [`TurnMsg::Done`] does for a
-    /// turn: the history note enters the agent's history and the session
-    /// autosaves, so the shell block + note survive a quit or crash like any
-    /// other transcript entry — instead of riding whenever the next turn's
-    /// autosave happens to run.
-    fn finish_user_shell(&mut self, note: Option<String>, launch_turn: bool) {
-        if let Some(note) = note {
-            match self.agent.try_lock() {
-                Ok(mut a) => a.push_user_note(note),
-                Err(_) => {
-                    // A turn started while the shell ran and holds the agent.
-                    // The note waits for the lock, landing after that turn's
-                    // messages — and its Done autosave persists it.
-                    let agent = self.agent.clone();
-                    tokio::spawn(async move {
-                        agent.lock().await.push_user_note(note);
-                    });
-                    return;
-                }
+        match self.agent.try_lock() {
+            Ok(mut a) => a.push_user_note(note),
+            Err(_) => {
+                // A turn started while the command ran and holds the agent. The
+                // note waits for the lock, landing after that turn's messages —
+                // and its Done autosave persists it.
+                let agent = self.agent.clone();
+                tokio::spawn(async move {
+                    agent.lock().await.push_user_note(note);
+                });
+                return;
             }
         }
         self.autosave();
-        // The note is now in the agent's history but hasn't been shown to the
-        // model yet. Kick off an opener-less turn — nothing enqueued, so `run`
-        // pushes no user message of its own (the note is already there) and sends
-        // the request with the shell output as context.
-        if launch_turn && !self.running() {
-            self.launch_turn();
-        }
     }
 
     /// Route pasted text: the `/login` key field takes it whole (an API key
@@ -2538,10 +2383,30 @@ impl App {
         self.cancel_armed = false;
     }
 
-    /// Whether anything the user can interrupt is in flight: a turn, or a user
-    /// `!command` (never both — `!` is rejected while a turn runs).
+    /// Whether the tracked `!command` is still running.
+    ///
+    /// Asked of the shared background registry, not kept here: a finished
+    /// command keeps its entry for `/background`, so the slot being taken says
+    /// nothing about whether the command still is.
+    fn user_command_running(&self) -> bool {
+        let Some(shell) = &self.user_shell else {
+            return false;
+        };
+        self.background_tasks
+            .lock()
+            .map(|tasks| {
+                tasks
+                    .iter()
+                    .any(|t| t.id == shell.bg_id && !t.done && !t.cancelled)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Whether anything the user can interrupt is in flight: a running turn, or
+    /// a user `!command` (a detached command can run alongside a turn, so this
+    /// can mean either or both).
     pub(crate) fn in_flight(&self) -> bool {
-        self.running() || self.user_shell.is_some()
+        self.running() || self.user_command_running()
     }
 
     /// Whether this instance is actively running a turn, compaction, `!command`,
@@ -2549,7 +2414,7 @@ impl App {
     /// background retention sweep until the session is quiet.
     pub(crate) fn is_retention_busy(&self) -> bool {
         if self.turn_handle.is_some()
-            || self.user_shell.is_some()
+            || self.user_command_running()
             || self.save_in_flight
             || self.pending_compaction.is_some()
         {
@@ -2609,10 +2474,6 @@ impl App {
         if self.any_pane_running() {
             return true;
         }
-        // A `!command` shell's open tool block on the main transcript.
-        if self.user_shell.is_some() {
-            return true;
-        }
         // The todo panel's in-progress row.
         if pane
             .todos
@@ -2670,7 +2531,7 @@ impl App {
     fn cancel_in_flight(&mut self) -> bool {
         if self.running() {
             self.cancel_turn();
-        } else if self.user_shell.is_some() {
+        } else if self.user_command_running() {
             self.cancel_user_shell();
         } else {
             return false;
@@ -3747,44 +3608,6 @@ impl App {
                     }
                 }
             }
-            TurnMsg::UserShell(ev, note) => {
-                let ended = matches!(ev, AgentEvent::ToolEnd { .. });
-                if ended {
-                    // A ToolEnd that does not belong to the currently tracked
-                    // `!command` is either the shell this frontend already
-                    // aborted (the cancel raced the task's own final send, so
-                    // the real event is still draining) or a stale event
-                    // draining after a newer `!command` took the slot. In
-                    // both cases the end-of-shell plumbing must NOT run again
-                    // — the cancel already closed the block as `(cancelled)`
-                    // and wrote its history note, so re-finishing would push a
-                    // second note, autosave twice and launch a turn the user
-                    // cancelled; and finishing a stale event would null the
-                    // newer shell's tracking. The event is still recorded (it
-                    // closes the block in the transcript; a no-op against an
-                    // already-closed one). The one ToolEnd that may finish is
-                    // the live shell's own — or, with no shell tracked, a
-                    // finished one the cancel's `is_finished` early return
-                    // left for the queue to close.
-                    let stale = match &ev {
-                        AgentEvent::ToolEnd { id, .. } => {
-                            self.cancelled_user_shell.as_deref() == Some(id.as_str())
-                                || self.user_shell.as_ref().is_some_and(|s| s.id != *id)
-                        }
-                        _ => false,
-                    };
-                    if stale {
-                        self.cancelled_user_shell = None;
-                        self.record_local(ev);
-                        return;
-                    }
-                    self.user_shell = None;
-                }
-                self.record_local(ev);
-                if ended {
-                    self.finish_user_shell(note, true);
-                }
-            }
             TurnMsg::System(text) => {
                 // An async/passive line (e.g. a late `/models` result) is
                 // transient session chrome: a toast, never a transcript entry.
@@ -4030,6 +3853,12 @@ impl App {
     /// CANCELLED entry (`task_cancel`) never wakes anyone — the turn it would
     /// spawn has nothing to deliver.
     pub(crate) fn maybe_deliver_background(&mut self) {
+        // The user's `!command` slot follows the run: a finished or cancelled
+        // one is no longer in flight, and its entry stays in the registry for
+        // `/background` alone.
+        if !self.user_command_running() {
+            self.user_shell = None;
+        }
         if self.running() || self.compacting() {
             return;
         }
@@ -4067,19 +3896,6 @@ impl App {
         let mut host = commands::TuiHost { app: self };
         hrdr_app::apply_choice(&mut host, provider, model.to_string(), window)
             .expect("the model switch is applied");
-    }
-
-    /// Record an event this frontend produced itself on the session agent's own
-    /// entry, then bring the panes up to date.
-    ///
-    /// A turn does both halves for the events it drives
-    /// ([`hrdr_agent::AgentRegistry::start_turn`] records, then wakes the
-    /// frontend). A `!command` is a real tool block with no turn behind it, so the
-    /// frontend has to record it the same way — otherwise it renders once and is
-    /// missing from the agent's record, its durable transcript, and a resume.
-    fn record_local(&mut self, ev: AgentEvent) {
-        self.registry.record(hrdr_agent::MAIN_KEY, &ev);
-        self.apply_event(ev);
     }
 
     /// Handle one of the **main agent's** events.

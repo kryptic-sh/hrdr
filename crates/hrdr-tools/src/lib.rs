@@ -64,9 +64,10 @@ pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
 pub use tools::cron::{CronTool, arm_crons};
 pub use tools::{
-    CommandRun, CommandRun as ShellCommandRun, DEFAULT_TOOL_TIMEOUT_SECS, EditTool, FindTool,
-    GoalTool, GrepTool, LsTool, ReadTool, ReplaceTool, Shell, ShellTool, TodoTool, TreeTool,
-    WriteTool, available_shell_tools, redact_secret_diffs, run_user_command, todo_is_blocked,
+    BackgroundCommand, CommandRun, CommandRun as ShellCommandRun, DEFAULT_TOOL_TIMEOUT_SECS,
+    EditTool, FindTool, GoalTool, GrepTool, LsTool, ReadTool, ReplaceTool, Shell, ShellTool,
+    StartedBackgroundCommand, TodoTool, TreeTool, WriteTool, available_shell_tools,
+    redact_secret_diffs, start_background_command, start_user_command, todo_is_blocked,
     waits_on_running_watch, watch_dependents_note,
 };
 pub use verification::{CheckKind, Scope, VerificationLedger};
@@ -366,6 +367,31 @@ impl BackgroundTask {
             BackgroundStatus::Running
         }
     }
+}
+
+/// Cancel registry entry `id` at `at`: mark it cancelled — its result is then
+/// never delivered — record when it ended, and notify its supervisor so a
+/// running command's process tree dies now rather than at its deadline.
+///
+/// Returns the entry's kind, or `None` when no such entry exists (it was
+/// already pruned). The caller decides what cancelling means for that kind.
+pub fn cancel_background_task(
+    tasks: &Mutex<Vec<BackgroundTask>>,
+    id: u64,
+    at: std::time::SystemTime,
+) -> Option<BackgroundKind> {
+    let mut v = tasks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = v.iter_mut().find(|t| t.id == id)?;
+    entry.cancelled = true;
+    entry.done = true;
+    entry.finished_at = Some(at);
+    let kind = entry.kind;
+    if let Some(notify) = entry.cancel_notify.clone() {
+        notify.notify_waiters();
+    }
+    Some(kind)
 }
 
 impl BackgroundStatus {

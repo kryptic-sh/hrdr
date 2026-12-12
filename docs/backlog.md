@@ -180,9 +180,9 @@ only the list. Delete a line when its question is answered.
   drained messages and lose none of them, and an empty queue plus empty composer
   is a no-op, not an interrupt; an idle turn with a non-empty queue launches a
   turn with it. It applies to the focused pane (main or a live sub-agent) and is
-  a no-op while compacting or running a `!command`. Depends on detachable
-  in-flight tool calls; land that first or split the feature. _Session
-  coordination and queued work → Queue item 6._
+  a no-op while compacting. Depends on detachable in-flight tool calls; land
+  that first or split the feature. _Session coordination and queued work → Queue
+  item 6._
 - **Detach a foreground task so a message can land** — explored 2026-12-12
   (design in the conversation): `Tool::detachable()` default false with `shell`
   and MCP true, a generic park in `ToolBatchGuard::drop` (park vs abort driven
@@ -194,11 +194,6 @@ only the list. Delete a line when its question is answered.
   optional last slice (the final result is complete; the live tail is not).
   Ctrl+Enter's safe interrupt depends on this. _Session coordination and queued
   work → Queue item 7._
-- **`!command` should always run in the background.** Decided 2026-12-12: a
-  user-typed `!command` behaves like `shell` with `background: true` — it
-  returns immediately, streams into a background row, and its output reaches the
-  agent as a normal background delivery when it finishes, instead of blocking
-  the input.
 - **One messaging seam — remaining open design questions** — queue ownership
   (Q1), cross-session child discovery (Q2), sub-agent grant/revoke, DM
   surfacing, child-to-main visibility and sub-agent caps (Q4), in-process
@@ -209,6 +204,18 @@ only the list. Delete a line when its question is answered.
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
   coordination and queued work → Queue item 10._
+- **Background command deliveries can lose their spool pointer.**
+  `run_background_command` re-truncates the already-bounded body with
+  `truncate_middle(&formatted, COMMAND_REPORT_MAX_BYTES)`, which cuts from the
+  middle — exactly where `overflow_preview` put the "full output … saved to
+  <path>" line — so a background command that overflowed its display caps is
+  reported to the model with no pointer to the complete output (the spool file
+  itself is written and complete). Now affects a user `!command` too, whose
+  transcript block used to show the pointer. Fix: truncate once, in
+  `run_streamed_command`'s own caps, or re-truncate through `truncate_saved` so
+  the pointer survives. Verified by
+  `bang_command_output_is_bounded_and_spooled_exactly` (asserts the spool is
+  exact and the result bounded; it cannot assert the pointer).
 - **Background commands panel — presentation left** — slices 1 and 2 shipped
   (2026-12-11, 2026-12-12: running count, live panel, click/`/background` popup,
   and a 10-minute `BACKGROUND_COMMAND_RETENTION` window for finished commands).

@@ -235,10 +235,11 @@ pub(crate) async fn run_loop(
     // gets whatever the input box gets, and neither has to know what the other
     // supports. A launch MESSAGE is the exception when a refused-default picker is
     // open: `submit_startup_input` holds it there, so that message is not sent on
-    // the identity the account just refused. A local command that starts its own
-    // turn still does — `!cmd` output ends in `finish_user_shell` → `launch_turn`,
-    // and `/init`, `/goal` and `/compact` open one — so the promise here covers the
-    // held message, not every first turn.
+    // the identity the account just refused. The promise covers the held
+    // message, not every first turn: a local command that starts one still does
+    // — `/init`, `/goal` and `/compact` open a turn, and a `!command` finishing
+    // wakes the model through `maybe_deliver_background` like any other
+    // background result.
     match dispatch_launch_command(app, command) {
         Action::OpenEditor => {
             retention_activity.set_busy(true);

@@ -33,10 +33,7 @@ impl TitleStatus {
 
 impl App {
     pub(crate) fn title_status(&self) -> TitleStatus {
-        let shell_running = self
-            .user_shell
-            .as_ref()
-            .is_some_and(|shell| !shell.handle.is_finished());
+        let shell_running = self.user_command_running();
         if self.running() || self.compacting() || shell_running {
             TitleStatus::Working
         } else if self.login_modal.is_some() || (self.turn_unseen && self.last_reply_asks()) {

@@ -2103,29 +2103,16 @@ impl hrdr_tools::Tool for TaskCancelTool {
         // assume a clean rollback. The kind field separates the kinds — never a
         // label sniff.
         let cancelled_at = std::time::SystemTime::now();
-        let (kind, cancel_notify) = {
-            let mut v = ctx
-                .background_tasks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match v.iter_mut().find(|t| t.id == id) {
-                Some(t) => {
-                    t.cancelled = true;
-                    t.done = true;
-                    t.finished_at = Some(cancelled_at);
-                    (t.kind, t.cancel_notify.clone())
-                }
-                None if !aborted => anyhow::bail!(
-                    "no background task #{id}. Ids come from `task` or `shell` (with \
-                     `background: true`). {}",
-                    running_tasks_hint(&self.live)
-                ),
-                None => (hrdr_tools::BackgroundKind::Task, None),
-            }
+        let kind = match hrdr_tools::cancel_background_task(&ctx.background_tasks, id, cancelled_at)
+        {
+            Some(kind) => kind,
+            None if !aborted => anyhow::bail!(
+                "no background task #{id}. Ids come from `task` or `shell` (with \
+                 `background: true`). {}",
+                running_tasks_hint(&self.live)
+            ),
+            None => hrdr_tools::BackgroundKind::Task,
         };
-        if let Some(notify) = cancel_notify {
-            notify.notify_waiters();
-        }
         // Clear its live panel entry.
         self.live.with(|v| {
             for e in v.iter_mut().filter(|e| e.bg_id == Some(id)) {
