@@ -93,8 +93,11 @@ fn open_log(ring: &ErrorLog, location: &hrdr_app::error_log::LogLocation) -> Opt
     let path = location.path();
     match LogFile::open(path) {
         Ok(file) => {
-            hrdr_app::error_log::record_opened_log(Some(location.clone()));
-            if let hrdr_app::error_log::LogLocation::Temp(path) = location {
+            // Only the open that set the slot is this run's file. A second open
+            // whose outcome is ignored (the first answer stands) must not
+            // announce itself as the fallback this run is writing to.
+            let recorded = hrdr_app::error_log::record_opened_log(Some(location.clone()));
+            if recorded && let hrdr_app::error_log::LogLocation::Temp(path) = location {
                 // The state root failed to resolve; say where the log went, because
                 // nothing else would.
                 ring.push(
@@ -585,6 +588,22 @@ mod tests {
         assert_eq!(notice.target, "hrdr::logging");
         assert!(notice.message.contains(&path.display().to_string()));
         assert!(path.exists(), "the notice follows a file this run opened");
+
+        // An open whose outcome was ignored is not the file this run recorded, so
+        // it must not be announced as the fallback either — even though it opened.
+        let ignored = LogLocation::Temp(dir.path().join("second.log"));
+        let _second = open_log(&ring, &ignored).expect("the second file opens");
+        assert_eq!(
+            ring.snapshot().len(),
+            1,
+            "the ignored open added no fallback notice: {:?}",
+            ring.snapshot()
+        );
+        assert_eq!(
+            hrdr_app::error_log::opened_log(),
+            Some(&opened),
+            "the first recorded outcome still stands"
+        );
 
         let text = hrdr_app::error_log::records_text(&records, hrdr_app::error_log::opened_log());
         assert!(

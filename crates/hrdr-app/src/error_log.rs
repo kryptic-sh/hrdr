@@ -190,9 +190,11 @@ static OPENED_LOG: OnceLock<Option<LogLocation>> = OnceLock::new();
 /// Record which log file this run opened, or that it opened none.
 ///
 /// A process opens its log once, so the first call is the answer and a later
-/// one is ignored.
-pub fn record_opened_log(opened: Option<LogLocation>) {
-    let _ = OPENED_LOG.set(opened);
+/// one is ignored. Returns whether this call is the one that recorded it, so a
+/// caller that also announces the file can stay quiet when the outcome it saw
+/// was ignored.
+pub fn record_opened_log(opened: Option<LogLocation>) -> bool {
+    OPENED_LOG.set(opened).is_ok()
 }
 
 /// [`record_opened_log`]'s answer: this run's log file, `None` when it opened
