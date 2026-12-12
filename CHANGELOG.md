@@ -33,6 +33,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   modifiers cannot distinguish it from Enter. (`crates/hrdr-editor`,
   `crates/hrdr-tui`).
 
+- **A finished sub-agent stays addressable, so work can be sent back to it.**
+  For `SUBAGENT_RETENTION` (10 minutes) counted from the moment it settles, a
+  finished `task` run keeps its own agent — whether or not the parent has
+  drained its report yet: `task_steer` — or a message typed into its pane — is
+  accepted, wakes the run's waiting task and starts another turn on the same
+  `Agent`, with the context the first turn built. The report of each settle is
+  published immediately, so the parent's wake-up never waits on the window; the
+  entry and its background row stay until it closes, then are pruned as before —
+  a continuation still waiting for a sub-agent slot keeps its row even past the
+  window, so a report published after it is not lost. An expired or cancelled
+  run still refuses with the reason named. (`crates/hrdr-tools`,
+  `crates/hrdr-agent`, `crates/hrdr-tui`).
+
 ### Fixed
 
 - **Inline code in the transcript reads as code again.** A code span was painted

@@ -79,6 +79,41 @@ impl Drop for SubagentSlot {
     }
 }
 
+/// How long a steered continuation waits between attempts to take a cap slot.
+/// The counter has no waker, so it polls; this is small next to a turn.
+const SLOT_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Wait for a slot of `write`'s capability to be free, then take it.
+///
+/// A spawned run is handed a slot by its caller, but a retained run's steered
+/// continuation starts while other runs may already hold every slot. It must
+/// wait for one rather than run uncounted: a resumed writer running beside a
+/// newly spawned one is exactly what the one-writer-per-cap cap exists to
+/// prevent.
+///
+/// The wait is **unbounded by design**: every holder is a turn, and every turn
+/// ends (or is aborted, releasing its slot on drop), so the cap frees a slot on
+/// its own. There is no deadline to derive — timing a continuation out would
+/// drop the prompt the parent already had accepted rather than run it.
+///
+/// `None` only when `cap` is zero, which admits nothing at all — waiting there
+/// would hang the run on a prompt that can never start.
+async fn acquire_waiting(
+    slots: &Arc<SubagentSlots>,
+    write: bool,
+    cap: usize,
+) -> Option<SubagentSlot> {
+    if cap == 0 {
+        return None;
+    }
+    loop {
+        if let Some(slot) = slots.acquire(write, cap) {
+            return Some(slot);
+        }
+        tokio::time::sleep(SLOT_RETRY).await;
+    }
+}
+
 /// Create an empty [`BgHandles`] store.
 pub(crate) fn bg_handles() -> BgHandles {
     Arc::new(Mutex::new(Vec::new()))
@@ -199,14 +234,108 @@ pub(crate) const WRITE_HANDBACK_NOTE: &str = "\n\n(Its edits are already in your
      above says what it claims; the diff says what it did, and a task whose own checks failed can \
      still report success.)";
 
+/// The parent-facing text of one settled stretch: its closing segment (the
+/// report) when the turn ended with prose, else the full prose stream, bounded by
+/// [`BACKGROUND_REPORT_MAX_BYTES`] with a pointer at the tree rather than at the
+/// transcript.
+fn settled_report_text(out: &str, final_segment: &str) -> String {
+    let o = out.trim();
+    // Prefer the final segment (the report) over the full prose stream; fall back
+    // to `out` if the turn ended mid-tool-call with no closing text (rare, but the
+    // segment would be empty).
+    let segment = final_segment.trim();
+    let report = if segment.is_empty() { o } else { segment };
+    if report.is_empty() {
+        return "(no text output)".to_string();
+    }
+    let over_budget = report.len() > BACKGROUND_REPORT_MAX_BYTES;
+    let mut text = hrdr_tools::truncate_middle(report, BACKGROUND_REPORT_MAX_BYTES);
+    if over_budget {
+        // No pointer at the raw transcript,
+        // deliberately. It is one JSON record per
+        // streamed token — the same run at many
+        // times the size — and what the report was
+        // too long to say is answered better by the
+        // tree: the report claims, `git diff` shows.
+        // Naming the file would invite a `read` of
+        // it.
+        text.push_str(
+            "\n\n(truncated — this is the head and tail of a \
+             long report. What it changed is in your working \
+             directory: check `git status --short` and \
+             `git diff`.)",
+        );
+    }
+    text
+}
+
+/// Publish one settled stretch of a background sub-agent's run: its report into
+/// the row the parent's `drain_background` delivers, stamped with when it
+/// settled.
+///
+/// Every settlement publishes, not just the last — the parent has to be woken the
+/// moment the run has an answer. The retention window that follows is for a
+/// *further* prompt, never a delay on this one. A read-only task changed nothing,
+/// so the hand-back note would be noise; a write-capable one handed back a tree
+/// it may already have edited.
+///
+/// The row goes back to **owed** (`delivered = false`) on every publish, including
+/// one that follows an earlier delivery: a steered stretch is a new answer, and a
+/// report already folded in by `drain_background` must not mark it as spent.
+/// An answer still owed when the next stretch settles is **merged**, not
+/// overwritten: a continuation can settle before the parent drains what the run
+/// already said, and dropping that report would lose work nobody has read.
+/// The merge is where the budget applies — one delivery, so one
+/// [`BACKGROUND_REPORT_MAX_BYTES`] and one hand-back note, however many stretches
+/// are folded into it.
+fn publish_background_report(
+    registry: &Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    id: u64,
+    text: String,
+    read_only: bool,
+) {
+    if let Ok(mut v) = registry.lock()
+        && let Some(t) = v.iter_mut().find(|t| t.id == id)
+    {
+        // The note and the cap describe the delivery, not a stretch: appended per
+        // stretch the note repeats mid-text (after a truncation note that no
+        // longer describes what follows it), and each stretch's own cap would add
+        // up to one delivery of N × the budget.
+        let note = if read_only { "" } else { WRITE_HANDBACK_NOTE };
+        // The text stored from an earlier publish already ends with that note, so
+        // take it off before merging: the merge owes one note for the delivery,
+        // placed after everything it covers.
+        let earlier = t
+            .result
+            .take()
+            .map(|earlier| match earlier.strip_suffix(note) {
+                Some(body) => body.to_string(),
+                None => earlier,
+            });
+        // Oldest first: the earlier stretch settled first, so its report reads
+        // before the one that replaced it as "the latest answer".
+        let text = match earlier {
+            Some(earlier) if !t.delivered => format!("{earlier}\n\n{text}"),
+            _ => text,
+        };
+        t.done = true;
+        t.result = Some(hrdr_tools::truncate_middle(
+            &format!("{text}{note}"),
+            BACKGROUND_REPORT_MAX_BYTES,
+        ));
+        t.delivered = false;
+        t.finished_at = Some(std::time::SystemTime::now());
+    }
+}
+
 /// Where a delegated run's state is snapshotted, and everything about the run
 /// that never changes once it is spawned.
 ///
-/// A run saves itself once, when it settles; the identity is captured up front so
-/// the save describes the run as it was spawned, rather than six separately
-/// captured locals. Nothing here is delegation-specific except the destination:
-/// the state written is the same [`crate::SessionState`] the session's own agent
-/// persists.
+/// A run saves itself every time it settles — including a settle that is then
+/// steered into another turn; the identity is captured up front so the save
+/// describes the run as it was spawned, rather than six separately captured
+/// locals. Nothing here is delegation-specific except the destination: the state
+/// written is the same [`crate::SessionState`] the session's own agent persists.
 struct RunSnapshot {
     /// `<stem>.json`, beside the run's transcript. `None` when there is no
     /// transcript dir to write into (best-effort, the rule the jsonl follows).
@@ -216,11 +345,11 @@ struct RunSnapshot {
     /// reasoning, so re-briefing beats resuming. It is kept because it is the only
     /// durable copy of a sub-agent's *model-facing* messages (the jsonl holds the
     /// display fold, and cannot reconstruct signed thinking blocks), which is worth
-    /// having if anything ever needs to reconstruct a run. It is written once, when
-    /// the run settles — not per committed round, which cost a deep copy of the
-    /// history and two fsyncs every tool round for a file nothing reads. A crash
-    /// mid-run loses it; the jsonl transcript survives. Do not assume a reader
-    /// exists.
+    /// having if anything ever needs to reconstruct a run. It is written at a
+    /// settle, not per committed round (which cost a deep copy of the history and
+    /// two fsyncs every tool round for a file nothing reads), so the on-disk copy
+    /// is what a steered turn would continue from. A crash mid-run loses it; the
+    /// jsonl transcript survives. Do not assume a reader exists.
     path: Option<PathBuf>,
     name: String,
     read_only: bool,
@@ -256,6 +385,52 @@ impl RunSnapshot {
             ..Default::default()
         };
         let _ = crate::Session::new(state.persisted()).save_to_path(path, self.unix_style_paths);
+    }
+}
+
+/// Close out one stretch of a delegated run: write the agent's model-facing
+/// snapshot, then the transcript's terminal frames (`Error` when the turn failed,
+/// then `End`).
+///
+/// Every exit of the delegation loop takes it — a settle, a failed turn, and a run
+/// whose registry entry was released underneath it (`TurnEnd::Gone`) — so no exit
+/// can leave a transcript open or a snapshot unwritten.
+async fn close_run_stretch(
+    sub: &Arc<tokio::sync::Mutex<Agent>>,
+    snapshot: &RunSnapshot,
+    usage: AgentUsage,
+    transcript: Option<&Arc<Mutex<transcript_log::TranscriptLog>>>,
+    turn: &anyhow::Result<()>,
+    bytes: usize,
+) {
+    // Written from the agent's then settled history: the closing assistant text
+    // lands AFTER the last `History` event, so only the settled agent's final
+    // messages hold it — the method the session agent's autosave uses.
+    if snapshot.path.is_some() {
+        let messages = sub.lock().await.messages_owned();
+        snapshot.save(messages, usage);
+    }
+    if let Some(ts) = transcript
+        && let Ok(mut t) = ts.lock()
+    {
+        // The transcript is the durable full record — its byte count is the whole
+        // prose stream of this stretch, not the (possibly narrower) report
+        // delivered to the parent.
+        if let Err(e) = turn {
+            t.write(&transcript_log::Record::Error {
+                msg: format!("{e:#}"),
+                ts: hrdr_tools::unix_now(),
+            });
+        }
+        t.write(&transcript_log::Record::End {
+            status: if turn.is_ok() {
+                transcript_log::EndStatus::Ok
+            } else {
+                transcript_log::EndStatus::Failed
+            },
+            bytes,
+            ts: hrdr_tools::unix_now(),
+        });
     }
 }
 
@@ -388,6 +563,8 @@ async fn spawn_background(
     label: String,
     tool_id: Option<String>,
     slot: SubagentSlot,
+    slots: Arc<SubagentSlots>,
+    cap: usize,
     registry: &Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
     handles: &BgHandles,
     cost_total: Arc<std::sync::Mutex<f64>>,
@@ -413,6 +590,9 @@ async fn spawn_background(
     // Read before `cfg` is moved into `Agent::new`, for the acknowledgement's
     // closing line about where this sub-agent's edits will land.
     let cfg_read_only = cfg.read_only;
+    // The capability this run counts against — the same one its own slot was
+    // taken for, and the one a steered continuation re-takes below.
+    let write_capable = !cfg_read_only;
     // The scope this run was spawned with, captured for its persisted pointer
     // (below) before `cfg` is moved: a resumed session rebuilds the run from
     // what it was actually given, never from a default.
@@ -512,6 +692,7 @@ async fn spawn_background(
         transcript_stem: transcript_stem.clone(),
         // A spawned run is live, not restored.
         restored: None,
+        retention: Default::default(),
     });
     // Now that its entry exists, let the agent publish into it: the model,
     // provider, endpoint, effort and context window it is *actually* on, from the
@@ -597,9 +778,14 @@ async fn spawn_background(
     // The inner task does the actual work; the outer task is the panic guard:
     // it always sets `done = true` + a result, even on panic.
     let handle = tokio::spawn(async move {
-        // The slot is released when this task ends — including on abort,
-        // since the entire future is dropped.
-        let _slot = slot;
+        // The cap slot is released at the first settle, not when this task ends:
+        // a retained run is idle (its agent waiting for a prompt), so holding the
+        // slot would keep a finished sub-agent counted as concurrent work for the
+        // whole window and lock a cap-limited kind out of new spawns. A steered
+        // continuation re-takes one before its turn starts — it is a live run
+        // again, and it must not run beside a newly spawned one. On abort the
+        // future is dropped and the slot with it.
+        let mut slot = Some(slot);
         // Single task with catch_unwind so a panic sets done=true and writes a
         // terminal End event rather than crashing and leaving the registry entry
         // live forever. On abort the whole future is dropped — the slot and
@@ -625,129 +811,169 @@ async fn spawn_background(
                 live.enqueue(live_key, opening);
                 let mut run_guard = RunGuard::new(live.clone(), live_key, generation);
                 let usage_live = live.clone();
-                let mut sub = sub.lock().await;
                 loop {
-                    sub.run(Arc::clone(&steering), |ev| {
-                        // Its run is recorded on its own entry — what it did and what it
-                        // spent. This is the *only* way a background sub-agent's work
-                        // reaches a frontend: its `task` call returned the instant it was
-                        // spawned, so there is no live tool call left to stream through.
-                        // `record` also appends the event to this agent's durable
-                        // transcript (it holds the writer), so the jsonl is written
-                        // exactly once, in order, here — and equally for a steered turn,
-                        // which drives `record` through `send_prompt` instead. The
-                        // `Start`/`End`/`Error` framing stays written directly, from the
-                        // spawn scope, around this run.
-                        usage_live.record(live_key, &ev);
-                        let chunk = match ev {
-                            AgentEvent::Text(t) => {
-                                out.push_str(&t);
-                                final_segment.push_str(&t);
-                                Some(t)
+                    // Locked for the turn, released between turns — so a retained
+                    // run is not holding its `Agent` while it waits for a prompt.
+                    let turn = {
+                        let mut sub = sub.lock().await;
+                        sub.run(Arc::clone(&steering), |ev| {
+                            // Its run is recorded on its own entry — what it did and what it
+                            // spent. This is the *only* way a background sub-agent's work
+                            // reaches a frontend: its `task` call returned the instant it was
+                            // spawned, so there is no live tool call left to stream through.
+                            // `record` also appends the event to this agent's durable
+                            // transcript (it holds the writer), so the jsonl is written
+                            // exactly once, in order, here — and equally for a steered turn,
+                            // which drives `record` through `send_prompt` instead. The
+                            // `Start`/`End`/`Error` framing stays written directly, from the
+                            // spawn scope, around this run.
+                            usage_live.record(live_key, &ev);
+                            let chunk = match ev {
+                                AgentEvent::Text(t) => {
+                                    out.push_str(&t);
+                                    final_segment.push_str(&t);
+                                    Some(t)
+                                }
+                                AgentEvent::ToolStart { name, .. } => {
+                                    // A new tool call starts a fresh segment — whatever
+                                    // text preceded it was narration, not the report.
+                                    final_segment.clear();
+                                    Some(format!("\n· {name}"))
+                                }
+                                _ => None,
+                            };
+                            if let Some(c) = chunk
+                                && let Ok(mut v) = reg.lock()
+                                && let Some(t) = v.iter_mut().find(|t| t.id == id)
+                            {
+                                t.log.push_str(&c);
                             }
-                            AgentEvent::ToolStart { name, .. } => {
-                                // A new tool call starts a fresh segment — whatever
-                                // text preceded it was narration, not the report.
-                                final_segment.clear();
-                                Some(format!("\n· {name}"))
-                            }
-                            _ => None,
-                        };
-                        if let Some(c) = chunk
-                            && let Ok(mut v) = reg.lock()
-                            && let Some(t) = v.iter_mut().find(|t| t.id == id)
-                        {
-                            t.log.push_str(&c);
-                        }
-                    })
-                    .await?;
-                    // A steer may have landed while the turn ran; if so, keep the
-                    // agent running and let the next `run` drain it as its opening.
-                    // Otherwise the turn is finished. Decided atomically under the
+                        })
+                        .await
+                    };
+                    // A steer that landed while the turn ran keeps the run going: the
+                    // next `run` drains it as its opening, and the report is still owed
+                    // once, at the settle — not per turn. Decided atomically under the
                     // entry lock, so a concurrent steer is never lost.
-                    if !live.continue_or_finish(live_key) {
+                    // Read before the settle decides anything: the entry is the only
+                    // place this run's spend lives, and `close_run_stretch` below
+                    // must not be handed a zero because the settle — `Gone`, or a
+                    // concurrent prune — took the entry between the two.
+                    let usage = live.usage(live_key).unwrap_or_default();
+                    let retained = match &turn {
+                        Ok(()) => match live.continue_or_finish(live_key) {
+                            TurnEnd::Continue => {
+                                run_guard.begin_next_turn();
+                                continue;
+                            }
+                            TurnEnd::Retained(notify) => Some(notify),
+                            // The entry was released under the run. There is nobody
+                            // left to hand this stretch to, but the transcript and
+                            // snapshot still close like every other exit.
+                            TurnEnd::Gone => {
+                                close_run_stretch(
+                                    &sub,
+                                    &snapshot,
+                                    usage,
+                                    ts_inner.as_ref(),
+                                    &turn,
+                                    out.len(),
+                                )
+                                .await;
+                                // No settle of its own will ever stamp this row: the
+                                // entry it was addressable through is gone, so the
+                                // row has to be published here or it would sit at
+                                // `done = false, result = None` for the rest of the
+                                // session — never delivered, never pruned, and
+                                // counted as running by every reader of the row.
+                                publish_background_report(
+                                    &reg,
+                                    id,
+                                    settled_report_text(&out, &final_segment),
+                                    cfg_read_only,
+                                );
+                                break;
+                            }
+                        },
+                        // A failed turn ends the run: there is no context left worth
+                        // handing more work to.
+                        Err(_) => None,
+                    };
+                    close_run_stretch(&sub, &snapshot, usage, ts_inner.as_ref(), &turn, out.len())
+                        .await;
+                    publish_background_report(
+                        &reg,
+                        id,
+                        match &turn {
+                            Ok(()) => settled_report_text(&out, &final_segment),
+                            Err(e) => format!("(background task failed: {e})"),
+                        },
+                        cfg_read_only,
+                    );
+                    out.clear();
+                    final_segment.clear();
+                    // The report is out and the agent is idle now, so it stops
+                    // counting against the concurrency cap.
+                    drop(slot.take());
+                    // A failed turn ends the run: there is no context left worth
+                    // handing more work to. Its report is already published.
+                    turn?;
+                    let Some(notify) = retained else {
                         break;
+                    };
+                    // The report is the parent's already. The agent itself is still
+                    // addressable: a prompt inside the window runs another turn on
+                    // the same `Agent`, its context intact, and the wait ends when
+                    // the window closes.
+                    let window = live.retention_window();
+                    if !live.await_steer(live_key, &notify, window).await {
+                        break;
+                    }
+                    // The prompt is queued, so the run goes live again — but the
+                    // slot it released at the settle is somebody else's now, and
+                    // its kind may be at the cap. Wait for one instead of running
+                    // uncounted: a resumed writer beside a newly spawned one is
+                    // the collision the cap exists to rule out. Outside the
+                    // registry lock, so a waiting continuation never blocks a
+                    // reader.
+                    let Some(fresh) = acquire_waiting(&slots, write_capable, cap).await else {
+                        break;
+                    };
+                    slot = Some(fresh);
+                    // A prompt arrived: this stretch is a fresh delivery, so the
+                    // agent goes back to running and is owed a new report once the
+                    // turn settles (the one already published stays owed until then).
+                    if !live.reopen_retained(live_key) {
+                        // The entry left while the slot was being waited for, so
+                        // there is no turn to count it against: hand it back.
+                        drop(slot.take());
+                        break;
+                    }
+                    if let Ok(mut v) = reg.lock()
+                        && let Some(t) = v.iter_mut().find(|t| t.id == id)
+                    {
+                        // Only `done`/`finished_at` are cleared: the report already
+                        // published is still owed until the parent drains it, and a
+                        // steer must never erase an answer nobody has read yet.
+                        // `cancelled` needs no reset — a cancelled run's worker is
+                        // aborted, so no continuation can reopen its row.
+                        t.done = false;
+                        t.finished_at = None;
                     }
                     run_guard.begin_next_turn();
                 }
                 Ok(())
             }
             .await;
-            // The run's one snapshot, from the agent's settled history: the closing
-            // assistant text lands AFTER the last `History` event, so only the
-            // retained agent's final messages hold it — the method the session
-            // agent's autosave uses.
-            if snapshot.path.is_some() {
-                let messages = sub.lock().await.messages_owned();
-                snapshot.save(messages, live.usage(live_key).unwrap_or_default());
-            }
-            match result {
-                Ok(()) => {
-                    let o = out.trim().to_string();
-                    if let Some(ts) = &ts_inner
-                        && let Ok(mut t) = ts.lock()
-                    {
-                        // The transcript is the durable full record — its byte
-                        // count is the whole run, not the (possibly narrower)
-                        // report delivered to the parent below.
-                        t.write(&transcript_log::Record::End {
-                            status: transcript_log::EndStatus::Ok,
-                            bytes: o.len(),
-                            ts: hrdr_tools::unix_now(),
-                        });
-                    }
-                    // Prefer the final segment (the report) over the full prose
-                    // stream; fall back to `out` if the run ended mid-tool-call
-                    // with no closing text (rare, but the segment would be empty).
-                    let segment = final_segment.trim();
-                    let report = if segment.is_empty() {
-                        o.as_str()
-                    } else {
-                        segment
-                    };
-                    if report.is_empty() {
-                        "(no text output)".to_string()
-                    } else {
-                        let over_budget = report.len() > BACKGROUND_REPORT_MAX_BYTES;
-                        let mut text =
-                            hrdr_tools::truncate_middle(report, BACKGROUND_REPORT_MAX_BYTES);
-                        if over_budget {
-                            // No pointer at the raw transcript, deliberately. It is one
-                            // JSON record per streamed token — the same run at many times
-                            // the size — and what the report was too long to say is
-                            // answered better by the tree: the report claims, `git diff`
-                            // shows. Naming the file would invite a `read` of it.
-                            text.push_str(
-                                "\n\n(truncated — this is the head and tail of a long report. \
-                                 What it changed is in your working directory: check \
-                                 `git status --short` and `git diff`.)",
-                            );
-                        }
-                        text
-                    }
-                }
-                Err(e) => {
-                    if let Some(ts) = &ts_inner
-                        && let Ok(mut t) = ts.lock()
-                    {
-                        t.write(&transcript_log::Record::Error {
-                            msg: format!("{e:#}"),
-                            ts: hrdr_tools::unix_now(),
-                        });
-                        t.write(&transcript_log::Record::End {
-                            status: transcript_log::EndStatus::Failed,
-                            bytes: out.len(),
-                            ts: hrdr_tools::unix_now(),
-                        });
-                    }
-                    format!("(background task failed: {e})")
-                }
-            }
+            result
         })
         .catch_unwind()
         .await;
-        let final_result = match result {
-            Ok(s) => s,
+        // A panic has no settlement of its own — the loop publishes a stretch only
+        // once its turn returns — so it is published here, from the task that
+        // caught it.
+        let panic = match result {
+            Ok(_) => None,
             Err(panic_err) => {
                 let msg = panic_err
                     .downcast_ref::<&str>()
@@ -774,35 +1000,29 @@ async fn spawn_background(
                         ts: hrdr_tools::unix_now(),
                     });
                 }
-                format!("(background task panicked: {msg})")
+                Some(format!("(background task panicked: {msg})"))
             }
         };
-        // A read-only task changed nothing, so the note would be noise; a
-        // write-capable one handed back a tree it may already have edited.
-        let final_result = if cfg_read_only {
-            final_result
-        } else {
-            format!("{final_result}{WRITE_HANDBACK_NOTE}")
-        };
-        if let Ok(mut v) = reg_done.lock()
-            && let Some(t) = v.iter_mut().find(|t| t.id == id)
-        {
-            t.done = true;
-            t.result = Some(final_result);
-            t.finished_at = Some(std::time::SystemTime::now());
+        if let Some(text) = panic {
+            publish_background_report(&reg_done, id, text, cfg_read_only);
         }
-        // The sub-agent is idle now (RunGuard's drop inside catch_unwind
-        // already sets running=false, done=true), but its answer is still
-        // owed to the main agent, so `delivered` stays false — the entry
-        // survives the prune until the result is injected via deliver_background.
+        // The sub-agent is idle now (RunGuard's drop inside catch_unwind already
+        // sets running=false, done=true). Its report for the last stretch is owed
+        // to the main agent until `drain_background` folds it in, and after that
+        // the entry stays addressable until its retention window closes — so the
+        // finish time is stamped here even when the run ended on an error, which
+        // has no retained settle of its own.
+        let ended = std::time::SystemTime::now();
         live_done.update(live_key, |e| {
             e.running = false;
             e.done = true;
+            e.retention.linger = None;
+            e.retention.finished_at.get_or_insert(ended);
         });
-        // The pointer this run was recorded under is done: stamp the settlement
-        // time so the persisted record says when, and a retention window has a
-        // reference even after the entry above is pruned.
-        live_done.finish_subagent_run(id, std::time::SystemTime::now());
+        // The pointer this run was recorded under: stamp the settlement time so
+        // the persisted record says when, and a retention window has a reference
+        // even after the entry above is pruned.
+        live_done.finish_subagent_run(id, ended);
     });
     publication.publish(id, handle);
     let isolation = if cfg_read_only {
@@ -1366,7 +1586,11 @@ impl SubagentTool {
              automatically when it finishes. After spawning, tell the user in one line what you \
              delegated and end your turn — only continue working once the delegated work is \
              finished and reviewed. Never poll or wait. Issue several `task` calls at once to \
-             run sub-agents in **parallel** (batch them before ending your turn). \
+             run sub-agents in **parallel** (batch them before ending your turn). A finished task \
+             stays steerable for a short window from the moment it settles (`task_steer`, also for \
+             the user typing into its pane), even though its report may reach you later: that runs \
+             more work on the same agent with the context it already built — prefer it over a \
+             fresh `task` when the follow-up needs what that run learned. \
              Every sub-agent works in YOUR working directory: a write-capable one's edits land \
              in your tree as it makes them, so review them with `git diff` when it reports back \
              and commit them yourself. Give parallel write tasks DISJOINT sets of files — there \
@@ -1739,6 +1963,8 @@ impl hrdr_tools::Tool for SubagentTool {
             label,
             ctx.call_id.clone(),
             slot,
+            Arc::clone(&self.slots),
+            cap,
             &ctx.background_tasks,
             &self.bg_handles,
             Arc::clone(&self.cost_total),
@@ -1918,12 +2144,14 @@ impl hrdr_tools::Tool for SteerTool {
         "task_steer"
     }
     fn description(&self) -> &'static str {
-        "Give additional instructions — and, with `attachments`, images or PDFs — to a running \
-         background sub-agent. The message is queued \
+        "Give additional instructions — and, with `attachments`, images or PDFs — to a background \
+         sub-agent. The message is queued \
          on the sub-agent's active turn and reaches it before its next model request; if its current \
          response finishes first, the retained sub-agent starts a follow-up turn with the message. \
-         Use the task id `task` returned when it started the run; finished or unknown tasks cannot \
-         be steered."
+         Use the task id `task` returned when it started the run. A finished task stays steerable \
+         for a short retention window counted from the moment it settles (its report may reach you \
+         later) — that follow-up runs on the same agent, with the context it already built — and \
+         then it is released; an unknown or released task cannot be steered."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({
@@ -1984,14 +2212,49 @@ impl hrdr_tools::Tool for SteerTool {
         let message = Steer::plain(prompt).with_labelled_attachments(attachments);
         match self.live.send_prompt(key, message) {
             Some(PromptDelivery::Steered) => Ok(format!("Steered background task #{id}.")),
-            // Idle, which for a sub-agent means finished but still retained. Its
-            // result is already on its way to the parent, so the answer is to read
-            // that rather than to retry with another id.
-            Some(PromptDelivery::Declined) => anyhow::bail!(
-                "background task #{id} has finished, so there is nothing to steer — its result \
-                 is delivered to you automatically. {}",
-                running_tasks_hint(&self.live)
-            ),
+            // Finished or cancelled, and past its retention window: its agent is
+            // gone, so there is nothing left to run a turn. Which of the two it
+            // was decides what happened to the report: a cancelled run's was
+            // discarded, a finished one's was either delivered when it settled or
+            // is still owed. Read off the entry, because the background row that
+            // also knew is pruned before the entry is.
+            Some(PromptDelivery::Declined) => {
+                let (cancelled, delivered) = self.live.with(|entries| {
+                    entries
+                        .iter()
+                        .find(|e| e.bg_id == Some(id))
+                        .map_or((false, true), |e| (e.retention.cancelled, e.delivered))
+                });
+                if cancelled {
+                    anyhow::bail!(
+                        "background task #{id} was cancelled and is no longer retained — a \
+                         cancelled run cannot be steered. Its report was discarded when it was \
+                         cancelled, so none is coming; to continue the work with its context, \
+                         spawn a fresh task. {}",
+                        running_tasks_hint(&self.live)
+                    )
+                }
+                if delivered {
+                    anyhow::bail!(
+                        "background task #{id} has finished and is no longer retained — a run \
+                         stays steerable only for its retention window ({}s) from the moment it \
+                         settles. Its result was delivered to you automatically when it settled; \
+                         to continue the work with its context, spawn a fresh task. {}",
+                        self.live.retention_window().as_secs(),
+                        running_tasks_hint(&self.live)
+                    )
+                }
+                // Released with its report still owed: saying it was delivered
+                // would send the parent looking for an answer it does not have.
+                anyhow::bail!(
+                    "background task #{id} has finished and is no longer retained — a run stays \
+                     steerable only for its retention window ({}s) from the moment it settles. \
+                     Its result is still owed to you and will be delivered, so there is nothing \
+                     to redo; to continue the work with its context, spawn a fresh task. {}",
+                    self.live.retention_window().as_secs(),
+                    running_tasks_hint(&self.live)
+                )
+            }
             // Released between the lookup above and the send: gone, not finished.
             None => anyhow::bail!(
                 "no background task #{id}. Ids come from `task`'s own return value. \
@@ -2008,7 +2271,8 @@ impl hrdr_tools::Tool for SteerTool {
 const RESTORED_RUNS_ARE_VIEW_ONLY: &str =
     "Runs restored from a saved session are view-only and have no task id.";
 
-/// What is still running, for an error path that has to answer "then which id?".
+/// What is still running or still steerable, for an error path that has to answer
+/// "then which id?".
 ///
 /// `task_list` used to be a tool, and removing it left a real gap: a model that
 /// loses an id — compaction dropped the `task` result, or it simply misremembers —
@@ -2016,24 +2280,50 @@ const RESTORED_RUNS_ARE_VIEW_ONLY: &str =
 /// information now arrives exactly when it is wanted and costs nothing when it is
 /// not, rather than sitting behind a schema entry the model reconsidered every turn.
 ///
-/// The empty case is the most useful answer of the three, because it stops a retry
-/// loop outright: nothing is running, so no id will work.
+/// Two groups, because they answer differently: a run in flight takes a steer, and
+/// so does a **finished but retained** one — its id still works, which is why the
+/// empty case may only claim that nothing is running, never that no id will work,
+/// unless both groups are empty.
 fn running_tasks_hint(live: &AgentRegistry) -> String {
-    let mut rows: Vec<String> = live.with(|entries| {
-        entries
-            .iter()
-            .filter(|e| e.running && e.bg_id.is_some())
-            .map(|e| format!("#{} {}", e.bg_id.unwrap_or_default(), e.label))
-            .collect()
+    let (mut running, mut retained) = live.with(|entries| {
+        let mut running: Vec<String> = Vec::new();
+        let mut retained: Vec<String> = Vec::new();
+        for e in entries {
+            let Some(id) = e.bg_id else { continue };
+            let row = format!("#{id} {}", e.label);
+            if e.running {
+                running.push(row);
+            } else if e.retention.linger.is_some() {
+                // Settled, and its task is still waiting on a prompt: addressable
+                // for its retention window.
+                retained.push(row);
+            }
+        }
+        (running, retained)
     });
-    rows.sort();
-    if rows.is_empty() {
-        "Nothing is running right now, so no id will work — do not retry with another \
-         number. Results are delivered to you automatically when a task finishes."
-            .to_string()
-    } else {
-        format!("Running now: {}.", rows.join(", "))
+    running.sort();
+    retained.sort();
+    if running.is_empty() && retained.is_empty() {
+        return "Nothing is running and no finished run is still steerable, so no id will work — \
+                do not retry with another number. Results are delivered to you automatically \
+                when a task finishes."
+            .to_string();
     }
+    let mut parts = Vec::new();
+    if running.is_empty() {
+        // True, and worth saying: no turn is in flight. The steerable ids below
+        // still work, so this must not go on to claim otherwise.
+        parts.push("Nothing is running right now.".to_string());
+    } else {
+        parts.push(format!("Running now: {}.", running.join(", ")));
+    }
+    if !retained.is_empty() {
+        parts.push(format!(
+            "Finished but still steerable: {}.",
+            retained.join(", ")
+        ));
+    }
+    parts.join(" ")
 }
 
 /// `task_cancel`: abort one background sub-agent.
@@ -2096,65 +2386,184 @@ impl hrdr_tools::Tool for TaskCancelTool {
             h.abort();
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), h).await;
         }
+        // A row that is already `done` but not yet delivered is a **settled,
+        // retained** run: an answer the parent has not read. So is a row back in
+        // flight on a steered continuation — `done` is cleared for the new stretch
+        // while the earlier stretch's answer stays owed. Stopping either cancels
+        // the retention (no further prompt reaches a task that is gone), but it
+        // must not cancel the report — `cancel_background_task` marks the row
+        // cancelled, which suppresses its delivery for good.
+        //
+        // `mid_flight` is the same distinction from the row's own state, and the
+        // two answer differently: a settled run lost nothing but its retention,
+        // while a running stretch is aborted by the `abort` above.
+        //
+        // `already_released` is a cancel that finds nothing left to stop: a
+        // repeated cancel (of a run cancelled mid-flight too, whose row is
+        // terminal but still marked cancelled), or the first one to arrive after
+        // the retention window closed. The row is terminal and its entry no longer
+        // waits for a prompt, so there is nothing here to discard. Re-stamping
+        // would slide both retention windows forward and answer as though the run
+        // had just been stopped.
+        let cancelled_at = std::time::SystemTime::now();
+        let (owed, mid_flight, already_released) = {
+            let mut v = ctx
+                .background_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match v.iter_mut().find(|t| t.id == id) {
+                Some(t)
+                    if t.kind == hrdr_tools::BackgroundKind::Task
+                        && hrdr_tools::report_is_owed(t) =>
+                {
+                    let mid_flight = !t.done;
+                    // Released means no entry holds a wait any more: an entry
+                    // pruned after its window closed is exactly that, and so is no
+                    // entry at all. Looking only for an entry *without* a linger
+                    // read a pruned one as still stopping — re-stamping the row's
+                    // window and answering as though the cancel had just landed.
+                    let already_released = !mid_flight
+                        && self.live.with(|entries| {
+                            !entries
+                                .iter()
+                                .any(|e| e.bg_id == Some(id) && e.retention.linger.is_some())
+                        });
+                    if !already_released {
+                        // The task is aborted below, so no settle will ever stamp
+                        // this row again: make it terminal here or it would sit
+                        // there claiming to run for the rest of the session.
+                        t.done = true;
+                        t.finished_at = Some(cancelled_at);
+                    }
+                    (true, mid_flight, already_released)
+                }
+                // A task row with nothing owed: either it has not produced an
+                // answer yet (its first stretch is still running) or its answer
+                // already reached the parent. `mid_flight` is what tells the two
+                // apart, and only the first is a stretch this cancel discards.
+                // `cancelled` is a repeat cancel of a run one already stopped:
+                // nothing is left to stop, and its report was discarded then.
+                Some(t) if t.kind == hrdr_tools::BackgroundKind::Task => {
+                    (false, !t.done, t.cancelled)
+                }
+                _ => (false, false, false),
+            }
+        };
         // Mark the registry entry cancelled. A write sub-agent or background
         // command works in the working dir directly, so cancelling it does NOT
         // undo what it already wrote — whatever it managed before the abort is
         // in the tree, and the caller is told so below rather than left to
         // assume a clean rollback. The kind field separates the kinds — never a
         // label sniff.
-        let cancelled_at = std::time::SystemTime::now();
-        let kind = match hrdr_tools::cancel_background_task(&ctx.background_tasks, id, cancelled_at)
-        {
-            Some(kind) => kind,
-            None if !aborted => anyhow::bail!(
-                "no background task #{id}. Ids come from `task` or `shell` (with \
-                 `background: true`). {}",
-                running_tasks_hint(&self.live)
-            ),
-            None => hrdr_tools::BackgroundKind::Task,
+        let kind = if owed || already_released {
+            // A released row is already terminal and does not get its windows
+            // stamped again by this cancel: there is nothing left to stop.
+            hrdr_tools::BackgroundKind::Task
+        } else {
+            match hrdr_tools::cancel_background_task(&ctx.background_tasks, id, cancelled_at) {
+                Some(kind) => kind,
+                None if !aborted => anyhow::bail!(
+                    "no background task #{id}. Ids come from `task` or `shell` (with \
+                     `background: true`). {}",
+                    running_tasks_hint(&self.live)
+                ),
+                None => hrdr_tools::BackgroundKind::Task,
+            }
         };
-        // Clear its live panel entry.
+        // Clear its live panel entry. A retained run whose wait was aborted is not
+        // addressable any more either: the retention marker is what `send_prompt`
+        // accepts a prompt through, and its task is gone. A report it already
+        // produced stays owed — only the retention is cancelled.
         self.live.with(|v| {
             for e in v.iter_mut().filter(|e| e.bg_id == Some(id)) {
                 e.running = false;
                 e.done = true;
-                e.delivered = true;
+                if !owed {
+                    e.delivered = true;
+                    // Read off the abort, not off "nothing was owed": a run that
+                    // settled and was drained owes nothing either, and cancelling
+                    // it discarded nothing — only an aborted running stretch loses
+                    // a report. Kept on the entry because the row is pruned long
+                    // before this entry is, and a later `task_steer` has to say
+                    // which of the two happened.
+                    e.retention.cancelled |= mid_flight;
+                }
+                e.retention.linger = None;
+                if !already_released {
+                    e.retention.finished_at = Some(cancelled_at);
+                }
             }
         });
         // A cancelled run is never stamped by its own settle path — the abort
         // above drops that future — so its persisted pointer records the cancel
         // as the time it ended.
         self.live.finish_subagent_run(id, cancelled_at);
+        let dependents = hrdr_tools::watch_dependents_note(
+            &ctx.todos
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            id,
+        )
+        .unwrap_or_default();
         match kind {
-            hrdr_tools::BackgroundKind::Command => {
-                let dependents = hrdr_tools::watch_dependents_note(
-                    &ctx.todos
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    id,
-                )
-                .unwrap_or_default();
-                Ok(format!(
-                    "Cancelled background command #{id}. Its subprocess was terminated and its \
-                     result will not be delivered; anything it had already written to your \
-                     working directory remains there.{dependents}"
-                ))
-            }
-            hrdr_tools::BackgroundKind::Task => {
-                let dependents = hrdr_tools::watch_dependents_note(
-                    &ctx.todos
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    id,
-                )
-                .unwrap_or_default();
-                Ok(format!(
-                    "Cancelled background task #{id}. It worked in YOUR working directory, so \
-                     anything it had already written is still there — this aborted the run, it \
-                     did not undo the edits. Check with `git diff` and keep or revert them \
-                     yourself.{dependents}"
-                ))
-            }
+            hrdr_tools::BackgroundKind::Command => Ok(format!(
+                "Cancelled background command #{id}. Its subprocess was terminated and its \
+                 result will not be delivered; anything it had already written to your \
+                 working directory remains there.{dependents}"
+            )),
+            // The report is not the thing being cancelled: the run had already
+            // finished, so its answer is still on its way and saying otherwise
+            // would invite the parent to redo work it is about to receive.
+            hrdr_tools::BackgroundKind::Task if owed && already_released => Ok(format!(
+                "Background task #{id} was already stopped — it is not retained any more, and \
+                 the result it produced is still owed to you and will be delivered. Cancelling \
+                 it discarded nothing, so there is nothing further to do here.{dependents}"
+            )),
+            // A repeat cancel of a run one already stopped: its report was
+            // discarded by the cancel that stopped it, so nothing was discarded
+            // now and nothing further was stopped. Not worded as a repeat, because
+            // the row's own state is all this reads — a first cancel that arrives
+            // after such a run left the panel gets the same answer.
+            hrdr_tools::BackgroundKind::Task if already_released => Ok(format!(
+                "Background task #{id} was already cancelled — there is nothing further to stop, \
+                 and no result is coming from it. It worked in YOUR working directory, so \
+                 anything it wrote is still there; check `git diff` and keep or revert it \
+                 yourself.{dependents}"
+            )),
+            // An in-flight continuation: the earlier stretch's report is still
+            // owed, but this abort does discard the stretch that was running.
+            hrdr_tools::BackgroundKind::Task if owed && mid_flight => Ok(format!(
+                "Stopped background task #{id}. The stretch it was running has been aborted, so \
+                 nothing it was still doing will finish — but the result from its earlier \
+                 stretch is still owed to you and will be delivered. It worked in YOUR working \
+                 directory, so anything it wrote is still there; check `git diff` and keep or \
+                 revert it yourself.{dependents}"
+            )),
+            hrdr_tools::BackgroundKind::Task if owed => Ok(format!(
+                "Stopped retaining background task #{id}. It had already finished, so the result \
+                 it produced is still owed to you and will be delivered — nothing was discarded. \
+                 It worked in YOUR working directory, so anything it wrote is still there; check \
+                 `git diff` and keep or revert it yourself.{dependents}"
+            )),
+            // Nothing owed and nothing running: a run that settled and whose
+            // report already reached the parent. This cancel takes the retention
+            // away, and the abort above had no live stretch to stop — claiming it
+            // aborted the run would say a delivered answer had been lost.
+            hrdr_tools::BackgroundKind::Task if !mid_flight => Ok(format!(
+                "Stopped retaining background task #{id}. It had already finished and its \
+                 result was delivered when it settled, so nothing was discarded — this stopped \
+                 its retention, it did not abort a run. It worked in YOUR working directory, so \
+                 anything it wrote is still there; check `git diff` and keep or revert it \
+                 yourself.{dependents}"
+            )),
+            // A first stretch was still running with nothing owed for it, so the
+            // abort above did discard the report it would have produced.
+            hrdr_tools::BackgroundKind::Task => Ok(format!(
+                "Cancelled background task #{id}. It worked in YOUR working directory, so \
+                 anything it had already written is still there — this aborted the run, it \
+                 did not undo the edits. Check with `git diff` and keep or revert them \
+                 yourself.{dependents}"
+            )),
             hrdr_tools::BackgroundKind::Cron => Ok(format!(
                 "Cancelled cron reminder #{id} — this cancels only this one delivery; the cron \
                  itself keeps firing (cancel it with `cron cancel`)."
@@ -2724,6 +3133,66 @@ mod background_publication_tests {
         assert_eq!(mutations.load(Ordering::SeqCst), 0);
     }
 
+    /// **One delivery, one budget, one hand-back note.** A stretch is capped on
+    /// its own, but the parent reads the merged answer as a single message: two
+    /// stretches that were never drained must not add up to two budgets, and the
+    /// hand-back note describes the delivery — appended per stretch it would repeat
+    /// mid-text, after the truncation note of a stretch that is no longer the end
+    /// of what the parent reads.
+    #[tokio::test]
+    async fn a_merged_delivery_carries_one_budget_and_one_hand_back_note() {
+        let ctx = hrdr_tools::ToolContext::new(tempfile::tempdir().unwrap().path());
+        let registry = Arc::clone(&ctx.background_tasks);
+        let id = 5150;
+        registry.lock().unwrap().push(hrdr_tools::BackgroundTask {
+            id,
+            kind: hrdr_tools::BackgroundKind::Task,
+            label: "explore".to_string(),
+            ..Default::default()
+        });
+
+        // Each stretch alone is over half the budget, so the two together are over
+        // one — with neither drained in between, as a steered continuation settling
+        // before the parent reads shows up here. Distinct fills so each stretch's
+        // own text can be looked for: the merge keeps the head of the earlier one
+        // and the tail of the later one, and an overwrite would leave only the
+        // later.
+        let stretch = |tag: &str, fill: char| {
+            format!(
+                "{tag}{}",
+                fill.to_string()
+                    .repeat(BACKGROUND_REPORT_MAX_BYTES / 2 + 1_000)
+            )
+        };
+        publish_background_report(&registry, id, stretch("first: ", 'a'), false);
+        publish_background_report(&registry, id, stretch("second: ", 'b'), false);
+
+        let delivered = registry.lock().unwrap()[0]
+            .result
+            .clone()
+            .expect("the row carries the merged report");
+        assert!(
+            delivered.starts_with("first: "),
+            "the earlier stretch's text survived the merge: {:.80}",
+            delivered
+        );
+        assert!(
+            delivered.contains(&"b".repeat(64)),
+            "and so did the later stretch's, not just its tag: {:.80}",
+            delivered
+        );
+        assert!(
+            delivered.len() <= BACKGROUND_REPORT_MAX_BYTES + 200,
+            "one delivery is one budget, its truncation marker aside: {} bytes",
+            delivered.len()
+        );
+        assert_eq!(
+            delivered.matches(WRITE_HANDBACK_NOTE).count(),
+            1,
+            "the hand-back note rides once, on the delivery"
+        );
+    }
+
     /// A detached tool call is not a sub-agent or a command: its cancel reply
     /// says exactly what it is.
     #[tokio::test]
@@ -2824,6 +3293,8 @@ mod run_pointer_tests {
             "sub-task".to_string(),
             None,
             slot,
+            Arc::clone(&slots),
+            1,
             &tasks,
             &handles,
             Arc::new(std::sync::Mutex::new(0.0)),
@@ -2892,6 +3363,56 @@ mod run_pointer_tests {
             runs[0].finished_at.is_some(),
             "the cancel time is on the persisted pointer: {:?}",
             runs[0]
+        );
+    }
+}
+
+/// The cap must bound a steered continuation, not just a fresh spawn: the
+/// retained run hands its slot back at the settle, so the one it runs its next
+/// turn under has to be waited for — otherwise a resumed writer runs beside a
+/// newly spawned one.
+#[cfg(test)]
+mod retained_slot_tests {
+    use super::*;
+
+    /// A write slot is not handed out while another run holds the only one, and
+    /// the waiter's slot keeps the count once it does arrive — so the resumed
+    /// turn is counted live, and released again by its own drop.
+    #[tokio::test]
+    async fn a_waited_for_slot_arrives_only_once_the_holder_lets_go() {
+        let slots = Arc::new(SubagentSlots::default());
+        let holder = slots.acquire(true, 1).expect("the only write slot");
+
+        let waiting = {
+            let slots = Arc::clone(&slots);
+            async move { acquire_waiting(&slots, true, 1).await }
+        };
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut waiting)
+                .await
+                .is_err(),
+            "a second writer must not be admitted while the holder runs"
+        );
+        assert_eq!(slots.live(true), 1, "still only the holder");
+
+        drop(holder);
+        let slot = tokio::time::timeout(std::time::Duration::from_secs(5), &mut waiting)
+            .await
+            .expect("the wait ends once the holder hands the slot back")
+            .expect("a slot was free");
+        assert_eq!(slots.live(true), 1, "the continued turn holds its slot");
+        drop(slot);
+        assert_eq!(slots.live(true), 0, "and hands it back when it is done");
+    }
+
+    /// A cap of zero admits nothing, so the wait must not spin on it forever.
+    #[tokio::test]
+    async fn a_zero_cap_gives_up_instead_of_waiting() {
+        let slots = Arc::new(SubagentSlots::default());
+        assert!(
+            acquire_waiting(&slots, true, 0).await.is_none(),
+            "nothing can ever be admitted under a cap of zero"
         );
     }
 }
@@ -3350,6 +3871,7 @@ mod attachment_tests {
             transcript_dir: None,
             transcript_stem: None,
             restored: None,
+            retention: Default::default(),
         });
         key
     }
@@ -3440,16 +3962,17 @@ mod attachment_tests {
         assert_eq!(queued, built, "the tool builds nothing of its own");
     }
 
-    /// **A finished sub-agent is left alone, and told about.** The delivery rule
+    /// **A released sub-agent is left alone, and told about.** The delivery rule
     /// is `AgentRegistry::send_prompt`'s, for this sender and for the user's pane
-    /// alike: an idle sub-agent is refused, because the main agent's route home
-    /// for a background sub-agent's answer — the background-task row — was
-    /// delivered and dropped when the run landed. So no turn is started, nothing
-    /// is left on the queue to be picked up by something later, and the model is
-    /// told the result is already on its way rather than left waiting on a turn
-    /// nobody would read.
+    /// alike: a finished run that is no longer retained (here: one that never
+    /// retained — no linger marker, as a cancelled or restored row has none) is
+    /// refused, because there is no task left to run another turn. So no turn is
+    /// started, nothing is left on the queue to be picked up by something later,
+    /// and the model is told the result is already its own and the run is no
+    /// longer retained — with the window named, so it does not retry the same id.
+    /// It must not date the refusal as expiry: a cancel ends retention too.
     #[tokio::test]
-    async fn steering_a_finished_sub_agent_starts_nothing_and_queues_nothing() {
+    async fn steering_a_released_sub_agent_starts_nothing_and_queues_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let live = AgentRegistry::new();
         let key = register_probe(&live, 42, false);
@@ -3465,9 +3988,15 @@ mod attachment_tests {
                 &ctx,
             )
             .await
-            .expect_err("a finished task cannot be steered")
+            .expect_err("a released task cannot be steered")
             .to_string();
         assert!(err.contains("background task #42 has finished"), "{err}");
+        assert!(err.contains("no longer retained"), "{err}");
+        assert!(
+            !err.contains("window has passed"),
+            "retention can end without the window expiring (a cancel ends it), so the refusal \
+             must not date it: {err}"
+        );
 
         let (running, queued) = live.with(|v| {
             let e = v.iter().find(|e| e.key == key).expect("still retained");
@@ -3475,6 +4004,454 @@ mod attachment_tests {
         });
         assert!(!running, "no turn was started on it");
         assert_eq!(queued, 0, "and the message was not left on its queue");
+    }
+
+    /// Cancelling a finished-but-retained run takes its address away: the marker
+    /// its wait holds is cleared, its result is not owed any more, and the next
+    /// prompt is refused instead of queued into a task that is gone.
+    ///
+    /// The wait itself is aborted by `task_cancel` (the run's own task holds it),
+    /// so what is asserted here is the state the abort leaves behind.
+    #[tokio::test]
+    async fn cancelling_a_retained_sub_agent_ends_its_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        let key = register_probe(&live, 77, false);
+        live.update(key, |e| {
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+            e.retention.linger = Some(Arc::new(tokio::sync::Notify::new()));
+        });
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 77,
+                label: "explore".to_string(),
+                done: true,
+                delivered: true,
+                result: Some("report".to_string()),
+                ..Default::default()
+            });
+
+        let tool = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        };
+        let out = tool
+            .execute(serde_json::json!({"id": 77}), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            out.contains("Stopped retaining background task #77"),
+            "this cancel took the retention away and nothing else: {out}"
+        );
+        assert!(
+            !out.contains("this aborted the run"),
+            "the run had already settled and been delivered, so nothing was running to \
+             abort: {out}"
+        );
+        assert!(
+            live.with(|v| v[0].retention.linger.is_none()
+                && v[0].done
+                && v[0].delivered
+                && v[0].retention.finished_at.is_some()),
+            "the retained run is cancelled, and nothing holds its marker any more"
+        );
+        assert!(matches!(
+            live.send_prompt(key, crate::Steer::plain("more")),
+            Some(PromptDelivery::Declined)
+        ));
+        assert!(
+            live.with(|v| v[0].steering.lock().unwrap().is_empty()),
+            "the refused message was not left on a queue"
+        );
+    }
+
+    /// A cancel that finds nothing left to stop answers without calling itself a
+    /// repeat: the same arm serves a **second** cancel and the **first** one to
+    /// arrive after the retention window closed (the row is terminal, its entry no
+    /// longer waits), so the wording must not assume an earlier cancel ran.
+    #[tokio::test]
+    async fn a_first_cancel_after_the_window_closed_does_not_call_itself_a_repeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        // Settled, and no longer retained: exactly the state an expired window
+        // leaves, which `register_probe(false)` builds (done, delivered, no linger).
+        register_probe(&live, 88, false);
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        // The report nobody has read yet: owed, so the cancel must say it still
+        // comes.
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 88,
+                label: "explore".to_string(),
+                done: true,
+                delivered: false,
+                result: Some("report".to_string()),
+                finished_at: Some(std::time::SystemTime::now()),
+                ..Default::default()
+            });
+
+        let tool = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        };
+        let out = tool
+            .execute(serde_json::json!({"id": 88}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.contains("already stopped"), "{out}");
+        assert!(out.contains("still owed"), "the report is coming: {out}");
+        assert!(
+            !out.contains("again"),
+            "no cancel ran before this one, so it must not read as a repeat: {out}"
+        );
+    }
+
+    /// A first cancel that arrives after the entry was pruned has nothing left to
+    /// stop either, and must answer the same way: no re-stamp of the row's
+    /// window, and no claim that it just stopped the run. Looking only for an
+    /// entry without a linger read the missing entry as "still stopping".
+    #[tokio::test]
+    async fn a_cancel_with_no_entry_left_is_already_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        // Settled long ago, and its entry gone with the window.
+        let settled_at = std::time::SystemTime::now()
+            .checked_sub(2 * hrdr_tools::SUBAGENT_RETENTION)
+            .expect("the system clock is after 1970");
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 99,
+                label: "explore".to_string(),
+                done: true,
+                delivered: false,
+                result: Some("report".to_string()),
+                finished_at: Some(settled_at),
+                ..Default::default()
+            });
+        let tool = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        };
+        let out = tool
+            .execute(serde_json::json!({"id": 99}), &ctx)
+            .await
+            .expect("a cancel with nothing to stop is answered, not refused");
+        assert!(out.contains("already stopped"), "{out}");
+        assert!(out.contains("still owed"), "the report is coming: {out}");
+        assert_eq!(
+            ctx.background_tasks.lock().unwrap()[0].finished_at,
+            Some(settled_at),
+            "the cancel must not slide the expired window forward"
+        );
+    }
+
+    /// A cancelled run's report was discarded, not delivered: once it is released,
+    /// `task_steer` has to say that rather than claim the parent already has an
+    /// answer it never got. The background row is pruned before the entry is, so
+    /// the entry is what still knows.
+    #[tokio::test]
+    async fn steering_a_cancelled_run_says_its_report_was_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        register_probe(&live, 91, true);
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 91,
+                label: "explore".to_string(),
+                ..Default::default()
+            });
+        let cancel = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        };
+        cancel
+            .execute(serde_json::json!({"id": 91}), &ctx)
+            .await
+            .expect("a running task can be cancelled");
+
+        let steer = SteerTool {
+            live: live.clone(),
+            max_attachment_bytes: None,
+        };
+        let err = steer
+            .execute(serde_json::json!({"id": 91, "prompt": "too late"}), &ctx)
+            .await
+            .expect_err("a cancelled run cannot be steered")
+            .to_string();
+        assert!(err.contains("was cancelled"), "{err}");
+        assert!(
+            err.contains("discarded"),
+            "a cancelled run's report is discarded, and it says so: {err}"
+        );
+        assert!(
+            !err.contains("Its result was delivered"),
+            "claiming the report was delivered would send the parent looking for an \
+             answer that does not exist: {err}"
+        );
+    }
+
+    /// **A repeat cancel must not erase what the first one discarded.** The row is
+    /// terminal by the second cancel, so `mid_flight` reads false off it — the
+    /// entry's own flag is the only thing left that knows the running stretch was
+    /// aborted and its report thrown away. Assigning `mid_flight` over the flag
+    /// cleared it, and a later `task_steer` then claimed a run that produced no
+    /// report had delivered one. The second cancel also finds nothing left to
+    /// stop, so it must answer that rather than repeat the first cancel's story or
+    /// slide either retention window forward.
+    #[tokio::test]
+    async fn a_repeat_cancel_keeps_the_discarded_report_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        register_probe(&live, 95, true);
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 95,
+                label: "explore".to_string(),
+                ..Default::default()
+            });
+        let cancel = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        };
+        cancel
+            .execute(serde_json::json!({"id": 95}), &ctx)
+            .await
+            .expect("a running first stretch can be cancelled");
+        let (row_finished, entry_finished) = {
+            let v = ctx.background_tasks.lock().unwrap();
+            let row = v.iter().find(|t| t.id == 95).expect("the row survives");
+            (row.finished_at, live.with(|e| e[0].retention.finished_at))
+        };
+
+        let again = cancel
+            .execute(serde_json::json!({"id": 95}), &ctx)
+            .await
+            .expect("a repeated cancel is answered, not refused");
+        assert!(
+            again.contains("already cancelled") && again.contains("nothing further to stop"),
+            "it finds nothing left to stop: {again}"
+        );
+        assert!(
+            !again.contains("this aborted the run"),
+            "the run was aborted by the cancel that came first: {again}"
+        );
+        assert!(
+            !again.contains("again"),
+            "it must not call itself a repeat: {again}"
+        );
+        let (row_after, entry_after) = {
+            let v = ctx.background_tasks.lock().unwrap();
+            let row = v.iter().find(|t| t.id == 95).expect("the row survives");
+            (row.finished_at, live.with(|e| e[0].retention.finished_at))
+        };
+        assert_eq!(
+            row_after, row_finished,
+            "the repeated cancel did not re-stamp the row's window"
+        );
+        assert_eq!(entry_after, entry_finished, "nor the entry's");
+        assert!(
+            live.with(|v| v[0].retention.cancelled),
+            "the entry still knows the running stretch's report was discarded"
+        );
+
+        let steer = SteerTool {
+            live: live.clone(),
+            max_attachment_bytes: None,
+        };
+        let err = steer
+            .execute(serde_json::json!({"id": 95, "prompt": "too late"}), &ctx)
+            .await
+            .expect_err("a cancelled run cannot be steered")
+            .to_string();
+        assert!(err.contains("was cancelled"), "{err}");
+        assert!(
+            err.contains("discarded"),
+            "the report was discarded, however many cancels followed: {err}"
+        );
+        assert!(
+            !err.contains("Its result was delivered"),
+            "no report ever reached the parent: {err}"
+        );
+    }
+
+    /// A run that settled and was **drained before** the cancel discarded
+    /// nothing: the cancel only took its retention away. `task_steer` must say
+    /// it finished and its result was delivered, not that a report that reached
+    /// the parent was discarded — that wording invites redoing delivered work.
+    /// The entry used to record "cancelled" from the row's state alone
+    /// (`!owed`), which is true of a drained run too.
+    #[tokio::test]
+    async fn cancelling_a_finished_drained_run_says_it_finished_not_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        let key = register_probe(&live, 92, false);
+        // Settled, its report drained to the parent, and still inside its
+        // retention window: exactly the state `drain_background` leaves behind.
+        live.update(key, |e| {
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+            e.retention.linger = Some(Arc::new(tokio::sync::Notify::new()));
+        });
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 92,
+                label: "explore".to_string(),
+                done: true,
+                delivered: true,
+                result: Some("report".to_string()),
+                ..Default::default()
+            });
+
+        let cancel = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        };
+        cancel
+            .execute(serde_json::json!({"id": 92}), &ctx)
+            .await
+            .expect("a retained run can be cancelled");
+
+        let steer = SteerTool {
+            live: live.clone(),
+            max_attachment_bytes: None,
+        };
+        let err = steer
+            .execute(serde_json::json!({"id": 92, "prompt": "more"}), &ctx)
+            .await
+            .expect_err("a released run cannot be steered")
+            .to_string();
+        assert!(err.contains("has finished"), "{err}");
+        assert!(
+            err.contains("Its result was delivered to you"),
+            "the report was delivered before the cancel: {err}"
+        );
+        assert!(
+            !err.contains("discarded"),
+            "cancelling a drained run discarded nothing: {err}"
+        );
+        assert!(
+            !err.contains("was cancelled"),
+            "it finished; the cancel only took the retention away: {err}"
+        );
+    }
+
+    /// A released run's report may or may not have reached the parent, and the
+    /// refusal has to say which. Claiming delivery for a report that is still
+    /// owed sends the parent looking for an answer it never got.
+    #[tokio::test]
+    async fn steering_a_released_run_says_whether_its_report_is_still_owed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+
+        // Released with its report still owed: no linger, nothing delivered.
+        let owed = AgentRegistry::new();
+        let owed_key = register_probe(&owed, 93, false);
+        owed.update(owed_key, |e| e.delivered = false);
+        let steer = SteerTool {
+            live: owed.clone(),
+            max_attachment_bytes: None,
+        };
+        let err = steer
+            .execute(
+                serde_json::json!({"id": 93, "prompt": "one more thing"}),
+                &ctx,
+            )
+            .await
+            .expect_err("a released run cannot be steered")
+            .to_string();
+        assert!(err.contains("has finished"), "{err}");
+        assert!(
+            err.contains("still owed to you and will be delivered"),
+            "the report has not reached the parent yet, and it says so: {err}"
+        );
+        assert!(
+            !err.contains("Its result was delivered"),
+            "nobody has read this report yet: {err}"
+        );
+
+        // Released after delivery: the same refusal, with delivery claimed.
+        let delivered = AgentRegistry::new();
+        register_probe(&delivered, 94, false);
+        let steer = SteerTool {
+            live: delivered.clone(),
+            max_attachment_bytes: None,
+        };
+        let err = steer
+            .execute(
+                serde_json::json!({"id": 94, "prompt": "one more thing"}),
+                &ctx,
+            )
+            .await
+            .expect_err("a released run cannot be steered")
+            .to_string();
+        assert!(
+            err.contains("Its result was delivered to you"),
+            "the report reached the parent when the run settled: {err}"
+        );
+        assert!(
+            !err.contains("still owed"),
+            "nothing is owed once it was delivered: {err}"
+        );
+    }
+
+    /// The hint an error appends lists what can still be steered, not only what is
+    /// running: a finished run inside its retention window takes a prompt too, so
+    /// its id works and the empty case may never claim otherwise.
+    #[test]
+    fn running_tasks_hint_lists_running_and_still_steerable_ids() {
+        let live = AgentRegistry::new();
+        assert!(
+            running_tasks_hint(&live).contains("no id will work"),
+            "with nothing running and nothing retained, no id can work — saying so stops the \
+             retry loop"
+        );
+
+        let running = register_probe(&live, 3, true);
+        live.update(running, |e| e.label = "explore".to_string());
+        let hint = running_tasks_hint(&live);
+        assert!(hint.contains("Running now: #3 explore."), "{hint}");
+        assert!(
+            !hint.contains("steerable"),
+            "nothing has settled yet, so there is no second group: {hint}"
+        );
+
+        let retained = register_probe(&live, 5, false);
+        live.update(retained, |e| {
+            e.label = "review".to_string();
+            e.retention.linger = Some(Arc::new(tokio::sync::Notify::new()));
+        });
+        let hint = running_tasks_hint(&live);
+        assert!(hint.contains("Running now: #3 explore."), "{hint}");
+        assert!(
+            hint.contains("Finished but still steerable: #5 review."),
+            "a retained run's id is offered beside the running ones: {hint}"
+        );
+
+        // Retained only: "nothing is running" is true, "no id will work" is not.
+        live.with(|v| v.retain(|e| e.key != running));
+        let hint = running_tasks_hint(&live);
+        assert!(hint.contains("Nothing is running right now."), "{hint}");
+        assert!(hint.contains("#5 review"), "{hint}");
+        assert!(
+            !hint.contains("no id will work"),
+            "the retained run's id still works: {hint}"
+        );
     }
 
     /// An id naming nothing is answered as an id problem, even when the call

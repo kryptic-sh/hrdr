@@ -795,6 +795,7 @@ mod retention_tests {
             transcript_dir: None,
             transcript_stem: None,
             restored: None,
+            retention: Default::default(),
         });
         assert!(app.is_retention_busy());
         app.registry.update(sub_key, |e| e.done = true);

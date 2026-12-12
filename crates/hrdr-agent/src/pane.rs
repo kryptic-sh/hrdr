@@ -1268,6 +1268,7 @@ mod tests {
             transcript_dir: None,
             transcript_stem: None,
             restored: None,
+            retention: Default::default(),
         });
 
         let mut panes = PaneSet::new();
@@ -1326,6 +1327,7 @@ mod tests {
                 transcript_dir: None,
                 transcript_stem: None,
                 restored: None,
+                retention: Default::default(),
             });
         }
         live

@@ -292,6 +292,15 @@ pub enum BackgroundKind {
 pub const BACKGROUND_COMMAND_RETENTION: std::time::Duration =
     std::time::Duration::from_secs(10 * 60);
 
+/// How long a finished background sub-agent (`task`) stays addressable after it
+/// settles — counted from the settle itself, not from when the parent reads the
+/// report (a drain can come later, or not at all): the agent that ran it keeps its
+/// context for this window, so one more prompt (`task_steer`, or a message typed
+/// into its pane) runs another turn on the same agent instead of starting a fresh
+/// one. Once the window passes the run is released — its `Agent` dropped, its pane
+/// pruned like a finished command's.
+pub const SUBAGENT_RETENTION: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// The process-wide background-registry id counter — see
 /// [`BackgroundTask::next_id`].
 static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -301,7 +310,9 @@ static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// agent, streaming into `log`; when `done`, its `result` is delivered into the
 /// conversation and the entry is pruned — except a finished
 /// [`BackgroundKind::Command`], which stays for [`BACKGROUND_COMMAND_RETENTION`]
-/// so `/background` can still show it.
+/// so `/background` can still show it, and a finished [`BackgroundKind::Task`],
+/// which stays for [`SUBAGENT_RETENTION`] so one more prompt can be steered to
+/// the agent that produced it.
 /// Shared via [`ToolContext::background_tasks`] so the frontend can show live
 /// progress.
 #[derive(Debug, Clone, Default)]
@@ -335,10 +346,11 @@ pub struct BackgroundTask {
     /// (if any) is discarded, not delivered.
     pub cancelled: bool,
     /// When this entry last became finished — `done` or `cancelled` — or `None`
-    /// while it is still running. Only [`BackgroundKind::Command`] reads it: a
-    /// finished command stays in the registry for
-    /// [`BACKGROUND_COMMAND_RETENTION`] so `/background` can still show its
-    /// output, while other kinds are pruned on delivery as before.
+    /// while it is still running. [`BackgroundKind::Command`] reads it to keep a
+    /// finished command for [`BACKGROUND_COMMAND_RETENTION`] so `/background` can
+    /// still show its output; [`BackgroundKind::Task`] reads it to keep a finished
+    /// sub-agent for [`SUBAGENT_RETENTION`] so one more prompt can be steered to
+    /// it. Every other kind is pruned on delivery.
     pub finished_at: Option<std::time::SystemTime>,
     /// Optional cancellation signal for producers not tracked in `hrdr-agent`'s
     /// `bg_handles` (such as [`BackgroundKind::Command`]). `task_cancel` and
@@ -377,6 +389,18 @@ impl BackgroundTask {
             BackgroundStatus::Running
         }
     }
+}
+
+/// Whether this entry still owes the conversation a report nobody has read: a
+/// result exists, and neither a delivery nor a cancellation has taken it.
+///
+/// The one predicate `drain_background`, the TUI's idle wake and `task_cancel`
+/// all read, so they cannot disagree about which entries have an answer to hand
+/// over. It is deliberately independent of `done`: a steered continuation clears
+/// `done` while the earlier stretch's answer is still owed, and `done` is only
+/// set again when the new stretch settles.
+pub fn report_is_owed(task: &BackgroundTask) -> bool {
+    !task.delivered && !task.cancelled && task.result.is_some()
 }
 
 /// Cancel registry entry `id` at `at`: mark it cancelled — its result is then

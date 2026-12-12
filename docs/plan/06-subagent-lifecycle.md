@@ -5,9 +5,12 @@ shipped: every run's pointer (dir + stem, snapshot hint, spawn identity/scope,
 finish time) is saved with the session, survives `/clear`/fork/adoption
 correctly, the transcript file-id counter walks past what is already on disk,
 and a resume restores each run as a **view-only row** with its history
-(snapshot, or the jsonl when the run crashed before settling). Retaining a
-finished agent so work can be sent back (slice 2) and headless parity (slice 3)
-are open.
+(snapshot, or the jsonl when the run crashed before settling). Slice 2 shipped
+2026-12-12: a finished run stays addressable for `SUBAGENT_RETENTION` (10 min)
+counted from the settle, so `task_steer` and a message typed into its pane run
+another turn on the same agent, with its context intact. Still open: rebuilding
+a **restored** run into a live agent from its recorded scope (fail closed), and
+headless parity.
 
 Investigation complete; the transcripts already exist on disk, nothing reads
 them back, and no sub-agent survives a restart as an addressable agent.
@@ -16,15 +19,13 @@ them back, and no sub-agent survives a restart as an addressable agent.
 
 Sub-agent **display transcripts** are written
 (`<data>/hrdr/sessions/<cwd>/subagents/<session-id>/NNN-label.jsonl`, plus a
-one-shot `NNN-label.json` state snapshot when a run settles), but nothing ever
-reads them back. What dies with the process is the `Agent` and its `AgentEntry`
-in `AgentRegistry` (config, steering queue, event log, `key` ↔ `bg_id` mapping).
+`NNN-label.json` state snapshot written at every settle), but nothing ever reads
+them back. What dies with the process is the `Agent` and its `AgentEntry` in
+`AgentRegistry` (config, steering queue, event log, `key` ↔ `bg_id` mapping).
 Panes are derived from registry keys each frame, so after a restart there is no
 row, no transcript and no address to steer. `SessionState` records only
 `PersistedBackgroundTask { id, kind, label }`, enough to print "stopped and will
-not report back" and nothing else. `task_steer` refuses a finished agent
-(`PromptDelivery::Declined`), so even inside one process there is no "send more
-work to the agent that has the context".
+not report back" and nothing else.
 
 ## Lifecycle
 
@@ -32,22 +33,32 @@ work to the agent that has the context".
 spawned ──run──▶ running ──settle──▶ completed (retained, addressable) ──window──▶ expired
    │                  │                        │
    │                  └──cancel──▶ cancelled (retained, not steerable)
-   │                                           └──steer/resume──▶ running (same transcript)
-   └──crash (no snapshot)──▶ interrupted ──resume──▶ running with the jsonl history only
+   │                                           └──steer──▶ running (same agent, same context)
+   └──crash (no snapshot)──▶ interrupted ──resume──▶ view-only row (live rebuild still open)
 ```
 
 - **State is durable**: the pointer to the run (transcript stem, snapshot path)
-  is part of the session, and the run's `Session` snapshot is the state that
-  rehydrates an agent.
+  is part of the session, and the run's `Session` snapshot is re-written at
+  every settle while the agent is alive.
 - **Identity**: the on-disk stem is the durable id; `task#N` and the registry
   key are per-process handles, re-issued on restore.
 - **Retention**: a completed run stays addressable for `SUBAGENT_RETENTION`
-  (same shape as `BACKGROUND_COMMAND_RETENTION`), then is pruned like a finished
-  command. Pinned panes are never pruned.
-- **Scope safety**: a restored run is reconstructed with the config it was
-  spawned with (model, resolved endpoint, read-only/`allowed_tools`, sandbox,
-  caps). If that cannot be verified, it comes back **view-only**, never with the
-  default full tool set.
+  (same shape as `BACKGROUND_COMMAND_RETENTION`), counted from the settle rather
+  than from when the parent reads the report: its own task keeps waiting on the
+  agent's steering queue instead of exiting, and the registry keeps its entry
+  and its `BackgroundTask` row until the window closes. Then it is pruned like a
+  finished command — except that a row whose run is still addressable (a
+  continuation waiting for a slot beyond the window) is kept until that run
+  settles again, so its report has a row to land in. Pinned panes are never
+  pruned.
+- **Delivery is immediate**: the report is published into the background row the
+  moment a stretch settles — the retention wait that follows never delays the
+  parent's wake-up.
+- **Scope safety**: a _restored_ run (a pointer from a previous process) is
+  rebuilt only with the config it was spawned with (model, resolved endpoint,
+  read-only/`allowed_tools`, sandbox, caps); if that cannot be verified, it
+  stays **view-only**, never the default full tool set. Slice 2 does not
+  rehydrate from disk; a live run keeps its own `Agent`.
 
 ## What exists (verified 2026-12-12)
 
@@ -58,19 +69,25 @@ spawned ──run──▶ running ──settle──▶ completed (retained, ad
   `AgentRegistry::next_key` (frontend key) and `SUBAGENT_SEQ` (file stem); opens
   the transcript before the run task; writes `Start` synchronously; every event
   goes through `AgentRegistry::record`; `End`/`Error` from the spawn scope;
-  `RunSnapshot::save` once when the run settles.
+  `RunSnapshot::save` at every settle.
 - A run's snapshot is a real `Session` file, so
   `Session::load_path(<snapshot>.json)` already yields messages + the
   jsonl-folded transcript — no new reader is needed.
-- Retention building blocks: `BackgroundTask::finished_at`, `command_expired`,
-  per-kind prune in `drain_background`; the registry's
-  `AgentEntry::disposable()` / `AgentRegistry::prune`.
+- Retention building blocks: `BackgroundTask::finished_at`, `retention_expired`
+  (shared by `command_expired` and the sub-agent window), per-kind prune in
+  `drain_background`; `AgentEntry::retention` (`finished_at` + the `linger`
+  marker its own task waits on), `AgentEntry::disposable(window)` /
+  `AgentRegistry::prune`, `AgentRegistry::retention_window` (overridable so a
+  test can reach the expiry), `send_prompt`'s retained branch and
+  `await_steer`/`reopen_retained` on the registry.
 - Headless (`apps/hrdr run`) never sets `child_transcript_dir`, so its
   sub-agents persist nothing.
 
 ## Slices
 
 ### 1. Persist the pointer and restore read-only history rows
+
+Shipped 2026-12-12.
 
 - Extend the persisted session with `subagent_runs: Vec<PersistedSubagentRun>`
   carrying what is already known at spawn: `bg_id`, `label`, transcript
@@ -92,23 +109,44 @@ spawned ──run──▶ running ──settle──▶ completed (retained, ad
   dangling pointer renders the gone state; the counter walks past existing
   files.
 
-### 2. Retain and steer
+### 2. Retain and steer a live run
 
-- Add `finished_at` (and the pointer) to `AgentEntry`; make
-  `disposable()`/`prune` keep a finished `BackgroundKind::Task` for
-  `SUBAGENT_RETENTION` before pruning, mirroring commands; pinning still
-  overrides.
-- Accept `task_steer` for a retained finished agent: rehydrate it (`Agent::new`
-  with the persisted config + `set_messages`), re-point the transcript writer,
-  start a turn with the new prompt. Update the tool's docs and the TUI refusal.
+Shipped 2026-12-12.
+
+- `AgentEntry` carries `retention` (the settle time and, while the run waits, a
+  `Notify`); `continue_or_finish` decides continue-vs-settle under the entry
+  lock and stamps the settle, so the window starts from the settle.
+  `disposable()` keeps a finished `BackgroundKind::Task` until the window passes
+  (pinning still overrides), and `drain_background` keeps its row the same way.
+- The delegated run's task lingers after publishing its report: it waits on the
+  agent's steering queue (woken by `send_prompt`, bounded by the window) and
+  runs an accepted prompt as another turn **on the same `Agent`** — context
+  preserved, nothing rehydrated. The report goes out at the settle, never at the
+  expiry.
+- `task_steer` and the TUI pane accept a finished-but-retained run
+  (`PromptDelivery::Steered`); expired stays `Declined` and names the window,
+  cancelled says its report was discarded. `task_cancel` on a retained idle run
+  aborts its wait and clears the marker; `/clear` and session end abort the task
+  as before.
+- Tests: a retained run takes `task_steer` and its second request carries the
+  first turn's messages (mock body recorder); the prompt is refused after the
+  window; the entry is kept for the window then pruned; a pane message reaches a
+  retained run; the first report is delivered before the window closes.
+
+### 3. Rebuild a restored run into a live agent
+
+- Rebuild `Agent::new` from the persisted record's scope (`read_only`,
+  `allowed_tools`, sandbox, model, resolved endpoint) plus `set_messages` from
+  the snapshot, re-point the transcript writer at the current session's
+  sub-agent dir (`clear_all` trap below), and accept `task_steer` on it.
 - Fail closed: if the persisted scope cannot be reconstructed exactly, the run
-  comes back view-only and `task_steer` explains why instead of silently
-  granting the default tool set.
-- Tests: a completed agent accepts new work inside the window and
-  refuses/expires outside it; a mismatched scope yields view-only; `task#N`
-  aliasing cannot reach a different run.
+  stays view-only and `task_steer` explains why instead of silently granting the
+  default tool set.
+- Tests: a mismatched scope yields view-only; `task#N` aliasing cannot reach a
+  different run; a restored run steered after a restart appends to its
+  transcript.
 
-### 3. Headless parity and cleanup
+### 4. Headless parity and cleanup
 
 - Set `child_transcript_dir` for `apps/hrdr run` so its sub-agents persist like
   the TUI's, and make resume work from the headless path too.
@@ -120,9 +158,16 @@ spawned ──run──▶ running ──settle──▶ completed (retained, ad
 - Three id counters restart at 0 (`bg_seq`, `LIVE_SEQ`, `SUBAGENT_SEQ`); the
   file stem is the only durable identity, and an old `task#N` can alias a new
   run if it is reused blindly — never reuse it for a different run.
-- The snapshot is written once at settle; a crash mid-run leaves only the jsonl
-  (no message history, no thinking blocks), so a crash-resumed run is at best
-  view-only until it speaks again.
+- The snapshot is written at each settle; a crash **mid-turn** leaves only the
+  jsonl (no message history, no thinking blocks), so a crash-resumed run is at
+  best view-only until it speaks again.
+- A retained run writes its transcript's `End` frame when it settles, then may
+  append a steered turn's events after it. The retention sweep treats a
+  transcript with an `End` as finished and compresses it without taking the
+  session's open-lock; the default `subagent_compress_after` (24 h) is far
+  longer than the retention window so they cannot overlap, but a configured
+  window shorter than `SUBAGENT_RETENTION` would let the sweep compress a file a
+  retained run is still appending to.
 - `clear_all` resets the dir cell and detaches the main writer; a restored agent
   must be re-pointed at the new session's sub-agent dir or it appends onto
   nobody's session.

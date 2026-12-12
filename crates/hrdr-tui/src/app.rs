@@ -1745,7 +1745,8 @@ impl App {
             self.scroll_offset = 0; // auto-follow on new submission
             // The input box talks to whichever agent you are looking at. On a
             // sub-agent pane that means *that* sub-agent — steered if a turn is in
-            // flight, a fresh turn on the retained agent if it is idle.
+            // flight, or run as a fresh turn only while the run is still inside its
+            // retention window.
             if !self.panes.active().is_main() {
                 self.send_to_subagent(self.panes.active().key(), input);
                 return Action::None;
@@ -2519,16 +2520,17 @@ impl App {
             return true;
         }
         // A detached command still running paints an animated row and the status
-        // count. And a finished entry not yet delivered keeps the ticker armed
-        // even with nothing running: the wake is what runs
-        // [`Self::maybe_deliver_background`], and without it a completion landing
-        // between the draw and the select would sit there until the next keypress.
+        // count. And a row whose report is still owed keeps the ticker armed even
+        // with nothing running — a steered continuation clears `done` while an
+        // earlier answer is unread, so `done` alone would disarm it. The wake is
+        // what runs [`Self::maybe_deliver_background`], and without it a completion
+        // landing between the draw and the select would sit there until the next
+        // keypress.
         self.background_tasks
             .lock()
             .map(|tasks| {
                 tasks.iter().any(|task| {
-                    hrdr_app::is_running_command(task)
-                        || (task.done && !task.delivered && !task.cancelled)
+                    hrdr_app::is_running_command(task) || hrdr_tools::report_is_owed(task)
                 })
             })
             .unwrap_or(false)
@@ -2618,24 +2620,17 @@ impl App {
 
     /// Send `input` to the sub-agent whose pane is on screen.
     ///
-    /// The routing rule — steer a turn in flight, refuse one that has finished —
-    /// is not the TUI's to own: it is the same for any agent driven by anything,
-    /// so it lives in `AgentRegistry::send_prompt`. All the frontend does here is
-    /// show what was said, and say where the events should be surfaced.
+    /// The routing rule — steer a turn in flight, steer a finished run that is
+    /// still retained, refuse one that has been released — is not the TUI's to
+    /// own: it is the same for any agent driven by anything, so it lives in
+    /// `AgentRegistry::send_prompt`. All the frontend does here is show what was
+    /// said, and say where the events should be surfaced.
     ///
     /// The rule it gets is the one `task_steer` gets: **a sub-agent that has
-    /// finished is steered by nobody**, whether the message comes from the user
-    /// or from the main agent.
-    /// Idle and finished are one state for a sub-agent — it is registered running
-    /// and only ever goes idle by its delegated run ending — and that ending is
-    /// also where its report is captured for the main agent, in the same breath as
-    /// `done` (`delegation::spawn_background`). So from the moment there is
-    /// anything to decline, nothing a further turn produces can reach the main
-    /// agent: the pane would be talking to a copy of a run the parent already has
-    /// its answer from.
-    ///
-    /// Retention is unchanged — a finished sub-agent is still kept while its pane
-    /// is on screen, so its transcript can be *read*. Only steering it is refused.
+    /// finished is steerable until its retention window closes**, because the run
+    /// that holds its context is still waiting for one more prompt. After that the
+    /// run is released and the message is refused — the pane is then reading a run
+    /// whose agent is gone.
     ///
     /// Nothing delivered means nothing lost: the composer gets its text and its
     /// attachments back, so a refused message can be redirected or edited rather
@@ -2680,15 +2675,34 @@ impl App {
             Some(hrdr_agent::PromptDelivery::Steered) => {
                 self.note_attachments(&carried);
             }
-            // Finished, and its report is already the main agent's (see above).
-            // Distinct from the release below: this agent is still here to read.
+            // Finished, and no longer retained (its window closed, or a cancel
+            // took it): the run that held the context is gone, so there is nothing
+            // to steer. Which of the two it was decides what to say about the
+            // report — a run cancelled mid-turn had none delivered. Read off the
+            // entry, which outlives the prune the row does not.
             Some(hrdr_agent::PromptDelivery::Declined) => {
                 self.restore_composer(&input, pending);
-                self.system(
-                    "that sub-agent has finished, so it can't be steered — send it to the main \
-                     agent instead"
-                        .to_string(),
-                );
+                let cancelled = self.registry.with(|entries| {
+                    entries
+                        .iter()
+                        .find(|e| e.key == key)
+                        .is_some_and(|e| e.retention.cancelled)
+                });
+                if cancelled {
+                    self.system(
+                        "that sub-agent's run was cancelled and is no longer retained — its \
+                         report was discarded, so there is nothing to steer. Send it to the \
+                         main agent instead"
+                            .to_string(),
+                    );
+                } else {
+                    self.system(
+                        "that sub-agent has finished and been released — a finished sub-agent \
+                         is steerable only for a short window after its report. Send it to the \
+                         main agent instead"
+                            .to_string(),
+                    );
+                }
             }
             // Released while we were looking at it (finished, delivered, and the
             // prune won the race). Fall back rather than swallow what was typed —
@@ -3989,7 +4003,7 @@ impl App {
         let ready = self
             .background_tasks
             .lock()
-            .map(|v| v.iter().any(|t| t.done && !t.delivered && !t.cancelled))
+            .map(|v| v.iter().any(hrdr_tools::report_is_owed))
             .unwrap_or(false);
         if ready {
             self.launch_turn();
@@ -4182,6 +4196,7 @@ mod tests {
             transcript_dir: None,
             transcript_stem: None,
             restored: None,
+            retention: Default::default(),
         });
         // The pane only exists once the registry has been folded in.
         app.sync_panes();
@@ -4245,11 +4260,12 @@ mod tests {
         );
     }
 
-    /// A running detached command arms the ticker, and so does a finished entry
-    /// that has not been delivered yet — the wake from the ticker is what runs
+    /// A running detached command arms the ticker, and so does an entry whose
+    /// report is still owed — the wake from the ticker is what runs
     /// `maybe_deliver_background`, so without the second half a completion landing
-    /// between the draw and the select waits for a keypress. A cancelled entry
-    /// arms nothing.
+    /// between the draw and the select waits for a keypress. Owed covers the
+    /// steered continuation too: its row has `done` cleared while an earlier answer
+    /// is unread. A cancelled entry arms nothing.
     #[tokio::test]
     async fn spinner_live_covers_running_and_undelivered_background_work() {
         let (app, _key, _tmp) = app_viewing_a_sub_agent();
@@ -4287,11 +4303,25 @@ mod tests {
 
         {
             let mut tasks = app.background_tasks.lock().unwrap();
+            tasks[0].delivered = false;
             tasks[0].done = false;
+            tasks[0].cancelled = false;
+            // A steered continuation: the row is a sub-agent running again, with
+            // the earlier stretch's report still unread.
+            tasks[0].kind = hrdr_tools::BackgroundKind::Task;
+            tasks[0].result = Some("second stretch".to_string());
+        }
+        assert!(
+            app.spinner_live(),
+            "an owed report arms the ticker even while the next stretch runs"
+        );
+
+        {
+            let mut tasks = app.background_tasks.lock().unwrap();
             tasks[0].delivered = false;
             tasks[0].cancelled = true;
         }
-        assert!(!app.spinner_live(), "a cancelled command arms nothing");
+        assert!(!app.spinner_live(), "a cancelled sub-agent arms nothing");
     }
 
     #[tokio::test]

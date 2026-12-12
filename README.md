@@ -790,6 +790,18 @@ Detached sub-agents show live in the same panel (with a ✓ on completion). Ther
 is no foreground mode — if the model needs the answer before its next step, it
 says so and ends its turn, and the delivered result wakes it.
 
+A finished sub-agent is **not gone yet**: for `SUBAGENT_RETENTION` (10 minutes)
+counted from the moment it settles — not from when you read its report — it
+stays addressable, so `task_steer` — or a message typed into its pane — runs
+another turn on the _same_ agent, with the context it already built instead of a
+cold start. That is the way to send follow-up work to a reviewer that has read
+the change, or to ask the explorer that found the file one more question. Once
+the window closes the run is released (its agent dropped, its row pruned like a
+finished command's), and a `task_steer` to it says so; spawn a fresh `task` for
+anything after that. A report is delivered the moment the run settles — the
+window never delays it, and a continuation still waiting for a sub-agent slot
+keeps its row past the window so its own report is not lost.
+
 Six **built-in agents** ship out of the box, selected with the `task` tool's
 `agent` argument:
 

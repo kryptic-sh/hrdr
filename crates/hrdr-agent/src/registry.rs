@@ -141,10 +141,25 @@ pub fn event_log() -> EventLog {
 /// What happened to a prompt handed to an agent — see [`AgentRegistry::send_prompt`].
 #[derive(Debug)]
 pub enum PromptDelivery {
-    /// A turn was already in flight, so the prompt was injected into it.
+    /// A turn was already in flight, so the prompt was injected into it — or the
+    /// agent had finished and was still retained, so it starts another turn on the
+    /// same agent with its context intact.
     Steered,
     /// The agent was idle: **nothing was delivered** and no turn was started.
     Declined,
+}
+
+/// What [`AgentRegistry::continue_or_finish`] decided for a turn that just
+/// ended.
+pub enum TurnEnd {
+    /// Another message is already queued: run it as the next turn.
+    Continue,
+    /// Nothing queued. The agent is idle, still addressable for its retention
+    /// window; the `Notify` fires when [`AgentRegistry::send_prompt`] accepts a
+    /// further prompt, which [`AgentRegistry::await_steer`] waits on.
+    Retained(Arc<tokio::sync::Notify>),
+    /// The entry was released while the turn ran.
+    Gone,
 }
 
 /// How a turn ended, for whoever asked for it.
@@ -183,6 +198,31 @@ pub struct RestoredRun {
     /// What the run's saved state folded to: its messages' display transcript, or
     /// the one line that says the transcript is gone.
     pub history: Vec<crate::Entry>,
+}
+
+/// What a finished delegated run keeps so it stays addressable: when it settled,
+/// and — while its own task is still waiting — the handle that wakes that wait.
+///
+/// Default is "not a finished run": no time, no wait. A run stamps
+/// [`Retention::finished_at`] the moment its report is published, so the window
+/// starts from the settle rather than from the first prune after it.
+#[derive(Clone, Default)]
+pub struct Retention {
+    /// When the run last settled or was cancelled. `None` while it runs.
+    pub finished_at: Option<std::time::SystemTime>,
+    /// The run was cancelled while a stretch was still running **and** no report
+    /// was owed to the parent, so the report that stretch would have produced was
+    /// discarded and none is coming. Set only for that case — a cancel that finds
+    /// a report still owed leaves it `false`, since that report stays deliverable —
+    /// which is what lets `task_steer` tell a discarded run from one that finished,
+    /// since the background row is pruned before this entry is.
+    pub cancelled: bool,
+    /// Set while the run's own task waits for one more prompt inside the window
+    /// ([`AgentRegistry::await_steer`]). [`AgentRegistry::send_prompt`] accepts an
+    /// idle agent **only** when this is `Some`, and fires it; an entry that is
+    /// finished without one — cancelled, released, or past its window — has
+    /// nothing behind it to run a turn.
+    pub linger: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// One agent the frontend can address — the session's own, or a delegated one.
@@ -318,6 +358,13 @@ pub struct AgentEntry {
     /// [`RestoredRun::record`]'s scope (`read_only`, `allowed_tools`, `sandbox`,
     /// model, endpoint) and **never** from a default. Until then it is view-only.
     pub restored: Option<Arc<RestoredRun>>,
+    /// When a delegated run settled, and the wait its task holds while it stays
+    /// addressable for one more prompt. See [`Retention`].
+    ///
+    /// Kept on the entry rather than in a side map because it is a property of
+    /// *this* run: [`AgentEntry::disposable`] decides retention from it, and
+    /// `task_cancel` stamps it for a run it aborted mid-flight.
+    pub retention: Retention,
 }
 
 impl AgentEntry {
@@ -330,25 +377,45 @@ impl AgentEntry {
     }
 
     /// Whether this entry may be dropped: its work is done, its caller has its
-    /// result, and nobody is looking at it.
-    fn disposable(&self) -> bool {
+    /// result, nobody is looking at it, and — for a delegated run — its retention
+    /// window has passed.
+    fn disposable(&self, window: std::time::Duration) -> bool {
         // A restored row is not work — it is the session's own durable history of a
         // run that finished before this process started, and pruning it would
         // delete the only view of a transcript that still exists on disk (nothing
-        // re-registers it until the next adopt). Retention for restored runs is
-        // slice 2's `finished_at` window; until then they live as long as the
-        // session does.
+        // re-registers it until the next adopt).
         !self.owns_session()
             && self.restored.is_none()
             && !self.running
             && self.done
             && self.delivered
             && !self.pinned
+            && self.retention_passed(window)
+    }
+
+    /// Whether a finished delegated run's retention window is over. Everything
+    /// that is not a delegated run (`bg_id` is the model-facing `task#N`) passes
+    /// at once: only a `task` sub-agent is retained past its delivery, so one more
+    /// prompt can reach the agent that has the context.
+    ///
+    /// A run whose own task is still waiting ([`Retention::linger`]) is never over:
+    /// the task is what would run a further prompt, and the wait ends only by
+    /// accepting one or by the same window closing — see
+    /// [`AgentRegistry::await_steer`]. Pruning it here would drop the agent out
+    /// from under a `send_prompt` that already reported `Steered`.
+    fn retention_passed(&self, window: std::time::Duration) -> bool {
+        self.bg_id.is_none()
+            || (self.retention.linger.is_none()
+                && crate::turn_state::retention_expired(
+                    self.retention.finished_at,
+                    std::time::SystemTime::now(),
+                    window,
+                ))
     }
 }
 
 /// Every agent in the session, shared between the agents and their frontend.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct AgentRegistry {
     entries: Arc<Mutex<Vec<AgentEntry>>>,
     /// Which turn currently owns each agent, as a monotonic counter bumped by
@@ -373,11 +440,48 @@ pub struct AgentRegistry {
     /// Replaced wholesale when a session is adopted ([`Self::set_subagent_runs`]):
     /// the runs of the session just left are not the adopted one's.
     runs: Arc<Mutex<Vec<crate::PersistedSubagentRun>>>,
+    /// How long a finished delegated run stays addressable
+    /// ([`hrdr_tools::SUBAGENT_RETENTION`] unless a test shortens it). The same
+    /// window decides when its `BackgroundTask` row may be pruned and when the
+    /// run's own task stops waiting for one more prompt.
+    retention_window: Arc<Mutex<std::time::Duration>>,
+}
+
+impl Default for AgentRegistry {
+    fn default() -> Self {
+        Self {
+            entries: Default::default(),
+            turns: Default::default(),
+            runs: Default::default(),
+            retention_window: Arc::new(Mutex::new(hrdr_tools::SUBAGENT_RETENTION)),
+        }
+    }
 }
 
 impl AgentRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// How long a finished delegated run stays addressable.
+    pub fn retention_window(&self) -> std::time::Duration {
+        *self
+            .retention_window
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Move the retention window away from [`hrdr_tools::SUBAGENT_RETENTION`].
+    ///
+    /// Public for tests, which need to reach an expiry without waiting the
+    /// shipped window out, and for a frontend that wants a different window for
+    /// the runs it shows. Nothing in the agent sets it, so the shipped value is
+    /// what a session runs with unless one of those asks for something else.
+    pub fn set_retention_window(&self, window: std::time::Duration) {
+        *self
+            .retention_window
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = window;
     }
 
     /// Take the next frontend key.
@@ -474,6 +578,7 @@ impl AgentRegistry {
                 transcript_stem: None,
                 // It is the live conversation.
                 restored: None,
+                retention: Default::default(),
             });
         });
     }
@@ -570,6 +675,9 @@ impl AgentRegistry {
             transcript_dir: Some(record.transcript_dir.clone()),
             transcript_stem: Some(record.transcript_stem.clone()),
             restored: Some(Arc::new(RestoredRun { record, history })),
+            // History, not a finished run: nothing here waits for a prompt, and
+            // the row is never pruned until the next adopt.
+            retention: Default::default(),
         });
         Some(key)
     }
@@ -1006,20 +1114,26 @@ impl AgentRegistry {
     }
 
     /// After a turn ends: if another message is already queued for `key`, keep the
-    /// agent running (the next `run` drains it as the opening) and return `true`;
-    /// otherwise mark the turn finished (`running = false`, `turn.end()`) and
-    /// return `false`.
+    /// agent running (the next `run` drains it as the opening) and return
+    /// [`TurnEnd::Continue`]; otherwise mark it idle (running = false, clock
+    /// stopped, finished at now, owed a fresh report) and hand back the retention
+    /// marker the run's task waits on — [`TurnEnd::Retained`].
     ///
     /// It does NOT pop (a queue-driven `run` drains the opening itself), it only
-    /// decides continue-vs-finish under the entry lock — so a steer arriving
+    /// decides continue-vs-settle under the entry lock — so a steer arriving
     /// concurrently (via `send_prompt`, which takes the same lock) can neither be
     /// lost nor spin the loop. Both this and `send_prompt` lock the entry before
     /// its queue, so a prompt cannot be accepted after the worker decides it is
     /// finished.
-    pub fn continue_or_finish(&self, key: u64) -> bool {
+    ///
+    /// Marking the entry idle here, rather than in a second pass, is what makes the
+    /// retention window exact: `send_prompt` accepts a finished agent only through
+    /// the marker this stamps, and the same lock is what decides which of the two
+    /// it is.
+    pub fn continue_or_finish(&self, key: u64) -> TurnEnd {
         self.with(|v| {
             let Some(e) = v.iter_mut().find(|e| e.key == key) else {
-                return false;
+                return TurnEnd::Gone;
             };
             // Poison-tolerant, like every other lock here.
             let has_more = !e
@@ -1028,11 +1142,151 @@ impl AgentRegistry {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_empty();
             if has_more {
-                return true;
+                return TurnEnd::Continue;
             }
             e.running = false;
             e.turn.end();
-            false
+            e.done = true;
+            // A settle always means a report for this row is about to be
+            // published, so the entry is owed again. Without this a delivery from
+            // an earlier stretch (the parent draining while the steered turn ran)
+            // would leave it "delivered", and `AgentEntry::disposable` could prune
+            // the pane whose fresh report nobody has read.
+            e.delivered = false;
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+            let notify = Arc::clone(
+                e.retention
+                    .linger
+                    .get_or_insert_with(|| Arc::new(tokio::sync::Notify::new())),
+            );
+            TurnEnd::Retained(notify)
+        })
+    }
+
+    /// How much of `key`'s retention window is left, counted from the settle the
+    /// entry stamped rather than from the moment a wait started.
+    ///
+    /// `None` when the entry is gone. A missing stamp is read as "now", so such a
+    /// run still gets a full window; a stamp in the future (a clock that stepped
+    /// back) is clamped to "now" for the same reason, instead of being read as a
+    /// wait that already ran out.
+    fn retention_remaining(
+        &self,
+        key: u64,
+        window: std::time::Duration,
+    ) -> Option<std::time::Duration> {
+        self.with(|v| {
+            let e = v.iter().find(|e| e.key == key)?;
+            let now = std::time::SystemTime::now();
+            let at = e.retention.finished_at.map_or(now, |at| at.min(now));
+            Some(
+                at.checked_add(window)
+                    .and_then(|end| end.duration_since(now).ok())
+                    .unwrap_or_default(),
+            )
+        })
+    }
+
+    /// Wait for a prompt to land on settled agent `key` before `window` closes.
+    ///
+    /// `notify` is the marker [`Self::continue_or_finish`] handed back with
+    /// [`TurnEnd::Retained`]; [`Self::send_prompt`] fires it, so a prompt arriving
+    /// the instant before this starts waiting still wakes it. Returns `true` when a
+    /// message is queued to run as the next turn, `false` when the window closed
+    /// (the marker is dropped, so a later prompt is refused rather than queued into
+    /// a task that is leaving) or the entry was released underneath it.
+    pub async fn await_steer(
+        &self,
+        key: u64,
+        notify: &tokio::sync::Notify,
+        window: std::time::Duration,
+    ) -> bool {
+        // The window is counted from the settle the entry stamped — the same
+        // boundary the prune's `disposable` reads — not from when this wait
+        // started, so the prune and this wait cannot disagree about when the run
+        // is over.
+        let deadline =
+            tokio::time::Instant::now() + self.retention_remaining(key, window).unwrap_or_default();
+        loop {
+            // Register interest BEFORE reading the queue: a `send_prompt` between
+            // the two stores a permit in the `Notify`, and the select below then
+            // resolves at once instead of missing it.
+            let woken = notify.notified();
+            tokio::pin!(woken);
+            match self.retained_prompt(key) {
+                // The entry is gone: nothing is waiting here any more.
+                None => return false,
+                Some(true) => return true,
+                Some(false) => {}
+            }
+            tokio::select! {
+                _ = &mut woken => {}
+                _ = tokio::time::sleep_until(deadline) => {
+                    // Decided under the entry lock, exactly like the queue check
+                    // above, so a prompt that lands in the same instant is run
+                    // rather than reported as accepted into nothing.
+                    return self.stop_retaining(key);
+                }
+            }
+        }
+    }
+
+    /// Whether a prompt is waiting on `key`'s queue; `None` when the entry is
+    /// gone.
+    fn retained_prompt(&self, key: u64) -> Option<bool> {
+        self.with(|v| {
+            let e = v.iter().find(|e| e.key == key)?;
+            Some(
+                !e.steering
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty(),
+            )
+        })
+    }
+
+    /// The retention window has closed: drop the marker so no further prompt is
+    /// accepted, unless one is already queued (then it is this run's next turn —
+    /// the marker is the caller's to clear with [`Self::reopen_retained`]).
+    fn stop_retaining(&self, key: u64) -> bool {
+        self.with(|v| {
+            let Some(e) = v.iter_mut().find(|e| e.key == key) else {
+                return false;
+            };
+            let queued = !e
+                .steering
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty();
+            if !queued {
+                e.retention.linger = None;
+            }
+            queued
+        })
+    }
+
+    /// Take a retained agent out of its wait and open it for another turn: the
+    /// marker is consumed, the entry is running again, and it is owed a fresh
+    /// result (a steered stretch is a new delivery, not a continuation of the one
+    /// already handed over).
+    ///
+    /// `false` when the entry is gone or no longer retaining — the caller's task
+    /// then exits instead of running a turn nobody asked for. The turn generation
+    /// is bumped by the caller's [`RunGuard::begin_next_turn`], so this leaves the
+    /// guard owning whatever it already owned until that call.
+    pub fn reopen_retained(&self, key: u64) -> bool {
+        self.with(|v| {
+            let Some(e) = v.iter_mut().find(|e| e.key == key) else {
+                return false;
+            };
+            if e.retention.linger.take().is_none() {
+                return false;
+            }
+            e.running = true;
+            e.done = false;
+            e.delivered = false;
+            e.retention.finished_at = None;
+            true
         })
     }
 
@@ -1101,16 +1355,18 @@ impl AgentRegistry {
     /// * a turn is **in flight** → the prompt is *steering*. It goes into the very
     ///   queue that agent's `run` is draining, so the model reads it before its next
     ///   request. Identical to steering the main agent.
-    /// * the agent is **idle** → the prompt is **refused**
-    ///   ([`PromptDelivery::Declined`]) and nothing is queued. Idle and finished
-    ///   are one state for a sub-agent — it is registered running and only goes
-    ///   idle by its delegated run ending, which is the same moment its report is
-    ///   captured for the main agent — so a fresh turn started here would answer
-    ///   nobody, whoever sent the message.
+    /// * the agent is **finished but retained** — its report delivered or still
+    ///   owed, its own task still waiting inside [`hrdr_tools::SUBAGENT_RETENTION`]
+    ///   counted from the settle → the prompt is `Steered` too: it lands on that
+    ///   agent's queue and the waiting task runs it as another turn **on the same
+    ///   agent**, with its context intact, waking over the marker
+    ///   [`Self::continue_or_finish`] installed.
+    /// * the agent is **released** — expired, cancelled, never started — the prompt
+    ///   is **refused** ([`PromptDelivery::Declined`]) and nothing is queued.
     ///
     /// A run restored from a saved session is refused here too: it is registered
     /// idle and has no `Agent` to run, which is what keeps a restore view-only
-    /// until slice 2 rebuilds one from its recorded scope.
+    /// until a rebuilt scope gives it one.
     ///
     /// `None` when the sub-agent has already been released (finished, delivered and
     /// pruned), so a caller can say so rather than swallow the prompt.
@@ -1121,9 +1377,16 @@ impl AgentRegistry {
         // lost message wrongly reported as `Steered`).
         self.with(move |v| {
             let e = v.iter().find(|e| e.key == key)?;
-            if !e.running {
-                return Some(PromptDelivery::Declined);
-            }
+            // A finished run retains the marker only while its own task is waiting;
+            // without one there is nothing behind this entry to run a turn.
+            let linger = if e.running {
+                None
+            } else {
+                match (&e.retention.linger, &e.agent) {
+                    (Some(linger), Some(_)) => Some(Arc::clone(linger)),
+                    _ => return Some(PromptDelivery::Declined),
+                }
+            };
             // Poison-tolerant like every other lock here: a queue whose
             // mutex was poisoned by an unrelated panic must not silently
             // eat the message while this reports it delivered.
@@ -1131,6 +1394,12 @@ impl AgentRegistry {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push_back(input);
+            // The wait reads the queue under this same lock, so a permit fired
+            // here can never be lost: either it sees the message first, or the
+            // wait's `notified()` resolves and it re-reads the queue.
+            if let Some(linger) = linger {
+                linger.notify_one();
+            }
             Some(PromptDelivery::Steered)
         })
     }
@@ -1227,14 +1496,16 @@ impl AgentRegistry {
     }
 
     /// Drop every entry whose work is over and that nobody is reading: a **live**
-    /// agent that is finished, delivered and unpinned. Called by the agent at turn
-    /// end, so a frontend that never pins cannot leak sub-agents.
+    /// agent that is finished, delivered and unpinned, once its retention window
+    /// (for a delegated run) has passed. Called by the agent at turn end, so a
+    /// frontend that never pins cannot leak sub-agents.
     ///
     /// A row restored from a saved session is never dropped: it is history, not
     /// work (`AgentEntry::disposable`), and nothing re-registers it until the
     /// next adopt.
     pub fn prune(&self) {
-        self.with(|v| v.retain(|e| !e.disposable()));
+        let window = self.retention_window();
+        self.with(|v| v.retain(|e| !e.disposable(window)));
     }
 
     /// How many entries are currently retained (tests, `/doctor`).
@@ -1380,6 +1651,7 @@ mod tests {
             transcript_dir: None,
             transcript_stem: None,
             restored: None,
+            retention: Default::default(),
         }
     }
 
@@ -1718,19 +1990,19 @@ mod tests {
         );
     }
 
-    /// An *idle* agent is left alone: nothing is started and nothing is queued,
-    /// so the message is reported back undelivered rather than run into a void.
+    /// An *idle* agent with nothing waiting behind it is left alone: nothing is
+    /// started and nothing is queued, so the message is reported back undelivered
+    /// rather than run into a void.
     ///
     /// The other half of the one routing rule, and it is one rule for every
-    /// sender — the main agent's route home for a background sub-agent's answer
-    /// is the background-task row that was delivered and dropped when the run
-    /// landed, and the user's pane is reading a run the parent already has its
-    /// answer from.
+    /// sender. "Idle" here is a finished run that is **not** retained — released,
+    /// cancelled, or a restored view-only row — the state with no task left to
+    /// drain a queue.
     #[tokio::test]
     async fn an_idle_agent_is_left_alone() {
         let live = AgentRegistry::new();
         live.register(entry(1));
-        // Its delegated task has landed.
+        // Its delegated task has landed and its retention window has passed.
         live.update(1, |e| {
             e.running = false;
             e.done = true;
@@ -1743,6 +2015,204 @@ mod tests {
         assert!(
             steering.lock().unwrap().is_empty(),
             "and nothing was left on its queue to be picked up later"
+        );
+    }
+
+    /// A finished run that is still inside its window is steerable: the prompt is
+    /// queued on the same agent and the wait the run's task is sitting in wakes up,
+    /// which is how a second turn runs with the context the first one built.
+    #[tokio::test]
+    async fn a_prompt_to_a_retained_agent_wakes_its_wait() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.update(1, |e| e.bg_id = Some(7));
+        live.begin_turn(1);
+        let TurnEnd::Retained(notify) = live.continue_or_finish(1) else {
+            panic!("an empty queue settles the run and retains it");
+        };
+        let steering = live.with(|v| Arc::clone(&v[0].steering));
+
+        // Wait in the background, exactly as the delegated run does.
+        let waiter = {
+            let live = live.clone();
+            let window = live.retention_window();
+            tokio::spawn(async move { live.await_steer(1, &notify, window).await })
+        };
+        let delivery = live.send_prompt(1, crate::Steer::plain("more work"));
+        assert!(
+            matches!(delivery, Some(PromptDelivery::Steered)),
+            "a retained run accepts the prompt"
+        );
+        assert!(
+            waiter.await.unwrap(),
+            "the wait sees the queued prompt rather than sleeping out the window"
+        );
+        assert_eq!(
+            steering.lock().unwrap().len(),
+            1,
+            "it is the next turn's opener, untouched"
+        );
+        assert!(live.reopen_retained(1), "the retained agent opens again");
+        assert!(live.is_running(1), "as a running turn");
+        assert!(
+            live.with(|v| !v[0].done && v[0].retention.finished_at.is_none()),
+            "and it is owed a fresh report"
+        );
+    }
+
+    /// The window is a window: once it closes the same prompt is refused, and the
+    /// marker is dropped so nothing can be queued into a task that is leaving.
+    #[tokio::test]
+    async fn a_prompt_after_the_retention_window_is_refused() {
+        let live = AgentRegistry::new();
+        live.set_retention_window(std::time::Duration::from_millis(20));
+        live.register(entry(1));
+        live.update(1, |e| e.bg_id = Some(7));
+        live.begin_turn(1);
+        let TurnEnd::Retained(notify) = live.continue_or_finish(1) else {
+            panic!("an empty queue settles the run and retains it");
+        };
+        let window = live.retention_window();
+        assert!(
+            !live.await_steer(1, &notify, window).await,
+            "the wait ends when the window closes"
+        );
+        assert!(
+            live.with(|v| v[0].retention.linger.is_none()),
+            "the marker is gone, so nothing is addressable"
+        );
+        assert!(matches!(
+            live.send_prompt(1, crate::Steer::plain("too late")),
+            Some(PromptDelivery::Declined)
+        ));
+        assert!(
+            live.with(|v| v[0].steering.lock().unwrap().is_empty()),
+            "and the message was not left on its queue"
+        );
+    }
+
+    /// Retention is a window over the settle time, and pinning still wins: a
+    /// finished delegated run is kept for it, then pruned like any delivered one.
+    #[test]
+    fn a_finished_run_is_kept_for_its_retention_window() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(7);
+            e.running = false;
+            e.done = true;
+            e.delivered = true;
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+        });
+        live.prune();
+        assert_eq!(live.len(), 1, "inside the window: still addressable");
+
+        live.set_retention_window(std::time::Duration::ZERO);
+        live.prune();
+        assert_eq!(live.len(), 0, "the window is what held it");
+
+        // Pinned is still kept past it — the user is reading the row.
+        live.register(entry(2));
+        live.update(2, |e| {
+            e.bg_id = Some(8);
+            e.running = false;
+            e.done = true;
+            e.delivered = true;
+            e.pinned = true;
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+        });
+        live.prune();
+        assert_eq!(live.len(), 1, "pinning still overrides the window");
+    }
+
+    /// A run **whose own task is still waiting** is never pruned, however old its
+    /// settle stamp looks: the waiting task is what would run a further prompt, so
+    /// dropping the entry would accept a `send_prompt` into nothing. The wait and
+    /// the prune also read the same boundary — the window is counted from the
+    /// stamped settle, not from when the wait started — so a run can only leave
+    /// through the wait ending, and a prompt then gets a truthful `Declined`.
+    #[tokio::test]
+    async fn a_lingering_run_outlives_an_expired_stamp_and_refuses_the_boundary_prompt() {
+        let live = AgentRegistry::new();
+        // Long, so only the settle-derived deadline can end the wait: a wait that
+        // counted from "now" would sleep this whole window out.
+        live.set_retention_window(std::time::Duration::from_secs(60));
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(7);
+            e.running = false;
+            e.done = true;
+            e.delivered = true;
+        });
+        let notify = Arc::new(tokio::sync::Notify::new());
+        live.update(1, |e| {
+            e.retention.linger = Some(Arc::clone(&notify));
+            // Older than the whole window: `disposable` alone would collect it.
+            e.retention.finished_at = Some(
+                std::time::SystemTime::now()
+                    .checked_sub(std::time::Duration::from_secs(120))
+                    .expect("the clock is after 1970"),
+            );
+        });
+
+        live.prune();
+        assert_eq!(
+            live.len(),
+            1,
+            "a run still waiting for a prompt is not pruned, past its stamp or not"
+        );
+
+        // The run's own wait ends at that same boundary, and immediately: the
+        // stamp is what the deadline is derived from.
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            live.await_steer(1, &notify, live.retention_window()),
+        )
+        .await
+        .expect("the wait ends at the settle's boundary, not a fresh window from now");
+        assert!(!waited, "no prompt arrived, so the run leaves");
+        assert!(
+            live.with(|v| v[0].retention.linger.is_none()),
+            "and its marker is dropped"
+        );
+        // The run refused it by leaving, so the sender must hear the same thing:
+        // accepted into nothing is exactly what must not happen.
+        assert!(matches!(
+            live.send_prompt(1, crate::Steer::plain("too late")),
+            Some(PromptDelivery::Declined)
+        ));
+        assert!(
+            live.with(|v| v[0].steering.lock().unwrap().is_empty()),
+            "nothing was queued behind a run that has left"
+        );
+        live.prune();
+        assert!(
+            live.is_empty(),
+            "once nothing waits, the stamp is the boundary again"
+        );
+    }
+
+    /// The other half of the boundary: a prompt accepted while the run still waits
+    /// is the run's own next turn — `send_prompt` says `Steered` and the wait says
+    /// it has work, never one without the other.
+    #[tokio::test]
+    async fn a_prompt_inside_the_boundary_is_accepted_by_both_sides() {
+        let live = AgentRegistry::new();
+        live.set_retention_window(std::time::Duration::from_secs(60));
+        live.register(entry(1));
+        live.update(1, |e| e.bg_id = Some(7));
+        live.begin_turn(1);
+        let TurnEnd::Retained(notify) = live.continue_or_finish(1) else {
+            panic!("an empty queue settles the run and retains it");
+        };
+
+        assert!(matches!(
+            live.send_prompt(1, crate::Steer::plain("more work")),
+            Some(PromptDelivery::Steered)
+        ));
+        assert!(
+            live.await_steer(1, &notify, live.retention_window()).await,
+            "the wait agrees the prompt is the run's next turn"
         );
     }
 
@@ -2232,30 +2702,72 @@ mod tests {
     }
 
     /// `continue_or_finish` is the delegation loop's turn-boundary decision. With
-    /// an EMPTY queue it FINISHES the turn: returns `false`, marks the agent idle,
-    /// and stops its clock.
+    /// an EMPTY queue it SETTLES: the agent is marked idle, its clock stopped, its
+    /// finish time stamped, and a retention marker handed back for the wait.
     #[test]
     fn continue_or_finish_finishes_an_empty_queue() {
         let live = AgentRegistry::new();
         live.register(entry(1)); // `entry` starts running
         // The loop leaves the clock ticking before each `run`; start it so the
-        // finish path has something to stop.
+        // settle path has something to stop.
         live.begin_turn(1);
 
         assert!(
-            !live.continue_or_finish(1),
-            "an empty queue finishes the turn"
+            matches!(live.continue_or_finish(1), TurnEnd::Retained(_)),
+            "an empty queue settles the turn and retains the agent"
         );
         assert!(!live.is_running(1), "the agent is marked idle");
         assert!(
             !live.turn(1).unwrap().inferring(),
             "and its turn clock is stopped"
         );
+        assert!(
+            live.with(|v| v[0].retention.finished_at.is_some() && v[0].retention.linger.is_some()),
+            "the settle time and the wait are stamped under the same lock"
+        );
     }
 
-    /// With a message already QUEUED it CONTINUES: returns `true`, leaves the agent
-    /// running, and does NOT pop the message — the next `run` drains it as its own
-    /// opener, so it must still be waiting.
+    /// Every settle leaves the entry **owed** (`delivered = false`), including one
+    /// that ends a steered continuation: a fresh report is about to be published
+    /// for it, so a delivery that marked the row as read during the earlier
+    /// stretch must not make the entry look spent — `disposable` would prune the
+    /// pane out from under a report nobody has read.
+    #[test]
+    fn a_settle_after_a_steered_stretch_is_owed_again() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.begin_turn(1);
+        assert!(
+            matches!(live.continue_or_finish(1), TurnEnd::Retained(_)),
+            "the first stretch settles"
+        );
+        // The parent drains that first report while the run is retained: both the
+        // row and the entry are marked delivered.
+        live.update(1, |e| e.delivered = true);
+
+        assert!(live.reopen_retained(1), "a steer reopens the agent");
+        live.begin_turn(1);
+        // The same drain lands late — while the steered turn is in flight — so the
+        // entry carries the earlier stretch's delivery into the second settle.
+        live.update(1, |e| e.delivered = true);
+
+        assert!(
+            matches!(live.continue_or_finish(1), TurnEnd::Retained(_)),
+            "the steered stretch settles"
+        );
+        assert!(
+            live.with(|v| !v[0].delivered),
+            "a settle owes the row a fresh report, whatever was delivered before it"
+        );
+        assert!(
+            live.with(|v| !v[0].running && v[0].done && v[0].retention.finished_at.is_some()),
+            "and still marks it idle, finished, at the settle time"
+        );
+    }
+
+    /// With a message already QUEUED it CONTINUES: leaves the agent running, and
+    /// does NOT pop the message — the next `run` drains it as its own opener, so
+    /// it must still be waiting.
     #[test]
     fn continue_or_finish_continues_when_a_message_is_queued() {
         let live = AgentRegistry::new();
@@ -2264,7 +2776,7 @@ mod tests {
         live.enqueue(1, crate::Steer::plain("next"));
 
         assert!(
-            live.continue_or_finish(1),
+            matches!(live.continue_or_finish(1), TurnEnd::Continue),
             "a queued message keeps the agent running for another turn"
         );
         assert!(live.is_running(1), "it stays running");
@@ -2391,7 +2903,7 @@ mod tests {
     fn continue_or_finish_on_an_unknown_key_is_false() {
         let live = AgentRegistry::new();
         assert!(
-            !live.continue_or_finish(999),
+            matches!(live.continue_or_finish(999), TurnEnd::Gone),
             "no entry means no continuation"
         );
     }

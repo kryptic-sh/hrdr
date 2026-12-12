@@ -13,6 +13,7 @@ phase file says what is intended, in what order, and what is still open; the
   2026-12-12 — the custom command, and hudr's in-process bar as the default
   status row with `native` as the opt-out
 - [06 — Sub-agent lifecycle](06-subagent-lifecycle.md) — in progress (priority,
-  requested 2026-12-12) — slice 1 shipped: every run is persisted and restored
-  as a view-only row; retaining a finished agent so work can be sent back, and
-  headless parity, are open
+  requested 2026-12-12) — slices 1 and 2 shipped: every run is persisted and
+  restored as a view-only row, and a finished live run stays steerable for its
+  retention window; rebuilding a restored run into a live agent, and headless
+  parity, are open

@@ -61,9 +61,10 @@ pub use provider_catalog::{
     cached_models as cached_provider_models, refresh_all as refresh_models,
 };
 mod registry;
+pub(crate) use registry::TurnEnd;
 pub use registry::{
-    AgentEntry, AgentRegistry, EventLog, MAIN_KEY, PromptDelivery, RestoredRun, RunGuard,
-    age_completed_todos, event_log,
+    AgentEntry, AgentRegistry, EventLog, MAIN_KEY, PromptDelivery, RestoredRun, Retention,
+    RunGuard, age_completed_todos, event_log,
 };
 mod transcript;
 mod transcript_log;
@@ -6120,7 +6121,8 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("#1")))
+                .any(|e| matches!(e, AgentEvent::Notice(n) if n == "background task #1 (explore: x) finished")),
+            "a settled, done row is reported as finished: {events:?}"
         );
         assert!(
             agent
@@ -6135,6 +6137,55 @@ mod tests {
         let v = reg.lock().unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].id, 2);
+    }
+
+    /// A report delivered while the run has already started another stretch is one
+    /// the earlier stretch **settled**, not a finished task: a steered continuation
+    /// clears the row's `done` while that answer is still owed, so the notice must
+    /// not tell the parent the run is over.
+    #[test]
+    fn drain_background_words_a_steered_continuation_as_a_settled_stretch() {
+        let mut agent = Agent::new(AgentConfig::default()).unwrap();
+        {
+            let reg = agent.background_tasks();
+            let mut v = reg.lock().unwrap();
+            v.push(hrdr_tools::BackgroundTask {
+                id: 7,
+                label: "review".to_string(),
+                // The earlier stretch's answer, still owed; the continuation has
+                // already cleared `done`.
+                done: false,
+                result: Some("the first stretch's answer".to_string()),
+                finished_at: Some(std::time::SystemTime::now()),
+                ..Default::default()
+            });
+        }
+        let mut events = Vec::new();
+        agent.drain_background(&mut |e| events.push(e));
+
+        let notice = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::Notice(n) => Some(n.clone()),
+                _ => None,
+            })
+            .expect("a delivery notice");
+        assert_eq!(notice, "background task #7 (review) settled a stretch");
+        assert!(
+            !notice.contains("finished"),
+            "the run is still going: {notice}"
+        );
+        let body = agent
+            .messages()
+            .last()
+            .and_then(|m| m.content.as_deref())
+            .unwrap_or_default();
+        assert!(body.contains("settled a stretch"), "{body}");
+        assert!(body.contains("the first stretch's answer"), "{body}");
+        assert!(
+            !body.contains("finished — its result"),
+            "the body must not call a settled stretch a finished task: {body}"
+        );
     }
 
     /// A detached tool call is retained and pruned like a task: a delivered
@@ -6332,10 +6383,12 @@ mod tests {
         );
     }
 
-    /// The registry prune applies that window by kind: a cancelled command stays
+    /// The registry prune applies each kind's window: a cancelled command stays
     /// inside it, a running command is never pruned however stale its timestamp,
-    /// a delivered command without one goes as before, and a sub-agent is still
-    /// pruned on delivery even inside the window.
+    /// a delivered command without one goes as before, a finished sub-agent stays
+    /// inside its own window, and one whose window has passed is pruned on
+    /// delivery like it always was. A cancelled sub-agent is pruned at once — the
+    /// window is for steering, and a cancelled run cannot be steered.
     #[test]
     fn drain_background_retains_only_unexpired_commands() {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
@@ -6374,12 +6427,33 @@ mod tests {
                 result: Some("done".to_string()),
                 ..Default::default()
             });
-            // A sub-agent finished just now: delivery still prunes it.
+            // A sub-agent finished just now: delivered, then retained so one more
+            // prompt can reach it.
             v.push(hrdr_tools::BackgroundTask {
                 id: 4,
                 label: "explore: x".to_string(),
                 done: true,
                 result: Some("found it".to_string()),
+                finished_at: Some(std::time::SystemTime::now()),
+                ..Default::default()
+            });
+            // A sub-agent whose window has passed: delivered and pruned.
+            v.push(hrdr_tools::BackgroundTask {
+                id: 5,
+                label: "explore: old".to_string(),
+                done: true,
+                result: Some("old news".to_string()),
+                finished_at: long_ago,
+                ..Default::default()
+            });
+            // A cancelled sub-agent, finished just now: it cannot be steered and
+            // its report is never delivered, so the retention window holds nothing
+            // and it is pruned at once.
+            v.push(hrdr_tools::BackgroundTask {
+                id: 6,
+                label: "explore: cancelled".to_string(),
+                done: true,
+                cancelled: true,
                 finished_at: Some(std::time::SystemTime::now()),
                 ..Default::default()
             });
@@ -6392,14 +6466,109 @@ mod tests {
             .iter()
             .map(|t| t.id)
             .collect();
-        assert_eq!(ids, vec![1, 2], "only the retained commands survive");
+        assert_eq!(
+            ids,
+            vec![1, 2, 4],
+            "the retained commands and the retained sub-agent survive; the \
+             cancelled sub-agent does not"
+        );
+        let delivered: String = agent
+            .messages()
+            .iter()
+            .filter_map(|m| m.content.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
-            agent
-                .messages()
-                .last()
-                .and_then(|m| m.content.as_deref())
-                .is_some_and(|body| body.contains("#4")),
-            "the sub-agent was delivered before being pruned"
+            delivered.contains("#4") && delivered.contains("#5"),
+            "both sub-agents were delivered, the expired one before being pruned"
+        );
+    }
+
+    /// A settled sub-agent's row is pruned once its window has passed — unless the
+    /// registry still holds that run as addressable. A continuation waiting for a
+    /// cap slot is exactly that: the row's `done`/`finished_at` still describe the
+    /// stretch that already settled, while the task holds the entry and is about
+    /// to publish the next stretch's report into that very row. Pruning it drops
+    /// the report silently, so a still-addressable run keeps its row.
+    #[test]
+    fn drain_background_keeps_the_row_of_a_still_addressable_run() {
+        let mut agent = Agent::new(AgentConfig::default()).unwrap();
+        let long_ago = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(2 * 60 * 60))
+            .expect("the system clock is after 1970");
+        {
+            let reg = agent.background_tasks();
+            let mut v = reg.lock().unwrap();
+            for id in [1, 2] {
+                v.push(hrdr_tools::BackgroundTask {
+                    id,
+                    label: format!("explore: {id}"),
+                    done: true,
+                    delivered: true,
+                    result: Some(format!("report {id}")),
+                    finished_at: Some(long_ago),
+                    ..Default::default()
+                });
+            }
+        }
+        // Row #1's task is still retaining its entry (the steered continuation is
+        // waiting for a slot); row #2's run was released when its window closed.
+        agent.registry.with(|v| {
+            let key = AgentRegistry::next_key();
+            v.push(AgentEntry {
+                key,
+                bg_id: Some(1),
+                tool_id: None,
+                label: "explore: 1".to_string(),
+                model: String::new(),
+                provider: None,
+                base_url: String::new(),
+                effort: None,
+                auto_compact: true,
+                compaction_reserved: 0,
+                auto_compact_at: None,
+                sandbox: hrdr_tools::SandboxMode::None,
+                todos: Default::default(),
+                goals: Default::default(),
+                usage: crate::AgentUsage::default(),
+                events: registry::event_log(),
+                reasoning_open: false,
+                pending_notices: Vec::new(),
+                turn: TurnStats::default(),
+                agent: Some(Arc::new(tokio::sync::Mutex::new(
+                    Agent::new(AgentConfig::default()).unwrap(),
+                ))),
+                steering: steering_queue(),
+                running: false,
+                compacting: false,
+                done: true,
+                delivered: true,
+                pinned: false,
+                transcript: None,
+                transcript_dir: None,
+                transcript_stem: None,
+                restored: None,
+                retention: crate::Retention {
+                    finished_at: Some(long_ago),
+                    linger: Some(Arc::new(tokio::sync::Notify::new())),
+                    ..Default::default()
+                },
+            });
+        });
+
+        agent.drain_background(&mut |_| {});
+        let ids: Vec<u64> = agent
+            .background_tasks()
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![1],
+            "the addressable run keeps its row past the first window; the released \
+             one's row is pruned"
         );
     }
 
@@ -6835,6 +7004,7 @@ mod tests {
                     transcript_dir: None,
                     transcript_stem: None,
                     restored: None,
+                    retention: Default::default(),
                 });
             });
             // Also register the main entry so we can verify it survives.
@@ -6958,6 +7128,7 @@ mod tests {
                     transcript_dir: None,
                     transcript_stem: None,
                     restored: None,
+                    retention: Default::default(),
                 });
             };
             agent.registry.with(|v| {

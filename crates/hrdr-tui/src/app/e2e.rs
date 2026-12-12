@@ -6857,6 +6857,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
     h.app.registry.record(
         1,
@@ -6997,6 +6998,7 @@ fn register_subagent_with_tool(app: &mut App, key: u64, call_id: &str, result: &
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
     app.registry.record(
         key,
@@ -7548,6 +7550,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
     h.app.sync_panes();
 
@@ -7626,6 +7629,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(1));
@@ -7730,6 +7734,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
 
     // Its output arrives as ToolOutput on the `task` call that spawned it.
@@ -7885,6 +7890,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
 
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -8113,6 +8119,41 @@ async fn a_finished_background_task_wakes_an_idle_model() {
         h.app.transcript().len(),
         before,
         "the wake-up turn adds no user message"
+    );
+}
+
+/// A steered continuation puts the row back **in flight**: `done` is clear for
+/// the new stretch while the answer the earlier one produced is still owed. That
+/// owed report is exactly what the idle wake is for — the model is woken and folds
+/// it into the conversation, instead of the report waiting for the next prompt.
+#[tokio::test]
+async fn an_owed_report_wakes_the_model_while_the_run_is_in_flight() {
+    let mut h = Harness::new(vec![MockReply::Text("ready".to_string())]).await;
+    *h.app.background_tasks.lock().unwrap() = vec![hrdr_tools::BackgroundTask {
+        id: 1,
+        kind: hrdr_tools::BackgroundKind::Task,
+        tool_id: Some("call-1".into()),
+        label: "explore".into(),
+        log: "↳ task#1".into(),
+        done: false,
+        result: Some("found it".to_string()),
+        delivered: false,
+        ..Default::default()
+    }];
+
+    h.app.maybe_deliver_background();
+    assert!(
+        h.app.running(),
+        "an owed report wakes the model even with the run back in flight"
+    );
+    h.pump().await;
+
+    let messages = h.app.agent.try_lock().expect("idle").messages_owned();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.content.as_deref().is_some_and(|c| c.contains("found it"))),
+        "the owed report reached the conversation"
     );
 }
 
@@ -9296,6 +9337,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
 
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -14162,6 +14204,7 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
     h.app.sync_panes();
 
@@ -14249,6 +14292,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
     h.app.sync_panes();
 
@@ -14698,6 +14742,7 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
 
     // The finished sub-agent's `✓` row is the switcher panel's last body row;
@@ -14890,6 +14935,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
@@ -14921,17 +14967,17 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
     h.pump().await;
 }
 
-/// A sub-agent that has finished is not steered from its pane either.
+/// A sub-agent whose retention window has passed is not steered from its pane.
 ///
-/// The same refusal `task_steer` gets, and for the same reason: a sub-agent goes
-/// idle by finishing, and finishing is where its report is captured for the main
-/// agent, so a further turn could only answer the pane. The user is told, in the
-/// pane they typed into — and told something other than "released", which means
-/// the agent is gone rather than merely finished. What was typed survives the
-/// refusal whole: the text and the image pasted onto the composer are both back
-/// in the box, to redirect or edit.
+/// The same refusal `task_steer` gets: the run that held the finished agent's
+/// context has been released, so there is nothing behind the pane to run a turn.
+/// The user is told, in the pane they typed into — and told it has been
+/// *released*, which is the state that refuses, not merely "finished", which is
+/// steerable for a window. What was typed survives the refusal whole: the text and
+/// the image pasted onto the composer are both back in the box, to redirect or
+/// edit.
 #[tokio::test]
-async fn a_finished_sub_agent_is_not_steered_and_the_draft_comes_back() {
+async fn a_released_sub_agent_is_not_steered_and_the_draft_comes_back() {
     let mut h = Harness::new(vec![]).await;
     let m = mock_clipboard(hjkl_clipboard::Capabilities::all());
     m.preset_available(
@@ -14945,8 +14991,8 @@ async fn a_finished_sub_agent_is_not_steered_and_the_draft_comes_back() {
     );
     h.app.clipboard = Some(hjkl_clipboard::Clipboard::with_backend(Box::new(m)));
 
-    // Finished, its answer already the main agent's, and kept only because this
-    // pane is on screen — the state the pane used to drive a fresh turn on.
+    // Finished, its answer already the main agent's, and its window over: no
+    // finish time (so expired) and no retention wait — the state that refuses.
     let sub_key = 9_u64;
     let sub_agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
     h.app.registry.register(hrdr_agent::AgentEntry {
@@ -14980,6 +15026,7 @@ async fn a_finished_sub_agent_is_not_steered_and_the_draft_comes_back() {
         transcript_dir: None,
         transcript_stem: None,
         restored: None,
+        retention: Default::default(),
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
@@ -14991,7 +15038,7 @@ async fn a_finished_sub_agent_is_not_steered_and_the_draft_comes_back() {
 
     assert!(
         h.app.registry.take_pending(sub_key).is_none(),
-        "nothing was handed to a finished sub-agent"
+        "nothing was handed to a released sub-agent"
     );
     assert!(
         !h.app
@@ -15002,15 +15049,15 @@ async fn a_finished_sub_agent_is_not_steered_and_the_draft_comes_back() {
     assert_eq!(
         h.app.toasts.last_body(),
         Some(
-            "that sub-agent has finished, so it can't be steered — send it to the main agent \
-             instead"
+            "that sub-agent has finished and been released — a finished sub-agent is steerable \
+             only for a short window after its report. Send it to the main agent instead"
         ),
-        "the user is told, and told it is finished rather than gone"
+        "the user is told it is released, which is what refuses"
     );
     assert_eq!(
         h.app.panes.active(),
         hrdr_app::PaneId(sub_key),
-        "still on its pane: a finished sub-agent is kept to be read"
+        "still on its pane: a released run is kept until the prune that drops it"
     );
     assert_eq!(
         h.app.editor.content().trim(),
@@ -15019,6 +15066,150 @@ async fn a_finished_sub_agent_is_not_steered_and_the_draft_comes_back() {
     );
     assert_eq!(h.app.pending_attachments.len(), 1, "and so is the image");
     assert_eq!(h.app.pending_attachments[0].filename(), "pasted-1.png");
+}
+
+/// A run cancelled **mid-turn** is released too, but its report was discarded
+/// rather than delivered — the pane must not send the user looking for an answer
+/// that finished and handed one over. The refusal reads the cancel off the
+/// registry entry, which is what still knows once the background row is pruned.
+#[tokio::test]
+async fn a_cancelled_sub_agent_steer_refusal_says_its_report_was_discarded() {
+    let mut h = Harness::new(vec![]).await;
+
+    let sub_key = 9_u64;
+    let sub_agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
+    h.app.registry.register(hrdr_agent::AgentEntry {
+        key: sub_key,
+        bg_id: Some(1),
+        tool_id: Some("call-1".to_string()),
+        label: "explore".to_string(),
+        model: "haiku".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        goals: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        usage: hrdr_agent::AgentUsage::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
+        steering: hrdr_agent::steering_queue(),
+        running: false,
+        compacting: false,
+        done: true,
+        delivered: true,
+        pinned: false,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        // Cancelled mid-turn: the stretch that was running produced no report.
+        retention: hrdr_agent::Retention {
+            cancelled: true,
+            ..Default::default()
+        },
+    });
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+
+    h.type_str("one more thing");
+    h.press(KeyCode::Enter);
+
+    assert!(
+        h.app.registry.take_pending(sub_key).is_none(),
+        "nothing was handed to a cancelled sub-agent"
+    );
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(
+            "that sub-agent's run was cancelled and is no longer retained — its report was \
+             discarded, so there is nothing to steer. Send it to the main agent instead"
+        ),
+        "the user is told the report was discarded, not that one arrived"
+    );
+    assert_eq!(
+        h.app.editor.content().trim(),
+        "one more thing",
+        "the text is back in the box"
+    );
+}
+
+/// **Slice 2 from the pane's side.** A sub-agent that has finished but is still
+/// inside its retention window takes a message typed into its pane: the same
+/// `send_prompt` rule `task_steer` gets, and the message goes to *that* agent's
+/// queue, where its waiting run drains it as another turn.
+#[tokio::test]
+async fn a_finished_sub_agent_inside_its_window_is_steered_from_its_pane() {
+    let mut h = Harness::new(vec![]).await;
+
+    let sub_key = 9_u64;
+    let sub_agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
+    h.app.registry.register(hrdr_agent::AgentEntry {
+        key: sub_key,
+        bg_id: Some(1),
+        tool_id: Some("call-1".to_string()),
+        label: "explore".to_string(),
+        model: "haiku".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        goals: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        usage: hrdr_agent::AgentUsage::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
+        steering: hrdr_agent::steering_queue(),
+        running: false,
+        compacting: false,
+        done: true,
+        delivered: true,
+        pinned: false,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        // Finished just now, and its run is still waiting for one more prompt.
+        retention: hrdr_agent::Retention {
+            finished_at: Some(std::time::SystemTime::now()),
+            linger: Some(std::sync::Arc::new(tokio::sync::Notify::new())),
+            ..Default::default()
+        },
+    });
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+
+    h.type_str("one more thing");
+    h.press(KeyCode::Enter);
+
+    let queued = h
+        .app
+        .registry
+        .take_pending(sub_key)
+        .expect("the message reached the retained sub-agent's queue");
+    assert_eq!(queued.sent, "one more thing");
+    assert!(
+        h.app.registry.take_pending(hrdr_agent::MAIN_KEY).is_none(),
+        "the main agent was not sent the sub-agent's message"
+    );
+    assert_eq!(
+        h.app.toasts.last_body(),
+        None,
+        "nothing was refused, so nothing was said about it"
+    );
+    h.pump().await;
 }
 
 // ---------------------------------------------------------------------------

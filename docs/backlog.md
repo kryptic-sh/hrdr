@@ -196,11 +196,39 @@ only the list. Delete a line when its question is answered.
   and whether the panel reads the session-wide registry or the viewed agent's
   (sub-agent commands are invisible either way). _Session coordination and
   queued work → Queue item 9._
-- **Sub-agent transcript restart** — covered by
-  [plan 06](plan/06-subagent-lifecycle.md): persist each run's pointer, restore
-  it as a row (read-only history first), retain a finished agent so work can be
-  sent back, then headless parity. _Session coordination and queued work → Queue
-  item 10._
+- **Sub-agent transcript restart — what plan 06 still owes** — slices 1 (persist
+  each run's pointer, restore it as a view-only history row) and 2 (retain a
+  finished live agent for `SUBAGENT_RETENTION` so `task_steer`/a pane message
+  runs another turn on the same agent) shipped 2026-12-12. Open: rebuild a
+  **restored** run into a live agent from its recorded scope, failing closed to
+  view-only when the scope cannot be reconstructed, and headless parity
+  (`apps/hrdr run` still sets no `child_transcript_dir`, so its sub-agents
+  persist nothing). Plan:
+  [06-subagent-lifecycle.md](plan/06-subagent-lifecycle.md). _Session
+  coordination and queued work → Queue item 10._
+- **A retained sub-agent's transcript can be swept while it is still writable.**
+  `close_run_stretch` writes its `End` frame at every settle — including the
+  settle that retains the run for `SUBAGENT_RETENTION` — so a steered
+  continuation then appends a whole stretch after it.
+  `transcript_log::inspect_transcript_retention` reports `has_end`, and
+  `sweep_subagents_dir` reads that as "finished, never appended to again": it
+  compresses or purges the file without taking the parent session's open-lock.
+  The default `subagent_compress_after` (24 h) is far longer than
+  `SUBAGENT_RETENTION`, so they cannot overlap today, but a configured compress
+  window shorter than the retention — or a purge window short enough — lets the
+  sweep take a file a retained run is still writing to. Fix: treat `has_end` as
+  final only when the `End` is the last record, or write the `End` when the run
+  stops being retained rather than at every settle. Plan trap:
+  [06-subagent-lifecycle.md → Traps](plan/06-subagent-lifecycle.md#traps).
+- **Steer-then-cancel in one tool batch can lose a prompt it reported
+  delivered.** `AgentRegistry::send_prompt` answers `Steered` as soon as it sees
+  the linger marker, having pushed the prompt onto that run's steering queue;
+  `TaskCancelTool` aborts the worker (dropping its future, queue entry and all)
+  and clears `linger`, and nothing else drains that queue. So a `task_steer #N`
+  and a `task_cancel #N` issued in the same tool batch can report the prompt
+  delivered while nothing ever runs it. Deliberately cancel-wins and unfixed: a
+  cancel means "stop", and the lost prompt belongs to a run the caller just
+  killed. Recorded so the ordering is not rediscovered as a bug.
 - **Gemini provider and Google AI subscription support** — choose ToS-compliant
   Path A (native Gemini API-key provider) and/or Path B (unmodified `agy` /
   `gemini-cli` headless/ACP). _Session coordination and queued work → Queue
@@ -984,10 +1012,13 @@ live here:
 - **Ctrl+Enter cannot interrupt a focused sub-agent.** The chord flushes the
   main pane's queue, but on a sub-agent pane it only submits (the message is
   drained by that run's own loop). A sub-agent's "turn" is its delegated
-  background run: aborting it discards the run's report and there is no relaunch
-  path (`send_prompt` refuses an idle agent). Making sub-agents interruptible
-  needs a supervisor that can park the run, keep its report, and relaunch it
-  with the queued message — the plan-06 slice-2 lifecycle work.
+  background run: aborting it discards the report of the stretch that was
+  running (a report an earlier stretch produced, if still owed, survives the
+  abort and is delivered), and there is no relaunch path for a _running_ one.
+  Plan-06 slice 2 (2026-12-12) closed the **finished** half — a settled run
+  inside its retention window is relaunchable — but interrupting a run mid-turn
+  still needs a supervisor that can park the run, keep its report, and start it
+  again with the queued message.
 
 - **LSP `auto` recovers a degraded server only after an idle sweep.** A server
   that wedges and is then reached by an edit before the sweeper removes it is
@@ -1302,19 +1333,6 @@ and `estimate_tokens_in_messages` prices them. What the six slices left open:
     implementation, and `halves_round_to_the_even_neighbour` asserts the rule
     itself — but no image in the published table lands on a tie that changes its
     patch count, so nothing proves the two interact as the vendor's code does.
-- **Idle and delivered are one state for a sub-agent, which is why the pane
-  refuses on idleness.** Established while making the pane refuse to steer a
-  finished sub-agent: `delegation.rs` registers every sub-agent `running: true`
-  and only `spawn_background`'s guard clears it, so `!running` is reachable only
-  by the run having ended — and that same block fills the `BackgroundTask` row's
-  `result` in the breath before it. `turn_state::drain_background` flips the
-  entry's `delivered` later (when the parent's next request folds the row in),
-  so there IS a window where an entry is idle and not yet delivered, but the
-  report the parent will receive is already fixed in that window: nothing a
-  later turn produces can reach it either way. So `send_prompt`'s refusal —
-  defined on idleness — implements the owner's rule, which names delivery,
-  without widening it. If a sub-agent ever gains a path to idleness that is not
-  "finished", that equality breaks and this is the note that says so.
 - **Considered and declined: auto-attaching a pasted file path.** Dragging a
   file onto a terminal and typing about a path are the same keystrokes, so
   `Event::Paste` leaves text as text. The two deliberate spellings are `@path`
@@ -4076,10 +4094,12 @@ changed by the audit itself.
   `capture_reasoning_item` are capped by `MAX_CAPTURED_ENTRIES` /
   `MAX_ACCUMULATED_BYTES`; unknown event types ignored; error objects classified
   by `code`/`type` first, message text only as a fallback.
-- **Background-delivery gating.** `drain_background` delivers only
-  `done && !delivered && !cancelled`; a cancelled task's result is discarded,
-  and the delivered result rides the arrival-reminder framing ("a report to
-  read", not an instruction).
+- **Background-delivery gating.** `drain_background`, the TUI's idle wake and
+  `task_cancel` all read `hrdr_tools::report_is_owed` — a result exists and
+  neither a delivery nor a cancellation has taken it, deliberately independent
+  of `done`, so a steered continuation's earlier answer stays owed while the new
+  stretch runs. A cancelled task's result is discarded, and the delivered result
+  rides the arrival-reminder framing ("a report to read", not an instruction).
 - **Agent split commits (78d329e, f2e2f7e, ea34689).** Move-only (four methods
   widened private → `pub(crate)`); nothing security-relevant changed in the
   move.
