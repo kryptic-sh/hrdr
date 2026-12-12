@@ -5062,6 +5062,7 @@ mod tests {
                 kind: hrdr_tools::BackgroundKind::Command,
                 command_type: hrdr_tools::ShellCommandType::Watch,
                 label: "ci build".to_string(),
+                log: "building…\nmake: *** [all] Error 1\n".to_string(),
                 done: false,
                 cancelled: false,
                 ..Default::default()
@@ -5104,11 +5105,15 @@ mod tests {
                     id: 11,
                     kind: "command".to_string(),
                     label: "ci build".to_string(),
+                    command_type: Some("watch".to_string()),
+                    last_log: Some("make: *** [all] Error 1".to_string()),
                 },
                 hrdr_agent::PersistedBackgroundTask {
                     id: 12,
                     kind: "task".to_string(),
                     label: "reviewer".to_string(),
+                    command_type: None,
+                    last_log: None,
                 },
             ]
         );
@@ -5174,6 +5179,84 @@ mod tests {
         app.await_saves().await;
         assert!(!app.state().turn_in_progress);
         assert!(app.state().active_background_tasks.is_empty());
+    }
+
+    /// The quit path's save really writes the clean-shutdown marker to the file:
+    /// a resume must not report the background work that exit stopped as lost to
+    /// a crash. Asserts the file read back from disk, not just the in-memory flag.
+    #[tokio::test]
+    async fn graceful_exit_writes_the_clean_shutdown_marker_to_disk() {
+        let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+        {
+            let mut tasks = app.background_tasks.lock().unwrap();
+            tasks.push(hrdr_tools::BackgroundTask {
+                id: 21,
+                kind: hrdr_tools::BackgroundKind::Command,
+                command_type: hrdr_tools::ShellCommandType::Watch,
+                label: "ci build".to_string(),
+                log: "make: *** [all] Error 1\n".to_string(),
+                ..Default::default()
+            });
+        }
+        let msgs = vec![hrdr_agent::Message::user("watch ci")];
+        app.persist_mid_turn(&msgs);
+        app.await_saves().await;
+        assert!(
+            !app.state().clean_shutdown,
+            "a live session is not shut down"
+        );
+        assert_eq!(app.state().active_background_tasks.len(), 1);
+
+        // A run recorded this process must survive the graceful save: only the
+        // ordinary save folds the pointer list into the session.
+        app.registry
+            .record_subagent_run(hrdr_agent::PersistedSubagentRun {
+                label: "review the diff".to_string(),
+                transcript_dir: std::path::PathBuf::from("/tmp/sessions/subagents/x"),
+                transcript_stem: "003-review".to_string(),
+                ..Default::default()
+            });
+
+        app.save_on_graceful_exit().await;
+
+        assert!(app.state().clean_shutdown);
+        assert!(app.state().active_background_tasks.is_empty());
+        assert!(
+            app.background_tasks.lock().unwrap().is_empty(),
+            "the exit aborted the background work before recording the shutdown"
+        );
+        let id = app.state().id.clone().expect("the session was saved");
+        let path = hrdr_app::session_file_path(&app.current_cwd(), &id);
+        let on_disk = hrdr_app::Session::load_path(&path, app.unix_style_paths())
+            .expect("the graceful save is on disk");
+        assert!(on_disk.state.clean_shutdown, "the marker is in the file");
+        assert!(on_disk.state.active_background_tasks.is_empty());
+        assert!(
+            on_disk
+                .state
+                .subagent_runs
+                .iter()
+                .any(|run| run.transcript_stem == "003-review"),
+            "the graceful save still folds this process's sub-agent pointers: {:?}",
+            on_disk.state.subagent_runs
+        );
+
+        // A resume of that file reports nothing: nothing was lost.
+        let restored = on_disk.state.restored();
+        assert!(
+            !restored
+                .transcript
+                .iter()
+                .any(|e| matches!(e.kind, EntryKind::Notice(_))),
+            "{:?}",
+            restored.transcript
+        );
+        assert!(
+            restored
+                .messages
+                .iter()
+                .all(|m| m.origin != hrdr_agent::MessageOrigin::Nudge)
+        );
     }
 
     /// `/clear` starts a new session, whose sub-agent dir is new and whose runs

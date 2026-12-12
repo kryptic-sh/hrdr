@@ -76,16 +76,7 @@ impl super::App {
                 tasks
                     .iter()
                     .filter(|t| !t.done && !t.cancelled)
-                    .map(|t| hrdr_agent::PersistedBackgroundTask {
-                        id: t.id,
-                        kind: match t.kind {
-                            hrdr_tools::BackgroundKind::Task => "task",
-                            hrdr_tools::BackgroundKind::Cron => "cron",
-                            hrdr_tools::BackgroundKind::Command => "command",
-                        }
-                        .to_string(),
-                        label: t.label.clone(),
-                    })
+                    .map(hrdr_agent::PersistedBackgroundTask::from_task)
                     .collect()
             })
             .unwrap_or_default()
@@ -123,6 +114,7 @@ impl super::App {
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs;
         state.turn_in_progress = true;
+        state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
         if changed && self.state().id.is_some() {
@@ -141,6 +133,7 @@ impl super::App {
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs;
         state.turn_in_progress = false;
+        state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
         if changed && self.state().id.is_some() {
@@ -371,6 +364,7 @@ impl super::App {
         state.crons = crons;
         state.cwd = cwd;
         state.turn_in_progress = turn_in_progress;
+        state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
         if self.state().id.is_some() {
@@ -455,6 +449,7 @@ impl super::App {
         let state = self.state_mut();
         state.cwd = cwd;
         state.turn_in_progress = turn_in_progress;
+        state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
         // `save_session` skips a conversation with no user message, and the agent
@@ -581,6 +576,7 @@ impl super::App {
         let state = self.state_mut();
         state.sync_from(messages, todos, goals, crons, cwd, naming);
         state.turn_in_progress = turn_in_progress;
+        state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
         if self.state().id.is_none() {
@@ -789,6 +785,38 @@ impl super::App {
             self.save_in_flight = false;
             self.promote_pending_save();
         }
+    }
+
+    /// The quit path's last write: abort the background work this process owns,
+    /// then persist the session with [`hrdr_app::SessionState::clean_shutdown`]
+    /// set, so a resume can tell a deliberate exit from a crash.
+    ///
+    /// Order matters twice. The ordinary save runs FIRST because only it folds
+    /// this process's sub-agent run pointers into the session (the marker write
+    /// clones the already-updated state and never re-snapshots). The marker
+    /// lands on the LAST write, after the abort has emptied the background
+    /// list, because every normal save clears it again — a turn save after the
+    /// marker would put `false` back on disk.
+    pub(crate) async fn save_on_graceful_exit(&mut self) {
+        // The agent's own history, cwd and lists live only in its lock, and the
+        // quit path is the last chance to write them. The quit path reaped a
+        // cancelled turn first, so the lock should be free; if something still
+        // holds it this save skips rather than blocking the exit.
+        self.autosave();
+        self.await_saves().await;
+        // The exit is deliberate: stop the background work it is about to end,
+        // instead of leaving it to die with the process.
+        self.with_agent(|agent| agent.abort_background_tasks());
+        if self.state().id.is_none() {
+            return; // nothing was ever saved, so there is no file to mark
+        }
+        let state = self.state_mut();
+        state.clean_shutdown = true;
+        state.turn_in_progress = false;
+        // The abort just emptied the live registry; the file says the same.
+        state.active_background_tasks.clear();
+        self.enqueue_save();
+        self.await_saves().await;
     }
 
     /// Restore a resolved session (the shared `/resume` command calls this via

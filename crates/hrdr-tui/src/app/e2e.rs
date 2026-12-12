@@ -9717,14 +9717,11 @@ async fn quitting_mid_turn_autosaves_the_in_progress_transcript() {
     assert!(h.app.should_quit, "Ctrl+Q arms the quit");
     assert!(!h.app.running(), "the in-flight turn was cancelled first");
 
-    // Finish the quit the way the run loop does: await the aborted turn (which
-    // releases the agent lock), run the final autosave, then flush the
-    // off-thread save before the process exits. Without the reap-then-save the
-    // loop performs on `should_quit`, the best-effort save in `cancel_turn`
-    // skips while the lock is still held.
+    // Finish the quit exactly as the run loop does on `should_quit`: reap the
+    // cancelled turn (which releases the agent lock), then the graceful-exit
+    // save, which writes the clean-shutdown marker to disk.
     h.app.reap_cancelled_turn().await;
-    h.app.autosave();
-    h.app.await_saves().await;
+    h.app.save_on_graceful_exit().await;
 
     let id = h
         .app

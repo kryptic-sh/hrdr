@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A `notify` watch warning no longer paints over the TUI.** The `@file`
+  completion watcher is recursive, so a build removing `target/.../probe` makes
+  inotify warn that it cannot drop the watch; the default `warn` filter sent
+  that to stderr inside the alt screen. The TUI now keeps `notify` at `error` by
+  default (`RUST_LOG` still overrides). (`apps/hrdr`).
+- **A clean exit no longer reads as a crash on resume.** The session written on
+  `/exit`, double Ctrl+C or Ctrl+Q now records a `clean_shutdown` marker (after
+  aborting the background work that exit stopped), so resuming it says nothing —
+  where before it reported every still-running background task as lost to a
+  restart. The marker is cleared on every live save, so a crash or a kill still
+  leaves it absent. When the notice does fire, it now also names a dead shell
+  command's type and its last log line, and the TODO items whose `waits_on`
+  pointed at it, so the agent can re-run or drop them. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`).
+
 ### Changed
 
 - **Popups and selectors are full pages with a clickable close.** The notice

@@ -1021,20 +1021,6 @@ live here:
   `hrdr-tools` cleaner a fuzz target. Add a corpus from real `hudr`/`git`
   output.
 
-- **A restart's background notice is thin and is not crash-only.** `restored()`
-  tells the agent that active background tasks died and that TODO `waits_on`
-  references will never fire, but a command is identified by `{id, kind, label}`
-  only: no command type, no last log line, and the affected TODO items are not
-  named. It also fires on every load that finds active tasks, including a clean
-  exit, so it can claim a command died when hrdr shut it down properly. Record a
-  `clean_shutdown` marker on a graceful exit (cleared at start and on each
-  save), emit the notice only when it is missing/false, and include the command
-  type, the tail of the log and the items whose `waits_on` pointed at the dead
-  id so the agent can continue (re-run or drop). A manual stop (`/exit`, Ctrl+C
-  twice, Ctrl+Q) writes the marker and produces **no notice and no model nudge**
-  — the user chose to stop; only a kill, crash or reboot tells the agent the
-  work was interrupted.
-
 - **Popups become full-screen pages with a clickable close.** Requested
   2026-12-12: the notice popup (goals, `/background <id>`, tool output) and the
   selectors should render as a full-page overlay on top of the transcript, not a

@@ -48,6 +48,15 @@ const SESSION_VERSION: u32 = 2;
 pub const RESTART_TOOL_RESULT: &str =
     "(this call never returned — the harness was restarted while it was running)";
 
+/// How much of a dead background task's last log line the restart notice
+/// carries: enough to say where the command got to, short enough that several
+/// dead tasks do not bury the notice.
+pub const LAST_LOG_MAX_CHARS: usize = 200;
+
+/// How much of a waiting TODO's text the restart notice quotes, so a long item
+/// does not bury the tasks it was waiting on.
+const TODO_CONTENT_MAX_CHARS: usize = 80;
+
 /// Snapshot of an in-flight background task (background command, sub-agent task,
 /// or cron) captured when a session is saved, so a resume after a harness
 /// restart can tell both the user and the model which background work died with
@@ -57,6 +66,42 @@ pub struct PersistedBackgroundTask {
     pub id: u64,
     pub kind: String,
     pub label: String,
+    /// A background `shell` command's UX type
+    /// ([`ShellCommandType`](hrdr_tools::ShellCommandType) spelling — `normal`,
+    /// `watch`, `verify`). `None` for sub-agent and cron entries, which have no
+    /// command type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_type: Option<String>,
+    /// The last non-empty line the task had logged at save time, capped at
+    /// [`LAST_LOG_MAX_CHARS`] plus the truncator's ellipsis. `None` when it had
+    /// logged nothing yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_log: Option<String>,
+}
+
+impl PersistedBackgroundTask {
+    /// Snapshot one live registry entry for the session file.
+    pub fn from_task(task: &hrdr_tools::BackgroundTask) -> Self {
+        use hrdr_tools::BackgroundKind;
+        Self {
+            id: task.id,
+            kind: match task.kind {
+                BackgroundKind::Task => "task",
+                BackgroundKind::Cron => "cron",
+                BackgroundKind::Command => "command",
+            }
+            .to_string(),
+            label: task.label.clone(),
+            command_type: matches!(task.kind, BackgroundKind::Command)
+                .then(|| task.command_type.as_str().to_string()),
+            last_log: task
+                .log
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .map(|line| hrdr_tools::truncate_inline(line.trim(), LAST_LOG_MAX_CHARS)),
+        }
+    }
 }
 
 /// The durable pointer to one delegated sub-agent run: enough to find its
@@ -314,6 +359,17 @@ pub struct SessionState {
     /// in the previous process at save time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_background_tasks: Vec<PersistedBackgroundTask>,
+    /// Whether the previous process shut this session down deliberately (a TUI
+    /// `/exit`, double Ctrl+C, Ctrl+Q) after aborting its background work.
+    ///
+    /// `false` means the process died without saying so — a crash, a kill — and
+    /// only then is the dead background work worth a restart notice: a clean
+    /// exit stopped that work on purpose, so telling the agent it "died" would
+    /// be false. Cleared at start-up (see [`Self::restored`]) and on every live
+    /// save, so a crash always leaves `false` behind; a file written before the
+    /// field existed reads as `false`, i.e. as a crash.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clean_shutdown: bool,
     /// The delegated runs this session has spawned, each with the pointer that
     /// outlives the process ([`PersistedSubagentRun`]).
     ///
@@ -365,6 +421,7 @@ impl Default for SessionState {
             usage: SessionUsage::default(),
             turn_in_progress: false,
             active_background_tasks: Vec::new(),
+            clean_shutdown: false,
             subagent_runs: Vec::new(),
             attachment_refs: Vec::new(),
             attachment_losses: Vec::new(),
@@ -423,6 +480,8 @@ impl<'de> Deserialize<'de> for SessionState {
             turn_in_progress: bool,
             #[serde(default)]
             active_background_tasks: Vec<PersistedBackgroundTask>,
+            #[serde(default)]
+            clean_shutdown: bool,
             /// The sub-agent runs recorded when the session was saved — absent
             /// on any file written before runs were persisted.
             #[serde(default)]
@@ -491,6 +550,7 @@ impl<'de> Deserialize<'de> for SessionState {
             usage: raw.usage,
             turn_in_progress: raw.turn_in_progress,
             active_background_tasks: raw.active_background_tasks,
+            clean_shutdown: raw.clean_shutdown,
             subagent_runs: raw.subagent_runs,
             attachment_refs: raw.attachments,
             attachment_losses: Vec::new(),
@@ -625,9 +685,15 @@ impl SessionState {
     ///
     /// When the snapshot was saved while a turn or background work was in
     /// flight, this also makes the harness restart explicit to both the user
-    /// (in `transcript`) and the model (in `messages`).
+    /// (in `transcript`) and the model (in `messages`) — **unless** the previous
+    /// process recorded a clean shutdown ([`SessionState::clean_shutdown`]): it
+    /// stopped that work on purpose, so there is no "restart" to report, and the
+    /// dead task list is dropped silently.
     pub fn restored(mut self) -> Self {
         let was_in_progress = std::mem::take(&mut self.turn_in_progress);
+        // Taking the marker also clears it for this process: a resumed session
+        // is live again, so its next save must not claim a clean shutdown.
+        let clean_shutdown = std::mem::take(&mut self.clean_shutdown);
         let dead_tasks = std::mem::take(&mut self.active_background_tasks);
 
         let repaired_tools = if was_in_progress {
@@ -645,30 +711,39 @@ impl SessionState {
             0
         };
 
-        if !dead_tasks.is_empty() {
-            let items: Vec<String> = dead_tasks
-                .iter()
-                .map(|t| format!("#{} ({}): {}", t.id, t.kind, t.label))
-                .collect();
-            let summary = if was_in_progress && repaired_tools == 0 {
+        let notice = if clean_shutdown {
+            // Deliberate exit: nothing died, so nothing to report.
+            None
+        } else if !dead_tasks.is_empty() {
+            let items: Vec<String> = dead_tasks.iter().map(describe_dead_task).collect();
+            let waiting = waiting_todos(&self.todos, &dead_tasks);
+            let mut summary = if was_in_progress && repaired_tools == 0 {
                 format!(
-                    "The previous turn was interrupted because the harness was restarted, and these background tasks stopped and will not report back: {}. Any TODO waits_on referencing them will never trigger.",
+                    "The previous turn was interrupted because the harness was restarted, and these background tasks stopped and will not report back: {}.",
                     items.join("; ")
                 )
             } else {
                 format!(
-                    "Harness restarted while background work was running — these stopped and will not report back: {}. Any TODO waits_on referencing them will never trigger.",
+                    "Harness restarted while background work was running — these stopped and will not report back: {}.",
                     items.join("; ")
                 )
             };
-            self.transcript.push(Entry::notice(summary.clone()));
-            self.messages.push(Message {
-                origin: crate::MessageOrigin::Nudge,
-                ..Message::user(format!("[Notice: {summary}]"))
-            });
+            if !waiting.is_empty() {
+                summary.push_str(&format!(" {}.", waiting.join("; ")));
+                summary.push_str(
+                    " Re-run a task whose result you still need, or drop it, and clear or re-point those TODOs.",
+                );
+            } else {
+                summary.push_str(" Re-run a task whose result you still need, or drop it.");
+            }
+            Some(summary)
         } else if was_in_progress && repaired_tools == 0 {
-            let summary = "The previous turn was interrupted because the harness was restarted.";
-            self.transcript.push(Entry::notice(summary));
+            Some("The previous turn was interrupted because the harness was restarted.".to_string())
+        } else {
+            None
+        };
+        if let Some(summary) = notice {
+            self.transcript.push(Entry::notice(summary.clone()));
             self.messages.push(Message {
                 origin: crate::MessageOrigin::Nudge,
                 ..Message::user(format!("[Notice: {summary}]"))
@@ -690,6 +765,39 @@ impl SessionState {
         }
         self
     }
+}
+
+/// One dead background task as the restart notice names it: its id, kind, the
+/// command type when it was a `shell` command, its label, and where its log got
+/// to — enough for the agent to decide whether the run is worth repeating.
+fn describe_dead_task(task: &PersistedBackgroundTask) -> String {
+    let kind = match &task.command_type {
+        Some(command_type) => format!("{}, {command_type}", task.kind),
+        None => task.kind.clone(),
+    };
+    let mut line = format!("#{} ({kind}): {}", task.id, task.label);
+    if let Some(last_log) = &task.last_log {
+        line.push_str(&format!(" — last log: {last_log}"));
+    }
+    line
+}
+
+/// The TODO items whose `waits_on` pointed at one of the dead tasks. Their
+/// link can never fire now, so the restart notice names them for the agent to
+/// clear or re-point.
+fn waiting_todos(todos: &[TodoItem], dead: &[PersistedBackgroundTask]) -> Vec<String> {
+    let dead_ids: HashSet<u64> = dead.iter().map(|t| t.id).collect();
+    todos
+        .iter()
+        .filter_map(|todo| {
+            let waited_on = todo.waits_on.filter(|id| dead_ids.contains(id))?;
+            Some(format!(
+                "TODO #{} \"{}\" waited on task #{waited_on}",
+                todo.id,
+                hrdr_tools::truncate_inline(todo.content.trim(), TODO_CONTENT_MAX_CHARS)
+            ))
+        })
+        .collect()
 }
 
 /// Maximum size of a single session file we are willing to load.
@@ -1717,6 +1825,9 @@ impl Session {
         // saving.
         state.turn_in_progress = false;
         state.active_background_tasks.clear();
+        // A fork is a live session of its own: whatever the source's last exit
+        // looked like, the copy has not shut down.
+        state.clean_shutdown = false;
         // The fork gets a NEW session id, and with it a new sub-agent dir: the
         // pointers copied from the source name transcripts under the source's
         // dir, and the fork's own runs will number from `000-` in a dir of their
@@ -5035,6 +5146,8 @@ mod tests {
                 id: 9,
                 kind: "watch".to_string(),
                 label: "ci".to_string(),
+                command_type: None,
+                last_log: None,
             }];
             // And a delegated run, whose pointer names a transcript under the
             // source's sub-agent dir — a dir the fork does not own.
@@ -5941,9 +6054,12 @@ mod roundtrip_audit {
             turn_in_progress: true,
             active_background_tasks: vec![PersistedBackgroundTask {
                 id: 3,
-                kind: "watch".into(),
+                kind: "command".into(),
                 label: "ci".into(),
+                command_type: Some("watch".into()),
+                last_log: Some("make: *** [test] Error 1".into()),
             }],
+            clean_shutdown: true,
             // The durable pointer of a finished run: what a resume finds its
             // transcript and snapshot by.
             subagent_runs: vec![PersistedSubagentRun {
@@ -5979,6 +6095,7 @@ mod roundtrip_audit {
         assert_eq!(back.cwd, state.cwd);
         assert_eq!(back.usage, state.usage);
         assert_eq!(back.turn_in_progress, state.turn_in_progress);
+        assert_eq!(back.clean_shutdown, state.clean_shutdown);
         assert_eq!(back.active_background_tasks, state.active_background_tasks);
         assert_eq!(
             back.subagent_runs, state.subagent_runs,
@@ -6608,11 +6725,15 @@ mod migration_tests {
                     id: 1,
                     kind: "watch".to_string(),
                     label: "ci run".to_string(),
+                    command_type: None,
+                    last_log: None,
                 },
                 PersistedBackgroundTask {
                     id: 2,
                     kind: "task".to_string(),
                     label: "code review".to_string(),
+                    command_type: None,
+                    last_log: None,
                 },
             ],
             ..Default::default()
@@ -6639,7 +6760,16 @@ mod migration_tests {
             "{}",
             notices[0]
         );
-        assert!(notices[0].contains("waits_on"), "{}", notices[0]);
+        assert!(
+            notices[0].contains("Re-run a task whose result you still need, or drop it."),
+            "{}",
+            notices[0]
+        );
+        assert!(
+            !notices[0].contains("waits_on"),
+            "no TODO waited on these, so there is no wait to clear: {}",
+            notices[0]
+        );
 
         let last_msg = restored.messages.last().expect("model notice appended");
         assert_eq!(last_msg.role, crate::MessageRole::User);
@@ -6647,6 +6777,182 @@ mod migration_tests {
         let body = last_msg.content.as_deref().unwrap_or_default();
         assert!(body.contains("#1 (watch): ci run"), "{body}");
         assert!(body.contains("#2 (task): code review"), "{body}");
+    }
+
+    #[test]
+    fn restored_after_clean_shutdown_emits_no_notice_and_keeps_no_dead_tasks() {
+        let state = SessionState {
+            messages: vec![Message::user("watch ci")],
+            transcript: vec![Entry::user("watch ci")],
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 5,
+                kind: "command".to_string(),
+                label: "ci build".to_string(),
+                command_type: Some("watch".to_string()),
+                last_log: Some("make: *** [all] Error 1".to_string()),
+            }],
+            clean_shutdown: true,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(
+            restored.active_background_tasks.is_empty(),
+            "a clean shutdown drops its (deliberately stopped) tasks"
+        );
+        assert!(
+            !restored.clean_shutdown,
+            "the marker is consumed at load; the session is live again"
+        );
+        assert!(
+            !restored
+                .transcript
+                .iter()
+                .any(|e| matches!(e.kind, crate::EntryKind::Notice(_))),
+            "nothing died, so there is nothing to report: {:?}",
+            restored.transcript
+        );
+        assert!(
+            restored
+                .messages
+                .iter()
+                .all(|m| m.origin != crate::MessageOrigin::Nudge),
+            "the model is not told about a restart that did not happen"
+        );
+        assert_eq!(restored.messages.len(), 1);
+    }
+
+    /// The mid-turn "previous turn was interrupted" branch is gated by the same
+    /// marker: a clean shutdown with the turn flag still set must not tell the
+    /// model anything was interrupted.
+    #[test]
+    fn restored_after_clean_shutdown_skips_the_mid_turn_notice() {
+        let state = SessionState {
+            messages: vec![Message::user("run the build")],
+            transcript: vec![Entry::user("run the build")],
+            turn_in_progress: true,
+            clean_shutdown: true,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(
+            !restored
+                .transcript
+                .iter()
+                .any(|e| matches!(e.kind, crate::EntryKind::Notice(_))),
+            "a deliberate exit did not interrupt a turn: {:?}",
+            restored.transcript
+        );
+        assert!(
+            restored
+                .messages
+                .iter()
+                .all(|m| m.origin != crate::MessageOrigin::Nudge),
+            "the model is not nudged about a restart that did not happen"
+        );
+    }
+
+    #[test]
+    fn restored_after_crash_names_command_type_log_tail_and_waiting_todo() {
+        let state = SessionState {
+            messages: vec![Message::user("watch ci and wire the marker")],
+            transcript: vec![Entry::user("watch ci and wire the marker")],
+            todos: vec![TodoItem {
+                content: "wire the marker".to_string(),
+                id: 3,
+                status: "pending".to_string(),
+                evidence: None,
+                waits_on: Some(11),
+                waits_on_todo: None,
+            }],
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 11,
+                kind: "command".to_string(),
+                label: "ci build".to_string(),
+                command_type: Some("watch".to_string()),
+                last_log: Some("make: *** [all] Error 1".to_string()),
+            }],
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        let notices: Vec<&str> = restored
+            .transcript
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let notice = notices[0];
+        assert!(
+            notice.contains("#11 (command, watch): ci build"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("last log: make: *** [all] Error 1"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("TODO #3 \"wire the marker\" waited on task #11"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("Re-run"),
+            "says what the agent can do: {notice}"
+        );
+
+        let last_msg = restored.messages.last().expect("model notice appended");
+        assert_eq!(last_msg.origin, crate::MessageOrigin::Nudge);
+        let body = last_msg.content.as_deref().unwrap_or_default();
+        assert!(body.starts_with("[Notice: "), "{body}");
+        assert!(body.contains("waited on task #11"), "{body}");
+    }
+
+    #[test]
+    fn persisted_background_task_records_command_type_and_log_tail() {
+        let command = hrdr_tools::BackgroundTask {
+            id: 4,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Verify,
+            label: "fmt".to_string(),
+            log: "first line\n\n  last line  \n".to_string(),
+            ..Default::default()
+        };
+        let snapped = PersistedBackgroundTask::from_task(&command);
+        assert_eq!(snapped.kind, "command");
+        assert_eq!(snapped.command_type.as_deref(), Some("verify"));
+        assert_eq!(
+            snapped.last_log.as_deref(),
+            Some("last line"),
+            "the last non-empty line, trimmed"
+        );
+
+        let long = hrdr_tools::BackgroundTask {
+            id: 5,
+            kind: hrdr_tools::BackgroundKind::Command,
+            label: "noisy".to_string(),
+            log: "x".repeat(LAST_LOG_MAX_CHARS + 10),
+            ..Default::default()
+        };
+        let snapped_long = PersistedBackgroundTask::from_task(&long);
+        assert_eq!(
+            snapped_long.last_log.expect("a line").chars().count(),
+            LAST_LOG_MAX_CHARS + 1,
+            "capped, with the ellipsis the truncator adds"
+        );
+
+        let sub = hrdr_tools::BackgroundTask {
+            id: 6,
+            kind: hrdr_tools::BackgroundKind::Task,
+            label: "review".to_string(),
+            ..Default::default()
+        };
+        let snapped_sub = PersistedBackgroundTask::from_task(&sub);
+        assert_eq!(snapped_sub.command_type, None);
+        assert_eq!(snapped_sub.last_log, None);
     }
 
     #[test]
@@ -6706,6 +7012,7 @@ mod migration_tests {
             r#"{"version":2,"created":0,"updated":0,"model":"zen://kimi-k2","name":"old"}"#;
         let back: Session = serde_json::from_str(legacy).unwrap();
         assert!(!back.state.turn_in_progress);
+        assert!(!back.state.clean_shutdown);
         assert!(back.state.active_background_tasks.is_empty());
 
         // Idle state omits both fields on serialization.
@@ -6715,6 +7022,7 @@ mod migration_tests {
         }))
         .unwrap();
         assert!(!idle_json.contains("turn_in_progress"), "{idle_json}");
+        assert!(!idle_json.contains("clean_shutdown"), "{idle_json}");
         assert!(
             !idle_json.contains("active_background_tasks"),
             "{idle_json}"
@@ -6728,6 +7036,8 @@ mod migration_tests {
                 id: 7,
                 kind: "watch".to_string(),
                 label: "deploy".to_string(),
+                command_type: None,
+                last_log: None,
             }],
             ..Default::default()
         };
@@ -6737,6 +7047,21 @@ mod migration_tests {
         assert_eq!(
             busy_back.state.active_background_tasks,
             busy_state.active_background_tasks
+        );
+
+        // A file written before the marker existed reads as a crash, so its
+        // dead background work is still reported.
+        let legacy_busy = r#"{"version":2,"created":0,"updated":0,"model":"zen://kimi-k2","messages":[{"role":"user","content":"watch ci"}],"active_background_tasks":[{"id":2,"kind":"command","label":"ci build"}]}"#;
+        let legacy_back: Session = serde_json::from_str(legacy_busy).unwrap();
+        assert!(!legacy_back.state.clean_shutdown);
+        let restored = legacy_back.state.restored();
+        assert!(
+            restored.transcript.iter().any(|e| matches!(
+                &e.kind,
+                crate::EntryKind::Notice(text) if text.contains("#2 (command): ci build")
+            )),
+            "{:?}",
+            restored.transcript
         );
     }
 
@@ -6750,6 +7075,8 @@ mod migration_tests {
                 id: 4,
                 kind: "watch".to_string(),
                 label: "deploy pipeline".to_string(),
+                command_type: None,
+                last_log: None,
             }],
             ..Default::default()
         };
@@ -6876,6 +7203,8 @@ mod migration_tests {
                     id: 1,
                     kind: "task".into(),
                     label: "sub".into(),
+                    command_type: None,
+                    last_log: None,
                 }],
                 ..Default::default()
             },
