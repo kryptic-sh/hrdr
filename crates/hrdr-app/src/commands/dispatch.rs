@@ -1698,7 +1698,7 @@ mod tests {
     // ── dispatch contract ───────────────────────────────────────────────────
 
     /// Every command in the registry is recognized by `dispatch` — except the
-    /// four handled above it. A name that stops returning `true` here is an arm
+    /// ones handled above it. A name that stops returning `true` here is an arm
     /// deleted, or a `return false` that slipped into a handler; a name added
     /// to `SLASH_COMMANDS` without an arm fails this test until it gets one.
     /// `tokio` because several arms post their output through spawned tasks.
@@ -1757,13 +1757,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut host = TestHost::new(dir.path().to_path_buf());
 
-        // Handled above `dispatch`, not by it: the TUI intercepts find/next/prev
-        // and the background list before falling through — the registry those
-        // read belongs to the frontend, and `dispatch` has no way to reach it —
-        // and `/exit` is the caller's (the frontend quits rather than
-        // dispatching it). `dispatch` must NOT claim them.
-        const HANDLED_ABOVE_DISPATCH: &[&str] =
-            &["/exit", "/find", "/next", "/prev", "/background"];
+        // Handled above `dispatch`, not by it: the TUI intercepts find/next/prev,
+        // the background list and the diagnostics page before falling through —
+        // the registry those read belongs to the frontend, and `dispatch` has no
+        // way to reach it — and `/exit` is the caller's (the frontend quits
+        // rather than dispatching it). `dispatch` must NOT claim them.
+        const HANDLED_ABOVE_DISPATCH: &[&str] = &[
+            "/exit",
+            "/find",
+            "/next",
+            "/prev",
+            "/background",
+            "/errors",
+            "/log",
+        ];
 
         for (name, _) in crate::SLASH_COMMANDS {
             if *name == "/statusbar" {

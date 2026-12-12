@@ -233,17 +233,23 @@ only the list. Delete a line when its question is answered.
   Path A (native Gemini API-key provider) and/or Path B (unmodified `agy` /
   `gemini-cli` headless/ACP). _Session coordination and queued work → Queue
   item 11._
-- **Persistent error/notice log and errors panel** — keybinding (`Ctrl+E` is the
-  plain editor's end-of-line, `crates/hrdr-editor/src/plain.rs:173`, and vim may
-  claim it, so prefer F2 or `/errors` unless that binding is displaced), whether
-  non-transcript transient errors are persisted or in-memory only. **Decided
-  2026-12-12:** the panel is the sink for the process's own diagnostics too —
-  `tracing` warn/error (e.g. the `notify` watcher warning that currently paints
-  over the alt screen), panics and tool/process failures — and the TUI's
-  subscriber writes to a file (e.g. `$XDG_STATE_HOME/hrdr/hrdr.log`, falling
-  back to a temp path) plus an in-memory ring the panel reads, never to stderr
-  while the alt screen is up. Warnings are included; `RUST_LOG` still controls
-  the file's verbosity. _Session coordination and queued work → Queue item 12._
+- **Persistent error/notice log and errors panel** — open after the 2026-12-12
+  `tracing` file log and `/errors` ring shipped: panics and tool/process
+  failures are still not captured, whether non-transcript transient errors are
+  persisted or in-memory only is undecided, and the panel's own keybinding is
+  open (`Ctrl+E` is the plain editor's end-of-line,
+  `crates/hrdr-editor/src/plain.rs:173`, and vim may claim it, so prefer F2 or
+  `/errors` unless that binding is displaced). _Session coordination and queued
+  work → Queue item 12._
+- **The temp-dir log fallback leaks `$TMP/hdrr-<pid>/hrdr.log`.** When the state
+  root cannot be resolved, `hrdr_app::error_log`'s `LogLocation::Temp` puts the
+  log in a per-process directory under the system temp root, and nothing ever
+  removes it: the subscriber holds the file open for the process lifetime, so
+  neither a `Drop` nor exit cleanup can remove the directory portably — Windows
+  keeps a delete-pending file and refuses to remove its directory. The only
+  opener is `apps/hrdr/src/logging.rs`'s `open_log`. Fixing it needs the writer
+  to re-open the file per record (nothing then holds it), or a platform-specific
+  cleanup that actually works on Windows.
 - **Forked session `named_by_user` pin** — whether `Session::fork` inherits
   `named_by_user` or starts auto-named so `rename_session` can rename it. _Known
   behaviour to revisit._
@@ -515,9 +521,11 @@ push each verified slice to `main` before proceeding to the next slice.
     transcript. **Proposed design (recorded, not decided):** an `ErrorLog` in
     `hrdr-app`, session-scoped rather than per-pane (so headless can use the
     same log), of
-    `ErrorRecord { id, ts, severity, source, summary, detail, anchor }`. The
-    anchor is the transcript **message index**, not an `EntryId` or pane id —
-    both are process-local and never persisted
+    `ErrorRecord { id, ts, severity, source, summary, detail, anchor }`. **Note
+    (2026-12-12):** the name `ErrorLog` is now taken by the shipped `tracing`
+    ring (`crates/hrdr-app/src/error_log.rs`), so this model needs a different
+    name. The anchor is the transcript **message index**, not an `EntryId` or
+    pane id — both are process-local and never persisted
     (`crates/hrdr-agent/src/transcript.rs:18-23`, `:58-67`; pane ids are
     per-process registry keys, `crates/hrdr-agent/src/pane.rs:29`) — and a
     record whose anchor no longer exists opens its detail popup instead of
@@ -565,12 +573,12 @@ push each verified slice to `main` before proceeding to the next slice.
     keeps the record, filters for errors/warnings. **Open decisions:**
     keybinding (`Ctrl+E` is the plain editor's end-of-line,
     `crates/hrdr-editor/src/plain.rs:173`, and vim may claim it too — prefer F2
-    or `/errors` unless that binding is displaced), whether warnings are
-    included by default, whether non-transcript transient errors are persisted
-    or in-memory only. **Suggested slices:** the `ErrorLog` model plus
-    derive-from-transcript and tests; structured capture, bounded persistence
-    and dedupe; the panel, jump and unread count; README and e2e. The slice that
-    adds the error log also corrects the stale `EntryKind::Notice` doc comment
+    or `/errors` unless that binding is displaced), whether non-transcript
+    transient errors are persisted or in-memory only. **Suggested slices:** the
+    `ErrorLog` model plus derive-from-transcript and tests; structured capture,
+    bounded persistence and dedupe; the panel, jump and unread count; README and
+    e2e. The slice that adds the error log also corrects the stale
+    `EntryKind::Notice` doc comment
     (`crates/hrdr-agent/src/transcript.rs:100-104`), which still lists "resumed
     session", "session saved as" and "config reloaded" as `Notice` examples
     although those are toasts now (`app/session.rs:738-740`, `:318`, `:459`,

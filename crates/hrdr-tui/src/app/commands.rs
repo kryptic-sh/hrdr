@@ -30,6 +30,10 @@ impl super::App {
             // a model turn. The background list is a frontend view of state the
             // frontend holds, so it is handled here.
             "background" => self.background_cmd(arg),
+            // The diagnostics ring lives in `hrdr-app`, but the page it opens is
+            // the TUI's notice popup, so the command is handled here like
+            // `/background`.
+            "errors" => self.errors_cmd(),
             // help, clear, model, tools, diff, rename, thinking,
             // sessions, resume, export → shared dispatcher (TuiHost overrides
             // route /diff to the colored EntryKind::Diff rendering).
@@ -69,6 +73,20 @@ impl super::App {
                 self.toasts.info(format!("no background command '{arg}'"));
             }
         }
+    }
+
+    /// `/errors` (alias `/log`): the process's recent warnings and errors in the
+    /// same notice page as the other data commands. Opening it acknowledges them,
+    /// so the unseen-warning toast does not repeat — but only the records it
+    /// lists: a record that arrives between the snapshot and here stays unseen
+    /// for the next toast instead of being swallowed unshown.
+    pub(super) fn errors_cmd(&mut self) {
+        let records = hrdr_app::error_log::global().snapshot();
+        self.errors_seen = records.last().map_or(self.errors_seen, |record| record.id);
+        self.popup = Some(NoticePopup::new(hrdr_app::error_log::records_text(
+            &records,
+            hrdr_app::error_log::opened_log(),
+        )));
     }
 
     /// Open background command `id`'s snapshot detail — a click on its panel row.

@@ -8,6 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A diagnostics page, and diagnostics that stay off the screen.** The TUI's
+  `tracing` subscriber now writes its filtered records to
+  `$XDG_STATE_HOME/hrdr/hrdr.log` (the previous run's log is rotated aside to
+  `hrdr.log.1`) instead of to stderr inside the alternate screen, and copies
+  every `WARN`/`ERROR` into a 200-record ring whatever `RUST_LOG` says about the
+  file — so a `notify` warning the default filter drops is still findable.
+  `/errors` (alias `/log`) renders that ring: time, level, target and message,
+  newest last, including records the filter kept off screen, and a footer naming
+  the log file this run opened (or saying it could not be opened, or that a
+  fallback log under the temporary directory is the one being written). A batch
+  of records the page has not shown yet raises a single toast pointing at
+  `/errors`, and opening the page acknowledges them. Headless commands still log
+  to stderr. (`crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
+
 - **ASCII mode and colour-depth fallbacks for the TUI's frame.** `glyph_mode`
   (`auto`/`unicode`/`ascii`, `HRDR_GLYPH_MODE`, `--glyph-mode`) and `color`
   (`auto`/`always`/`256`/`16`/`never`, `HRDR_COLOR`, `--color`) now change what

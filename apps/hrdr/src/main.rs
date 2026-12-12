@@ -20,6 +20,7 @@
 extern crate hrdr_test_support;
 
 mod headless_messaging;
+mod logging;
 
 use std::io::Write;
 use std::time::Duration;
@@ -911,20 +912,15 @@ async fn main() -> Result<()> {
         std::process::exit(result?);
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            // `notify`'s inotify backend warns whenever a recursively watched
-            // directory vanishes — a build removing `target/.../probe` does it
-            // constantly — and this subscriber writes to stderr, which lands on
-            // top of the TUI's alt screen. Keep its errors, drop its warnings;
-            // `RUST_LOG` still overrides.
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn,notify=error".into()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
-
     let cli = Cli::parse();
+
+    // Diagnostics: the TUI owns the alternate screen, so its subscriber writes
+    // to a rotated state-directory file (and the ring `/errors` reads) instead
+    // of stderr. The headless commands keep the stderr sink unchanged; only the
+    // ring is shared (`logging`).
+    logging::init(
+        cli.command.is_none() && !cli.build_info && cli.completions.is_none() && !cli.man,
+    );
 
     if cli.build_info {
         println!("version: {}", env!("CARGO_PKG_VERSION"));

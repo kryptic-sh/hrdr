@@ -369,7 +369,18 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
   `/statusbar [none|truncate|wrap]`, `/todo-ttl [turns]` (config `todo_ttl`,
   `$HRDR_TODO_TTL`; the TODO panel's active-row cap is `todo_panel_max_items`,
   `$HRDR_TODO_PANEL_MAX_ITEMS`, `--todo-panel-max-items`, default 5)
-- **Other** — `/reload`, `/help`, `/exit`
+- **Other** — `/reload`, `/errors` (recent diagnostics; alias `/log`), `/help`,
+  `/exit`
+
+The process's diagnostics — warnings and errors from hrdr and the libraries it
+uses — are never printed over the TUI. `/errors` keeps every `WARN` and `ERROR`
+in a bounded in-memory ring and lists it in a page, including the ones the
+default `RUST_LOG` filter (`warn,notify=error`) keeps off the screen, so a
+diagnostic that scrolled past is still findable. The same records go to
+`$XDG_STATE_HOME/hrdr/hrdr.log` (default `~/.local/state/hrdr/hrdr.log`; the
+previous run is kept as `hrdr.log.1`) as far as `RUST_LOG` lets them through,
+and a headless command (`hrdr run`, `hrdr models`) keeps printing them to
+stderr. The file is rotated when the TUI starts, so run one instance per user.
 
 Sessions auto-save per working directory and auto-resume on reopen. Project
 instructions are read from `AGENTS.md` (the open [agents.md](https://agents.md)

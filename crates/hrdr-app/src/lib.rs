@@ -20,6 +20,7 @@ mod completion;
 mod config;
 mod display;
 mod effort;
+pub mod error_log;
 mod format;
 mod highlight;
 mod history;
@@ -40,6 +41,9 @@ pub use completion::*;
 pub use config::*;
 pub use display::*;
 pub use effort::*;
+// The module path stays for its functions: `error_log::global()` reads as what it
+// is, where a bare `hrdr_app::global()` names nothing.
+pub use error_log::{ErrorLog, Level, LogLocation, Record};
 pub use format::*;
 pub use highlight::*;
 pub use history::*;
@@ -95,6 +99,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/goal", "set a goal (bare lists; pause, resume, clear)"),
     ("/statusbar", "set status bar (none|truncate|wrap)"),
     ("/background", "list background commands, or one's output"),
+    ("/errors", "recent warnings and errors (alias /log)"),
     ("/todo-ttl", "turns a finished todo stays shown"),
     ("/reload", "reload AGENTS.md + config"),
     ("/temp", "show or set temperature"),
@@ -119,6 +124,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/summarize", "alias of /compact"),
     ("/usage", "alias of /cost"),
     ("/health", "alias of /doctor"),
+    ("/log", "alias of /errors"),
 ];
 
 /// Commands grouped by theme, for a readable help listing.
@@ -149,7 +155,14 @@ pub const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Appearance", &["/theme", "/statusbar", "/todo-ttl"]),
     (
         "Other",
-        &["/commands", "/reload", "/help", "/doctor", "/exit"],
+        &[
+            "/commands",
+            "/reload",
+            "/errors",
+            "/help",
+            "/doctor",
+            "/exit",
+        ],
     ),
 ];
 
@@ -201,6 +214,8 @@ pub fn resolve_alias(cmd: &str) -> String {
         // usage / health variants.
         "usage" => "cost",
         "health" => "doctor",
+        // the diagnostics page's short name.
+        "log" => "errors",
         _ => return lower,
     };
     canonical.to_string()

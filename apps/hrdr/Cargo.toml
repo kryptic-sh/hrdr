@@ -54,6 +54,7 @@ clap_complete = "4"
 clap_complete_nushell = "4"
 clap_mangen = "0.3"
 tracing-subscriber.workspace = true
+tracing.workspace = true
 crossterm.workspace = true
 
 [dev-dependencies]
@@ -67,6 +68,10 @@ hrdr-test-support.workspace = true
 portable-pty = "0.9"
 serde_yaml_ng.workspace = true
 tempfile.workspace = true
+# The `log` bridge the subscriber installs at runtime, so the tests can drive a
+# dependency-style record through it.
+log = "0.4.35"
+tracing-log = "0.2.0"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

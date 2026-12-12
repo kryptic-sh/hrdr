@@ -21,3 +21,6 @@ phase file says what is intended, in what order, and what is still open; the
   `color` knobs and their detection, the buffer glyph pass and colour-depth
   mapping, the `icons`/hudr integration, and the trust prompt's own pass; a
   display flag's typo reaches the TUI's startup notice
+- 08 — File log and errors panel — shipped 2026-12-12 — the process's `tracing`
+  warnings and errors go to a rotated state-dir file and an in-memory ring
+  instead of over the alt screen, and `/errors` lists them

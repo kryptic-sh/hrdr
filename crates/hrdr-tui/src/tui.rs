@@ -286,6 +286,9 @@ pub(crate) async fn run_loop(
         // behind the running turn) the next message another session sent.
         app.sync_messaging();
         app.maybe_deliver_peer();
+        // A warning or error the subscriber captured since the last frame is
+        // never drawn over the alt screen; toast it and let `/errors` show it.
+        app.poll_error_log();
         // Compact an idle session while its prompt cache is still warm, so the
         // next turn sends a summary instead of re-reading the whole history.
         if Instant::now() >= next_cache_expiry_check {

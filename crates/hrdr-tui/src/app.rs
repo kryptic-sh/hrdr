@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use crossterm::event::{
@@ -33,6 +33,10 @@ const USER_SHELL_TIMEOUT_SECS: u64 = 60 * 60 * 24;
 /// into a multi-MB re-wrap-per-frame cost, and a pasted API key is small by
 /// construction, so the cap never binds a real paste.
 const MAX_PASTE_CHARS: usize = 256 * 1024;
+
+/// How often an unseen diagnostics batch may raise its toast. A build that
+/// warns every frame would otherwise reset one toast for its whole duration.
+pub(crate) const ERROR_TOAST_COOLDOWN: Duration = Duration::from_secs(30);
 
 fn fresh_render_cache_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -843,6 +847,16 @@ pub(crate) struct App {
     /// A slash command's data output (`/status`, `/cost`, `/help`, …) shown
     /// in an Esc-dismissible popup. `None` when nothing is open.
     pub(crate) popup: Option<NoticePopup>,
+    /// Highest diagnostics-ring id this app has acknowledged. The unseen-warning
+    /// toast compares the ring's latest id against it; `/errors` advances it.
+    /// Starts at `0`, not at the ring's current id, so a record captured before
+    /// the app existed — the temp-dir fallback, "could not open …" — still toasts
+    /// once instead of being pre-acknowledged.
+    pub(crate) errors_seen: u64,
+    /// When the unseen-diagnostics toast last fired. A stream of warnings (a
+    /// build, say) would otherwise reset one toast on every poll, so a new batch
+    /// waits out [`ERROR_TOAST_COOLDOWN`] and then raises a single toast.
+    pub(crate) errors_toast_at: Option<Instant>,
     /// Screen rect of the "↓ Press END ↓" button (jump to newest output), set
     /// during draw while scrolled up so mouse clicks can hit-test against it.
     /// `None` when following.
@@ -1190,6 +1204,8 @@ impl App {
             messaging,
             turn_unseen: false,
             popup: None,
+            errors_seen: 0,
+            errors_toast_at: None,
             end_button: None,
             background_button: None,
             modal_close: None,
@@ -4055,6 +4071,36 @@ impl App {
         if ready {
             self.launch_turn();
         }
+    }
+
+    /// Show the only on-screen hint a captured diagnostic gets: one warning
+    /// toast per batch of unseen records, at most once per
+    /// [`ERROR_TOAST_COOLDOWN`]. The TUI never prints a `tracing` record itself;
+    /// `/errors` is where the detail lives.
+    pub(crate) fn poll_error_log(&mut self) {
+        self.poll_error_log_from(hrdr_app::error_log::global());
+    }
+
+    fn poll_error_log_from(&mut self, log: &hrdr_app::error_log::ErrorLog) {
+        if log.latest_id() <= self.errors_seen {
+            return;
+        }
+        // Records stay unacknowledged while cooling down, so the toast that does
+        // fire counts the whole batch rather than only the newest record.
+        let now = Instant::now();
+        if self
+            .errors_toast_at
+            .is_some_and(|at| now.duration_since(at) < ERROR_TOAST_COOLDOWN)
+        {
+            return;
+        }
+        let fresh = log.newer_than(self.errors_seen);
+        let Some(last) = fresh.last() else {
+            return;
+        };
+        self.errors_seen = last.id;
+        self.errors_toast_at = Some(now);
+        self.toasts.warn(hrdr_app::error_log::unseen_notice(&fresh));
     }
 
     /// Stand in for a flush being between its abort and its relaunch.

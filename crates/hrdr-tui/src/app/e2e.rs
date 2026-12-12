@@ -16459,6 +16459,179 @@ async fn notice_popup_closes_on_the_close_button_and_ignores_page_clicks() {
     );
 }
 
+/// `/errors` lists the process diagnostics ring in the same notice page:
+/// entries newest last, each with its level, target and message, and Esc closes
+/// the page without touching the transcript.
+#[tokio::test]
+async fn errors_command_lists_the_ring_newest_last() {
+    let mut h = Harness::new(vec![]).await;
+    let log = hrdr_app::error_log::global();
+    log.push(
+        hrdr_app::error_log::Level::Warn,
+        "notify::inotify",
+        "INOTIFY-OLD-MARKER",
+    );
+    log.push(
+        hrdr_app::error_log::Level::Error,
+        "hrdr::turn",
+        "TURN-NEW-MARKER",
+    );
+    let turn_marker = hrdr_app::error_log::global().latest_id();
+
+    h.submit("/errors").await;
+    // A startup toast can paint over the page's title row; clear it so the frame
+    // under test is the page itself.
+    h.app.toasts = hjkl_holler::HollerBus::new();
+    let screen = h.render();
+    assert!(screen.contains("diagnostics ("), "{screen}");
+    let old = screen
+        .find("INOTIFY-OLD-MARKER")
+        .unwrap_or_else(|| panic!("the warning is listed:\n{screen}"));
+    let new = screen
+        .find("TURN-NEW-MARKER")
+        .unwrap_or_else(|| panic!("the error is listed:\n{screen}"));
+    assert!(old < new, "newest last:\n{screen}");
+    assert!(screen.contains("WARN"), "{screen}");
+    assert!(screen.contains("notify::inotify"), "{screen}");
+    assert!(screen.contains("hrdr::turn"), "{screen}");
+
+    h.press(KeyCode::Esc);
+    assert!(h.app.popup.is_none(), "Esc closes the page");
+    assert!(
+        !h.render().contains("INOTIFY-OLD-MARKER"),
+        "the page is gone"
+    );
+    assert!(
+        h.app.errors_seen >= turn_marker,
+        "opening the page acknowledges the ring it listed"
+    );
+}
+
+/// A captured diagnostic never reaches the terminal: the loop's poll shows one
+/// hint toast per batch of unseen records, and a stream of records inside the
+/// cooldown neither re-toasts nor gets acknowledged early.
+#[tokio::test]
+async fn unseen_diagnostics_raise_one_hint_per_batch() {
+    let mut h = Harness::new(vec![]).await;
+    let log = hrdr_app::error_log::ErrorLog::new(8);
+    h.app.errors_seen = 0;
+    log.push(
+        hrdr_app::error_log::Level::Warn,
+        "notify::inotify",
+        "HINT-ONE",
+    );
+    log.push(hrdr_app::error_log::Level::Error, "hrdr::turn", "HINT-TWO");
+
+    h.app.poll_error_log_from(&log);
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some("2 new diagnostics — /errors to view")
+    );
+    assert_eq!(h.app.errors_seen, 2, "the batch is acknowledged");
+
+    h.app.toasts = hjkl_holler::HollerBus::new();
+    h.app.poll_error_log_from(&log);
+    assert_eq!(h.app.toasts.last_body(), None, "no repeat for seen records");
+
+    // Inside the cooldown a fresh record is neither toasted nor acknowledged, so
+    // the toast that does fire counts the whole batch.
+    log.push(hrdr_app::error_log::Level::Warn, "hrdr::turn", "HINT-THREE");
+    h.app.poll_error_log_from(&log);
+    assert_eq!(
+        h.app.toasts.last_body(),
+        None,
+        "the cooldown suppresses a second toast"
+    );
+    assert_eq!(h.app.errors_seen, 2, "the cooled-down batch stays unseen");
+
+    // Once the cooldown has passed, the accumulated records raise one toast.
+    h.app.errors_toast_at = Some(
+        std::time::Instant::now()
+            .checked_sub(crate::app::ERROR_TOAST_COOLDOWN * 2)
+            .expect("the cooldown fits in an Instant"),
+    );
+    h.app.poll_error_log_from(&log);
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some("1 new diagnostic — /errors to view")
+    );
+    assert_eq!(h.app.errors_seen, 3, "the batch is acknowledged after it");
+}
+
+/// Records captured before the app existed — the temp-dir fallback, a log file
+/// that could not be opened — are the ones that explain a broken log directory,
+/// so they must still toast: the cursor starts at zero and the first poll raises
+/// the batch instead of pre-acknowledging it.
+#[tokio::test]
+async fn startup_records_are_unseen_until_the_first_poll() {
+    let pushed = hrdr_app::error_log::global().push(
+        hrdr_app::error_log::Level::Error,
+        "hrdr::logging",
+        "STARTUP-LOG-MARKER",
+    );
+
+    let mut h = Harness::new(vec![]).await;
+    assert_eq!(
+        h.app.errors_seen, 0,
+        "a fresh app starts with nothing acknowledged"
+    );
+
+    h.app.poll_error_log();
+    assert!(
+        h.app.toasts.last_body().is_some(),
+        "the startup record raises a hint on the first poll"
+    );
+    assert!(
+        h.app.errors_seen >= pushed,
+        "the poll acknowledged the batch ({} < {pushed})",
+        h.app.errors_seen
+    );
+}
+
+/// The loop's poll reads the process-wide ring; nothing passes it a local one.
+#[tokio::test]
+async fn the_unseen_hint_reads_the_global_ring() {
+    let mut h = Harness::new(vec![]).await;
+    let pushed = hrdr_app::error_log::global().push(
+        hrdr_app::error_log::Level::Warn,
+        "hrdr::test",
+        "GLOBAL-RING-MARKER",
+    );
+
+    h.app.poll_error_log();
+
+    assert!(
+        h.app.toasts.last_body().is_some(),
+        "the global ring's record raises a hint"
+    );
+    assert!(
+        h.app.errors_seen >= pushed,
+        "the poll acknowledged the global ring ({} < {pushed})",
+        h.app.errors_seen
+    );
+}
+
+/// The page's own `[X]` closes `/errors` too, through the shared modal frame —
+/// and its alias `/log` opens the same page.
+#[tokio::test]
+async fn errors_popup_closes_on_its_close_button() {
+    let mut h = Harness::new(vec![]).await;
+    hrdr_app::error_log::global().push(
+        hrdr_app::error_log::Level::Warn,
+        "hrdr::logging",
+        "CLOSE-BUTTON-MARKER",
+    );
+    h.submit("/log").await;
+    h.render();
+    assert!(
+        h.app.popup.is_some(),
+        "the alias opens the diagnostics page"
+    );
+    let close = h.app.modal_close.expect("the page publishes its [X]");
+    click_at(&mut h.app, close.x + 1, close.y);
+    assert!(h.app.popup.is_none(), "clicking [X] closes the page");
+}
+
 /// `/model` renders as the same full page and its `[X]` closes the picker — the
 /// shared modal frame's click path, not a second one of its own.
 #[tokio::test]
