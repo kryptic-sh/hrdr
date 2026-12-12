@@ -5204,16 +5204,29 @@ mod tests {
         let id = app.state().id.clone().expect("the session was saved");
         let path = hrdr_app::session_file_path(&app.current_cwd(), &id);
         // The marker write is off-thread; wait for it to land rather than
-        // assuming `await_saves` means the file is visible (the CI leak-guard
-        // run caught that race). A genuine save failure still fails below.
+        // assuming `await_saves` means the file is visible. Polling for the
+        // file's existence alone is not enough: under CI load it starts
+        // existing before its JSON is complete, and the read races the write
+        // (the CI leak-guard run caught that). Wait on the value the asserts
+        // below want instead, keeping the wait bounded; a genuine save failure
+        // still fails below with the last read error.
+        let mut on_disk = None;
+        let mut last_error = None;
         for _ in 0..100 {
-            if path.exists() {
-                break;
+            match hrdr_app::Session::load_path(&path, app.unix_style_paths()) {
+                Ok(session) if session.state.clean_shutdown => {
+                    on_disk = Some(session);
+                    break;
+                }
+                Ok(_) => {}
+                Err(err) => last_error = Some(err),
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        let on_disk = hrdr_app::Session::load_path(&path, app.unix_style_paths())
-            .expect("the graceful save is on disk");
+        let on_disk = on_disk.unwrap_or_else(|| match last_error {
+            Some(err) => panic!("the graceful save never became readable: {err:#}"),
+            None => panic!("the graceful save never recorded the clean shutdown marker"),
+        });
         assert!(on_disk.state.clean_shutdown, "the marker is in the file");
         assert!(on_disk.state.active_background_tasks.is_empty());
         assert!(
