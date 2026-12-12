@@ -63,8 +63,8 @@ pub use provider_catalog::{
 mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{
-    AgentEntry, AgentRegistry, EventLog, MAIN_KEY, PromptDelivery, RestoredRun, Retention,
-    RunGuard, age_completed_todos, event_log,
+    AgentEntry, AgentRegistry, DeclineReason, EventLog, MAIN_KEY, PromptDelivery, RestoredRun,
+    Retention, RunGuard, age_completed_todos, event_log,
 };
 mod transcript;
 mod transcript_log;

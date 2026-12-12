@@ -14982,6 +14982,46 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
     h.pump().await;
 }
 
+/// A sub-agent entry that has **finished** and had its report taken, carrying
+/// the `retention` the test needs: the shape a pane is left showing, which
+/// `send_prompt` accepts only while a wait is still behind it.
+fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_agent::AgentEntry {
+    let sub_agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
+    hrdr_agent::AgentEntry {
+        key,
+        bg_id: Some(1),
+        tool_id: Some("call-1".to_string()),
+        label: "explore".to_string(),
+        model: "haiku".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: Default::default(),
+        goals: Default::default(),
+        usage: hrdr_agent::AgentUsage::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
+        steering: hrdr_agent::steering_queue(),
+        running: false,
+        compacting: false,
+        done: true,
+        delivered: true,
+        pinned: false,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention,
+    }
+}
+
 /// A sub-agent whose retention window has passed is not steered from its pane.
 ///
 /// The same refusal `task_steer` gets: the run that held the finished agent's
@@ -15009,40 +15049,9 @@ async fn a_released_sub_agent_is_not_steered_and_the_draft_comes_back() {
     // Finished, its answer already the main agent's, and its window over: no
     // finish time (so expired) and no retention wait — the state that refuses.
     let sub_key = 9_u64;
-    let sub_agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
-    h.app.registry.register(hrdr_agent::AgentEntry {
-        key: sub_key,
-        bg_id: Some(1),
-        tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
-        model: "haiku".to_string(),
-        provider: None,
-        base_url: String::new(),
-        effort: None,
-        auto_compact: true,
-        compaction_reserved: 0,
-        auto_compact_at: None,
-        sandbox: hrdr_tools::SandboxMode::None,
-        todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        goals: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        usage: hrdr_agent::AgentUsage::default(),
-        events: hrdr_agent::event_log(),
-        reasoning_open: false,
-        pending_notices: Vec::new(),
-        turn: hrdr_agent::TurnStats::default(),
-        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
-        steering: hrdr_agent::steering_queue(),
-        running: false,
-        compacting: false,
-        done: true,
-        delivered: true,
-        pinned: false,
-        transcript: None,
-        transcript_dir: None,
-        transcript_stem: None,
-        restored: None,
-        retention: Default::default(),
-    });
+    h.app
+        .registry
+        .register(finished_subagent_entry(sub_key, Default::default()));
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
 
@@ -15099,44 +15108,14 @@ async fn a_cancelled_sub_agent_steer_refusal_says_its_report_was_discarded() {
     let mut h = Harness::new(vec![]).await;
 
     let sub_key = 9_u64;
-    let sub_agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
-    h.app.registry.register(hrdr_agent::AgentEntry {
-        key: sub_key,
-        bg_id: Some(1),
-        tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
-        model: "haiku".to_string(),
-        provider: None,
-        base_url: String::new(),
-        effort: None,
-        auto_compact: true,
-        compaction_reserved: 0,
-        auto_compact_at: None,
-        sandbox: hrdr_tools::SandboxMode::None,
-        todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        goals: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        usage: hrdr_agent::AgentUsage::default(),
-        events: hrdr_agent::event_log(),
-        reasoning_open: false,
-        pending_notices: Vec::new(),
-        turn: hrdr_agent::TurnStats::default(),
-        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
-        steering: hrdr_agent::steering_queue(),
-        running: false,
-        compacting: false,
-        done: true,
-        delivered: true,
-        pinned: false,
-        transcript: None,
-        transcript_dir: None,
-        transcript_stem: None,
-        restored: None,
-        // Cancelled mid-turn: the stretch that was running produced no report.
-        retention: hrdr_agent::Retention {
+    // Cancelled mid-turn: the stretch that was running produced no report.
+    h.app.registry.register(finished_subagent_entry(
+        sub_key,
+        hrdr_agent::Retention {
             cancelled: true,
             ..Default::default()
         },
-    });
+    ));
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
 
@@ -15162,6 +15141,94 @@ async fn a_cancelled_sub_agent_steer_refusal_says_its_report_was_discarded() {
     );
 }
 
+/// A run whose turn **failed** settles with no wait left behind it and its
+/// finish stamped, so the next prompt is refused — but not for a window: it had
+/// no wait to hold one. The toast says the turn failed rather than quoting a
+/// retention window the run was never steerable in.
+#[tokio::test]
+async fn a_failed_turn_steer_refusal_names_the_turn_not_a_window() {
+    let mut h = Harness::new(vec![]).await;
+
+    let sub_key = 9_u64;
+    // Finished with no wait behind it: the failed-turn shape `spawn_background`
+    // leaves, which a settle would have kept a wait on for the window.
+    h.app.registry.register(finished_subagent_entry(
+        sub_key,
+        hrdr_agent::Retention {
+            finished_at: Some(std::time::SystemTime::now()),
+            ..Default::default()
+        },
+    ));
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+
+    h.type_str("one more thing");
+    h.press(KeyCode::Enter);
+
+    assert!(
+        h.app.registry.take_pending(sub_key).is_none(),
+        "nothing was handed to a run with no turn behind it"
+    );
+    assert!(
+        h.app.registry.retention_window_label().is_some(),
+        "a finite window is in force here — the refusal still must not cite it"
+    );
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(
+            "that sub-agent has finished with nothing left to steer: its turn failed, or a \
+             cancel took the wait it had, so no further prompt can reach it. Send it to the main \
+             agent instead"
+        ),
+        "the toast tells the user what ended the run, not a window it never sat in"
+    );
+    assert_eq!(
+        h.app.editor.content().trim(),
+        "one more thing",
+        "the text is back in the box"
+    );
+}
+
+/// Under the never-release sentinel a refused prompt has no window to blame and
+/// none to quote: the toast says a finished sub-agent is steerable only while
+/// its own turn is still waiting, which is the state this one is missing.
+#[tokio::test]
+async fn a_never_release_refusal_quotes_no_window() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .registry
+        .set_retention_window(std::time::Duration::MAX);
+
+    let sub_key = 9_u64;
+    h.app
+        .registry
+        .register(finished_subagent_entry(sub_key, Default::default()));
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+
+    h.type_str("one more thing");
+    h.press(KeyCode::Enter);
+
+    assert!(
+        h.app.registry.take_pending(sub_key).is_none(),
+        "nothing was handed to a run with no turn behind it"
+    );
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(
+            "that sub-agent has finished and been released — a finished sub-agent is steerable \
+             only while its own turn is still waiting for a prompt. Send it to the main agent \
+             instead"
+        ),
+        "the sentinel has no window to quote, and the toast does not invent one"
+    );
+    assert_eq!(
+        h.app.editor.content().trim(),
+        "one more thing",
+        "the text is back in the box"
+    );
+}
+
 /// **Slice 2 from the pane's side.** A sub-agent that has finished but is still
 /// inside its retention window takes a message typed into its pane: the same
 /// `send_prompt` rule `task_steer` gets, and the message goes to *that* agent's
@@ -15171,45 +15238,15 @@ async fn a_finished_sub_agent_inside_its_window_is_steered_from_its_pane() {
     let mut h = Harness::new(vec![]).await;
 
     let sub_key = 9_u64;
-    let sub_agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
-    h.app.registry.register(hrdr_agent::AgentEntry {
-        key: sub_key,
-        bg_id: Some(1),
-        tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
-        model: "haiku".to_string(),
-        provider: None,
-        base_url: String::new(),
-        effort: None,
-        auto_compact: true,
-        compaction_reserved: 0,
-        auto_compact_at: None,
-        sandbox: hrdr_tools::SandboxMode::None,
-        todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        goals: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        usage: hrdr_agent::AgentUsage::default(),
-        events: hrdr_agent::event_log(),
-        reasoning_open: false,
-        pending_notices: Vec::new(),
-        turn: hrdr_agent::TurnStats::default(),
-        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
-        steering: hrdr_agent::steering_queue(),
-        running: false,
-        compacting: false,
-        done: true,
-        delivered: true,
-        pinned: false,
-        transcript: None,
-        transcript_dir: None,
-        transcript_stem: None,
-        restored: None,
-        // Finished just now, and its run is still waiting for one more prompt.
-        retention: hrdr_agent::Retention {
+    // Finished just now, and its run is still waiting for one more prompt.
+    h.app.registry.register(finished_subagent_entry(
+        sub_key,
+        hrdr_agent::Retention {
             finished_at: Some(std::time::SystemTime::now()),
             linger: Some(std::sync::Arc::new(tokio::sync::Notify::new())),
             ..Default::default()
         },
-    });
+    ));
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
 

@@ -149,6 +149,28 @@ pub enum PromptDelivery {
     Declined,
 }
 
+/// Why a finished run has nothing left to steer — what a
+/// [`PromptDelivery::Declined`] turned out to be, read back off the entry so the
+/// message can say which end the run had.
+///
+/// The ways it can end are not the same thing to say: a window that closed
+/// released a wait that had been there and can be quoted, while a turn that
+/// failed — or a cancel that took it — left no wait to release, so naming a
+/// window for it describes a wait the run never had. Neither is the
+/// never-release sentinel, which closes nothing and has no window to quote
+/// ([`AgentRegistry::retention_window_label`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclineReason {
+    /// Its turn ended with no wait left behind it, and the settle is still
+    /// inside the live window: nothing about the window released it.
+    TurnFailed,
+    /// The settle is past the live window, which closed and released the run.
+    WindowClosed,
+    /// The config's never-release sentinel is in force: no window to be inside
+    /// or past.
+    NoWindow,
+}
+
 /// What [`AgentRegistry::continue_or_finish`] decided for a turn that just
 /// ended.
 pub enum TurnEnd {
@@ -220,8 +242,8 @@ pub struct Retention {
     /// Set while the run's own task waits for one more prompt inside the window
     /// ([`AgentRegistry::await_steer`]). [`AgentRegistry::send_prompt`] accepts an
     /// idle agent **only** when this is `Some`, and fires it; an entry that is
-    /// finished without one — cancelled, released, or past its window — has
-    /// nothing behind it to run a turn.
+    /// finished without one — its turn failed, or it was cancelled, released, or
+    /// past its window — has nothing behind it to run a turn.
     pub linger: Option<Arc<tokio::sync::Notify>>,
 }
 
@@ -499,6 +521,29 @@ impl AgentRegistry {
     pub fn retention_window_label(&self) -> Option<String> {
         let window = self.retention_window();
         (window != std::time::Duration::MAX).then(|| crate::turn_loop::format_duration(window))
+    }
+
+    /// Why `key` has nothing left to steer, for the message a refused prompt
+    /// (`PromptDelivery::Declined`) leaves behind: the two callers that word a
+    /// refusal both read it here, so they cannot describe the same state
+    /// differently.
+    ///
+    /// `None` when the key names no entry. Call it for a prompt that was
+    /// refused; a run that still waits ([`Retention::linger`]) took the prompt
+    /// instead.
+    pub fn decline_reason(&self, key: u64) -> Option<DeclineReason> {
+        let window = self.retention_window();
+        let now = std::time::SystemTime::now();
+        self.with(|v| {
+            let e = v.iter().find(|e| e.key == key)?;
+            Some(if window == std::time::Duration::MAX {
+                DeclineReason::NoWindow
+            } else if crate::turn_state::retention_expired(e.retention.finished_at, now, window) {
+                DeclineReason::WindowClosed
+            } else {
+                DeclineReason::TurnFailed
+            })
+        })
     }
 
     /// The transcript file stems (`<dir>/<stem>`, without a suffix) of every run
@@ -2217,6 +2262,80 @@ mod tests {
             finite.len(),
             0,
             "an ordinary window prunes the same entry, so the sentinel is what kept it"
+        );
+    }
+
+    /// The window a message quotes is the one in force, read off the config's
+    /// own default — and the sentinel quotes none, since a duration that never
+    /// elapses is not a window a message can name.
+    #[test]
+    fn the_quoted_window_is_the_live_one_and_silent_under_the_sentinel() {
+        let live = AgentRegistry::new();
+        assert_eq!(
+            live.retention_window_label(),
+            Some(crate::turn_loop::format_duration(
+                std::time::Duration::from_secs(crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER)
+            )),
+            "the shipped default is quoted as the duration it is"
+        );
+        live.set_retention_window(std::time::Duration::from_secs(90));
+        assert_eq!(
+            live.retention_window_label(),
+            Some("1m 30s".to_string()),
+            "and the message follows a window the config moved"
+        );
+        live.set_retention_window(std::time::Duration::MAX);
+        assert_eq!(
+            live.retention_window_label(),
+            None,
+            "the never-release sentinel has no duration to quote"
+        );
+    }
+
+    /// A refused prompt is not always a window: a run that settled with no wait
+    /// left behind it and a stamp still inside the window was never released by
+    /// time, and the sentinel closes no window at all.
+    #[test]
+    fn a_refused_prompt_reports_which_end_the_run_had() {
+        let live = AgentRegistry::new();
+        live.set_retention_window(std::time::Duration::from_secs(60));
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(7);
+            e.running = false;
+            e.done = true;
+            e.delivered = true;
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+        });
+        assert_eq!(
+            live.decline_reason(1),
+            Some(DeclineReason::TurnFailed),
+            "no wait left inside the window: its turn left nothing behind it"
+        );
+
+        live.update(1, |e| {
+            e.retention.finished_at = Some(
+                std::time::SystemTime::now()
+                    .checked_sub(std::time::Duration::from_secs(120))
+                    .expect("the clock is after 1970"),
+            );
+        });
+        assert_eq!(
+            live.decline_reason(1),
+            Some(DeclineReason::WindowClosed),
+            "past the window: the window is what released it"
+        );
+
+        live.set_retention_window(std::time::Duration::MAX);
+        assert_eq!(
+            live.decline_reason(1),
+            Some(DeclineReason::NoWindow),
+            "the sentinel has no window to be inside or past"
+        );
+        assert_eq!(
+            live.decline_reason(404),
+            None,
+            "a key naming no entry has no end to report"
         );
     }
 

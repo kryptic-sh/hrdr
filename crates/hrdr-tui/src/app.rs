@@ -2738,22 +2738,36 @@ impl App {
                             .to_string(),
                     );
                 } else {
-                    // The window only explains the release when there is one to
-                    // name; under the never-release sentinel the release was not a
-                    // window closing, so the toast makes no window claim.
-                    let steerable = match self.registry.retention_window_label() {
-                        Some(window) => format!(
-                            "a finished sub-agent is steerable only for its retention window \
-                             ({window}) after its report"
+                    // Not every refusal is a window closing: a run whose turn failed
+                    // settled with no wait left behind it, and a window it was never
+                    // steerable in explains nothing. The window is named only when
+                    // there is one to name — under the never-release sentinel there
+                    // is none, so the toast makes no window claim.
+                    match self.registry.decline_reason(key) {
+                        Some(hrdr_agent::DeclineReason::TurnFailed) => self.system(
+                            "that sub-agent has finished with nothing left to steer: its turn \
+                             failed, or a cancel took the wait it had, so no further prompt can \
+                             reach it. Send it to the main agent instead"
+                                .to_string(),
                         ),
-                        None => "a finished sub-agent is steerable only while its own turn is \
-                                 still waiting for a prompt"
-                            .to_string(),
-                    };
-                    self.system(format!(
-                        "that sub-agent has finished and been released — {steerable}. Send it \
-                         to the main agent instead"
-                    ));
+                        _ => {
+                            let steerable = match self.registry.retention_window_label() {
+                                Some(window) => format!(
+                                    "a finished sub-agent is steerable only for its retention \
+                                     window ({window}) after its report"
+                                ),
+                                None => {
+                                    "a finished sub-agent is steerable only while its own turn \
+                                         is still waiting for a prompt"
+                                        .to_string()
+                                }
+                            };
+                            self.system(format!(
+                                "that sub-agent has finished and been released — {steerable}. Send \
+                                 it to the main agent instead"
+                            ));
+                        }
+                    }
                 }
             }
             // Released while we were looking at it (finished, delivered, and the

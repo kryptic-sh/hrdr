@@ -2235,19 +2235,28 @@ impl hrdr_tools::Tool for SteerTool {
                         running_tasks_hint(&self.live)
                     )
                 }
-                // Why it is not steerable reads differently under the never-release
-                // sentinel: nothing was released by a window, the run simply has no
-                // turn left behind it to hand a prompt to.
-                let situation = match self.live.retention_window_label() {
-                    Some(window) => format!(
-                        "has finished and is no longer retained — a run stays steerable only \
-                         within its retention window ({window}) from the moment it settles."
-                    ),
-                    None => "has finished and is no longer steerable — this session never \
-                             releases a finished run, so one stays steerable only while its own \
-                             turn is still waiting for a prompt; a turn that failed or was \
-                             cancelled leaves nothing to steer."
-                        .to_string(),
+                // Why it is not steerable is not always a window: a run whose turn
+                // failed — or which a cancel took with its report still owed —
+                // settled with no wait left behind it, and says so rather than
+                // naming a window it was never steerable in. Under the
+                // never-release sentinel there is likewise no window to name.
+                let situation = match self.live.decline_reason(key) {
+                    Some(crate::DeclineReason::TurnFailed) => {
+                        "has finished with nothing left to steer — its turn failed, or a cancel \
+                         took the wait it had, so no further prompt can reach it."
+                            .to_string()
+                    }
+                    _ => match self.live.retention_window_label() {
+                        Some(window) => format!(
+                            "has finished and is no longer retained — a run stays steerable only \
+                             within its retention window ({window}) from the moment it settles."
+                        ),
+                        None => "has finished and is no longer steerable — this session never \
+                                 releases a finished run, so one stays steerable only while its \
+                                 own turn is still waiting for a prompt; a turn that failed or \
+                                 was cancelled leaves nothing to steer."
+                            .to_string(),
+                    },
                 };
                 if delivered {
                     anyhow::bail!(
@@ -4066,6 +4075,52 @@ mod attachment_tests {
         assert!(
             !err.contains("until the process ends") && !err.contains("retention window"),
             "there is no window to name under the sentinel: {err}"
+        );
+    }
+
+    /// A run whose turn **failed** settles with no wait left behind it and its
+    /// finish stamped: a prompt is refused, but not for a window it never sat
+    /// in. The refusal says the turn failed rather than quoting the live window.
+    #[tokio::test]
+    async fn steering_a_run_whose_turn_failed_names_the_turn_not_a_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        let key = register_probe(&live, 44, false);
+        // The failed path in `spawn_background`: stamped, and no wait left for a
+        // prompt to reach — a settle would have kept one for the window.
+        live.update(key, |e| {
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+            e.retention.linger = None;
+        });
+        let tool = SteerTool {
+            live: live.clone(),
+            max_attachment_bytes: None,
+        };
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+
+        let err = tool
+            .execute(
+                serde_json::json!({"id": 44, "prompt": "one more thing"}),
+                &ctx,
+            )
+            .await
+            .expect_err("a run with nothing waiting cannot be steered")
+            .to_string();
+        assert!(
+            live.retention_window_label().is_some(),
+            "a finite window is in force here — the refusal still must not cite it"
+        );
+        assert!(
+            err.contains("background task #44 has finished with nothing left to steer"),
+            "{err}"
+        );
+        assert!(
+            err.contains("its turn failed, or a cancel took the wait it had"),
+            "the refusal says what ended the run: {err}"
+        );
+        assert!(
+            !err.contains("retention window"),
+            "no window released this run, so none is named: {err}"
         );
     }
 
