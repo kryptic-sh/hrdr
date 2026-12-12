@@ -1397,6 +1397,27 @@ Configuration (CLI flags override env):
 built-in preset or a `[providers.<name>]` table — and nothing outside a provider
 definition can move it.)
 
+### Terminal capability
+
+Two keys decide what the TUI can draw on a terminal that is not a modern UTF-8
+truecolour one — a Linux console on a non-UTF-8 locale, `TERM=dumb`, a serial
+console:
+
+| key          | env               | flag           | values                                 | default |
+| ------------ | ----------------- | -------------- | -------------------------------------- | ------- |
+| `glyph_mode` | `HRDR_GLYPH_MODE` | `--glyph-mode` | `auto`, `unicode`, `ascii`             | `auto`  |
+| `color`      | `HRDR_COLOR`      | `--color`      | `auto`, `always`, `256`, `16`, `never` | `auto`  |
+
+`auto` detects: glyphs from `TERM` and the locale's codeset, colour from
+`NO_COLOR`, `COLORTERM`, `WT_SESSION` and `TERM`. `ascii` maps every rune the
+TUI's frame draws to a one-cell ASCII substitute (the braille spinner to
+`| / - \`, `✓` to `+`, `↳` to `>`, `🔑` to `*`, …) without moving a column, and
+forces `icons = "ascii"`; an unmapped non-ASCII rune falls back to `?`.
+`unicode` and `always` force the rich forms, `256`/`16` force that palette, and
+`never` keeps only the modifiers (bold, reverse, underline). An explicit flag or
+config value overrides `NO_COLOR`. The trust prompt paints its own screen before
+the TUI starts, and keeps its Unicode runes and truecolour for now.
+
 ### Status line
 
 The status row is drawn by [hudr](https://github.com/kryptic-sh/hudr)'s renderer
@@ -1571,14 +1592,14 @@ it (the running-command count can no longer open the list), and
 hrdr works with zero extra tools installed, but the agent is more capable when
 these are on `PATH`. It detects what's available and adapts.
 
-| Tool                      | Why                                                                                                               |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **bash** (or POSIX `sh`)  | Backs the `shell` tool — lets the model run builds/tests/commands. Required on Windows via WSL or Git Bash.       |
-| **ripgrep** (`rg`)        | The fastest search the model can run through `shell`. The `grep` tool is built in and needs nothing.              |
-| **git**                   | Repo awareness (branch in the status bar).                                                                        |
-| **`$EDITOR` / `$VISUAL`** | Used by `Ctrl+G` and `/edit` (falls back to `vi`).                                                                |
-| A **Nerd Font**           | Status-bar icons. Otherwise set `icons = unicode` or `ascii` (config / `--icons` / `$HRDR_ICONS`).                |
-| **infr** or **llama.cpp** | Only to self-host a model locally — run one yourself (infr or `llama-server`). Not needed with a hosted provider. |
+| Tool                      | Why                                                                                                                                                                         |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **bash** (or POSIX `sh`)  | Backs the `shell` tool — lets the model run builds/tests/commands. Required on Windows via WSL or Git Bash.                                                                 |
+| **ripgrep** (`rg`)        | The fastest search the model can run through `shell`. The `grep` tool is built in and needs nothing.                                                                        |
+| **git**                   | Repo awareness (branch in the status bar).                                                                                                                                  |
+| **`$EDITOR` / `$VISUAL`** | Used by `Ctrl+G` and `/edit` (falls back to `vi`).                                                                                                                          |
+| A **Nerd Font**           | Status-bar icons. Otherwise set `icons = unicode` or `ascii` (config / `--icons` / `$HRDR_ICONS`); for the rest of the TUI see [Terminal capability](#terminal-capability). |
+| **infr** or **llama.cpp** | Only to self-host a model locally — run one yourself (infr or `llama-server`). Not needed with a hosted provider.                                                           |
 
 `SEARXNG_URL` (optional) points `search` at a SearXNG instance for more reliable
 results than the zero-config DuckDuckGo default.

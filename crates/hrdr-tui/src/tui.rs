@@ -279,6 +279,13 @@ pub(crate) async fn run_loop(
             terminal.clear()?;
             terminal_title_sent = None;
         }
+        // A glyph or colour-depth change substitutes cells the last frame already
+        // painted, and ratatui's diff only follows what the widgets changed: a
+        // wide rune's trailing cell would survive the switch. Paint from a blank
+        // screen instead.
+        if app.take_repaint() {
+            terminal.clear()?;
+        }
         let now = Instant::now();
         let deferred_frame =
             defer_message_frame(woken_by_messages && !app.should_quit, last_draw, now);

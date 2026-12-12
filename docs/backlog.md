@@ -986,10 +986,13 @@ live here:
   nothing). Not part of a cut; each needs its own update and gate. Noted at the
   0.24.0 cut.
 
-- **ASCII mode for the whole TUI.** Requested 2026-12-12. Slice 1 shipped
-  2026-12-12 (the `glyph_mode` / `color` knobs and their detection). Open: slice
-  2, the buffer glyph pass, and slice 3, the colour-depth mapping with the
-  `icons`/hudr integration. Plan: [07-ascii-mode.md](plan/07-ascii-mode.md).
+- **ASCII mode for the whole TUI.** Requested 2026-12-12. Slices 1 and 2 shipped
+  2026-12-12: the `glyph_mode` / `color` knobs with their detection, then the
+  buffer glyph pass, the colour-depth mapping and the `icons`/hudr integration.
+  Open: slice 3 — the pty test's `HRDR_COLOR` pin, the display-flag typo that
+  never reaches the TUI's startup notice, the trust prompt's own glyph/colour
+  pass, and this entry's deletion once those close. Plan:
+  [07-ascii-mode.md](plan/07-ascii-mode.md).
 
 - **The TUI's startup notice cannot see a display flag's typo.** A flag's
   unknown value is validated by `apply_ui_flags` in `apps/hrdr/src/main.rs` and

@@ -621,6 +621,16 @@ pub(crate) struct App {
     pub(crate) branch: Option<String>,
     /// Icon set for the TUI chrome (status bar glyphs).
     pub(crate) icon_mode: hjkl_icons::IconMode,
+    /// Glyph set the frame is drawn with, resolved from `glyph_mode` (and the
+    /// terminal it detected) at the last load.
+    pub(crate) glyphs: hrdr_app::Glyphs,
+    /// Colour depth the frame is drawn with, resolved from `color` (and the
+    /// terminal it detected) at the last load.
+    pub(crate) color_depth: hrdr_app::ColorDepth,
+    /// Set when the resolved glyph set or colour depth changes mid-session: the
+    /// driver clears the screen before the next frame rather than letting
+    /// ratatui's diff keep the previous frame's substitutions.
+    pub(crate) repaint: bool,
     /// Config kept for mid-session provider resolution (the `/model` picker).
     cfg: AgentConfig,
     /// CLI values that outrank a config reload — see [`hrdr_agent::LaunchOverrides`].
@@ -944,6 +954,21 @@ pub(crate) struct App {
     terminal_lost: Arc<AtomicBool>,
 }
 
+/// The chrome's icon set. An ASCII glyph decision forces `ascii` even when
+/// `icons` names something richer: the icon set is a subset of the same
+/// decision, and Nerd arrows in an ASCII frame are exactly what the user asked
+/// to be rid of. With Unicode glyphs, `icons` decides (unset/`auto` is Nerd:
+/// there is no portable terminal-font probe).
+fn icon_mode_for(ui: &hrdr_app::UiConfig, glyphs: hrdr_app::Glyphs) -> hjkl_icons::IconMode {
+    if glyphs.is_ascii() {
+        return hjkl_icons::IconMode::Ascii;
+    }
+    ui.icons
+        .as_deref()
+        .and_then(hjkl_icons::IconMode::from_config)
+        .unwrap_or(hjkl_icons::IconMode::Nerd)
+}
+
 impl App {
     pub(crate) fn new(
         mut config: AgentConfig,
@@ -983,13 +1008,10 @@ impl App {
         let statusbar_renderer = StatusBarRenderer::from_config(ui.statusbar_renderer.as_deref());
         let status_line =
             statusline::StatusLine::new(ui.statusline_command.clone(), ui.statusline_interval_secs);
-        // No portable terminal-font probe, so an unset/`auto` icons setting
-        // resolves to Nerd glyphs.
-        let icon_mode = ui
-            .icons
-            .as_deref()
-            .and_then(hjkl_icons::IconMode::from_config)
-            .unwrap_or(hjkl_icons::IconMode::Nerd);
+        let glyphs = ui.glyphs();
+        let color_depth = ui.color_depth();
+        let icon_mode = icon_mode_for(&ui, glyphs);
+        let hudr_overrides = crate::hudr_status::overrides(ui.hudr.as_ref(), glyphs, color_depth);
         let base_url = config.base_url.clone();
         // Shared transcript-dir cell: handed to the agent (so the `task` tool
         // can persist sub-agent runs) and kept here to repoint at the session's
@@ -1094,7 +1116,7 @@ impl App {
             logo_visible: false,
             statusbar_mode,
             statusbar_renderer,
-            hudr_overrides: ui.hudr.clone(),
+            hudr_overrides,
             hudr_bar: statusline::HudrBar::default(),
             status_line,
             terminal_width: 0,
@@ -1103,6 +1125,10 @@ impl App {
             dir_cwd: cwd_for_commands.clone(),
             branch,
             icon_mode,
+            glyphs,
+            color_depth,
+            // The first frame is drawn from scratch, so nothing needs clearing.
+            repaint: false,
             cfg,
             launch_overrides: hrdr_agent::LaunchOverrides::default(),
             config_mtime,
@@ -3108,17 +3134,31 @@ impl App {
         self.todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         self.statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());
         self.statusbar_renderer = StatusBarRenderer::from_config(ui.statusbar_renderer.as_deref());
-        self.hudr_overrides = ui.hudr.clone();
+        // The glyph and colour decisions are resolved again on every reload, so
+        // a `glyph_mode`/`color` edit takes effect without a restart.
+        let glyphs = ui.glyphs();
+        let color_depth = ui.color_depth();
+        if glyphs != self.glyphs || color_depth != self.color_depth {
+            // ratatui only repaints cells a widget changed, and the previous
+            // frame's substitutions are not things a widget knows about: a wide
+            // rune's trailing cell and a style the old depth painted would stay
+            // on screen. The driver clears before the next frame instead.
+            self.repaint = true;
+        }
+        self.glyphs = glyphs;
+        self.color_depth = color_depth;
+        // crossterm's gate is process-global and memoised, so a reload that flips
+        // between `never` and a depth has to re-apply it: `never -> always` would
+        // otherwise stay monochrome until a restart.
+        crate::apply_color_policy(color_depth);
+        self.hudr_overrides =
+            crate::hudr_status::overrides(ui.hudr.as_ref(), self.glyphs, self.color_depth);
         // A reload can also mean hudr's own config file changed: drop the cached
         // render, so the next frame draws the config that is loaded now.
         self.hudr_bar.reset();
         self.status_line
             .reconfigure(ui.statusline_command.clone(), ui.statusline_interval_secs);
-        self.icon_mode = ui
-            .icons
-            .as_deref()
-            .and_then(hjkl_icons::IconMode::from_config)
-            .unwrap_or(hjkl_icons::IconMode::Nerd);
+        self.icon_mode = icon_mode_for(ui, self.glyphs);
         if let Some(t) = cfg.temperature {
             self.with_agent(|a| a.set_temperature(Some(t)));
         }
@@ -3379,6 +3419,13 @@ impl App {
     /// must re-enter the alt screen before its next frame. Clears the flag.
     pub(crate) fn take_terminal_lost(&self) -> bool {
         self.terminal_lost.swap(false, Ordering::AcqRel)
+    }
+
+    /// True exactly once after the glyph set or colour depth changed: the
+    /// terminal driver clears the screen before its next frame, so the previous
+    /// frame's substitutions cannot survive ratatui's diff. Clears the flag.
+    pub(crate) fn take_repaint(&mut self) -> bool {
+        std::mem::take(&mut self.repaint)
     }
 
     fn spawn_turn(&mut self, input: String) {

@@ -8,7 +8,7 @@
 //! only the keys it names. Nothing is cached here — the caller decides when a
 //! rendered line is stale.
 
-use hrdr_app::{StatusLinePayload, UsageExtras};
+use hrdr_app::{ColorDepth, Glyphs, StatusLinePayload, UsageExtras};
 use hudr::state::{
     HarnessKind, HudInput, HudState, RawContextWindow, RawCost, RawEffort, RawModel, RawQuotaEntry,
     RawSandbox, RawSubagent, RawVim,
@@ -90,6 +90,48 @@ pub(crate) fn input(payload: &StatusLinePayload<'_>, extras: &UsageExtras) -> Hu
     input
 }
 
+/// hrdr's `[hudr]` table with the frame's glyph and colour decisions folded in.
+///
+/// An ASCII frame pins the bar to `icons = "ascii"`, and a `None` depth pins it
+/// to `color = "never"`, so hudr's own config cannot re-introduce glyphs or
+/// colour the final pass would have to strip. At [`ColorDepth::Ansi16`] hudr
+/// keeps its own depth: the pass maps its cells like the theme's.
+///
+/// A table that already resolved the icons to `none` keeps it: those glyphs are
+/// off on purpose, and the pin must not switch them back on. [`render`] applies
+/// the same rule to hudr's own config file.
+///
+/// With no `[hudr]` table at all, one is synthesised for exactly those keys.
+/// hudr is the default renderer and draws Nerd-Font icons out of its defaults,
+/// so leaving it alone would put PUA runes in an ASCII frame for the `?` fallback
+/// to eat. Nothing is fabricated when the frame decides neither key. An existing
+/// table keeps every other key, and a `[hudr]` value that is not a table is
+/// returned untouched for hudr to reject and report.
+pub(crate) fn overrides(
+    base: Option<&toml::Value>,
+    glyphs: Glyphs,
+    depth: ColorDepth,
+) -> Option<toml::Value> {
+    let mut table = match base {
+        Some(value) => match value.as_table() {
+            Some(table) => table.clone(),
+            None => return Some(value.clone()),
+        },
+        None => toml::map::Map::new(),
+    };
+    let icons_off = table.get("icons").and_then(toml::Value::as_str) == Some("none");
+    if glyphs.is_ascii() && !icons_off {
+        table.insert("icons".to_string(), toml::Value::String("ascii".into()));
+    }
+    if depth == ColorDepth::None {
+        table.insert("color".to_string(), toml::Value::String("never".into()));
+    }
+    if base.is_none() && table.is_empty() {
+        return None;
+    }
+    Some(toml::Value::Table(table))
+}
+
 /// Render `input` through hudr, in the user's config layered with `overrides`
 /// (hrdr's own `[hudr]` table), and parse the ANSI result into spans.
 ///
@@ -104,12 +146,29 @@ pub(crate) fn render(
     overrides: Option<&toml::Value>,
     width: u16,
 ) -> (Vec<Span<'static>>, Option<String>) {
-    let path = hudr::paths::hudr_config_path(None);
-    let (mut config, mut problem) = match hudr::config::Config::load_from(path.as_deref()) {
+    render_with(
+        input,
+        overrides,
+        width,
+        hudr::paths::hudr_config_path(None).as_deref(),
+    )
+}
+
+/// [`render`] against an explicit hudr config path, so a test can drive a config
+/// file of its own instead of moving `$HUDR_CONFIG`/`$HOME` for every test in
+/// the process.
+fn render_with(
+    input: &HudInput,
+    overrides: Option<&toml::Value>,
+    width: u16,
+    path: Option<&std::path::Path>,
+) -> (Vec<Span<'static>>, Option<String>) {
+    let (mut config, mut problem) = match hudr::config::Config::load_from(path) {
         Ok((config, _)) => (config, None),
         Err(err) => (hudr::config::Config::default(), Some(err.to_string())),
     };
-    if let Some(overrides) = overrides
+    let overrides = overrides.map(|overrides| unpinned(overrides, config.icons));
+    if let Some(overrides) = overrides.as_ref()
         && let Err(err) = config.apply_value(overrides)
     {
         problem = Some(err.to_string());
@@ -118,6 +177,26 @@ pub(crate) fn render(
     let state = HudState::from_input(input, &options);
     let ansi = hudr::render::render(&state, &config, Some(width));
     (crate::ansi::parse_line(&ansi), problem)
+}
+
+/// `overrides` without the frame's `icons` pin when hudr's own config resolved
+/// the icons to `none`: a user who turned them off gets no icons on a `TERM=dumb`
+/// console either. Any other resolved mode keeps the pin, which is what stops
+/// hudr's Nerd-Font default reaching an ASCII frame.
+///
+/// The file's `none` therefore wins over both the pin and an `icons` value in
+/// hrdr's own `[hudr]` table: a config that says "icons off" and "icons ascii"
+/// at once is contradictory, and "off" is the reading that cannot put a rune
+/// the terminal cannot draw back on screen.
+fn unpinned(overrides: &toml::Value, icons: hudr::theme::IconMode) -> toml::Value {
+    let mut overrides = overrides.clone();
+    if icons == hudr::theme::IconMode::None
+        && let Some(table) = overrides.as_table_mut()
+        && table.get("icons").and_then(toml::Value::as_str) == Some("ascii")
+    {
+        table.remove("icons");
+    }
+    overrides
 }
 
 /// `value` as a non-empty owned string, or `None` when it is blank: hudr treats
@@ -461,6 +540,123 @@ mod tests {
             "layout.left was replaced, not merged: {model_only}"
         );
         assert_ne!(whole, model_only);
+    }
+
+    /// An ASCII frame pins hudr's `icons`, a `None` depth pins its `color`, and
+    /// every other key in the user's table is carried through untouched.
+    #[test]
+    fn ascii_and_no_colour_fold_into_an_existing_override_table() {
+        let base = table("layout.left = [\"model\"]\nicons = \"nerd\"");
+        let folded =
+            overrides(Some(&base), Glyphs::Ascii, ColorDepth::None).expect("a table stays a table");
+        let folded = folded.as_table().expect("a table");
+
+        assert_eq!(folded["icons"].as_str(), Some("ascii"));
+        assert_eq!(folded["color"].as_str(), Some("never"));
+        assert_eq!(
+            folded["layout"], base["layout"],
+            "keys the frame has no opinion on are carried through"
+        );
+    }
+
+    /// The fold is conditional: Unicode/truecolour leaves the table exactly as
+    /// it was, and an ASCII frame at 16 colours takes hudr's own depth (only
+    /// `None` forces `color = "never"`).
+    #[test]
+    fn the_hudr_fold_only_names_what_the_frame_decides() {
+        let base = table("layout.left = [\"model\"]\nicons = \"nerd\"\ncolor = \"256\"");
+        assert_eq!(
+            overrides(Some(&base), Glyphs::Unicode, ColorDepth::TrueColor),
+            Some(base.clone())
+        );
+
+        let folded = overrides(Some(&base), Glyphs::Ascii, ColorDepth::Ansi16)
+            .expect("a table stays a table");
+        let folded = folded.as_table().expect("a table");
+        assert_eq!(folded["icons"].as_str(), Some("ascii"));
+        assert_eq!(
+            folded["color"].as_str(),
+            Some("256"),
+            "hudr keeps its own depth at 16 colours; the frame pass maps its cells"
+        );
+    }
+
+    /// A user who set hudr's icons to `none` in hrdr's own `[hudr]` table keeps
+    /// them off: the frame's ASCII pin must not switch them back on.
+    #[test]
+    fn a_users_icons_none_is_not_overwritten_by_the_pin() {
+        let base = table("icons = \"none\"\ncolor = \"never\"");
+        let folded = overrides(Some(&base), Glyphs::Ascii, ColorDepth::Ansi16)
+            .expect("a table stays a table");
+        let folded = folded.as_table().expect("a table");
+        assert_eq!(
+            folded["icons"].as_str(),
+            Some("none"),
+            "an explicit icons = none survives the ASCII pin"
+        );
+    }
+
+    /// hudr's own config turning the icons off survives the pin too: the bar
+    /// draws no icon glyph even where the frame resolves to ASCII.
+    #[test]
+    fn a_hudr_config_with_icons_off_keeps_the_bar_iconless() {
+        let dir = tempfile::tempdir().unwrap();
+        let none = dir.path().join("none.toml");
+        std::fs::write(&none, "icons = \"none\"\ncolor = \"never\"\n").unwrap();
+        let ascii = dir.path().join("ascii.toml");
+        std::fs::write(&ascii, "icons = \"ascii\"\ncolor = \"never\"\n").unwrap();
+
+        let (_, input) = typed();
+        let pinned =
+            overrides(None, Glyphs::Ascii, ColorDepth::None).expect("the frame decides both keys");
+
+        let (pinned_spans, _) = render_with(&input, Some(&pinned), 120, Some(&ascii));
+        let pinned_line = text(&pinned_spans);
+        assert!(
+            pinned_line.contains("mdl:"),
+            "the ASCII pin draws hudr's ASCII model icon: {pinned_line}"
+        );
+
+        let (off_spans, problem) = render_with(&input, Some(&pinned), 120, Some(&none));
+        assert_eq!(problem, None, "a good config file is not an error");
+        let off_line = text(&off_spans);
+        assert!(
+            !off_line.contains("mdl:"),
+            "icons = none must stay off through the pin: {off_line}"
+        );
+    }
+
+    /// No table is synthesised for exactly the keys the frame decides, nothing is
+    /// fabricated when it decides neither, and a non-table value is hudr's own
+    /// error to report — left untouched.
+    #[test]
+    fn a_missing_table_is_synthesised_for_the_frames_keys_only() {
+        let folded =
+            overrides(None, Glyphs::Ascii, ColorDepth::None).expect("the frame decides both keys");
+        let folded = folded.as_table().expect("a table");
+        assert_eq!(folded["icons"].as_str(), Some("ascii"));
+        assert_eq!(folded["color"].as_str(), Some("never"));
+
+        let icons_only =
+            overrides(None, Glyphs::Ascii, ColorDepth::Ansi16).expect("the frame decides glyphs");
+        let icons_only = icons_only.as_table().expect("a table");
+        assert_eq!(icons_only["icons"].as_str(), Some("ascii"));
+        assert!(
+            icons_only.get("color").is_none(),
+            "the frame has no opinion on hudr's depth at 16 colours"
+        );
+
+        assert_eq!(
+            overrides(None, Glyphs::Unicode, ColorDepth::TrueColor),
+            None,
+            "nothing to pin is not a table to fabricate"
+        );
+
+        let not_a_table = toml::Value::String("nope".into());
+        assert_eq!(
+            overrides(Some(&not_a_table), Glyphs::Ascii, ColorDepth::None),
+            Some(not_a_table)
+        );
     }
 
     /// A rejected override table is reported, and the bar still renders from the

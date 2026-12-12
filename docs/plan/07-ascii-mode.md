@@ -1,9 +1,11 @@
 # 07 — ASCII mode for the whole TUI
 
-Status: **in progress** (requested 2026-12-12). Slice 1 — the two configuration
-knobs and their detection — is implemented. Slices 2 (glyph pass) and 3 (colour
-depth, `icons`/hudr integration) are open; the [backlog](../backlog.md) entry
-stays until slice 3 closes it.
+Status: **in progress** (requested 2026-12-12). Slice 1 (the two configuration
+knobs and their detection) and slice 2 (the buffer glyph pass, the colour-depth
+mapping, the `icons`/hudr integration and `force_color_output`) are implemented.
+Slice 3 is down to the pty test pin, the startup-notice typo, the trust prompt's
+own glyph/colour pass and the backlog cleanup; the [backlog](../backlog.md)
+entry stays until those close.
 
 ## Goal
 
@@ -34,37 +36,40 @@ policy in `apps/hrdr/src/main.rs` and never read `color`.
 Every non-ASCII rune hrdr's TUI actually draws, with the 1:1 ASCII replacement.
 Replacement is **per cell**, not per string, so each entry below must be exactly
 one cell wide as drawn (a wide source rune keeps its two cells; the second is
-left as the renderer laid it out). User-supplied text — a Japanese transcript, a
-file name — is never touched: the pass maps this known set and nothing else.
+left as the renderer laid it out). The pass maps this set and the
+braille/box/block ranges; any other non-ASCII rune — a Japanese transcript, a
+non-ASCII file name — becomes `?`, while ASCII user text is untouched. A
+grapheme of several scalars keeps its first scalar when that scalar is ASCII (an
+NFD `e` plus its accent is still `e`), and is `?` otherwise.
 
 The file column is where the literal is written, not where it is drawn.
 
-| file (`crates/hrdr-tui/src/`) | runes                   | site                                                                                     | ASCII                               |
-| ----------------------------- | ----------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------- |
-| `ui.rs`                       | `⠹ ⢸ ⣰ ⣤ ⣆ ⡇ ⠏ ⠛`       | braille spinner: `SPINNER` / `SPINNER_PADDED`, used by the loader, todo rows, sub-agents | `\| / - \` cycled by frame index    |
-| `ui.rs`                       | `✓` `✗`                 | tool-result marks, todo rows, thinking summary, sub-agent status                         | `+` / `x`                           |
-| `ui.rs`                       | `○`                     | goal row marker (`○ /goal …`)                                                            | `o`                                 |
-| `ui.rs`                       | `●`                     | agent-switcher active marker                                                             | `o`                                 |
-| `ui.rs`                       | `▾` `▸`                 | expand / collapse markers                                                                | `v` / `>`                           |
-| `ui.rs`                       | `↑` `↓`                 | scrollbar begin/end symbols and key-hint text                                            | `^` / `v`                           |
-| `ui.rs`                       | `→`                     | arrow in command output (`model → …`)                                                    | `>`                                 |
-| `ui.rs`                       | `×`                     | count suffix (`{what} ×{n}`)                                                             | `x`                                 |
-| `ui.rs`                       | `…`                     | truncation ellipsis in `truncate_spans` / `truncate_columns`                             | `~`                                 |
-| `ui.rs`                       | `·`                     | segment and status separators, hint lines                                                | `\|`                                |
-| `ui.rs`                       | `—`                     | em dash in status and message prose                                                      | `-`                                 |
-| `ui.rs`                       | `⋮`                     | live-panel overlay head                                                                  | `:`                                 |
-| `ui.rs`                       | `▌`                     | search-match caret, API-key input cursor                                                 | `\|`                                |
-| `ui.rs`                       | `│`                     | scrollbar track and status-column separator                                              | `\|`                                |
-| `ui.rs`                       | `┃`                     | `BORDER_BAR` — the left bar of block/modal chrome                                        | `\|`                                |
-| `ui.rs`                       | `█`                     | scrollbar thumb, and the logo/splash art (`apps/hrdr/art.txt`)                           | `#`                                 |
-| `ui.rs`                       | `•`                     | masked API-key bullets                                                                   | `*`                                 |
-| `ui.rs`                       | `🔑` (wide)             | login modal title and key marks                                                          | `*` (first cell; continuation kept) |
-| `app.rs`                      | `—` `⚠`                 | startup/auth warnings and message prose                                                  | `-` / `!`                           |
-| `app/commands.rs`             | `✓` `⚠` `→` `·` `…` `—` | slash-command output                                                                     | as above                            |
-| `app/session.rs`              | `—`                     | session notices                                                                          | `-`                                 |
-| `trust_prompt.rs`             | `❯` `·` `↑` `↓` `—`     | trust prompt: selected-row marker, hints                                                 | `>` / `\|` / `^` / `v` / `-`        |
-| `app/title.rs`                | `⏳ ❓ ✅ 💤`           | terminal title (an OSC string, never a frame cell)                                       | out of band — see traps             |
-| `hudr_status.rs`              | `🤖`                    | hudr's own sub-agent icon (only when hudr's `icons` is not `ascii`)                      | hudr override, slice 3              |
+| file (`crates/hrdr-tui/src/`) | runes                   | site                                                                                     | ASCII                                                  |
+| ----------------------------- | ----------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `ui.rs`                       | `⠹ ⢸ ⣰ ⣤ ⣆ ⡇ ⠏ ⠛`       | braille spinner: `SPINNER` / `SPINNER_PADDED`, used by the loader, todo rows, sub-agents | `\| / - \` cycled by frame index                       |
+| `ui.rs`                       | `✓` `✗`                 | tool-result marks, todo rows, thinking summary, sub-agent status                         | `+` / `x`                                              |
+| `ui.rs`                       | `○`                     | goal row marker (`○ /goal …`)                                                            | `o`                                                    |
+| `ui.rs`                       | `●`                     | agent-switcher active marker                                                             | `o`                                                    |
+| `ui.rs`                       | `▾` `▸`                 | expand / collapse markers                                                                | `v` / `>`                                              |
+| `ui.rs`                       | `↑` `↓`                 | scrollbar begin/end symbols and key-hint text                                            | `^` / `v`                                              |
+| `ui.rs`                       | `→`                     | arrow in command output (`model → …`)                                                    | `>`                                                    |
+| `ui.rs`                       | `×`                     | count suffix (`{what} ×{n}`)                                                             | `x`                                                    |
+| `ui.rs`                       | `…`                     | truncation ellipsis in `truncate_spans` / `truncate_columns`                             | `~`                                                    |
+| `ui.rs`                       | `·`                     | segment and status separators, hint lines                                                | `\|`                                                   |
+| `ui.rs`                       | `—`                     | em dash in status and message prose                                                      | `-`                                                    |
+| `ui.rs`                       | `⋮`                     | live-panel overlay head                                                                  | `:`                                                    |
+| `ui.rs`                       | `▌`                     | search-match caret, API-key input cursor                                                 | `\|`                                                   |
+| `ui.rs`                       | `│`                     | scrollbar track and status-column separator                                              | `\|`                                                   |
+| `ui.rs`                       | `┃`                     | `BORDER_BAR` — the left bar of block/modal chrome                                        | `\|`                                                   |
+| `ui.rs`                       | `█`                     | scrollbar thumb, and the logo/splash art (`apps/hrdr/art.txt`)                           | `#`                                                    |
+| `ui.rs`                       | `•`                     | masked API-key bullets                                                                   | `*`                                                    |
+| `ui.rs`                       | `🔑` (wide)             | login modal title and key marks                                                          | `*` (first cell; continuation kept)                    |
+| `app.rs`                      | `—` `⚠`                 | startup/auth warnings and message prose                                                  | `-` / `!`                                              |
+| `app/commands.rs`             | `✓` `⚠` `→` `·` `…` `—` | slash-command output                                                                     | as above                                               |
+| `app/session.rs`              | `—`                     | session notices                                                                          | `-`                                                    |
+| `trust_prompt.rs`             | `❯` `·` `↑` `↓` `—`     | trust prompt: selected-row marker, hints                                                 | `>` / `\|` / `^` / `v` / `-`, slice 3 (not mapped yet) |
+| `app/title.rs`                | `⏳ ❓ ✅ 💤`           | terminal title (an OSC string, never a frame cell)                                       | out of band — see traps                                |
+| `hudr_status.rs`              | `🤖`                    | hudr's own sub-agent icon (only when hudr's `icons` is not `ascii`)                      | hudr override, slice 2                                 |
 
 `↳` maps to `>` and not `->`: the replacement must stay one cell wide or every
 column after it shifts and the click rects stop lining up, and `>` is what `→`
@@ -80,6 +85,13 @@ crate that writes them.
 | `crates/hrdr-agent/src/delegation.rs` | `↳`   | a detached `task`'s log header (`↳ task#N (model): …`) | `>`   |
 | `crates/hrdr-agent/src/pane.rs`       | `↳`   | the delegated call's tool result (`↳ delegated to …`)  | `>`   |
 | `crates/hrdr-tools/src/tools/todo.rs` | `↳`   | todo evidence echo (`↳ <evidence>`)                    | `>`   |
+| `crates/hrdr-app/src/format.rs`       | `≥`   | the cost floor in `/status` and `/cost` (`≥ $1.24 …`)  | `>`   |
+| `crates/hrdr-tools/src/tools/goal.rs` | `⏸`   | the goal list's paused mark                            | `\|`  |
+| `crates/hrdr-agent/src/config.rs`     | `−`   | a config validation warning in the startup notice      | `-`   |
+
+Those three map to one cell each (`>`, `|`, `-`): the two-cell spellings (`>=`,
+`||`) would shift every column after them, which is exactly what the 1:1 rule
+above forbids.
 
 The glyph literals stay in the source exactly as they are; the pass rewrites the
 cell symbol at draw time. That keeps one mapping table instead of hundreds of
@@ -115,7 +127,7 @@ do not are the **terminal title** (an OSC string) and **headless output**
 (`hrdr run`, the login wizard in `hrdr-app/src/login.rs`), which are not the
 TUI.
 
-### Depth mapping (slice 3)
+### Depth mapping (slice 2)
 
 For each cell, map foreground and background independently, keeping modifiers:
 
@@ -133,7 +145,7 @@ to `Color::Reset` too (a named colour is mapped like any other).
 `default-features = false`) and skips the theme-owned `16..=21` slots; using it
 keeps one quantizer rather than a second transcription.
 
-### hudr's own bar at `Ansi16` (slice 3 decision)
+### hudr's own bar at `Ansi16` (slice 2 decision)
 
 hudr has no 16-colour mode: its `ColorMode` is `auto` / `always` / `256` /
 `never`, and its resolver falls back to `Ansi256` where hrdr resolves `Ansi16`
@@ -149,8 +161,12 @@ alone (hudr's RGB → its 256 palette → base 16); `color = "never"` is still
 forced when the frame is `None`, where there is no colour to map to.
 
 The pass's `Ansi16` arm therefore has to handle `Color::Indexed` as well as
-`Color::Rgb`, and slice 3 gets a test for exactly that: a 256 index hudr emitted
-renders as a base-16 index, never `38;5;N`.
+`Color::Rgb`, and slice 2 has a test for exactly that: a 256 index hudr emitted
+renders as an index in `0..=15`, never a cube or grey entry. crossterm still
+writes an index that way — `38;5;N`, not the older `30..=37` / `90..=97` form —
+so the guarantee is about the palette, not the escape: every `N` is inside the
+terminal's own base-16 palette, which the user has already configured to be
+readable.
 
 ## Detection
 
@@ -201,26 +217,31 @@ crossterm's `available_color_count()` is not one: it reads `COLORTERM` then
   entries, beside the other UI keys. That is not optional: `deny_unknown_fields`
   refuses a key neither layer knows, and `the_agent_accepts_every_ui_key` pins
   the two lists together.
-- Slice 2 puts the pass in `hrdr-tui` (a small `capability` module) and calls it
-  as the **last** statement of `ui::draw`, after `draw_selection` and the toast
-  render — so the selection has already read the real text into the clipboard,
-  and the toasts' own runes are mapped too. The default Unicode-plus-TrueColor
-  path returns before touching the buffer.
+- Slice 2 puts the pass in `hrdr-tui` (`glyphs.rs`) and calls it as the **last**
+  statement of `ui::draw`, after `draw_selection` and the toast render — so the
+  selection has already read the real text into the clipboard, and the toasts'
+  own runes are mapped too. The default Unicode-plus-TrueColor path returns
+  before touching the buffer.
 - The `App` keeps the resolved `Glyphs` and `ColorDepth` (fields set in `new`
   and `apply_runtime_config`, like `icon_mode`), so a `/reload` re-resolves.
 - `glyph_mode = "ascii"` also forces `icons = ascii`: the icon set is a subset
   of the same decision, and a user who asked for strict ASCII should not have
   Nerd arrows survive through `icons = "nerd"`. An explicit `icons = "unicode"`
-  with `glyph_mode = "ascii"` still collapses to ASCII; `glyph_mode = "auto"`
-  leaves `icons` alone. The embedded hudr bar gets `icons = "ascii"` through
-  `hudr_overrides`, and `color = "never"` when the resolved depth is `None`, so
-  its own config cannot re-introduce glyphs or colour the pass would have to
-  strip. At `Ansi16` hudr keeps its own depth and the pass maps its cells — see
-  [hudr's own bar at `Ansi16`](#hudrs-own-bar-at-ansi16-slice-3-decision).
+  with `glyph_mode = "ascii"` still collapses to ASCII; `glyph_mode = "auto"` on
+  a Unicode terminal leaves `icons` alone. The embedded hudr bar gets
+  `icons = "ascii"` through `hudr_overrides` — into the user's `[hudr]` table
+  when there is one, and as a table of its own when there is not, since hudr is
+  the default renderer and its defaults are Nerd-Font icons — unless the user's
+  hudr config (the file or the `[hudr]` table) already resolved the icons to
+  `none`, which is left off — and `color = "never"` when the resolved depth is
+  `None`, so its own config cannot re-introduce glyphs or colour the pass would
+  have to strip. At `Ansi16` hudr keeps its own depth and the pass maps its
+  cells — see
+  [hudr's own bar at `Ansi16`](#hudrs-own-bar-at-ansi16-slice-2-decision).
 
 ## Slices
 
-### Slice 1 — configuration and detection (this change)
+### Slice 1 — configuration and detection (done)
 
 `display.rs`, the `UiConfig` fields/keys/env rows/validation/accessors, the
 `--glyph-mode` and `--color` flags, and the detection matrix tests.
@@ -237,20 +258,37 @@ Done when:
   `--icons` does;
 - the full gate is green.
 
-### Slice 2 — the glyph pass
+### Slice 2 — the glyph and colour pass (done)
 
-The cell-symbol mapping in `hrdr-tui`, driven by the resolved `Glyphs`, applied
-as the last step of `draw`.
+`crates/hrdr-tui/src/glyphs.rs` owns the cell-symbol mapping, the `Ansi256` /
+`Ansi16` / `None` style mapping and `quantize16`; the pass runs as the last
+statement of `ui::draw`, after `draw_selection` and the toast render. The `App`
+holds the resolved `Glyphs` and `ColorDepth` (set in `new`, re-resolved in
+`apply_runtime_config`), `glyph_mode = "ascii"` forces `icons = "ascii"` after
+`icons` resolves, and `lib.rs::apply_color_policy` sets crossterm's colour gate
+from the resolved depth before the first draw.
 
 Done when:
 
 - with `glyph_mode = "ascii"`, no rune from the inventory table is left in a
   rendered frame — including the ones a tool's own text puts there, `↳` — while
-  user-supplied text is unchanged;
-- the frame's geometry is identical to the Unicode frame (same row/column
-  count), so hit rects and the mouse selection still line up;
-- the default Unicode mode produces a byte-identical frame (a hash comparison in
-  a test);
+  ASCII user text is unchanged;
+- the frame's geometry is identical to the Unicode frame: every row keeps its
+  drawn width, a `↳` keeps its own cell, and the row carrying the wide rune is
+  the only one that loses a column (its two cells become one glyph) — so hit
+  rects and the mouse selection still line up;
+- the default Unicode mode produces a byte-identical frame (a buffer comparison
+  in a test);
+- a truecolour theme renders as `Color::Indexed` at 256 and at 16 and `Reset` at
+  `never`, with modifiers preserved — asserted on a hand-built buffer that holds
+  the theme's `Rgb` and hudr's `Indexed` cells; the same assertions on a
+  rendered frame are slice 3's;
+- `color = "always"` sets crossterm's gate before the first draw, so an explicit
+  request beats the memoised `NO_COLOR`;
+- a reload that resolves a different glyph set or depth re-applies the gate and
+  raises the run loop's repaint flag, which the loop takes once and only when a
+  decision actually changed; that the taken flag clears the terminal before its
+  next frame is slice 3's;
 - the splash/logo and the syntect code block are mapped too (they draw cells);
 - `README.md` documents the two keys where it already documents `icons` — the
   **A Nerd Font** row of "Recommended companion tools" (`icons = unicode` /
@@ -259,25 +297,60 @@ Done when:
   the knobs start changing what is drawn (slice 1 only stores them);
 - the full gate is green.
 
-### Slice 3 — colour depth and integrations
+**Decisions changed in this slice.**
 
-The style mapping for `Ansi256` / `Ansi16` / `None`, the `icons = ascii` and
-hudr override interactions, the `force_color_output` call, and the pty test pin.
+- **An unmapped non-ASCII rune becomes `?`.** The pass maps the inventory 1:1,
+  the braille/box/block ranges, and — for a grapheme of several scalars — its
+  first scalar when that is ASCII; everything else non-ASCII falls back to a
+  single `?`. This supersedes the earlier "only map known runes" trap: without
+  the fallback, hudr's Nerd icons and any rune the inventory missed reach a
+  terminal that cannot render them. The cost is accepted — a non-ASCII
+  transcript or file name renders as `?` while ASCII mode is on, and the
+  clipboard still receives the real text because the pass runs after
+  `draw_selection`.
+- **An auto-detected ASCII decision forces the icon set too.** The plan's
+  earlier wording forced `icons = "ascii"` only for an explicit
+  `glyph_mode = "ascii"`; the resolved `Glyphs` now decides, so a `TERM=dumb` or
+  non-UTF-8 locale does not leave Nerd icons behind for the `?` fallback to eat.
+  A `glyph_mode = "auto"` on a Unicode terminal still leaves `icons` alone.
+- **The hudr overrides go into the user's `[hudr]` table, or one of their own.**
+  `icons = "ascii"` and `color = "never"` are inserted into the table the user
+  already configured, with every other key carried through; with no table, one
+  is synthesised for exactly those keys, because hudr is the default renderer
+  and its defaults are Nerd-Font icons the `?` fallback would otherwise eat.
+  Nothing is fabricated when the frame decides neither key, and a `[hudr]` value
+  that is not a table is passed through for hudr to reject and report. A user
+  whose hudr config — the file or the `[hudr]` table — already resolved the
+  icons to `none` keeps them off: the pin is dropped rather than switching
+  glyphs back on that the user turned off.
+- **The trust prompt is not covered.** It draws through its own `Terminal` in
+  `trust_prompt.rs`, not through `ui::draw`, so the one sanitize call does not
+  reach it. Its `❯`/`↑`/`↓`/`·`/logo stay Unicode in ASCII mode until that
+  screen gets the same pass. Colour is the same gap: the prompt paints the
+  theme's `Rgb` directly, and `apply_color_policy` runs inside `hrdr_tui::run`,
+  which the prompt has already finished with — so `color = "never"` leaves the
+  prompt in truecolour too. Slice 3 gives it both.
+- **A change of glyph set or depth repaints the whole screen.** ratatui's diff
+  only follows what the widgets changed, and a substitution is not a widget
+  change: switching to ASCII mid-session would leave the trailing cell of a wide
+  rune on screen. `apply_runtime_config` sets a repaint flag and the run loop
+  clears the terminal before its next frame.
+
+### Slice 3 — remaining integrations
 
 Done when:
 
-- a truecolour theme renders as `Color::Indexed` at 256 and at 16, `Reset` at
-  `never`, with modifiers preserved — asserted on a rendered buffer;
-- with `color = "16"`, a hudr bar cell hudr emitted as a 256 `Color::Indexed`
-  renders as a base-16 index — the double-quantization case above, asserted on
-  the rendered buffer rather than on hudr's own output;
-- `color = "always"` calls `crossterm::style::force_color_output(true)` before
-  the first draw, so a `NO_COLOR` or non-tty environment cannot strip an
-  explicit request;
 - `apps/hrdr/tests/trust_pty.rs` pins `HRDR_COLOR=always` in its child
   environment (its assertions look for truecolour parameters) and still passes;
 - a display flag's typo reaches the TUI's startup notice, not only the headless
   stderr notice the flags currently join (see [Traps](#traps));
+- the trust prompt gets the same glyph/colour pass as `ui::draw`;
+- the colour mapping is asserted on a rendered frame, not only a hand-built
+  buffer: a truecolour frame at `256` and at `16`, `Reset` at `never`, modifiers
+  surviving in every case, and a hudr cell hudr emitted as a 256
+  `Color::Indexed` rendering as an index inside `0..=15`;
+- a frame rendered after a reload carries no cell from the one before it — the
+  taken repaint flag is shown to reach the terminal, not only the `App`;
 - the backlog entry for this feature is deleted;
 - the full gate is green.
 
@@ -299,11 +372,16 @@ Done when:
   (`↳ delegated to …`), a todo evidence echo (`↳ <evidence>`) and a wide rune —
   map it, and assert that **no rune from the inventory table survives anywhere**
   in the mapped frame's symbols (the scan names every rune, `↳` included), that
-  the Unicode frame is unchanged, and that the dimensions match.
-- **Colour mapping (slice 3).** Known-value tests for the quantizer: a pure
-  white → base-16 white, a pure red → red, the xterm theme-owned slots never
-  chosen, `Color::Reset` preserved, and an existing `Color::Indexed` mapped to
-  the nearest base-16 entry (the hudr case).
+  the Unicode frame is unchanged, and that every row keeps its column count —
+  the wide rune's row excepted, where its two cells become one glyph and the
+  continuation cell stays as it was laid out.
+- **Colour mapping (slice 2).** Known-value tests for the quantizer: a pure
+  white → base-16 white, a pure red → red, a dark red → base red, the grayscale
+  ramp's first entry → black, `Color::Reset` preserved, a named colour passed
+  through, and an existing `Color::Indexed` mapped to the nearest base-16 entry
+  (the hudr case). The theme-owned `16..=21` slots are hudr's own guarantee,
+  tested in `hudr` (`rgb_to_ansi256_never_returns_base16_reserved_indices`), not
+  in this tree.
 - **Integration (slice 3).** The pty test above; plus a config-file test that a
   full ASCII/never config produces no escape-sequence colour beyond modifiers.
 
@@ -312,10 +390,13 @@ Done when:
 - **`NO_COLOR` already runs deep.** crossterm's `Colored` display refuses to
   emit colour when it is set, so an explicit `always` needs
   `crossterm::style::force_color_output(true)` before the first draw. It is
-  process-global, so set it once at startup, not per frame.
-- **`force_color_output` also overrides the non-tty case** — which is what
-  `color = "always"` means — but it must not be called for `auto`, or a piped
-  `hrdr` log grows escapes.
+  process-global and memoised, so it is set at startup and re-applied on a
+  reload, never per frame.
+- **`force_color_output` is called for every mode, with the resolved depth.**
+  That is not a non-tty override: crossterm's gate reads only `NO_COLOR` and
+  never `isatty`, so hrdr already painted colour down a pipe under `auto`, and
+  the call changes nothing there — it makes an explicit `color` win over a set
+  `NO_COLOR`, and `ColorDepth::None` passes `false` to close the gate.
 - **The pty test asserts truecolour parameters** (`38;2;R;G;B`). Once the depth
   pass exists, that test would fail on a runner whose `TERM` is
   `xterm-256color`; its child environment must pin `HRDR_COLOR=always`.
@@ -327,9 +408,13 @@ Done when:
 - **`NO_COLOR` and config precedence.** Per no-color.org, a user-level config or
   flag overrides `NO_COLOR`, so `color = "always"` must win over a set
   `NO_COLOR` — the explicit arms of `resolve_with` do.
-- **Only map known runes.** A blind "replace every non-ASCII character" pass
-  would destroy a Japanese reply or a user's file name. The pass is a lookup of
-  the inventory above.
+- **The inventory maps 1:1; the fallback is `?`.** The pass maps the table and
+  the braille/box/block ranges, and any other non-ASCII rune becomes `?` —
+  except a multi-scalar grapheme whose first scalar is ASCII, which keeps that
+  base (see [slice 2's decisions](#slice-2--the-glyph-and-colour-pass-done)).
+  That does replace a Japanese reply's glyphs on screen while ASCII mode is on;
+  the clipboard keeps the real text, and a history of the trade-off is in the
+  decisions above.
 - **`TERM=linux` is ASCII only when the locale says nothing.** A UTF-8 console
   with `TERM=linux` renders the Unicode set fine; the fallback is last, not
   first.

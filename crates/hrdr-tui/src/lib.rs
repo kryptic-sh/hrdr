@@ -18,6 +18,7 @@ extern crate hrdr_test_support;
 mod ansi;
 mod app;
 mod cursor_backend;
+mod glyphs;
 mod hudr_status;
 mod theme;
 mod trust_prompt;
@@ -48,6 +49,66 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use app::App;
+
+/// Set crossterm's colour gate to match the resolved depth.
+///
+/// crossterm reads `NO_COLOR` the first time it prints colour and remembers the
+/// answer, so an explicit `color = "always"` has to open the gate before the
+/// first draw; [`hrdr_app::ColorDepth::None`] closes it. Process-global, so this
+/// runs at startup and on a reload, never per frame.
+pub(crate) fn apply_color_policy(depth: hrdr_app::ColorDepth) {
+    // The gate is one process-wide flag, and the tests that assert on it hold
+    // [`color_gate::lock`] around the write and the read; every other test that
+    // reaches this through a reload takes the same lock here, so a sibling test
+    // cannot move the flag between those two steps.
+    #[cfg(test)]
+    let _gate = color_gate::lock();
+    crossterm::style::force_color_output(depth != hrdr_app::ColorDepth::None);
+}
+
+/// Serialises the tests that write or read crossterm's process-global colour
+/// gate.
+///
+/// nextest runs each test in its own process, so the lock is uncontended there;
+/// plain `cargo test` runs them as threads in one process, where a reload test
+/// opening the gate could otherwise land between another test's
+/// `force_color_output(false)` and its assertion. The lock is reentrant on its
+/// own thread, because the test that holds it calls the production code that
+/// re-applies the policy.
+#[cfg(test)]
+mod color_gate {
+    use std::cell::Cell;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    thread_local! {
+        static HELD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) struct Guard(Option<MutexGuard<'static, ()>>);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            // Only the guard that took the lock may release the thread-local, or
+            // a reentrant call would mark the lock free while its owner holds it.
+            if let Some(guard) = self.0.take() {
+                HELD.set(false);
+                drop(guard);
+            }
+        }
+    }
+
+    /// Hold the gate for this thread, or nothing when this thread already does.
+    pub(crate) fn lock() -> Guard {
+        if HELD.get() {
+            return Guard(None);
+        }
+        static LOCK: Mutex<()> = Mutex::new(());
+        // A sibling test's panic must not poison the lock for everyone else.
+        let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        HELD.set(true);
+        Guard(Some(guard))
+    }
+}
 
 /// Restores the terminal to a sane state on drop, even on panic.
 struct TerminalGuard;
@@ -179,6 +240,10 @@ pub async fn run(
     refused: Option<RefusedDefault>,
     launch_overrides: hrdr_agent::LaunchOverrides,
 ) -> Result<()> {
+    // Before the first draw: an explicit `color = "always"` must win over the
+    // `NO_COLOR` crossterm memoised, and `never` must close the gate.
+    apply_color_policy(ui.color_depth());
+
     // Install a panic hook that restores the terminal to its normal state
     // *before* the panic message and backtrace are printed.  Without this the
     // message lands inside the alt screen and is immediately cleared on exit —
@@ -435,6 +500,45 @@ fn report_undelivered_peer_messages(app: &App) {
     let undelivered = app.messaging.undelivered_on_exit;
     if undelivered > 0 {
         eprintln!("hrdr: {undelivered} peer message(s) were not delivered before exit");
+    }
+}
+
+#[cfg(test)]
+mod color_policy_tests {
+    use super::apply_color_policy;
+    use crossterm::style::Colored;
+    use hrdr_app::ColorDepth;
+
+    /// The gate is crossterm's own and reads no terminal, so the only state it
+    /// exposes is the memoised flag: a resolved depth other than `None` leaves
+    /// colour on, `None` turns it off.
+    #[test]
+    fn a_resolved_depth_opens_or_closes_crossterms_colour_gate() {
+        // Process-global and memoised: hold the gate against the tests that
+        // write it, and put back what this process had, so a run that shares one
+        // process with the other tests does not leave the gate closed behind it.
+        let _gate = crate::color_gate::lock();
+        let was_disabled = Colored::ansi_color_disabled_memoized();
+        apply_color_policy(ColorDepth::Ansi16);
+        assert!(
+            !Colored::ansi_color_disabled_memoized(),
+            "an explicit depth leaves colour on"
+        );
+        apply_color_policy(ColorDepth::None);
+        assert!(
+            Colored::ansi_color_disabled_memoized(),
+            "no colour closes the gate"
+        );
+        apply_color_policy(if was_disabled {
+            ColorDepth::None
+        } else {
+            ColorDepth::TrueColor
+        });
+        assert_eq!(
+            Colored::ansi_color_disabled_memoized(),
+            was_disabled,
+            "the gate is back where the test found it"
+        );
     }
 }
 

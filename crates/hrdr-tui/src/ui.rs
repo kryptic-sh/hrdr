@@ -216,6 +216,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         &hjkl_holler_tui::HollerLayout::default(),
         std::time::SystemTime::now(),
     );
+
+    // Last, after the selection has read the real cells into the clipboard and
+    // the toasts are on the page: what reaches the terminal is the resolved
+    // glyph set and colour depth, never the rich frame the widgets painted.
+    crate::glyphs::sanitize(f.buffer_mut(), app.glyphs, app.color_depth);
 }
 
 /// Highlight the cells under the mouse selection and, once the drag has ended,
