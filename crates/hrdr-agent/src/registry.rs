@@ -440,10 +440,13 @@ pub struct AgentRegistry {
     /// Replaced wholesale when a session is adopted ([`Self::set_subagent_runs`]):
     /// the runs of the session just left are not the adopted one's.
     runs: Arc<Mutex<Vec<crate::PersistedSubagentRun>>>,
-    /// How long a finished delegated run stays addressable
-    /// ([`hrdr_tools::SUBAGENT_RETENTION`] unless a test shortens it). The same
-    /// window decides when its `BackgroundTask` row may be pruned and when the
-    /// run's own task stops waiting for one more prompt.
+    /// How long a finished delegated run stays addressable: the configured
+    /// sub-agent retention window (`retention_subagent_purge_after`, resolved by
+    /// [`AgentConfig::subagent_retention_window`]) unless a test or a frontend
+    /// overrides it. [`std::time::Duration::MAX`] is the config's never-release
+    /// sentinel: such a run stays until the process ends. The same window decides
+    /// when its `BackgroundTask` row may be pruned and when the run's own task
+    /// stops waiting for one more prompt.
     retention_window: Arc<Mutex<std::time::Duration>>,
 }
 
@@ -453,7 +456,9 @@ impl Default for AgentRegistry {
             entries: Default::default(),
             turns: Default::default(),
             runs: Default::default(),
-            retention_window: Arc::new(Mutex::new(hrdr_tools::SUBAGENT_RETENTION)),
+            retention_window: Arc::new(Mutex::new(std::time::Duration::from_secs(
+                crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER,
+            ))),
         }
     }
 }
@@ -471,17 +476,27 @@ impl AgentRegistry {
             .unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Move the retention window away from [`hrdr_tools::SUBAGENT_RETENTION`].
+    /// Move the retention window away from the configured default.
     ///
-    /// Public for tests, which need to reach an expiry without waiting the
-    /// shipped window out, and for a frontend that wants a different window for
-    /// the runs it shows. Nothing in the agent sets it, so the shipped value is
-    /// what a session runs with unless one of those asks for something else.
+    /// [`Agent::new`](crate::Agent::new) sets it from
+    /// [`AgentConfig::subagent_retention_window`] and the frontend re-resolves it
+    /// on a config reload, so the sweep, the wait, `send_prompt` and the messages
+    /// a caller reads all agree. Public for tests too, which need to reach an
+    /// expiry without waiting the shipped window out.
     pub fn set_retention_window(&self, window: std::time::Duration) {
         *self
             .retention_window
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = window;
+    }
+
+    /// The retention window as a message reads it: its seconds, or a phrase for
+    /// the config's never-release sentinel.
+    pub fn retention_window_label(&self) -> String {
+        match self.retention_window() {
+            window if window == std::time::Duration::MAX => "until the process ends".to_string(),
+            window => format!("{}s", window.as_secs()),
+        }
     }
 
     /// Take the next frontend key.
@@ -1169,7 +1184,9 @@ impl AgentRegistry {
     /// `None` when the entry is gone. A missing stamp is read as "now", so such a
     /// run still gets a full window; a stamp in the future (a clock that stepped
     /// back) is clamped to "now" for the same reason, instead of being read as a
-    /// wait that already ran out.
+    /// wait that already ran out. A window that runs past any representable
+    /// instant — the config's never-release sentinel — comes back whole, and
+    /// [`Self::await_steer`] reads that as "no deadline".
     fn retention_remaining(
         &self,
         key: u64,
@@ -1179,11 +1196,10 @@ impl AgentRegistry {
             let e = v.iter().find(|e| e.key == key)?;
             let now = std::time::SystemTime::now();
             let at = e.retention.finished_at.map_or(now, |at| at.min(now));
-            Some(
-                at.checked_add(window)
-                    .and_then(|end| end.duration_since(now).ok())
-                    .unwrap_or_default(),
-            )
+            Some(match at.checked_add(window) {
+                Some(end) => end.duration_since(now).unwrap_or_default(),
+                None => window,
+            })
         })
     }
 
@@ -1195,6 +1211,10 @@ impl AgentRegistry {
     /// message is queued to run as the next turn, `false` when the window closed
     /// (the marker is dropped, so a later prompt is refused rather than queued into
     /// a task that is leaving) or the entry was released underneath it.
+    ///
+    /// A never-release window has no deadline: the wait ends only when a prompt
+    /// lands (or the entry leaves), which is what "the run stays steerable until
+    /// the process ends" means.
     pub async fn await_steer(
         &self,
         key: u64,
@@ -1205,8 +1225,9 @@ impl AgentRegistry {
         // boundary the prune's `disposable` reads — not from when this wait
         // started, so the prune and this wait cannot disagree about when the run
         // is over.
-        let deadline =
-            tokio::time::Instant::now() + self.retention_remaining(key, window).unwrap_or_default();
+        let remaining = self.retention_remaining(key, window).unwrap_or_default();
+        let deadline = (remaining != std::time::Duration::MAX)
+            .then(|| tokio::time::Instant::now() + remaining);
         loop {
             // Register interest BEFORE reading the queue: a `send_prompt` between
             // the two stores a permit in the `Notify`, and the select below then
@@ -1219,14 +1240,17 @@ impl AgentRegistry {
                 Some(true) => return true,
                 Some(false) => {}
             }
-            tokio::select! {
-                _ = &mut woken => {}
-                _ = tokio::time::sleep_until(deadline) => {
-                    // Decided under the entry lock, exactly like the queue check
-                    // above, so a prompt that lands in the same instant is run
-                    // rather than reported as accepted into nothing.
-                    return self.stop_retaining(key);
-                }
+            match deadline {
+                Some(deadline) => tokio::select! {
+                    _ = &mut woken => {}
+                    _ = tokio::time::sleep_until(deadline) => {
+                        // Decided under the entry lock, exactly like the queue check
+                        // above, so a prompt that lands in the same instant is run
+                        // rather than reported as accepted into nothing.
+                        return self.stop_retaining(key);
+                    }
+                },
+                None => woken.await,
             }
         }
     }
@@ -1356,11 +1380,12 @@ impl AgentRegistry {
     ///   queue that agent's `run` is draining, so the model reads it before its next
     ///   request. Identical to steering the main agent.
     /// * the agent is **finished but retained** — its report delivered or still
-    ///   owed, its own task still waiting inside [`hrdr_tools::SUBAGENT_RETENTION`]
-    ///   counted from the settle → the prompt is `Steered` too: it lands on that
-    ///   agent's queue and the waiting task runs it as another turn **on the same
-    ///   agent**, with its context intact, waking over the marker
-    ///   [`Self::continue_or_finish`] installed.
+    ///   owed, its own task still waiting inside the configured sub-agent
+    ///   retention window (`retention_subagent_purge_after`) counted from the
+    ///   settle → the prompt is `Steered` too: it lands on that agent's queue and
+    ///   the waiting task runs it as another turn **on the same agent**, with its
+    ///   context intact, waking over the marker [`Self::continue_or_finish`]
+    ///   installed.
     /// * the agent is **released** — expired, cancelled, never started — the prompt
     ///   is **refused** ([`PromptDelivery::Declined`]) and nothing is queued.
     ///
@@ -2088,6 +2113,63 @@ mod tests {
         assert!(
             live.with(|v| v[0].steering.lock().unwrap().is_empty()),
             "and the message was not left on its queue"
+        );
+    }
+
+    /// The config's `0` (never purge) is a window that never closes: the entry is
+    /// never pruned and its waiting task is not released. The wait ends only when
+    /// a prompt lands, which is the state "stays steerable until the process
+    /// ends" describes.
+    #[tokio::test]
+    async fn a_never_window_keeps_a_settled_run_and_its_wait() {
+        let live = AgentRegistry::new();
+        live.set_retention_window(
+            AgentConfig {
+                retention_subagent_purge_after: Some(0),
+                ..Default::default()
+            }
+            .subagent_retention_window(),
+        );
+        assert_eq!(live.retention_window(), std::time::Duration::MAX);
+
+        live.register(entry(1));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        live.update(1, |e| {
+            e.bg_id = Some(7);
+            e.running = false;
+            e.done = true;
+            e.delivered = true;
+            e.retention.linger = Some(Arc::clone(&notify));
+            e.retention.finished_at = Some(std::time::SystemTime::now());
+        });
+
+        live.prune();
+        assert_eq!(
+            live.len(),
+            1,
+            "a window that never closes is not a boundary the prune can pass"
+        );
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                live.await_steer(1, &notify, live.retention_window()),
+            )
+            .await
+            .is_err(),
+            "a never-release wait has no deadline to end it"
+        );
+        assert!(
+            live.with(|v| v[0].retention.linger.is_some()),
+            "and the marker is still there for the next prompt"
+        );
+
+        assert!(matches!(
+            live.send_prompt(1, crate::Steer::plain("more work")),
+            Some(PromptDelivery::Steered)
+        ));
+        assert!(
+            live.await_steer(1, &notify, live.retention_window()).await,
+            "the prompt is the run's next turn"
         );
     }
 

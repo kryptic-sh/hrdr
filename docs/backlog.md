@@ -198,27 +198,28 @@ only the list. Delete a line when its question is answered.
   queued work → Queue item 9._
 - **Sub-agent transcript restart — what plan 06 still owes** — slices 1 (persist
   each run's pointer, restore it as a view-only history row) and 2 (retain a
-  finished live agent for `SUBAGENT_RETENTION` so `task_steer`/a pane message
-  runs another turn on the same agent) shipped 2026-12-12. Open: rebuild a
-  **restored** run into a live agent from its recorded scope, failing closed to
-  view-only when the scope cannot be reconstructed, and headless parity
-  (`apps/hrdr run` still sets no `child_transcript_dir`, so its sub-agents
-  persist nothing). Plan:
+  finished live agent for its configured sub-agent retention window
+  `retention_subagent_purge_after` so `task_steer`/a pane message runs another
+  turn on the same agent) shipped 2026-12-12. Open: rebuild a **restored** run
+  into a live agent from its recorded scope, failing closed to view-only when
+  the scope cannot be reconstructed, and headless parity (`apps/hrdr run` still
+  sets no `child_transcript_dir`, so its sub-agents persist nothing). Plan:
   [06-subagent-lifecycle.md](plan/06-subagent-lifecycle.md). _Session
   coordination and queued work → Queue item 10._
 - **A retained sub-agent's transcript can be swept while it is still writable.**
   `close_run_stretch` writes its `End` frame at every settle — including the
-  settle that retains the run for `SUBAGENT_RETENTION` — so a steered
-  continuation then appends a whole stretch after it.
+  settle that retains the run for `retention_subagent_purge_after` — so a
+  steered continuation then appends a whole stretch after it.
   `transcript_log::inspect_transcript_retention` reports `has_end`, and
   `sweep_subagents_dir` reads that as "finished, never appended to again": it
   compresses or purges the file without taking the parent session's open-lock.
-  The default `subagent_compress_after` (24 h) is far longer than
-  `SUBAGENT_RETENTION`, so they cannot overlap today, but a configured compress
-  window shorter than the retention — or a purge window short enough — lets the
-  sweep take a file a retained run is still writing to. Fix: treat `has_end` as
-  final only when the `End` is the last record, or write the `End` when the run
-  stops being retained rather than at every settle. Plan trap:
+  The default `subagent_compress_after` (24 h) is now shorter than the default
+  `retention_subagent_purge_after` (seven days), so the overlap is the shipped
+  default rather than an obscure configuration: the sweep can compress a file a
+  retained run will later append to, and the run's writer then writes to the
+  unlinked plaintext. Fix: treat `has_end` as final only when the `End` is the
+  last record, or write the `End` when the run stops being retained rather than
+  at every settle. Plan trap:
   [06-subagent-lifecycle.md → Traps](plan/06-subagent-lifecycle.md#traps).
 - **Steer-then-cancel in one tool batch can lose a prompt it reported
   delivered.** `AgentRegistry::send_prompt` answers `Steered` as soon as it sees

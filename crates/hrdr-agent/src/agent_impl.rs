@@ -72,6 +72,11 @@ impl Agent {
         preflight_unnamed_model(&resolved)?;
         let delegation_runtime = new_delegation_runtime(&config, &resolved);
         let registry = AgentRegistry::new();
+        // This registry decides when a finished delegated run stops being
+        // addressable and when its task stops waiting for one more prompt, so it
+        // carries the config's sub-agent retention window from the start — the
+        // same value the transcript sweep reads.
+        registry.set_retention_window(config.subagent_retention_window());
         tools.register(Arc::new(ModelsTool {
             runtime: Arc::clone(&delegation_runtime),
             available: available_models(&config, Some(config.model.provider().as_str())),

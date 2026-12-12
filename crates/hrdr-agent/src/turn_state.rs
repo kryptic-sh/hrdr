@@ -153,8 +153,9 @@ impl Agent {
             // background *command* is the exception — `/background` still shows
             // its output, so it stays until `BACKGROUND_COMMAND_RETENTION` has
             // passed since it finished, and a running command is never pruned.
-            // A finished sub-agent is one too: it stays for `SUBAGENT_RETENTION`
-            // so one more prompt can be steered to the agent that has the context.
+            // A finished sub-agent is one too: it stays for the configured
+            // sub-agent retention window (`retention_subagent_purge_after`) so
+            // one more prompt can be steered to the agent that has the context.
             // A detached tool call is pruned like a cron for now.
             let now = std::time::SystemTime::now();
             v.retain(|t| match t.kind {
@@ -243,7 +244,7 @@ pub(crate) fn command_expired(
 
 /// Whether something that finished at `finished_at` has outlived `window` by
 /// `now` — the one retention rule [`command_expired`] and a finished sub-agent's
-/// [`hrdr_tools::SUBAGENT_RETENTION`] both read.
+/// `retention_subagent_purge_after` window both read.
 ///
 /// A missing timestamp counts as expired (nothing to hold it for); a timestamp
 /// in the future is not, so a clock that stepped back keeps the full window.

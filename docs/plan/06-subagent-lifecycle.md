@@ -6,11 +6,12 @@ finish time) is saved with the session, survives `/clear`/fork/adoption
 correctly, the transcript file-id counter walks past what is already on disk,
 and a resume restores each run as a **view-only row** with its history
 (snapshot, or the jsonl when the run crashed before settling). Slice 2 shipped
-2026-12-12: a finished run stays addressable for `SUBAGENT_RETENTION` (10 min)
-counted from the settle, so `task_steer` and a message typed into its pane run
-another turn on the same agent, with its context intact. Still open: rebuilding
-a **restored** run into a live agent from its recorded scope (fail closed), and
-headless parity.
+2026-12-12: a finished run stays addressable for the configured sub-agent
+retention window (`retention_subagent_purge_after`, seven days by default; `0`
+never releases it) counted from the settle, so `task_steer` and a message typed
+into its pane run another turn on the same agent, with its context intact. Still
+open: rebuilding a **restored** run into a live agent from its recorded scope
+(fail closed), and headless parity.
 
 Investigation complete; the transcripts already exist on disk, nothing reads
 them back, and no sub-agent survives a restart as an addressable agent.
@@ -42,15 +43,16 @@ spawned ──run──▶ running ──settle──▶ completed (retained, ad
   every settle while the agent is alive.
 - **Identity**: the on-disk stem is the durable id; `task#N` and the registry
   key are per-process handles, re-issued on restore.
-- **Retention**: a completed run stays addressable for `SUBAGENT_RETENTION`
-  (same shape as `BACKGROUND_COMMAND_RETENTION`), counted from the settle rather
-  than from when the parent reads the report: its own task keeps waiting on the
-  agent's steering queue instead of exiting, and the registry keeps its entry
-  and its `BackgroundTask` row until the window closes. Then it is pruned like a
-  finished command — except that a row whose run is still addressable (a
-  continuation waiting for a slot beyond the window) is kept until that run
-  settles again, so its report has a row to land in. Pinned panes are never
-  pruned.
+- **Retention**: a completed run stays addressable for its configured window
+  (`retention_subagent_purge_after`, resolved by
+  `AgentConfig::subagent_retention_window`; `0` never releases it), counted from
+  the settle rather than from when the parent reads the report: its own task
+  keeps waiting on the agent's steering queue instead of exiting, and the
+  registry keeps its entry and its `BackgroundTask` row until the window closes.
+  Then it is pruned like a finished command — except that a row whose run is
+  still addressable (a continuation waiting for a slot beyond the window) is
+  kept until that run settles again, so its report has a row to land in. Pinned
+  panes are never pruned.
 - **Delivery is immediate**: the report is published into the background row the
   moment a stretch settles — the retention wait that follows never delays the
   parent's wake-up.
@@ -164,10 +166,10 @@ Shipped 2026-12-12.
 - A retained run writes its transcript's `End` frame when it settles, then may
   append a steered turn's events after it. The retention sweep treats a
   transcript with an `End` as finished and compresses it without taking the
-  session's open-lock; the default `subagent_compress_after` (24 h) is far
-  longer than the retention window so they cannot overlap, but a configured
-  window shorter than `SUBAGENT_RETENTION` would let the sweep compress a file a
-  retained run is still appending to.
+  session's open-lock; the default `subagent_compress_after` (24 h) is now
+  shorter than the default `retention_subagent_purge_after` (seven days), so the
+  sweep can compress a file a retained run will append to again — see the
+  backlog's entry on the sweep versus a retained run.
 - `clear_all` resets the dir cell and detaches the main writer; a restored agent
   must be re-pointed at the new session's sub-agent dir or it appends onto
   nobody's session.

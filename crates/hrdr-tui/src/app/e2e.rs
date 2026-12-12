@@ -15065,7 +15065,7 @@ async fn a_released_sub_agent_is_not_steered_and_the_draft_comes_back() {
         h.app.toasts.last_body(),
         Some(
             "that sub-agent has finished and been released — a finished sub-agent is steerable \
-             only for a short window after its report. Send it to the main agent instead"
+             only for its retention window after its report. Send it to the main agent instead"
         ),
         "the user is told it is released, which is what refuses"
     );

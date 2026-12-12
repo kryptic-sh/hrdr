@@ -2740,8 +2740,8 @@ impl App {
                 } else {
                     self.system(
                         "that sub-agent has finished and been released — a finished sub-agent \
-                         is steerable only for a short window after its report. Send it to the \
-                         main agent instead"
+                         is steerable only for its retention window after its report. Send it \
+                         to the main agent instead"
                             .to_string(),
                     );
                 }
@@ -3180,6 +3180,11 @@ impl App {
         }
         // The save path reads the naming policy (and the rest) straight from
         // `self.cfg`, so a reload has to land here, not only in the caller.
+        // The live sub-agent retention window is the ordinary purge setting too:
+        // re-resolve it so the sweep, the run's wait and the panes all read the
+        // value the file now names.
+        self.registry
+            .set_retention_window(cfg.subagent_retention_window());
         self.cfg = cfg.clone();
     }
 
@@ -4598,6 +4603,46 @@ mod tests {
                 ))]
             );
         }
+    }
+
+    /// The live sub-agent retention window is the ordinary purge setting, and a
+    /// reload has to re-resolve it: the sweep, the run's wait and the panes must
+    /// not keep the value the process started with.
+    #[tokio::test]
+    async fn a_reload_reresolves_the_live_subagent_retention_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = AgentConfig {
+            model: "local://test-model".parse().unwrap(),
+            cwd: tmp.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::None,
+            ..Default::default()
+        };
+        let ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            ..Default::default()
+        };
+        let mut app = App::new(cfg.clone(), ui.clone(), "logo").unwrap();
+        assert_eq!(
+            app.registry.retention_window(),
+            std::time::Duration::from_secs(hrdr_agent::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER),
+            "startup resolves the window from the config"
+        );
+
+        cfg.retention_subagent_purge_after = Some(1234);
+        app.apply_runtime_config(&cfg, &ui);
+        assert_eq!(
+            app.registry.retention_window(),
+            std::time::Duration::from_secs(1234),
+            "a reload moves the live window with the file"
+        );
+
+        cfg.retention_subagent_purge_after = Some(0);
+        app.apply_runtime_config(&cfg, &ui);
+        assert_eq!(
+            app.registry.retention_window(),
+            std::time::Duration::MAX,
+            "`0` means never release, through the same reload"
+        );
     }
 
     #[test]

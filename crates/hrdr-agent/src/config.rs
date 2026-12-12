@@ -1524,6 +1524,29 @@ impl AgentConfig {
         }
     }
 
+    /// How long a finished delegated run stays addressable after it settles.
+    ///
+    /// The live window is the ordinary sub-agent retention setting,
+    /// [`retention_subagent_purge_after`](Self::retention_subagent_purge_after):
+    /// counted from the settle, so one more prompt (`task_steer`, or a message
+    /// typed into its pane) runs another turn on the same agent instead of
+    /// starting a fresh one. `None` or `0` disables the purge, which for a live
+    /// run means **never release**: it stays steerable until the process ends.
+    /// The shipped default is
+    /// [`DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER`](crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER).
+    ///
+    /// `Duration::MAX` is the never-release sentinel; the two readers that add
+    /// the window to an instant ([`AgentRegistry::retention_window`]) treat it as
+    /// "no deadline".
+    ///
+    /// [`AgentRegistry::retention_window`]: crate::AgentRegistry::retention_window
+    pub fn subagent_retention_window(&self) -> std::time::Duration {
+        match self.retention_policy().subagent_purge_after {
+            Some(secs) if secs > 0 => std::time::Duration::from_secs(secs),
+            _ => std::time::Duration::MAX,
+        }
+    }
+
     /// The idle window after which a language server is stopped, or `None` when
     /// nothing should ever stop one.
     ///
@@ -4309,6 +4332,37 @@ mod retention_config_tests {
                 keep_recent: 7,
             }
         );
+    }
+
+    /// The live sub-agent window is the purge setting, and the `0`/`None` that
+    /// disables the purge means the run is never released.
+    #[test]
+    fn the_live_subagent_window_is_the_purge_setting_or_never() {
+        use std::time::Duration;
+
+        assert_eq!(
+            AgentConfig::default().subagent_retention_window(),
+            Duration::from_secs(DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER)
+        );
+        assert_eq!(
+            AgentConfig {
+                retention_subagent_purge_after: Some(90),
+                ..Default::default()
+            }
+            .subagent_retention_window(),
+            Duration::from_secs(90)
+        );
+        for never in [Some(0), None] {
+            assert_eq!(
+                AgentConfig {
+                    retention_subagent_purge_after: never,
+                    ..Default::default()
+                }
+                .subagent_retention_window(),
+                Duration::MAX,
+                "a disabled purge ({never:?}) never releases the run"
+            );
+        }
     }
 }
 

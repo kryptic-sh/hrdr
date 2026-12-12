@@ -20,10 +20,10 @@ pub const RING_CAPACITY: usize = 200;
 /// design settled on this cap.
 ///
 /// A record cut here then gains [`TRUNCATION_MARKER`] on top, so the most one
-/// stored message holds is `MESSAGE_CAP` bytes plus the marker's length.
-pub const MESSAGE_CAP: usize = 4096;
+/// stored message holds is `MESSAGE_MAX_BYTES` bytes plus the marker's length.
+pub const MESSAGE_MAX_BYTES: usize = 4096;
 
-/// Appended to a message that had to be cut at [`MESSAGE_CAP`].
+/// Appended to a message that had to be cut at [`MESSAGE_MAX_BYTES`].
 pub const TRUNCATION_MARKER: &str = " … [truncated]";
 
 /// The severities the ring keeps. `INFO` and below never enter it.
@@ -269,13 +269,13 @@ fn one_line(message: &str) -> String {
     message.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Cut a message at [`MESSAGE_CAP`] on a character boundary and mark it, so the
+/// Cut a message at [`MESSAGE_MAX_BYTES`] on a character boundary and mark it, so the
 /// ring never stores a dependency's whole response body.
 fn capped(mut message: String) -> String {
-    if message.len() <= MESSAGE_CAP {
+    if message.len() <= MESSAGE_MAX_BYTES {
         return message;
     }
-    let mut cut = MESSAGE_CAP;
+    let mut cut = MESSAGE_MAX_BYTES;
     while !message.is_char_boundary(cut) {
         cut -= 1;
     }
@@ -471,7 +471,7 @@ mod tests {
     fn an_overlong_message_is_cut_at_the_cap_with_a_marker() {
         let log = ErrorLog::new(4);
 
-        let at_cap = "a".repeat(MESSAGE_CAP);
+        let at_cap = "a".repeat(MESSAGE_MAX_BYTES);
         log.push(Level::Warn, "dep", at_cap.clone());
         assert_eq!(
             log.snapshot()[0].message,
@@ -480,12 +480,15 @@ mod tests {
         );
 
         // A two-byte character straddling the cap must not be split.
-        let long = format!("{}é{}", "a".repeat(MESSAGE_CAP - 1), "b".repeat(1024));
+        let long = format!("{}é{}", "a".repeat(MESSAGE_MAX_BYTES - 1), "b".repeat(1024));
         log.push(Level::Error, "dep", long);
         let message = &log.snapshot()[1].message;
         assert!(message.ends_with(TRUNCATION_MARKER), "{message}");
-        assert!(message.len() <= MESSAGE_CAP + TRUNCATION_MARKER.len());
-        assert_eq!(&message[..MESSAGE_CAP - 1], "a".repeat(MESSAGE_CAP - 1));
+        assert!(message.len() <= MESSAGE_MAX_BYTES + TRUNCATION_MARKER.len());
+        assert_eq!(
+            &message[..MESSAGE_MAX_BYTES - 1],
+            "a".repeat(MESSAGE_MAX_BYTES - 1)
+        );
     }
 
     #[test]

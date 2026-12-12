@@ -81,7 +81,7 @@ impl Drop for SubagentSlot {
 
 /// How long a steered continuation waits between attempts to take a cap slot.
 /// The counter has no waker, so it polls; this is small next to a turn.
-const SLOT_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+const SLOT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Wait for a slot of `write`'s capability to be free, then take it.
 ///
@@ -110,7 +110,7 @@ async fn acquire_waiting(
         if let Some(slot) = slots.acquire(write, cap) {
             return Some(slot);
         }
-        tokio::time::sleep(SLOT_RETRY).await;
+        tokio::time::sleep(SLOT_RETRY_DELAY).await;
     }
 }
 
@@ -1587,10 +1587,10 @@ impl SubagentTool {
              delegated and end your turn — only continue working once the delegated work is \
              finished and reviewed. Never poll or wait. Issue several `task` calls at once to \
              run sub-agents in **parallel** (batch them before ending your turn). A finished task \
-             stays steerable for a short window from the moment it settles (`task_steer`, also for \
-             the user typing into its pane), even though its report may reach you later: that runs \
-             more work on the same agent with the context it already built — prefer it over a \
-             fresh `task` when the follow-up needs what that run learned. \
+             stays steerable for its retention window from the moment it settles (`task_steer`, \
+             also for the user typing into its pane), even though its report may reach you \
+             later: that runs more work on the same agent with the context it already built — \
+             prefer it over a fresh `task` when the follow-up needs what that run learned. \
              Every sub-agent works in YOUR working directory: a write-capable one's edits land \
              in your tree as it makes them, so review them with `git diff` when it reports back \
              and commit them yourself. Give parallel write tasks DISJOINT sets of files — there \
@@ -2149,7 +2149,8 @@ impl hrdr_tools::Tool for SteerTool {
          on the sub-agent's active turn and reaches it before its next model request; if its current \
          response finishes first, the retained sub-agent starts a follow-up turn with the message. \
          Use the task id `task` returned when it started the run. A finished task stays steerable \
-         for a short retention window counted from the moment it settles (its report may reach you \
+         for its configured retention window (`retention_subagent_purge_after`) counted from the \
+         moment it settles (its report may reach you \
          later) — that follow-up runs on the same agent, with the context it already built — and \
          then it is released; an unknown or released task cannot be steered."
     }
@@ -2237,10 +2238,10 @@ impl hrdr_tools::Tool for SteerTool {
                 if delivered {
                     anyhow::bail!(
                         "background task #{id} has finished and is no longer retained — a run \
-                         stays steerable only for its retention window ({}s) from the moment it \
+                         stays steerable only within its retention window ({}) from the moment it \
                          settles. Its result was delivered to you automatically when it settled; \
                          to continue the work with its context, spawn a fresh task. {}",
-                        self.live.retention_window().as_secs(),
+                        self.live.retention_window_label(),
                         running_tasks_hint(&self.live)
                     )
                 }
@@ -2248,10 +2249,10 @@ impl hrdr_tools::Tool for SteerTool {
                 // would send the parent looking for an answer it does not have.
                 anyhow::bail!(
                     "background task #{id} has finished and is no longer retained — a run stays \
-                     steerable only for its retention window ({}s) from the moment it settles. \
+                     steerable only within its retention window ({}) from the moment it settles. \
                      Its result is still owed to you and will be delivered, so there is nothing \
                      to redo; to continue the work with its context, spawn a fresh task. {}",
-                    self.live.retention_window().as_secs(),
+                    self.live.retention_window_label(),
                     running_tasks_hint(&self.live)
                 )
             }
@@ -4139,7 +4140,7 @@ mod attachment_tests {
         let ctx = hrdr_tools::ToolContext::new(dir.path());
         // Settled long ago, and its entry gone with the window.
         let settled_at = std::time::SystemTime::now()
-            .checked_sub(2 * hrdr_tools::SUBAGENT_RETENTION)
+            .checked_sub(2 * live.retention_window())
             .expect("the system clock is after 1970");
         ctx.background_tasks
             .lock()

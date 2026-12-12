@@ -292,15 +292,6 @@ pub enum BackgroundKind {
 pub const BACKGROUND_COMMAND_RETENTION: std::time::Duration =
     std::time::Duration::from_secs(10 * 60);
 
-/// How long a finished background sub-agent (`task`) stays addressable after it
-/// settles — counted from the settle itself, not from when the parent reads the
-/// report (a drain can come later, or not at all): the agent that ran it keeps its
-/// context for this window, so one more prompt (`task_steer`, or a message typed
-/// into its pane) runs another turn on the same agent instead of starting a fresh
-/// one. Once the window passes the run is released — its `Agent` dropped, its pane
-/// pruned like a finished command's.
-pub const SUBAGENT_RETENTION: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-
 /// The process-wide background-registry id counter — see
 /// [`BackgroundTask::next_id`].
 static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -311,8 +302,10 @@ static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// conversation and the entry is pruned — except a finished
 /// [`BackgroundKind::Command`], which stays for [`BACKGROUND_COMMAND_RETENTION`]
 /// so `/background` can still show it, and a finished [`BackgroundKind::Task`],
-/// which stays for [`SUBAGENT_RETENTION`] so one more prompt can be steered to
-/// the agent that produced it.
+/// which stays for the configured sub-agent retention window
+/// (`retention_subagent_purge_after`, resolved by
+/// `AgentConfig::subagent_retention_window`) so one more prompt can be steered
+/// to the agent that produced it.
 /// Shared via [`ToolContext::background_tasks`] so the frontend can show live
 /// progress.
 #[derive(Debug, Clone, Default)]
@@ -349,7 +342,8 @@ pub struct BackgroundTask {
     /// while it is still running. [`BackgroundKind::Command`] reads it to keep a
     /// finished command for [`BACKGROUND_COMMAND_RETENTION`] so `/background` can
     /// still show its output; [`BackgroundKind::Task`] reads it to keep a finished
-    /// sub-agent for [`SUBAGENT_RETENTION`] so one more prompt can be steered to
+    /// sub-agent for the configured sub-agent retention window
+    /// (`retention_subagent_purge_after`) so one more prompt can be steered to
     /// it. Every other kind is pruned on delivery.
     pub finished_at: Option<std::time::SystemTime>,
     /// Optional cancellation signal for producers not tracked in `hrdr-agent`'s
