@@ -383,15 +383,19 @@ with `Origin::Tool` instead of a direct push into history.
 2. Move sub-agent steering and `task_steer` onto it: the registry holds
    `Arc<Mailbox>` per entry, `Agent::run` takes the mailbox, `SteeringQueue` is
    removed.
-3. Move `drain_background`'s delivery onto it, leaving the `BackgroundTask` row
+3. Make `Origin` the only carrier of provenance: delete `Steer::peer` and
+   `Envelope::from_steer`, store an envelope's origin as given, and route
+   `Agent::deliver_user_message` on it.
+4. Move `drain_background`'s delivery onto it, leaving the `BackgroundTask` row
    alone.
-4. Move `local_ipc` behind it: `Messaging` implements `Transport`, the state
+5. Move `local_ipc` behind it: `Messaging` implements `Transport`, the state
    inbox and the TUI hand-off are deleted, and `maybe_deliver_peer` becomes a
    mailbox drain.
-5. Tests: a child asks the parent and is answered; a session and a sub-agent
+6. Tests: a child asks the parent and is answered; a session and a sub-agent
    exchange through the same path; the whole `local_ipc` suite unchanged.
-6. A changelog entry per slice under `[Unreleased]`, and any deferred finding in
-   the backlog.
+
+Each slice lands with its `[Unreleased]` changelog entry, and any deferred
+finding in the backlog.
 
 Slice 1 landed on 2026-12-13: `crates/hrdr-agent/src/seam.rs` adds `Address`,
 `AgentId`, `Origin`, `Envelope`, `Mailbox`, `Transport` and `InProcess`. Nothing
@@ -401,8 +405,8 @@ Slice 2 landed on 2026-12-13: `SteeringQueue` is gone — `Mailbox` is held per
 entry by `AgentRegistry` and threaded through `Agent::run`/`drain_steering`,
 delegation, the TUI and headless, and a refused send is reported back
 (`QueueFull`, or `PromptDelivery::TooLarge` on `Envelope::len_bytes`) instead of
-dropped. Still open: slices 3–5 — tool reports onto the seam, `local_ipc` behind
-it, and the cross-transport tests.
+dropped. Still open: slices 3–6 — `Origin` as the only provenance, tool reports
+onto the seam, `local_ipc` behind it, and the cross-transport tests.
 
 Slice 3 landed on 2026-12-13: `Origin` is the only carrier of provenance —
 `Steer::peer`, `Steer::peer(PeerMessage)` and `Envelope::from_steer` are
@@ -410,8 +414,16 @@ deleted, `Mailbox::send`'s two-way fold is gone and it stores an envelope's
 origin as given, and `Envelope::user`/`Envelope::peer` replace the bridge.
 `Agent::deliver_user_message` takes the envelope and routes on its origin, and
 `Messaging::dequeue` hands back the `PeerMessage` for its caller to wrap. Still
-open: the design note's remaining slices — `drain_background`'s report onto the
-seam, `local_ipc` behind it, and the cross-transport tests.
+open: `local_ipc` behind the seam, and the cross-transport tests.
+
+Slice 4 landed on 2026-12-13: `Agent::drain_background` delivers its report as
+an `Origin::Tool` envelope through `Agent::deliver_user_message`, whose tool arm
+records `MessageOrigin::Tool` with no `user_prompt` hook, no memory recall and
+no `Steered` — context, not a turn. The merge rule narrowed with it: only two
+`Origin::User` envelopes merge, because the merge exists to join one user's
+burst of lines into one turn, and anything else is a distinct event that must
+keep its own provenance. Still open: `local_ipc` behind the seam, and the
+cross-transport tests.
 
 ## Order of work
 
@@ -427,9 +439,10 @@ seam, `local_ipc` behind it, and the cross-transport tests.
    - **Q6 (existing seams):** answered _migrate both onto the seam_.
 2. **Design note — done** (2026-12-13): the seam's types and the two transports,
    in [Design note (Step 2)](#design-note-step-2).
-3. **Implement, in the five slices the design note lists** — in-process
+3. **Implement, in the six slices the migration list gives** — in-process
    transport and the mailbox first (parent ↔ child), then `task_steer`, then
-   `drain_background`'s delivery, then the IPC transport behind it with its
-   behaviour unchanged.
+   `Origin` as the only provenance, then `drain_background`'s delivery, then the
+   IPC transport behind it with its behaviour unchanged, and the cross-transport
+   tests.
 4. **Tests:** a child asking the parent and being answered; a session and a
    sub-agent exchanging through the same code path; the IPC suite unchanged.

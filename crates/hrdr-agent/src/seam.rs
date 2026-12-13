@@ -67,9 +67,10 @@ pub enum Origin {
     /// A verified peer send: framed as untrusted peer input, never run through
     /// human prompt processing.
     Peer(PeerIdentity),
-    /// A background task's report.
+    /// A background task's report. Context, not a turn: it reaches history as
+    /// [`MessageOrigin::Tool`] and is never user-processed.
     Tool(u64),
-    /// A harness nudge — goal/TODO prompts and the like.
+    /// A harness nudge — goal/TODO prompts and the like. Its text is the body.
     System,
 }
 
@@ -132,7 +133,7 @@ struct State {
 }
 
 /// An agent's queue of incoming envelopes — the only place the queueing policy
-/// lives: bounds, FIFO order, and the merge rule for adjacent non-peer messages.
+/// lives: bounds, FIFO order, and the merge rule for adjacent user messages.
 pub struct Mailbox {
     state: Mutex<State>,
     notify: Notify,
@@ -161,14 +162,19 @@ impl Mailbox {
             return SendStatus::Unavailable;
         }
         // When the user types multiple lines while the agent is running, each
-        // push is a separate message on the queue. Merging adjacent messages
-        // avoids splitting them into separate user turns — each of which carries
-        // the full system prompt and tool definitions, and would be delivered as
-        // a separate round-trip — for a burst of lines that are really one
-        // thought. A peer message is never merged on either side: its framing
-        // must reach the model as its own message.
-        let merge =
-            !envelope.from.is_peer() && state.queue.back().is_some_and(|last| !last.from.is_peer());
+        // push is a separate message on the queue. Merging adjacent user
+        // messages avoids splitting them into separate user turns — each of
+        // which carries the full system prompt and tool definitions, and would
+        // be delivered as a separate round-trip — for a burst of lines that are
+        // really one thought. Only two user envelopes merge: a peer message's
+        // framing must reach the model as its own message, and a tool report or
+        // harness nudge is a distinct event whose provenance the merge would
+        // overwrite with the queue's back entry's origin.
+        let merge = envelope.from == Origin::User
+            && state
+                .queue
+                .back()
+                .is_some_and(|last| last.from == Origin::User);
         // The count bound is on queued messages, and a merge adds none — so it
         // applies only where the envelope would be pushed.
         if !merge && state.queue.len() >= MAX_INBOX_MESSAGES {
@@ -536,19 +542,79 @@ mod tests {
             .map(|envelope| envelope.body.sent)
             .collect();
         assert_eq!(bodies, vec!["third", "from a peer", "fourth"]);
+    }
 
-        // The rule is "not a peer", not "is the user": a tool report merges the
-        // same way.
-        assert_eq!(mailbox.send(user_envelope("fifth")), SendStatus::Accepted);
-        let report = Envelope {
-            from: Origin::Tool(7),
-            body: Steer::plain("a tool report"),
-        };
-        assert_eq!(mailbox.send(report), SendStatus::Accepted);
+    /// The merge exists to join one user's burst of lines into one turn, so only
+    /// two user envelopes merge. A report keeps its own envelope — and so its own
+    /// `Origin`, which a merge would overwrite with the back entry's.
+    #[test]
+    fn only_two_user_envelopes_merge() {
+        fn report(id: u64, text: &str) -> Envelope {
+            Envelope {
+                from: Origin::Tool(id),
+                body: Steer::plain(text),
+            }
+        }
+
+        // Two user messages are one queued turn.
+        let mailbox = Mailbox::new();
+        assert_eq!(mailbox.send(user_envelope("first")), SendStatus::Accepted);
+        assert_eq!(mailbox.send(user_envelope("second")), SendStatus::Accepted);
         assert_eq!(mailbox.len(), 1);
         assert_eq!(
             mailbox.try_recv().expect("one merged envelope").body.sent,
-            "fifth\na tool report"
+            "first\nsecond"
+        );
+
+        // A report after a user message is its own queued context message.
+        let mailbox = Mailbox::new();
+        assert_eq!(mailbox.send(user_envelope("human")), SendStatus::Accepted);
+        assert_eq!(
+            mailbox.send(report(7, "a tool report")),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.len(),
+            2,
+            "a tool report must not fold into a user message"
+        );
+        let envelopes = drain(&mailbox);
+        assert_eq!(envelopes[0].from, Origin::User);
+        assert_eq!(envelopes[0].body.sent, "human");
+        assert_eq!(
+            envelopes[1].from,
+            Origin::Tool(7),
+            "the report keeps its own origin"
+        );
+        assert_eq!(envelopes[1].body.sent, "a tool report");
+
+        // Two reports stay separate too: each is its own event.
+        let mailbox = Mailbox::new();
+        assert_eq!(
+            mailbox.send(report(1, "first report")),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send(report(2, "second report")),
+            SendStatus::Accepted
+        );
+        assert_eq!(mailbox.len(), 2, "two reports must not merge");
+        let envelopes = drain(&mailbox);
+        assert_eq!(envelopes[0].from, Origin::Tool(1));
+        assert_eq!(envelopes[1].from, Origin::Tool(2));
+
+        // …and a user message after a report does not fold into it either.
+        let mailbox = Mailbox::new();
+        assert_eq!(mailbox.send(report(3, "a report")), SendStatus::Accepted);
+        assert_eq!(mailbox.send(user_envelope("human")), SendStatus::Accepted);
+        assert_eq!(
+            mailbox.len(),
+            2,
+            "a user message must not merge into a report"
+        );
+        assert_eq!(
+            mailbox.try_recv().expect("the report").from,
+            Origin::Tool(3)
         );
     }
 

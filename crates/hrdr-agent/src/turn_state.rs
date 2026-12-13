@@ -2,7 +2,8 @@
 //! `lib.rs` manageable.
 
 use crate::{
-    Agent, AgentEvent, ChatMessage, Envelope, Mailbox, MessageOrigin, timestamped_user_message,
+    Agent, AgentEvent, ChatMessage, Envelope, Mailbox, MessageOrigin, Origin, Steer,
+    timestamped_user_message,
 };
 use std::sync::Arc;
 
@@ -98,8 +99,10 @@ impl Agent {
     /// (`retention_command_purge_after`, read off the registry — see
     /// [`command_retention_window`](crate::AgentRegistry::command_retention_window))
     /// so `/background` can still show its output. Emits a [`AgentEvent::Notice`]
-    /// per delivery.
-    pub(crate) fn drain_background<F: FnMut(AgentEvent)>(&mut self, on_event: &mut F) {
+    /// per delivery, then delivers the report through the messaging seam as
+    /// `Origin::Tool` — the same delivery path every other message takes,
+    /// without the user-prompt processing a turn gets.
+    pub(crate) async fn drain_background<F: FnMut(AgentEvent)>(&mut self, on_event: &mut F) {
         struct Finished {
             id: u64,
             label: String,
@@ -141,6 +144,11 @@ impl Agent {
             // predicate this, the TUI's idle wake and `task_cancel` read; waiting
             // for `done` would hold the answer back instead.
             for t in v.iter_mut().filter(|t| hrdr_tools::report_is_owed(t)) {
+                // Marked before the delivery loop below awaits. That is safe only
+                // while the `Origin::Tool` arm of `deliver_user_message` has no
+                // suspension point: if it gains one, a cancelled turn leaves
+                // these rows marked delivered, and the prune deletes reports
+                // nobody read.
                 t.delivered = true;
                 out.push(Finished {
                     id: t.id,
@@ -224,7 +232,20 @@ impl Agent {
             )
             .unwrap_or_default();
             let body = format!("{body}{dependents}{}", Self::BACKGROUND_ARRIVAL_REMINDER);
-            self.push_user_message(body, MessageOrigin::Tool);
+            // A report is context, not a turn: the tool origin records it as
+            // `MessageOrigin::Tool` without running the `user_prompt` hook,
+            // memory recall or `Steered`. A tool origin never reaches the hook,
+            // so this never blocks — the `Result` is always `Ok`.
+            let _ = self
+                .deliver_user_message(
+                    Envelope {
+                        from: Origin::Tool(id),
+                        body: Steer::plain(body),
+                    },
+                    /*opening*/ false,
+                    on_event,
+                )
+                .await;
         }
     }
 }

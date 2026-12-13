@@ -892,7 +892,7 @@ impl Agent {
             }
             step += 1;
             // Fold in any detached background sub-agent results that have landed.
-            self.drain_background(&mut on_event);
+            self.drain_background(&mut on_event).await;
             // A long tool-calling turn never reaches the turn-end goal nudge, so
             // remind the model on a wall-clock cadence instead: same delivery
             // channel, but the round budget is left alone. Skipped in the
@@ -1359,9 +1359,11 @@ impl Agent {
 
     /// Deliver one queued envelope into the turn: a peer send is framed as
     /// untrusted input and recorded as peer provenance, with no human prompt
-    /// processing; a user message is (opening only) run through the
-    /// `user_prompt` hook, then emitted as [`AgentEvent::Steered`] carrying the
-    /// display form and pushed — with its history provenance — into history.
+    /// processing; a background report is context recorded as tool provenance,
+    /// with no hook, recall or [`AgentEvent::Steered`]; a user message is
+    /// (opening only) run through the `user_prompt` hook, then emitted as
+    /// [`AgentEvent::Steered`] carrying the display form and pushed — with its
+    /// history provenance — into history.
     ///
     /// The single path a queued message takes to reach the model, whether it
     /// opens a turn or steers one already in flight — so a normal message and a
@@ -1379,11 +1381,12 @@ impl Agent {
     ) -> Result<()> {
         let Envelope { from, body: msg } = envelope;
         // Routing is explicit for every origin rather than "peer vs everything
-        // else": a tool report or a harness nudge is not the user speaking, and
-        // the next slice routes `drain_background`'s report through the seam as
-        // `Origin::Tool`. Taking the user path below would give it `user_prompt`
-        // hooks, memory recall and a human-looking `Steered` row it must not
-        // have — so the debug suite trips here the moment one is sent.
+        // else": a background report or a harness nudge is not the user speaking.
+        // Taking the user path below would give either `user_prompt` hooks,
+        // memory recall and a human-looking `Steered` row it must not have. The
+        // tool origin has a producer (`drain_background`), so it has its own arm;
+        // the nudge origin still has none — the debug suite trips the moment one
+        // is sent.
         match &from {
             Origin::Peer(sender) => {
                 let text = PeerMessage {
@@ -1398,11 +1401,18 @@ impl Agent {
                 self.push_user_message(text, MessageOrigin::Peer);
                 return Ok(());
             }
+            Origin::Tool(_) => {
+                // A report is context, not a turn: no hook, no recall, no
+                // `Steered` row — exactly what a direct `MessageOrigin::Tool`
+                // push did before it travelled the seam.
+                self.push_user_message(msg.sent, from.message_origin());
+                return Ok(());
+            }
             Origin::User => {}
-            Origin::Tool(_) | Origin::System => debug_assert!(
+            Origin::System => debug_assert!(
                 false,
-                "a tool report or harness nudge reached the user delivery path: it would run \
-                 user_prompt hooks and memory recall and be shown as a human turn"
+                "a harness nudge reached the user delivery path: it would run user_prompt \
+                 hooks and memory recall and be shown as a human turn"
             ),
         }
         let mut sent = msg.sent;

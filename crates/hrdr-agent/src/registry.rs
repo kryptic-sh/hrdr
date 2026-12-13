@@ -1174,16 +1174,16 @@ impl AgentRegistry {
         self.pending_peers(key) > 0
     }
 
-    /// How many **human** messages are waiting on agent `key`'s queue. Peer
-    /// deliveries are excluded: the Ctrl+Enter flush delivers what the user
-    /// queued and leaves a peer message to the normal queue.
+    /// How many **user** messages are waiting on agent `key`'s queue. Peer,
+    /// tool and system deliveries are excluded: the Ctrl+Enter flush delivers
+    /// what the user queued and leaves everything else to the normal queue.
     pub fn pending_humans(&self, key: u64) -> usize {
         self.with(|v| {
             v.iter().find(|e| e.key == key).map_or(0, |e| {
                 e.mailbox
                     .snapshot()
                     .iter()
-                    .filter(|envelope| !envelope.from.is_peer())
+                    .filter(|envelope| matches!(envelope.from, Origin::User))
                     .count()
             })
         })
@@ -1221,19 +1221,21 @@ impl AgentRegistry {
         })
     }
 
-    /// Take the newest human message for editing, leaving every peer queued.
-    /// Unlike [`Self::take_pending`], this skips peer deliveries rather than
-    /// converting an agent's words into a human draft.
+    /// Take the newest user message for editing, leaving every peer, tool and
+    /// system envelope queued. Unlike [`Self::take_pending`], this skips
+    /// anything that is not the user's rather than converting an agent's words
+    /// or a report into a human draft.
     pub fn take_newest_human_pending(&self, key: u64) -> Option<Envelope> {
         self.with(|v| {
-            v.iter()
-                .find(|e| e.key == key)
-                .and_then(|e| e.mailbox.take_newest(|envelope| !envelope.from.is_peer()))
+            v.iter().find(|e| e.key == key).and_then(|e| {
+                e.mailbox
+                    .take_newest(|envelope| matches!(envelope.from, Origin::User))
+            })
         })
     }
 
     /// Atomically take all queued messages, retaining provenance for the caller
-    /// to distinguish human drafts from peer deliveries.
+    /// to distinguish user drafts from peer, tool and system deliveries.
     pub fn drain_pending(&self, key: u64) -> Vec<Envelope> {
         self.with(|v| {
             v.iter()
@@ -1851,7 +1853,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_humans_ignores_peer_messages() {
+    fn pending_humans_counts_only_user_messages() {
         let live = AgentRegistry::new();
         live.register(entry(1));
 
@@ -1875,6 +1877,33 @@ mod tests {
             crate::Envelope::user(crate::Steer::plain("typed by the user")),
         );
         assert_eq!(live.pending_humans(1), 1);
+
+        // A tool report is context, not a human draft: it is neither counted
+        // nor pulled into the composer.
+        live.enqueue(
+            1,
+            crate::Envelope {
+                from: crate::Origin::Tool(1),
+                body: crate::Steer::plain("a report"),
+            },
+        );
+        assert_eq!(
+            live.pending_humans(1),
+            1,
+            "a tool report is not a human steer"
+        );
+        assert_eq!(
+            live.take_newest_human_pending(1)
+                .expect("the user message is the one taken")
+                .from,
+            crate::Origin::User,
+            "the composer gets the user's draft, not the report"
+        );
+        assert_eq!(
+            live.pending_humans(1),
+            0,
+            "the report is still queued as itself"
+        );
     }
 
     #[test]

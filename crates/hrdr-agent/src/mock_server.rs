@@ -2242,8 +2242,8 @@ async fn agent_run_nudges_an_item_whose_prerequisite_completed() {
 
 /// The watch's delivery names the items that waited on it, whatever its
 /// outcome, so the agent reassesses them instead of leaving them parked.
-#[test]
-fn a_delivered_watch_names_the_items_waiting_on_it() {
+#[tokio::test]
+async fn a_delivered_watch_names_the_items_waiting_on_it() {
     let mut agent = Agent::new(AgentConfig::default()).unwrap();
     let mut finished = running_watch(73);
     finished.done = true;
@@ -2254,7 +2254,7 @@ fn a_delivered_watch_names_the_items_waiting_on_it() {
         todo_item("unrelated", "pending", None),
     ];
 
-    agent.drain_background(&mut |_| {});
+    agent.drain_background(&mut |_| {}).await;
 
     let delivered = agent
         .messages()
@@ -8835,7 +8835,7 @@ async fn a_steer_before_the_parent_drains_keeps_the_first_stretch_report() {
         "the steered stretch started"
     );
     let before = parent.message_count();
-    parent.drain_background(&mut |_| {});
+    parent.drain_background(&mut |_| {}).await;
     assert_eq!(
         parent.message_count(),
         before + 1,
@@ -8868,7 +8868,7 @@ async fn a_steer_before_the_parent_drains_keeps_the_first_stretch_report() {
         "the second stretch settled with its own report: {second}"
     );
     let before = parent.message_count();
-    parent.drain_background(&mut |_| {});
+    parent.drain_background(&mut |_| {}).await;
     assert_eq!(
         parent.message_count(),
         before + 1,
@@ -8973,7 +8973,7 @@ async fn a_continuation_settling_before_the_drain_keeps_both_reports() {
     );
 
     let before = parent.message_count();
-    parent.drain_background(&mut |_| {});
+    parent.drain_background(&mut |_| {}).await;
     assert_eq!(
         parent.message_count(),
         before + 1,
@@ -9111,7 +9111,7 @@ async fn cancelling_a_settled_run_still_delivers_its_report() {
 
     // The next drain delivers what the run produced.
     let before = parent.message_count();
-    parent.drain_background(&mut |_| {});
+    parent.drain_background(&mut |_| {}).await;
     assert_eq!(
         parent.message_count(),
         before + 1,
@@ -9275,7 +9275,7 @@ async fn cancelling_a_running_continuation_keeps_its_owed_report() {
     assert_eq!(result.as_deref(), Some("first report"));
 
     let before = parent.message_count();
-    parent.drain_background(&mut |_| {});
+    parent.drain_background(&mut |_| {}).await;
     assert_eq!(
         parent.message_count(),
         before + 1,
@@ -9626,7 +9626,7 @@ async fn a_continuation_waiting_for_the_cap_keeps_its_row_past_the_window() {
         "the continuation is still waiting for the slot, not running"
     );
     let before = parent.message_count();
-    parent.drain_background(&mut |_| {});
+    parent.drain_background(&mut |_| {}).await;
     assert_eq!(
         parent.message_count(),
         before + 1,
@@ -9666,7 +9666,7 @@ async fn a_continuation_waiting_for_the_cap_keeps_its_row_past_the_window() {
         "the continuation ran and published its report: {second:?}"
     );
     let before = parent.message_count();
-    parent.drain_background(&mut |_| {});
+    parent.drain_background(&mut |_| {}).await;
     assert_eq!(
         parent.message_count(),
         before + 1,

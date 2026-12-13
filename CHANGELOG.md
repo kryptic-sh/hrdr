@@ -18,11 +18,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Every message to an agent goes through its `Mailbox`.** The queue's bounds
-  and its merge rule for adjacent non-peer messages live on the mailbox once,
-  and a send it refuses is reported back instead of silently dropped:
-  `SendStatus::QueueFull`, or `PromptDelivery::QueueFull` /
-  `PromptDelivery::TooLarge` when the message alone is over the byte budget.
-  (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
+  and its merge rule live on the mailbox once, and a send it refuses is reported
+  back instead of silently dropped: `SendStatus::QueueFull`, or
+  `PromptDelivery::QueueFull` / `PromptDelivery::TooLarge` when the message
+  alone is over the byte budget. (`crates/hrdr-agent`, `crates/hrdr-tui`,
+  `apps/hrdr`).
+- **Only two user messages merge.** `Mailbox::send` merges adjacent envelopes
+  only when both are `Origin::User`: the merge exists to join one user's burst
+  of lines into one turn, so any other envelope keeps its own `Origin` and its
+  own place in the queue. (`crates/hrdr-agent`).
+- **Background reports travel the delivery seam as `Origin::Tool`.** A report
+  now goes through `Agent::deliver_user_message` with its tool provenance
+  instead of a direct history push — still without user-prompt hooks, memory
+  recall or a `Steered` event. (`crates/hrdr-agent`).
 
 ### Removed
 

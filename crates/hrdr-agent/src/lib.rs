@@ -6032,8 +6032,8 @@ mod tests {
     /// replacement" reminder, and carries it LAST — after the sub-agent's own
     /// report, which is data from another agent and must not get the final word
     /// on what the parent does next.
-    #[test]
-    fn a_delivered_background_result_ends_with_the_mid_task_reminder() {
+    #[tokio::test]
+    async fn a_delivered_background_result_ends_with_the_mid_task_reminder() {
         let cfg = AgentConfig::default();
         let mut agent = Agent::new(cfg).unwrap();
         {
@@ -6055,7 +6055,7 @@ mod tests {
             });
         }
         let before = agent.message_count();
-        agent.drain_background(&mut |_| {});
+        agent.drain_background(&mut |_| {}).await;
         assert_eq!(agent.message_count(), before + 2);
 
         for body in agent
@@ -6087,8 +6087,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn drain_background_delivers_finished_and_prunes() {
+    #[tokio::test]
+    async fn drain_background_delivers_finished_and_prunes() {
         let cfg = AgentConfig::default();
         let mut agent = Agent::new(cfg).unwrap();
         let before = agent.message_count();
@@ -6117,7 +6117,7 @@ mod tests {
             });
         }
         let mut events = Vec::new();
-        agent.drain_background(&mut |e| events.push(e));
+        agent.drain_background(&mut |e| events.push(e)).await;
         // The finished task is delivered as one user message + a Notice…
         assert_eq!(agent.message_count(), before + 1);
         assert!(
@@ -6141,12 +6141,128 @@ mod tests {
         assert_eq!(v[0].id, 2);
     }
 
+    /// A background report travels the messaging seam as `Origin::Tool`: it lands
+    /// in history as tool provenance, with no `user_prompt` hook, no memory
+    /// recall and no `Steered` — it is context, not a turn.
+    #[tokio::test]
+    async fn a_background_report_is_context_without_user_processing() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = dir.path().join("memory");
+        std::fs::create_dir(&memory).unwrap();
+        std::fs::write(
+            memory.join("deploy.md"),
+            "---\nname: deploy\ndescription: deploy the widget service\ntype: project\n---\n\
+             RECALLED_SECRET_MARKER: run ./deploy.sh --prod.\n",
+        )
+        .unwrap();
+        let mut agent = Agent::new(AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            ..Default::default()
+        })
+        .unwrap();
+        agent.ctx.memory_project = Some(memory);
+        // A `user_prompt` hook that blocks, so the direct case below proves the
+        // tool arm skips it rather than relying on `opening = false`.
+        agent.event_hooks = std::sync::Arc::new(vec![hrdr_tools::EventHook {
+            event: hrdr_tools::HookEvent::UserPrompt,
+            on: "*".into(),
+            run: "exit 2".into(),
+            timeout_secs: 10,
+        }]);
+        {
+            let reg = agent.background_tasks();
+            let mut v = reg.lock().unwrap();
+            v.push(hrdr_tools::BackgroundTask {
+                id: 1,
+                label: "explore: deploy the widget service".to_string(),
+                done: true,
+                result: Some("deploy the widget service now".to_string()),
+                ..Default::default()
+            });
+        }
+        let before = agent.message_count();
+        let mut events = Vec::new();
+        agent.drain_background(&mut |e| events.push(e)).await;
+
+        assert_eq!(agent.message_count(), before + 1, "the report is delivered");
+        let delivered = agent.messages().last().unwrap();
+        assert_eq!(delivered.origin, MessageOrigin::Tool);
+        let body = delivered.content.as_deref().unwrap_or_default();
+        assert!(
+            body.contains("explore: deploy the widget service"),
+            "{body}"
+        );
+        assert!(
+            !body.contains("[hook context]"),
+            "a report runs no hook: {body}"
+        );
+        assert!(
+            !body.contains("[relevant memory]"),
+            "a report recalls nothing: {body}"
+        );
+        assert!(!body.contains("RECALLED_SECRET_MARKER"), "{body}");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("#1"))),
+            "the delivery still notices: {events:?}"
+        );
+
+        // The tool arm, not `opening = false`, is what keeps a report out of
+        // human processing: delivered directly with `opening` true, it still
+        // reaches neither the blocking hook above nor relevance recall.
+        agent
+            .deliver_user_message(
+                crate::Envelope {
+                    from: crate::Origin::Tool(1),
+                    body: crate::Steer::plain("deploy the widget service"),
+                },
+                /*opening*/ true,
+                &mut |e| events.push(e),
+            )
+            .await
+            .expect("a tool origin never reaches the blocking hook");
+        let direct = agent.messages().last().unwrap();
+        assert_eq!(direct.origin, MessageOrigin::Tool);
+        let body = direct.content.as_deref().unwrap_or_default();
+        assert!(
+            !body.contains("[hook context]"),
+            "a report runs no hook even opening a turn: {body}"
+        );
+
+        // With the hook out of the way, relevance recall is the remaining
+        // user-path effect — and it still does not run.
+        agent.event_hooks = Default::default();
+        agent
+            .deliver_user_message(
+                crate::Envelope {
+                    from: crate::Origin::Tool(1),
+                    body: crate::Steer::plain("deploy the widget service"),
+                },
+                /*opening*/ true,
+                &mut |e| events.push(e),
+            )
+            .await
+            .unwrap();
+        let direct = agent.messages().last().unwrap();
+        let body = direct.content.as_deref().unwrap_or_default();
+        assert!(
+            !body.contains("[relevant memory]"),
+            "a report recalls nothing even opening a turn: {body}"
+        );
+        assert!(!body.contains("RECALLED_SECRET_MARKER"), "{body}");
+        assert!(
+            !events.iter().any(|e| matches!(e, AgentEvent::Steered(_))),
+            "a report is not shown as a human turn: {events:?}"
+        );
+    }
+
     /// A report delivered while the run has already started another stretch is one
     /// the earlier stretch **settled**, not a finished task: a steered continuation
     /// clears the row's `done` while that answer is still owed, so the notice must
     /// not tell the parent the run is over.
-    #[test]
-    fn drain_background_words_a_steered_continuation_as_a_settled_stretch() {
+    #[tokio::test]
+    async fn drain_background_words_a_steered_continuation_as_a_settled_stretch() {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         {
             let reg = agent.background_tasks();
@@ -6163,7 +6279,7 @@ mod tests {
             });
         }
         let mut events = Vec::new();
-        agent.drain_background(&mut |e| events.push(e));
+        agent.drain_background(&mut |e| events.push(e)).await;
 
         let notice = events
             .iter()
@@ -6193,8 +6309,8 @@ mod tests {
     /// A detached tool call is retained and pruned like a task: a delivered
     /// result folds into the conversation and the entry is dropped, and a
     /// cancelled one is dropped without delivering anything.
-    #[test]
-    fn drain_background_prunes_detached_tool_calls_like_tasks() {
+    #[tokio::test]
+    async fn drain_background_prunes_detached_tool_calls_like_tasks() {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         let before = agent.message_count();
         {
@@ -6218,7 +6334,7 @@ mod tests {
             });
         }
         let mut events = Vec::new();
-        agent.drain_background(&mut |e| events.push(e));
+        agent.drain_background(&mut |e| events.push(e)).await;
 
         assert_eq!(
             agent.message_count(),
@@ -6289,7 +6405,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         let before = agent.message_count();
-        agent.drain_background(&mut |_| {});
+        agent.drain_background(&mut |_| {}).await;
         assert_eq!(agent.message_count(), before + 1, "one delivery");
         assert!(
             agent
@@ -6312,7 +6428,7 @@ mod tests {
             "the delivered entry is retained with its finish time"
         );
         let before = agent.message_count();
-        agent.drain_background(&mut |_| {});
+        agent.drain_background(&mut |_| {}).await;
         assert_eq!(
             agent.message_count(),
             before,
@@ -6333,7 +6449,7 @@ mod tests {
         for t in agent.background_tasks().lock().unwrap().iter_mut() {
             t.finished_at = Some(past_window);
         }
-        agent.drain_background(&mut |_| {});
+        agent.drain_background(&mut |_| {}).await;
         assert!(
             !agent
                 .background_tasks()
@@ -6429,8 +6545,8 @@ mod tests {
     /// The finished-command window is the configured one: a row older than the
     /// ten minutes it used to be fixed at is kept under the shipped default, and
     /// a short configured window prunes a row that default would still hold.
-    #[test]
-    fn a_command_row_is_pruned_only_past_the_configured_window() {
+    #[tokio::test]
+    async fn a_command_row_is_pruned_only_past_the_configured_window() {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         assert_eq!(
             agent.registry.command_retention_window(),
@@ -6438,7 +6554,7 @@ mod tests {
             "startup resolves the window from the config"
         );
         push_finished_command(&agent, 1, ago(11 * 60));
-        agent.drain_background(&mut |_| {});
+        agent.drain_background(&mut |_| {}).await;
         assert_eq!(
             background_ids(&agent),
             vec![1],
@@ -6455,7 +6571,7 @@ mod tests {
             std::time::Duration::from_secs(60)
         );
         push_finished_command(&agent, 2, ago(61));
-        agent.drain_background(&mut |_| {});
+        agent.drain_background(&mut |_| {}).await;
         assert_eq!(
             background_ids(&agent),
             Vec::<u64>::new(),
@@ -6465,8 +6581,8 @@ mod tests {
 
     /// `0` and an unset `retention_command_purge_after` both disable the purge: a
     /// finished command's row stays however old it is.
-    #[test]
-    fn a_zero_or_unset_command_window_keeps_the_row() {
+    #[tokio::test]
+    async fn a_zero_or_unset_command_window_keeps_the_row() {
         for never in [Some(0), None] {
             let mut agent = Agent::new(AgentConfig {
                 retention_command_purge_after: never,
@@ -6479,7 +6595,7 @@ mod tests {
                 "a disabled purge ({never:?}) is the never-purge sentinel"
             );
             push_finished_command(&agent, 1, ago(10 * 365 * 24 * 60 * 60));
-            agent.drain_background(&mut |_| {});
+            agent.drain_background(&mut |_| {}).await;
             assert_eq!(
                 background_ids(&agent),
                 vec![1],
@@ -6494,8 +6610,8 @@ mod tests {
     /// inside its own window, and one whose window has passed is pruned on
     /// delivery like it always was. A cancelled sub-agent is pruned at once — the
     /// window is for steering, and a cancelled run cannot be steered.
-    #[test]
-    fn drain_background_retains_only_unexpired_commands() {
+    #[tokio::test]
+    async fn drain_background_retains_only_unexpired_commands() {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         // Past the configured sub-agent window, whatever default the build uses.
         let long_ago = crate::turn_state::settled_past(agent.registry.retention_window());
@@ -6563,7 +6679,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        agent.drain_background(&mut |_| {});
+        agent.drain_background(&mut |_| {}).await;
         let ids: Vec<u64> = agent
             .background_tasks()
             .lock()
@@ -6595,8 +6711,8 @@ mod tests {
     /// stretch that already settled, while the task holds the entry and is about
     /// to publish the next stretch's report into that very row. Pruning it drops
     /// the report silently, so a still-addressable run keeps its row.
-    #[test]
-    fn drain_background_keeps_the_row_of_a_still_addressable_run() {
+    #[tokio::test]
+    async fn drain_background_keeps_the_row_of_a_still_addressable_run() {
         let mut agent = Agent::new(AgentConfig::default()).unwrap();
         let long_ago = crate::turn_state::settled_past(agent.registry.retention_window());
         {
@@ -6659,7 +6775,7 @@ mod tests {
             });
         });
 
-        agent.drain_background(&mut |_| {});
+        agent.drain_background(&mut |_| {}).await;
         let ids: Vec<u64> = agent
             .background_tasks()
             .lock()
@@ -6805,7 +6921,7 @@ mod tests {
         // Nothing is delivered: drain adds no message for a cancelled entry, and
         // the entry stays in the retention window a finished one gets.
         let before = agent.message_count();
-        agent.drain_background(&mut |_| {});
+        agent.drain_background(&mut |_| {}).await;
         assert_eq!(
             agent.message_count(),
             before,
