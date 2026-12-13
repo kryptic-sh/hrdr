@@ -296,7 +296,7 @@ pub enum Origin {
     User,
     Peer(PeerIdentity),   // verified sender; framed and never user-processed
     Tool(u64),            // a background task's report
-    System(NudgeKind),    // goal/TODO nudges and wrap-up prompts
+    System,               // goal/TODO nudges and wrap-up prompts; the text is the body
 }
 
 pub struct Envelope { from: Origin, body: Steer }
@@ -311,7 +311,7 @@ impl Mailbox {
 }
 
 pub trait Transport: Send + Sync {
-    async fn deliver(&self, to: &Address, envelope: Envelope) -> io::Result<SendStatus>;
+    fn deliver(&self, to: &Address, envelope: Envelope) -> impl Future<Output = io::Result<SendStatus>> + Send;
 }
 ```
 
@@ -394,6 +394,10 @@ with `Origin::Tool` instead of a direct push into history.
    exchange through the same path; the whole `local_ipc` suite unchanged.
 6. A changelog entry per slice under `[Unreleased]`, and any deferred finding in
    the backlog.
+
+Slice 1 landed on 2026-12-13: `crates/hrdr-agent/src/seam.rs` adds `Address`,
+`AgentId`, `Origin`, `Envelope`, `Mailbox`, `Transport` and `InProcess`. Nothing
+uses it yet.
 
 ## Order of work
 

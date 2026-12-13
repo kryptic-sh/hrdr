@@ -94,6 +94,8 @@ mod agent_impl;
 mod events;
 pub use events::*;
 pub mod messaging;
+pub mod seam;
+pub use seam::{Address, AgentId, Envelope, InProcess, Mailbox, Origin, Transport};
 mod peer;
 pub use peer::{PeerIdentity, PeerMessage};
 mod compaction;

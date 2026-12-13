@@ -19,8 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-pub const MAX_INBOX_MESSAGES: usize = 128;
-pub const MAX_INBOX_BYTES: usize = 1024 * 1024;
+pub use crate::seam::{MAX_INBOX_BYTES, MAX_INBOX_MESSAGES};
 const MAX_WORKERS: usize = 16;
 const MAX_PROBES: usize = 64;
 /// Probes in flight at once during discovery. Bounds the connections it opens
