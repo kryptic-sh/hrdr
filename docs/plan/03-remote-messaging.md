@@ -3,9 +3,10 @@
 Status: **discussion / plan** (2026-12-02). Nothing implemented.
 
 **Order: this starts only after [01 — One messaging seam](01-messaging-seam.md)
-lands.** Remote is a third transport behind that seam, not a parallel messaging
-system; building it first would duplicate the identity, inbox and wake logic
-that 01 exists to unify.
+lands**, and [10 — Messaging across harnesses](10-cross-harness-messaging.md)
+follows this one. Remote is a third transport behind that seam, not a parallel
+messaging system; building it first would duplicate the identity, inbox and wake
+logic that 01 exists to unify.
 
 ## Goal
 

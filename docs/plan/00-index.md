@@ -27,3 +27,7 @@ phase file says what is intended, in what order, and what is still open; the
 - [09 — `ask`: a user-facing question with options](09-ask-user-tool.md) —
   planned (2026-12-12) — main-agent only; sub-agents ask through the messaging
   seam, and there is no parent↔child ask/answer tool pair
+- [10 — Messaging across harnesses](10-cross-harness-messaging.md) — planned
+  (2026-12-13) — blocked on 01 and 03; an adapter per harness over the same
+  authenticated envelope, so hrdr, Claude Code, Codex and antigravity sessions
+  can address each other
