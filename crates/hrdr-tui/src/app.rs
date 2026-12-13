@@ -3324,8 +3324,9 @@ impl App {
     }
 
     /// Abort the in-flight agent task, returning queued human input to the
-    /// composer and visibly discarding peers. Cancel never starts the next turn.
-    fn cancel_turn(&mut self) {
+    /// composer and visibly discarding peers. Returns the number of peer
+    /// messages removed from the mailbox. Cancel never starts the next turn.
+    fn cancel_turn(&mut self) -> usize {
         // Cancel is kill-only: a `Park` left behind by an interrupt must not
         // turn a later Esc-Esc into a detach.
         self.park_intent
@@ -3358,7 +3359,7 @@ impl App {
             .collect();
         if pending.is_empty() {
             self.push_entry(Entry::system(hrdr_app::cancel_message(0)));
-            return;
+            return peer_count;
         }
         let restored = pending.join("\n");
         let restored_lines = restored.lines().count();
@@ -3373,6 +3374,7 @@ impl App {
         self.push_entry(Entry::system(hrdr_app::cancel_message_restored(
             restored_lines,
         )));
+        peer_count
     }
 
     /// Ctrl+Enter: send what is typed, then deliver the focused agent's queued
@@ -3495,10 +3497,12 @@ impl App {
     /// user message or a partial reply.
     fn request_quit(&mut self) {
         if self.running() {
-            // The cancel discards a peer message queued behind the turn; on the
-            // way out that is a message the exit report owes its sender.
-            self.messaging.undelivered_on_exit += self.registry.pending_peers(hrdr_agent::MAIN_KEY);
-            self.cancel_turn();
+            // The cancel discards every peer message the mailbox holds; on the
+            // way out each is a message the exit report owes its sender. Count
+            // the exact envelopes `cancel_turn` drains, so `shutdown_messaging`
+            // does not count them again and nothing accepted right before the
+            // drain goes uncounted.
+            self.messaging.undelivered_on_exit += self.cancel_turn();
         }
         self.should_quit = true;
     }

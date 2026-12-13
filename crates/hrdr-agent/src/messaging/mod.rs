@@ -3,6 +3,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
+use crate::seam::{Envelope, Mailbox};
 use crate::{PeerIdentity, PeerMessage};
 use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
 use protocol::{DEADLINE, Hello, Payload, Reply, Request, SessionRef, VERSION};
@@ -48,11 +49,12 @@ struct State {
     /// The most recent connection events, oldest first: each accept, and how
     /// each connection ended while the runtime served, answered or not.
     connections: VecDeque<String>,
-    inbox: VecDeque<PeerMessage>,
-    bytes: usize,
 }
 struct Shared {
     state: Mutex<State>,
+    /// Where an accepted message goes: the session's own mailbox, which is the
+    /// only queue between the wire and the agent.
+    mailbox: Arc<Mailbox>,
     notify: Notify,
     #[cfg(test)]
     worker_exit: Mutex<Option<Arc<tests::WorkerExit>>>,
@@ -72,8 +74,8 @@ pub struct Discovery {
     pub unreachable: Vec<(SessionDescriptor, String)>,
 }
 
-/// Owns listener lifetime. Explicitly close and drain pending messages before drop
-/// when the frontend must report cancellation. Drop aborts all transport workers.
+/// Owns listener lifetime. Explicitly close before drop when the frontend must
+/// report what it could not deliver. Drop aborts all transport workers.
 pub struct Messaging {
     directory: Arc<UserDirectory>,
     shared: Arc<Shared>,
@@ -83,11 +85,15 @@ pub struct Messaging {
 }
 
 impl Messaging {
+    /// Start serving under `session_id`, delivering every accepted peer message
+    /// straight into `mailbox` — the agent's own queue, whose bounds decide the
+    /// status a sender is answered with.
     pub async fn start(
         directory: UserDirectory,
         session_id: String,
         name: String,
         cwd: String,
+        mailbox: Arc<Mailbox>,
     ) -> io::Result<Self> {
         let listener = retry(|| Listener::bind(&directory)).await?;
         let descriptor = SessionDescriptor {
@@ -103,9 +109,8 @@ impl Messaging {
                 open: true,
                 stopped_by: None,
                 connections: VecDeque::new(),
-                inbox: VecDeque::new(),
-                bytes: 0,
             }),
+            mailbox,
             notify: Notify::new(),
             #[cfg(test)]
             worker_exit: Mutex::new(None),
@@ -136,7 +141,7 @@ impl Messaging {
     }
 
     /// Republish this session under a new id, name and working directory. The
-    /// endpoint, and with it the inbox, stays: a frontend renames a registration
+    /// endpoint, and with it the mailbox, stays: a frontend renames a registration
     /// when its session gets an id, and rotates it (a new [`Self::start`]) only
     /// when the conversation itself is replaced.
     pub async fn refresh(&self, session_id: String, name: String, cwd: String) -> io::Result<()> {
@@ -230,32 +235,15 @@ impl Messaging {
             .map(|(status, _)| status)
     }
 
-    /// Removing a message releases its byte and count budget, not wakeup polling.
-    pub fn dequeue(&self) -> Option<PeerMessage> {
-        let mut state = self.shared.state.lock().unwrap();
-        let message = state.inbox.pop_front()?;
-        state.bytes -= message_bytes(&message);
-        Some(message)
-    }
-
-    /// Single frontend consumer. Register before inspecting the queue so arrival
-    /// between the idle check and awaiting cannot be lost.
-    pub async fn wait(&self) {
-        let notified = self.shared.notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        {
-            let state = self.shared.state.lock().unwrap();
-            if !state.inbox.is_empty() || !state.open {
-                return;
-            }
-        }
-        notified.await;
-    }
-
-    /// Messages accepted but not yet dequeued.
+    /// The peer messages accepted onto the mailbox and not yet delivered to the
+    /// agent.
     pub fn pending(&self) -> usize {
-        self.shared.state.lock().unwrap().inbox.len()
+        self.shared
+            .mailbox
+            .snapshot()
+            .iter()
+            .filter(|envelope| envelope.from.is_peer())
+            .count()
     }
 
     /// Whether the runtime still admits messages.
@@ -285,21 +273,31 @@ impl Messaging {
         state.connections.iter().cloned().collect()
     }
 
-    /// Resolve on the next arrival or close, without inspecting the inbox — for a
-    /// consumer that dequeues elsewhere and only needs waking. An arrival with no
-    /// waiter is kept for the next call, so none is lost between calls. Shares
-    /// [`Self::wait`]'s wakeups: use one or the other.
+    /// Resolve on the next arrival or close, without inspecting the mailbox — for
+    /// a consumer that drains it elsewhere and only needs waking. An arrival with
+    /// no waiter is kept for the next call, so none is lost between calls.
     pub async fn arrival(&self) {
         self.shared.notify.notified().await;
     }
 
-    /// Refuse admission atomically and return the pending cancellation count.
-    /// Pending typed messages remain available through dequeue after closing.
+    /// Refuse further peer admission synchronously, without waiting for the
+    /// listener task to shut down. A caller rotating runtimes on a shared
+    /// mailbox calls this before draining the replaced session's peer messages,
+    /// so no in-flight worker can admit another message after the drain. Follow
+    /// with [`Self::close`] to shut down the listener.
+    pub fn stop_accepting(&self) {
+        self.shared.state.lock().unwrap().open = false;
+        self.shared.notify.notify_waiters();
+    }
+
+    /// Refuse admission atomically and return how many peer messages the
+    /// mailbox still holds. Those stay queued: the agent may still deliver them,
+    /// and the caller reports the count if it does not.
     pub async fn close(&self) -> usize {
         let pending = {
             let mut state = self.shared.state.lock().unwrap();
             state.open = false;
-            state.inbox.len()
+            self.pending()
         };
         self.shared.notify.notify_one();
         if let Some(shutdown) = self.shutdown.lock().unwrap().take() {
@@ -477,18 +475,19 @@ async fn answer(
                     },
                     body: text,
                 };
-                let mut state = shared.state.lock().unwrap();
+                // Admission and the delivery are decided under the same lock, so
+                // a close either sees this message queued or refuses it here.
+                let state = shared.state.lock().unwrap();
                 if !state.open {
                     SendStatus::Unavailable
-                } else if state.inbox.len() >= MAX_INBOX_MESSAGES
-                    || state.bytes + message_bytes(&message) > MAX_INBOX_BYTES
-                {
-                    SendStatus::QueueFull
                 } else {
-                    state.bytes += message_bytes(&message);
-                    state.inbox.push_back(message);
-                    shared.notify.notify_one();
-                    SendStatus::Accepted
+                    let status = shared.mailbox.send(Envelope::peer(message));
+                    if status == SendStatus::Accepted {
+                        // The frontend's idle loop wakes on `arrival`; the
+                        // mailbox's own notify is for a waiter on `recv`.
+                        shared.notify.notify_one();
+                    }
+                    status
                 }
             }
         }
@@ -580,13 +579,6 @@ fn unavailable(error: &io::Error) -> bool {
             | io::ErrorKind::UnexpectedEof
             | io::ErrorKind::TimedOut
     )
-}
-fn message_bytes(message: &PeerMessage) -> usize {
-    message.body.len()
-        + message.sender.session_id.len()
-        + message.sender.session_name.len()
-        + message.sender.cwd.len()
-        + message.sender.agent.len()
 }
 
 fn closed() -> io::Error {

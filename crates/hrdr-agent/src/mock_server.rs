@@ -3400,6 +3400,99 @@ async fn steering_lands_after_the_tool_result() {
     );
 }
 
+/// The mailbox is the only queue, so every peer message waiting when a tool
+/// round ends is delivered at the run loop's next drain: two peers that arrive
+/// while the tool runs both reach the follow-up request, each as its own
+/// message. The old one-at-a-time stagger was the second inbox's rule, not a
+/// delivery rule.
+#[tokio::test]
+async fn two_peer_messages_queued_while_tools_run_both_reach_the_next_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "file content").unwrap();
+    let args_json = serde_json::to_string(&json!({"path": test_file.to_string_lossy()})).unwrap();
+
+    let mailbox = Mailbox::new();
+    let queued = mailbox.clone();
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = bodies.clone();
+    let server = MockServer::start_with_request_hook(
+        vec![
+            MockResp::Sse(vec![
+                tool_start_chunk("c1", "call_abc", "read"),
+                tool_args_chunk("c1", &args_json),
+                tool_calls_stop_chunk("c1"),
+                "[DONE]".to_string(),
+            ]),
+            MockResp::Sse(vec![
+                text_chunk("c2", "both noted"),
+                stop_chunk("c2"),
+                "[DONE]".to_string(),
+            ]),
+        ],
+        move |idx, _, body| {
+            captured.lock().unwrap().push(body.to_string());
+            if idx == 0 {
+                // Queued while round 1 is still in flight: the drain before
+                // request 2 is the next one, and it takes the whole batch.
+                for text in ["first peer", "second peer"] {
+                    let status = queued.send(Envelope::peer(crate::PeerMessage {
+                        sender: crate::PeerIdentity {
+                            session_id: "sender-session".into(),
+                            session_name: "sender".into(),
+                            cwd: "/sender".into(),
+                            agent: "main".into(),
+                        },
+                        body: text.into(),
+                    }));
+                    assert_eq!(status, crate::messaging::SendStatus::Accepted);
+                }
+            }
+        },
+    )
+    .await;
+
+    mailbox.send(Envelope::user(crate::Steer::plain("read the file")));
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    let mut peer_deliveries = 0;
+    agent
+        .run(mailbox.clone(), |event| {
+            if matches!(event, AgentEvent::PeerDelivered { .. }) {
+                peer_deliveries += 1;
+            }
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(peer_deliveries, 2, "one delivery event per peer envelope");
+    assert!(mailbox.is_empty(), "the batch is drained");
+    let peer_messages: Vec<&str> = agent
+        .messages()
+        .iter()
+        .filter(|message| message.origin == MessageOrigin::Peer)
+        .filter_map(|message| message.content.as_deref())
+        .collect();
+    assert_eq!(peer_messages.len(), 2, "peers never merge into one message");
+    assert!(
+        peer_messages[0].contains("first peer"),
+        "{:?}",
+        peer_messages
+    );
+    assert!(
+        peer_messages[1].contains("second peer"),
+        "{:?}",
+        peer_messages
+    );
+
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2, "one tool round, one follow-up request");
+    assert!(
+        bodies[1].contains("first peer") && bodies[1].contains("second peer"),
+        "both peers reach the follow-up request: {}",
+        bodies[1]
+    );
+}
+
 /// A steer is the user piling on more work, so it resets the tool-round
 /// budget: the model gets a fresh `max_steps` of rounds from the steer
 /// on. `max_steps = 2` with a steer landing during the first round lets

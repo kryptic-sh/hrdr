@@ -74,15 +74,49 @@ fn root() -> tempfile::TempDir {
     let root = tempfile::tempdir();
     root.unwrap()
 }
-async fn runtime(root: &std::path::Path, id: &str, cwd: &str) -> Messaging {
-    Messaging::start(
+
+/// A running runtime and the mailbox it delivers onto — the same one a real
+/// frontend hands in — so a test can read what it accepted as the envelope the
+/// agent would receive.
+struct Session {
+    runtime: Messaging,
+    mailbox: Arc<Mailbox>,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Messaging;
+
+    fn deref(&self) -> &Messaging {
+        &self.runtime
+    }
+}
+
+impl Session {
+    fn next(&self) -> Option<Envelope> {
+        self.mailbox.try_recv()
+    }
+}
+
+/// The sender an envelope carries; the runtime stamps it, never the wire.
+fn sender(envelope: &Envelope) -> PeerIdentity {
+    match &envelope.from {
+        crate::seam::Origin::Peer(sender) => sender.clone(),
+        other => panic!("expected a peer envelope, got {other:?}"),
+    }
+}
+
+async fn runtime(root: &std::path::Path, id: &str, cwd: &str) -> Session {
+    let mailbox = Mailbox::new();
+    let runtime = Messaging::start(
         UserDirectory::open_in(root).unwrap(),
         id.into(),
         "duplicate".into(),
         cwd.into(),
+        mailbox.clone(),
     )
     .await
-    .unwrap()
+    .unwrap();
+    Session { runtime, mailbox }
 }
 
 #[tokio::test]
@@ -145,7 +179,7 @@ async fn close_racing_delivery_preserves_every_accepted_message() {
         let descriptor = target.descriptor();
         let delivery = sender.send(&descriptor, "racing".into());
         let close = async {
-            target.wait().await;
+            target.arrival().await;
             target.close().await
         };
         let (status, pending) = tokio::join!(delivery, close);
@@ -153,8 +187,8 @@ async fn close_racing_delivery_preserves_every_accepted_message() {
         if let Ok(status) = status {
             assert_eq!(status, SendStatus::Accepted);
         }
-        assert_eq!(target.dequeue().unwrap().body, "racing");
-        assert!(target.dequeue().is_none());
+        assert_eq!(target.next().unwrap().body.sent, "racing");
+        assert!(target.next().is_none());
         assert_eq!(target.close().await, 0);
     }
 }
@@ -169,12 +203,15 @@ async fn native_sessions_preserve_attribution_and_idle_wakeup() {
     assert!(live.contains(&a.descriptor()));
     assert!(live.contains(&b.descriptor()));
     let target = b.descriptor();
-    let ((), status) = tokio::join!(b.wait(), a.send(&target, "literal /command @file".into()));
+    let ((), status) = tokio::join!(
+        b.arrival(),
+        a.send(&target, "literal /command @file".into())
+    );
     assert_eq!(status.unwrap(), SendStatus::Accepted);
-    let message = b.dequeue().unwrap();
-    assert_eq!(message.body, "literal /command @file");
+    let message = b.next().unwrap();
+    assert_eq!(message.body.sent, "literal /command @file");
     assert_eq!(
-        message.sender,
+        sender(&message),
         PeerIdentity {
             session_id: "a".into(),
             session_name: "duplicate".into(),
@@ -182,17 +219,17 @@ async fn native_sessions_preserve_attribution_and_idle_wakeup() {
             agent: "main".into()
         }
     );
-    assert!(b.dequeue().is_none());
+    assert!(b.next().is_none());
     assert_eq!(
         a.send(&b.descriptor(), "before poll".into()).await.unwrap(),
         SendStatus::Accepted
     );
-    timeout(DEADLINE, b.wait()).await.unwrap();
-    assert_eq!(b.dequeue().unwrap().body, "before poll");
+    timeout(DEADLINE, b.arrival()).await.unwrap();
+    assert_eq!(b.next().unwrap().body.sent, "before poll");
 }
 
 #[tokio::test]
-async fn native_inbox_count_bytes_and_utf8_limits() {
+async fn native_mailbox_count_bytes_and_utf8_limits() {
     let root = root();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
@@ -208,33 +245,35 @@ async fn native_inbox_count_bytes_and_utf8_limits() {
         SendStatus::QueueFull
     );
     for _ in 0..MAX_INBOX_MESSAGES {
-        assert_eq!(b.dequeue().unwrap().body, "x");
+        assert_eq!(b.next().unwrap().body.sent, "x");
     }
+    // The byte bound is the mailbox's, counted over the queued body's `sent` and
+    // `display` — the same text twice — so a whole frame fills that much of it
+    // and `text` alone costs `MAX_MESSAGE_BYTES` (each `é` is two bytes).
+    let frame_cost = 2 * MAX_MESSAGE_BYTES;
+    assert_eq!(
+        MAX_INBOX_BYTES % frame_cost,
+        0,
+        "the fill below relies on the bound holding a whole number of frames"
+    );
     let text = "é".repeat(MAX_MESSAGE_BYTES / 2);
-    let metadata_bytes = "a".len() + "duplicate".len() + "/one".len() + "main".len();
-    let full_messages = MAX_INBOX_BYTES / (MAX_MESSAGE_BYTES + metadata_bytes);
+    let full_messages = MAX_INBOX_BYTES / frame_cost;
     for _ in 0..full_messages {
         assert_eq!(
             a.send(&target, text.clone()).await.unwrap(),
             SendStatus::Accepted
         );
     }
-    let remaining = MAX_INBOX_BYTES - full_messages * (MAX_MESSAGE_BYTES + metadata_bytes);
-    assert_eq!(
-        a.send(&target, "r".repeat(remaining - metadata_bytes))
-            .await
-            .unwrap(),
-        SendStatus::Accepted
-    );
-    assert_eq!(
-        a.send(&target, "x".into()).await.unwrap(),
-        SendStatus::QueueFull
-    );
-    assert_eq!(b.shared.state.lock().unwrap().bytes, MAX_INBOX_BYTES);
-    assert_eq!(b.dequeue().unwrap().body, text);
+    assert_eq!(b.pending(), full_messages, "every frame is queued");
     assert_eq!(
         a.send(&target, text.clone()).await.unwrap(),
-        SendStatus::Accepted
+        SendStatus::QueueFull
+    );
+    assert_eq!(b.next().unwrap().body.sent, text);
+    assert_eq!(
+        a.send(&target, text.clone()).await.unwrap(),
+        SendStatus::Accepted,
+        "receiving a message releases its bytes"
     );
     assert_eq!(
         a.send(&target, format!("{text}x"))
@@ -261,7 +300,7 @@ async fn native_refresh_close_and_new_generation() {
         b.send(&a.descriptor(), "refreshed".into()).await.unwrap(),
         SendStatus::Accepted
     );
-    let peer = a.dequeue().unwrap().sender;
+    let peer = sender(&a.next().unwrap());
     assert_eq!(peer.session_name, "renamed");
     assert_eq!(peer.cwd, "/three");
     // The rename keeps the endpoint but not the old id: an address naming it is
@@ -276,8 +315,8 @@ async fn native_refresh_close_and_new_generation() {
         SendStatus::Accepted
     );
     assert_eq!(b.close().await, 1);
-    assert_eq!(b.dequeue().unwrap().body, "pending");
-    assert!(b.dequeue().is_none());
+    assert_eq!(b.next().unwrap().body.sent, "pending");
+    assert!(b.next().is_none());
     assert_eq!(b.close().await, 0);
     assert_eq!(
         a.send(&old, "closed".into()).await.unwrap(),
@@ -300,7 +339,7 @@ async fn native_refresh_close_and_new_generation() {
             .unwrap(),
         SendStatus::SessionChanged
     );
-    assert!(replacement.dequeue().is_none());
+    assert!(replacement.next().is_none());
 }
 
 /// Every connection leaves its accept and its ending behind — answered or
@@ -437,7 +476,7 @@ async fn native_rejects_forged_malformed_and_changed_receiver() {
         raw(&b, changed).await.unwrap().status,
         SendStatus::SessionChanged
     );
-    assert!(b.dequeue().is_none());
+    assert!(b.next().is_none());
 }
 
 #[tokio::test]
@@ -504,10 +543,10 @@ async fn native_cross_process_runtime_delivery_and_pid_rejection() {
             .unwrap()
             .success()
     );
-    let message = parent.dequeue().unwrap();
-    assert_eq!(message.body, "from child process");
+    let message = parent.next().unwrap();
+    assert_eq!(message.body.sent, "from child process");
     assert_eq!(
-        message.sender,
+        sender(&message),
         PeerIdentity {
             session_id: "child".into(),
             session_name: "duplicate".into(),
@@ -515,7 +554,7 @@ async fn native_cross_process_runtime_delivery_and_pid_rejection() {
             agent: "main".into()
         }
     );
-    assert!(parent.dequeue().is_none());
+    assert!(parent.next().is_none());
 }
 
 /// A busy discovery directory slows a message down without dropping it: the
@@ -546,7 +585,7 @@ async fn a_message_waits_out_a_directory_held_past_the_wire_deadline() {
         SendStatus::Accepted
     );
     release.join().unwrap();
-    assert_eq!(b.dequeue().unwrap().body, "through a busy directory");
+    assert_eq!(b.next().unwrap().body.sent, "through a busy directory");
     a.close().await;
     b.close().await;
 }
@@ -640,4 +679,28 @@ async fn discovery_retries_a_session_that_was_unavailable_once() {
     reopen.await.unwrap();
     assert!(found.live.contains(&b.descriptor()), "{found:?}");
     assert!(found.unreachable.is_empty(), "{found:?}");
+}
+
+/// Stopping admission synchronously prevents any further peer message from
+/// reaching the mailbox while the listener task has yet to be shut down, and a
+/// subsequent `close()` still completes cleanly.
+#[tokio::test]
+async fn stop_accepting_refuses_peer_messages_before_close_shuts_down() {
+    let root = root();
+    let sender = runtime(root.path(), "sender", "/sender").await;
+    let target = runtime(root.path(), "target", "/target").await;
+    let descriptor = target.descriptor();
+
+    target.stop_accepting();
+    assert!(!target.is_open());
+    assert_eq!(
+        sender.send(&descriptor, "too late".into()).await.unwrap(),
+        SendStatus::Unavailable
+    );
+    assert_eq!(target.pending(), 0);
+    assert!(target.next().is_none());
+
+    assert_eq!(target.close().await, 0);
+    assert!(target.task.lock().unwrap().is_none());
+    assert_eq!(sender.close().await, 0);
 }

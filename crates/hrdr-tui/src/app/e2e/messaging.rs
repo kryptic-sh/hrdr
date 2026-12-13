@@ -26,15 +26,39 @@ async fn started(h: &mut Harness, name: &str) -> String {
     h.app.state().id.clone().expect("a reserved session id")
 }
 
-async fn peer(name: &str) -> Messaging {
-    Messaging::start(
+async fn peer(name: &str) -> Peer {
+    let mailbox = hrdr_agent::Mailbox::new();
+    let runtime = Messaging::start(
         UserDirectory::open().unwrap(),
         format!("peer-{name}-{}", std::process::id()),
         name.to_string(),
         "/peer/cwd".to_string(),
+        mailbox.clone(),
     )
     .await
-    .unwrap()
+    .unwrap();
+    Peer { runtime, mailbox }
+}
+
+/// A peer runtime and the mailbox it delivers onto, so a test can read what it
+/// accepted as the envelope the agent would receive.
+struct Peer {
+    runtime: Messaging,
+    mailbox: std::sync::Arc<hrdr_agent::Mailbox>,
+}
+
+impl std::ops::Deref for Peer {
+    type Target = Messaging;
+
+    fn deref(&self) -> &Messaging {
+        &self.runtime
+    }
+}
+
+impl Peer {
+    fn next(&self) -> Option<hrdr_agent::Envelope> {
+        self.mailbox.try_recv()
+    }
 }
 
 async fn find(peer: &Messaging, session_id: &str) -> Option<SessionDescriptor> {
@@ -195,9 +219,9 @@ async fn a_failed_start_is_retried_and_announced_once() {
 
 /// The first turn gives the session its id and auto-name, and its registration
 /// is renamed in place: the same endpoint, now under the session's id, with what
-/// a peer sent before the rename still waiting in the inbox.
+/// a peer sent before the rename is still waiting on the mailbox.
 #[tokio::test]
-async fn a_new_session_keeps_its_registration_and_inbox_when_it_gets_an_id() {
+async fn a_new_session_keeps_its_registration_and_queued_peer_when_it_gets_an_id() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     let provisional = started_provisional(&mut h).await;
@@ -224,12 +248,12 @@ async fn a_new_session_keeps_its_registration_and_inbox_when_it_gets_an_id() {
         find(&sender, &provisional).await.is_none(),
         "the provisional id is gone"
     );
-    assert_eq!(h.app.messaging.pending(), 1, "the inbox carried over");
+    assert_eq!(h.app.messaging.pending(), 1, "the mailbox carried it over");
     sender.close().await;
 }
 
 #[tokio::test]
-async fn a_busy_session_takes_one_peer_message_at_a_time() {
+async fn a_busy_session_leaves_peer_messages_on_its_mailbox() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     let id = started(&mut h, "busy target").await;
@@ -243,30 +267,35 @@ async fn a_busy_session_takes_one_peer_message_at_a_time() {
     }
     assert_eq!(h.app.messaging.pending(), 2);
 
+    // A running turn drains the mailbox itself, so the wake has nothing to do:
+    // both messages stay queued for it rather than being moved anywhere.
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     h.app.maybe_deliver_peer();
     h.app.maybe_deliver_peer();
     assert_eq!(
         h.app.registry.pending(hrdr_agent::MAIN_KEY).len(),
-        1,
-        "only one peer message waits behind the running turn"
+        2,
+        "both peer messages wait for the running turn's next drain"
     );
     assert_eq!(
         h.app.messaging.pending(),
-        1,
-        "the rest stays in the bounded inbox"
+        2,
+        "the mailbox is the only queue, and it still holds both"
     );
     sender.close().await;
 }
 
+/// A quit with a turn running counts what that turn's cancel discards: the
+/// count is taken before the cancel drains the mailbox, so `close()` at exit
+/// finds nothing to add.
 #[tokio::test]
-async fn exit_counts_the_queued_peer_message_and_the_inbox_as_undelivered() {
+async fn a_quit_during_a_turn_counts_the_peer_messages_it_cancels() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     let id = started(&mut h, "exiting target").await;
     let sender = peer("exit-sender").await;
     let target = find(&sender, &id).await.unwrap();
-    for text in ["queued", "in the inbox"] {
+    for text in ["queued", "in the mailbox"] {
         assert_eq!(
             sender.send(&target, text.into()).await.unwrap(),
             SendStatus::Accepted
@@ -274,21 +303,82 @@ async fn exit_counts_the_queued_peer_message_and_the_inbox_as_undelivered() {
     }
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     h.app.maybe_deliver_peer();
-    assert_eq!(h.app.registry.pending_peers(hrdr_agent::MAIN_KEY), 1);
-    assert_eq!(h.app.messaging.pending(), 1);
+    assert_eq!(h.app.registry.pending_peers(hrdr_agent::MAIN_KEY), 2);
+    assert_eq!(h.app.messaging.pending(), 2);
 
-    // The quit cancels the running turn, so neither message reaches the agent:
-    // the queued one is discarded with the turn, and nothing more is taken from
-    // the inbox on the way out.
+    // The quit cancels the running turn, which takes and discards what the
+    // mailbox held; nothing more is delivered on the way out.
     h.app.request_quit();
     h.app.maybe_deliver_peer();
-    assert_eq!(h.app.messaging.pending(), 1, "the inbox is left alone");
+    assert_eq!(
+        h.app.messaging.pending(),
+        0,
+        "the cancelled turn took what the mailbox held"
+    );
     h.app.shutdown_messaging().await;
     assert_eq!(h.app.messaging.undelivered_on_exit, 2);
     assert!(
         find(&sender, &id).await.is_none(),
         "the exiting session leaves discovery"
     );
+    sender.close().await;
+}
+
+/// An idle quit owes the sender of every peer message the mailbox still holds,
+/// counted once by the closing runtime.
+#[tokio::test]
+async fn an_idle_quit_counts_the_peer_message_the_mailbox_still_holds() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let id = started(&mut h, "idle exit target").await;
+    let sender = peer("idle-exit-sender").await;
+    let target = find(&sender, &id).await.unwrap();
+    assert_eq!(
+        sender.send(&target, "unread".into()).await.unwrap(),
+        SendStatus::Accepted
+    );
+    assert!(!h.app.running());
+    assert_eq!(h.app.messaging.pending(), 1);
+
+    // Nothing is running, so nothing cancels the message: it is still on the
+    // mailbox when the runtime closes, and that count is the whole report.
+    h.app.request_quit();
+    h.app.shutdown_messaging().await;
+    assert_eq!(h.app.messaging.undelivered_on_exit, 1);
+    sender.close().await;
+}
+
+/// Replacing the session takes its peer messages with it: they were addressed
+/// to the id being replaced, so they are discarded and the notice says how
+/// many — and the next runtime does not deliver them.
+#[tokio::test]
+async fn a_rotation_discards_and_reports_the_peer_messages_of_the_replaced_session() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let id = started(&mut h, "rotating target").await;
+    let sender = peer("rotation-sender").await;
+    let target = find(&sender, &id).await.unwrap();
+    for text in ["first", "second"] {
+        assert_eq!(
+            sender.send(&target, text.into()).await.unwrap(),
+            SendStatus::Accepted
+        );
+    }
+    assert_eq!(h.app.messaging.pending(), 2);
+
+    // A different session id rotates the registration, closing the old runtime.
+    h.app.state_mut().id = Some("replacement-session".into());
+    h.app.sync_messaging();
+    h.wait_for("the rotation notice", |msg| {
+        matches!(msg, TurnMsg::System(text)
+            if text.contains("2 peer message(s) for the previous session"))
+    })
+    .await;
+    assert!(
+        h.app.mailbox.is_empty(),
+        "the replaced session's peers are discarded, not carried into the new one"
+    );
+    assert_eq!(h.app.messaging.pending(), 0);
     sender.close().await;
 }
 
@@ -379,9 +469,12 @@ async fn the_model_lists_other_sessions_and_messages_one_as_this_session() {
     .await
     .unwrap();
     assert!(sent.contains("\"accepted\""), "{sent}");
-    let delivered = recipient.dequeue().expect("the message was queued");
-    assert_eq!(delivered.body, "rebase done");
-    let sender = delivered.sender;
+    let delivered = recipient.next().expect("the message was queued");
+    assert_eq!(delivered.body.sent, "rebase done");
+    let sender = match delivered.from {
+        hrdr_agent::Origin::Peer(sender) => sender,
+        other => panic!("the delivered message must carry its sender, got {other:?}"),
+    };
     assert_eq!(sender.session_id, id, "the runtime names the sender");
     assert_eq!(sender.cwd, h.app.dir_cwd.display().to_string());
 
@@ -458,16 +551,17 @@ async fn two_sessions_with_one_id_and_cwd_are_not_guessed_between() {
     let id = format!("twin-{}", std::process::id());
     let mut twins = Vec::new();
     for _ in 0..2 {
-        twins.push(
-            Messaging::start(
-                UserDirectory::open().unwrap(),
-                id.clone(),
-                "twin".into(),
-                "/twin".into(),
-            )
-            .await
-            .unwrap(),
-        );
+        let mailbox = hrdr_agent::Mailbox::new();
+        let runtime = Messaging::start(
+            UserDirectory::open().unwrap(),
+            id.clone(),
+            "twin".into(),
+            "/twin".into(),
+            mailbox.clone(),
+        )
+        .await
+        .unwrap();
+        twins.push((runtime, mailbox));
     }
     let send = MessageSessionTool {
         view: h.app.messaging.view(),
@@ -479,8 +573,8 @@ async fn two_sessions_with_one_id_and_cwd_are_not_guessed_between() {
     .await
     .unwrap_err();
     assert!(error.to_string().contains("more than one"), "{error}");
-    for twin in &twins {
-        assert!(twin.dequeue().is_none());
+    for (twin, mailbox) in &twins {
+        assert!(mailbox.is_empty(), "an ambiguous send reaches neither twin");
         twin.close().await;
     }
 }
@@ -581,5 +675,60 @@ async fn a_peer_message_arriving_before_done_is_run_after_it() {
     let texts = peer_texts(&h);
     assert_eq!(texts.len(), 1, "{texts:?}");
     assert!(texts[0].contains("check the logs"));
+    sender.close().await;
+}
+
+/// A stale start that finishes after another runtime is already active on
+/// `self.mailbox` must shut down without draining peer messages queued for the
+/// active session.
+#[tokio::test]
+async fn a_stale_start_with_an_active_runtime_preserves_queued_peer_messages() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let id = started(&mut h, "live session").await;
+    let sender = peer("active-sender").await;
+    let target = find(&sender, &id).await.unwrap();
+    assert_eq!(
+        sender.send(&target, "keep me".into()).await.unwrap(),
+        SendStatus::Accepted
+    );
+    assert_eq!(h.app.messaging.pending(), 1);
+
+    let stale = std::sync::Arc::new(
+        Messaging::start(
+            UserDirectory::open().unwrap(),
+            "stale-session".into(),
+            "stale".into(),
+            "/stale".into(),
+            h.app.mailbox.clone(),
+        )
+        .await
+        .unwrap(),
+    );
+    h.app.on_messaging_started(
+        super::super::messaging::Published {
+            id: "stale-session".into(),
+            name: "stale".into(),
+            cwd: "/stale".into(),
+        },
+        false,
+        Ok(stale.clone()),
+    );
+
+    assert!(
+        !stale.is_open(),
+        "the stale runtime stopped accepting immediately"
+    );
+    assert!(h.app.messaging.is_active());
+    assert_eq!(
+        h.app.messaging.pending(),
+        1,
+        "peer messages queued for the active session survive a stale start"
+    );
+    assert_eq!(
+        h.app.mailbox.first_peer().map(|(_, body)| body),
+        Some("keep me".to_string())
+    );
+    stale.close().await;
     sender.close().await;
 }

@@ -1169,11 +1169,6 @@ impl AgentRegistry {
         })
     }
 
-    /// Whether a peer message is waiting on the agent's queue.
-    pub fn has_pending_peer(&self, key: u64) -> bool {
-        self.pending_peers(key) > 0
-    }
-
     /// How many **user** messages are waiting on agent `key`'s queue. Peer,
     /// tool and system deliveries are excluded: the Ctrl+Enter flush delivers
     /// what the user queued and leaves everything else to the normal queue.

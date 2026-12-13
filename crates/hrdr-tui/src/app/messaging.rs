@@ -1,10 +1,10 @@
 //! Session messaging: publish this session to the user's other hrdr sessions,
 //! keep its registration in step with the session, and deliver what peers send.
 //!
-//! Peer messages wait in the runtime's bounded inbox until the agent can take
-//! them. An idle agent is woken by one; a busy agent gets one at a time on its
-//! steering queue, the next only once the agent has read the last, so the
-//! inbox's byte and count limits still bound everything waiting for it.
+//! Peer messages go straight onto the session's own mailbox — the one queue
+//! every message to the agent shares, with the bounds that decide what a sender
+//! is answered. An idle agent is woken by one; a busy agent's run loop drains
+//! the mailbox before each request, the way it does every other message.
 
 use super::messaging_tools::{MessageSessionTool, SessionsTool};
 use super::*;
@@ -106,7 +106,7 @@ pub(crate) struct MessagingState {
     /// terminal is restored.
     pub(crate) undelivered_on_exit: usize,
     /// When wake tracing is enabled, log the next `maybe_deliver_peer` decision
-    /// even if the inbox appears empty (e.g. right after `PeerReady` or
+    /// even if the mailbox holds no peer message (e.g. right after `PeerReady` or
     /// `MessagingStarted`).
     trace_next_delivery: bool,
 }
@@ -253,7 +253,7 @@ impl App {
     /// A session with no id yet is published under [`provisional_session_id`].
     /// When its first message mints the real id, the same registration is
     /// renamed rather than rotated: it is the same conversation, so the endpoint
-    /// and any message already waiting in its inbox carry over.
+    /// and any message already waiting on its mailbox carry over.
     pub(crate) fn sync_messaging(&mut self) {
         if !self.messaging.enabled {
             return;
@@ -323,11 +323,15 @@ impl App {
             });
             return;
         }
+        // The runtime delivers straight onto the session's own mailbox — the one
+        // the registry's main entry holds — so a peer message lands on the same
+        // queue a typed one does.
+        let mailbox = self.mailbox.clone();
         tokio::spawn(async move {
             let Published { id, name, cwd } = wanted.clone();
             let result = async {
                 let directory = hrdr_tools::local_ipc::UserDirectory::open()?;
-                hrdr_agent::messaging::Messaging::start(directory, id, name, cwd).await
+                hrdr_agent::messaging::Messaging::start(directory, id, name, cwd, mailbox).await
             }
             .await;
             let _ = tx
@@ -374,7 +378,15 @@ impl App {
                         active.runtime.pending()
                     ));
                 }
-                if moved_on || had_active {
+                if had_active {
+                    // Another runtime is already live on `self.mailbox`: stop
+                    // and shut down the redundant one without draining peer
+                    // messages queued for the active session.
+                    active.runtime.stop_accepting();
+                    tokio::spawn(async move {
+                        active.runtime.close().await;
+                    });
+                } else if moved_on {
                     self.close_messaging(active);
                 } else {
                     self.forward_arrivals(active.runtime.clone());
@@ -492,11 +504,21 @@ impl App {
         });
     }
 
-    /// Close a runtime the session no longer publishes, reporting what it drops.
+    /// Close a runtime the session no longer publishes. A peer message addressed
+    /// to a session being replaced has nowhere to go: admission is stopped first
+    /// so no in-flight worker can enqueue another message after the drain, then
+    /// the peer messages are taken off the mailbox the next runtime will share,
+    /// so nothing is delivered under the new registration and nothing is counted
+    /// twice at exit.
     fn close_messaging(&self, previous: ActiveMessaging) {
+        previous.runtime.stop_accepting();
+        let undelivered = self
+            .mailbox
+            .take_all(|envelope| envelope.from.is_peer())
+            .len();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let undelivered = previous.runtime.close().await;
+            previous.runtime.close().await;
             if undelivered > 0 {
                 let _ = tx
                     .send(TurnMsg::System(format!(
@@ -507,18 +529,21 @@ impl App {
         });
     }
 
-    /// Close the runtime as the app exits, counting the messages it drops: those
-    /// still in its inbox, and the one already queued behind a turn the quit
-    /// cancels.
+    /// Close the runtime as the app exits, counting the peer messages it leaves
+    /// undelivered. The count is the mailbox's — one queue holds them all now, so
+    /// nothing is added for a message already standing behind the cancelled turn.
     pub(crate) async fn shutdown_messaging(&mut self) {
         if let Some(active) = self.messaging.take_active() {
-            self.messaging.undelivered_on_exit +=
-                active.runtime.close().await + self.registry.pending_peers(hrdr_agent::MAIN_KEY);
+            self.messaging.undelivered_on_exit += active.runtime.close().await;
         }
     }
 
-    /// Hand the agent the next peer message it can take: wake it when idle, or
-    /// queue one behind its current turn when it holds none already.
+    /// Wake the agent for a peer message waiting on its mailbox.
+    ///
+    /// An idle agent needs the turn launched; a busy one needs nothing, because
+    /// its run loop drains the mailbox before each request. A turn whose `Done`
+    /// is still in flight counts as running: the message stays queued, and that
+    /// `Done` relaunches for what the mailbox holds.
     pub(crate) fn maybe_deliver_peer(&mut self) {
         let trace_enabled = messaging_trace_path().is_some();
         let pending = if trace_enabled {
@@ -531,7 +556,7 @@ impl App {
         };
         let trace = trace_enabled
             && (std::mem::take(&mut self.messaging.trace_next_delivery) || pending > 0);
-        // Once quitting, what is left stays in the inbox for the exit report.
+        // Once quitting, what is left stays on the mailbox for the exit report.
         if self.should_quit {
             if trace {
                 trace_wake(format_args!(
@@ -556,66 +581,43 @@ impl App {
             }
             return;
         }
-        let Some(active) = self.messaging.active.as_ref() else {
+        if self.messaging.active.is_none() {
             if trace {
                 trace_wake("maybe_deliver_peer no_active");
             }
             return;
-        };
-        // A turn whose `Done` is still in flight counts as running: the agent is
-        // already marked idle then, but launching here would race that `Done`,
-        // which relaunches for anything left on the queue anyway.
+        }
         let running = self.running() || self.turn_handle.is_some();
-        if running && self.registry.has_pending_peer(hrdr_agent::MAIN_KEY) {
+        if running {
             if trace {
                 trace_wake(format_args!(
-                    "maybe_deliver_peer busy_with_pending_peer pending={pending} agent_running={} has_turn_handle={}",
+                    "maybe_deliver_peer busy pending={pending} agent_running={} has_turn_handle={}",
                     self.running(),
                     self.turn_handle.is_some()
                 ));
             }
             return;
         }
-        let Some(message) = active.runtime.dequeue() else {
+        // The runtime put the message on the mailbox already, so there is
+        // nothing to move: the queued peer envelope only has to wake the agent.
+        let Some((_, body)) = self.mailbox.first_peer() else {
             if trace {
                 trace_wake(format_args!(
-                    "maybe_deliver_peer inbox_empty pending={pending} running={running}"
+                    "maybe_deliver_peer no_peer_pending pending={pending} running={running}"
                 ));
             }
             return;
         };
-        let remaining = if trace_enabled {
-            active.runtime.pending()
-        } else {
-            0
-        };
-        if !running {
-            // A message can now wake a session nobody has typed into yet. Claim its
-            // id before the turn, as a typed first message does, so a sub-agent the
-            // turn spawns has its transcript directory.
-            self.reserve_session_id(&message.body);
-        }
-        let status = self
-            .registry
-            .enqueue(hrdr_agent::MAIN_KEY, hrdr_agent::Envelope::peer(message));
-        if status != hrdr_agent::messaging::SendStatus::Accepted {
-            // The mailbox is bounded: the message was accepted on arrival and has
-            // nowhere to go now, so say so rather than drop it in silence.
-            self.system("a peer message was not delivered: the agent's queue is full".to_string());
-            return;
-        }
-        if !running {
-            if trace_enabled {
-                trace_wake(format_args!(
-                    "maybe_deliver_peer dequeued -> launch_turn remaining_pending={remaining}"
-                ));
-            }
-            self.launch_turn();
-        } else if trace_enabled {
+        // A message can now wake a session nobody has typed into yet. Claim its
+        // id before the turn, as a typed first message does, so a sub-agent the
+        // turn spawns has its transcript directory.
+        self.reserve_session_id(&body);
+        if trace_enabled {
             trace_wake(format_args!(
-                "maybe_deliver_peer dequeued -> queued behind running turn remaining_pending={remaining}"
+                "maybe_deliver_peer peer queued -> launch_turn pending={pending}"
             ));
         }
+        self.launch_turn();
     }
 }
 

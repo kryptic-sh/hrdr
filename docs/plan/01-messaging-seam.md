@@ -1,10 +1,10 @@
 # 01 — One messaging seam
 
-Status: **design drafted — implementation starting** (started 2026-12-02; code
-trace 2026-12-08; Step 2 design note 2026-12-13). The five open questions below
-are answered with recommendations in
-[Design note (Step 2)](#design-note-step-2), and implementation proceeds on
-those answers unless the owner says otherwise.
+Status: **implementation: slices 1–5 landed, slice 6 open** (started 2026-12-02;
+code trace 2026-12-08; Step 2 design note 2026-12-13; `local_ipc` behind the
+seam 2026-12-13). The five open questions below are answered with
+recommendations in [Design note (Step 2)](#design-note-step-2), and
+implementation proceeds on those answers unless the owner says otherwise.
 
 Order: this first, then
 [03 — Peer messaging across machines](03-remote-messaging.md), then
@@ -322,15 +322,21 @@ which keeps the session file's origin names unchanged.
 ### Answers
 
 **Q1 — queue ownership: the mailbox owns it.** Policy is identical on both
-transports: bounds, ordering, one message at a time on a busy agent, peer
-entries never merged. Today that policy exists twice — in the registry
-(`AgentRegistry::enqueue` merging adjacent non-peer `Steer`s,
-`take_newest_human_pending` skipping peers) and in the IPC layer
-(`messaging::State.inbox` with `MAX_INBOX_MESSAGES` / `MAX_INBOX_BYTES`, plus
-the TUI hand-off in `App::maybe_deliver_peer`). One queue type is what makes
-this one seam. The run loop keeps driving it: `Agent::run(steering)` becomes
-`Agent::run(mailbox)`, and `drain_steering` becomes a `try_recv` loop.
-`SendStatus::QueueFull` then means the mailbox is full, on every transport.
+transports: bounds, FIFO ordering, peer entries never merged. Today that policy
+exists twice — in the registry (`AgentRegistry::enqueue` merging adjacent
+non-peer `Steer`s, `take_newest_human_pending` skipping peers) and in the IPC
+layer (`messaging::State.inbox` with `MAX_INBOX_MESSAGES` / `MAX_INBOX_BYTES`,
+plus the TUI hand-off in `App::maybe_deliver_peer`). One queue type is what
+makes this one seam. The run loop keeps driving it: `Agent::run(steering)`
+becomes `Agent::run(mailbox)`, and `drain_steering` becomes a `try_recv` loop
+that takes **all** queued messages: they are delivered at the run loop's next
+drain, and the mailbox bound is what limits what waits. `SendStatus::QueueFull`
+then means the mailbox is full, on every transport.
+
+**Amended 2026-12-13:** "one message at a time on a busy agent" was the second
+inbox's artefact — it staggered the hand-off from the IPC inbox to the steering
+queue — not a delivery rule. The stagger went with the second queue, and every
+other origin already batched.
 
 **Q2 — cross-session child discovery: no.** `sessions` lists sessions. A child's
 address is handed out inside its own session by the registry, which is exactly
@@ -349,10 +355,14 @@ steer the main agent's turn. That satisfies "the main agent sees every such
 exchange and can intervene" without a second delivery path. A child never sees
 another child's DM: mailboxes are addressed, not broadcast.
 
-**Q5 — in-process delivery rules: unchanged, inherited.** Same bounds, same
-one-at-a-time rule on a busy agent, same wake of an idle agent, same report of
-undelivered messages on rotation and exit. They live in `Mailbox` once, and the
-in-process transport differs only in how the envelope reaches it.
+**Q5 — in-process delivery rules: inherited, minus the stagger.** Same bounds,
+same FIFO order, same wake of an idle agent, same report of undelivered messages
+on rotation and exit. They live in `Mailbox` once, and the in-process transport
+differs only in how the envelope reaches it.
+
+**Amended 2026-12-13:** "one message at a time on a busy agent" was the second
+inbox's rule, not a delivery rule. All queued messages are delivered at the run
+loop's next drain; the mailbox bound is what limits what waits.
 
 **Q6 — the existing seams: migrate both.** `task_steer` becomes a `send` on the
 child's mailbox (`Origin::User` — the main agent acts for the user, as
@@ -375,6 +385,16 @@ with `Origin::Tool` instead of a direct push into history.
   `Transport` with nothing above it changing. That it drops in without touching
   `Mailbox`, `Envelope` or the run loop is the test of this design.
 
+### Recorded (2026-12-13): the shared byte budget
+
+`MAX_INBOX_BYTES` counts a message as `sent.len() + display.len()`, and a peer
+message is no exception: its text is both fields, so a 64 KiB wire frame costs
+128 KiB and eight queued frames fill the 1 MiB bound. That budget is now the
+same one the user's own input spends, so a peer flood can make a typed message
+be refused — visibly, with the text and attachments handed back to the composer.
+Counting a peer body once instead is a later, deliberate change if it turns out
+to be wanted; it is not part of this migration.
+
 ### Migration slices
 
 1. `seam.rs`: `Address`, `AgentId`, `Origin`, `Envelope`, `Mailbox`,
@@ -388,9 +408,11 @@ with `Origin::Tool` instead of a direct push into history.
    `Agent::deliver_user_message` on it.
 4. Move `drain_background`'s delivery onto it, leaving the `BackgroundTask` row
    alone.
-5. Move `local_ipc` behind it: `Messaging` implements `Transport`, the state
-   inbox and the TUI hand-off are deleted, and `maybe_deliver_peer` becomes a
-   mailbox drain.
+5. Move inbound `local_ipc` delivery onto `Mailbox`: `Messaging::start` takes
+   the session's `Arc<Mailbox>` and pushes accepted peer messages directly onto
+   it, the state inbox and the TUI hand-off are deleted, and
+   `maybe_deliver_peer` only wakes an idle agent (a `Transport` impl for
+   `Messaging` is not part of slice 5).
 6. Tests: a child asks the parent and is answered; a session and a sub-agent
    exchange through the same path; the whole `local_ipc` suite unchanged.
 
@@ -425,6 +447,17 @@ burst of lines into one turn, and anything else is a distinct event that must
 keep its own provenance. Still open: `local_ipc` behind the seam, and the
 cross-transport tests.
 
+Slice 5 landed on 2026-12-13: `local_ipc` is behind the seam. `Messaging::start`
+takes the session's `Arc<Mailbox>` and delivers an authenticated message
+straight onto it as `Envelope::peer`, so the wire's `SendStatus` is the
+mailbox's and the IPC layer's `State.inbox`, its byte accounting,
+`Messaging::dequeue`, `Messaging::wait` and `AgentRegistry::has_pending_peer`
+are gone. The TUI's hand-off is a mailbox drain: `maybe_deliver_peer` only wakes
+an idle agent, and a running turn drains the queue itself. Headless's `feed` hop
+is gone; rotation takes a replaced session's peer messages off the shared
+mailbox and reports them; `/clear` reports what it discards, and a quit counts
+each peer once. Still open: slice 6, the cross-transport tests.
+
 ## Order of work
 
 1. **Investigation — done** (code trace 2026-12-08). Both messaging layers are
@@ -435,7 +468,9 @@ cross-transport tests.
    - **Q2 (cross-session child discovery):** answered _no_.
    - **Q4 (capabilities & visibility):** answered _a `peer_access` flag, and a
      transcript notice for child-to-child traffic_.
-   - **Q5 (in-process delivery rules):** answered _unchanged, inherited_.
+   - **Q5 (in-process delivery rules):** answered _inherited, minus the
+     staggered hand-off the second inbox made_; queued messages are delivered in
+     a batch at the run loop's next drain.
    - **Q6 (existing seams):** answered _migrate both onto the seam_.
 2. **Design note — done** (2026-12-13): the seam's types and the two transports,
    in [Design note (Step 2)](#design-note-step-2).

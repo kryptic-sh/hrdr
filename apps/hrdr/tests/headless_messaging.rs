@@ -71,6 +71,7 @@ async fn peer() -> Messaging {
         format!("headless-peer-{}", std::process::id()),
         "peer".into(),
         "/peer".into(),
+        hrdr_agent::Mailbox::new(),
     )
     .await
     .unwrap()

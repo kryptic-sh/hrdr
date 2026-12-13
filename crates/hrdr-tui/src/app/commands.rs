@@ -107,14 +107,21 @@ impl super::App {
     /// history and re-reads `AGENTS.md`; this resets the view + interaction
     /// state. The shared `/clear` command emits the confirmation line.
     pub(super) fn clear_all(&mut self) {
+        // A `/clear` replaces the conversation, so a peer message accepted for
+        // it has nowhere to go — and its sender was told `Accepted`. Count the
+        // exact peer envelopes drained here and report them after the
+        // transcript reset, which wipes the cancel path's own notice.
+        //
         // A running turn holds the agent mutex for its whole duration, so a
         // try_lock clear would silently no-op — and the turn's autosave would
         // then write the old history into a brand-new session. Cancel the turn
         // first, then clear through an awaited lock (the abort releases it at
         // the task's next yield).
-        if self.running() {
-            self.cancel_turn();
-        }
+        let mut discarded_peers = if self.running() {
+            self.cancel_turn()
+        } else {
+            0
+        };
         // `Agent::clear` re-reads `AGENTS.md` from disk: a *new* conversation starts
         // from what the project says now. (A *running* one is not re-seeded by a
         // turn's own bookkeeping — the agent that edited the file already has the
@@ -175,10 +182,24 @@ impl super::App {
         if reloaded {
             self.push_entry(Entry::notice(hrdr_app::PROJECT_DOCS_RELOADED_MSG));
         }
-        self.registry.clear_pending(hrdr_agent::MAIN_KEY);
+        discarded_peers += self
+            .registry
+            .drain_pending(hrdr_agent::MAIN_KEY)
+            .into_iter()
+            .filter(|envelope| envelope.from.is_peer())
+            .count();
         // The same mailbox the registry's entry drains, emptied here too so a
         // `/clear` before that entry exists still leaves nothing queued.
-        while self.mailbox.try_recv().is_some() {}
+        while let Some(envelope) = self.mailbox.try_recv() {
+            if envelope.from.is_peer() {
+                discarded_peers += 1;
+            }
+        }
+        if discarded_peers > 0 {
+            self.system(format!(
+                "Discarded {discarded_peers} queued peer message(s) whose senders were told they were accepted"
+            ));
+        }
         if let Ok(mut todos) = self.todos.lock() {
             todos.clear();
         }

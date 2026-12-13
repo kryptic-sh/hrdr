@@ -201,7 +201,7 @@ impl Tool for MessageSessionTool {
             SendStatus::Accepted => ("accepted", "queued for the recipient's agent"),
             SendStatus::QueueFull => (
                 "queue_full",
-                "the recipient's inbox is full; nothing was delivered",
+                "the recipient's mailbox is full; nothing was delivered",
             ),
             SendStatus::SessionChanged => (
                 "session_changed",

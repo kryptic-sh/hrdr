@@ -1042,12 +1042,14 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
         .build()
         .unwrap();
     let peer_id = format!("pty-peer-{}", std::process::id());
+    let peer_mailbox = hrdr_agent::Mailbox::new();
     let peer = rt
         .block_on(Messaging::start(
             UserDirectory::open().unwrap(),
             peer_id.clone(),
             "pty peer".into(),
             "/pty-peer".into(),
+            peer_mailbox.clone(),
         ))
         .unwrap();
     let tool = |id: &str, name: &str, args: &str| {
@@ -1094,7 +1096,7 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
 
     let start = Instant::now();
     let message = loop {
-        if let Some(message) = peer.dequeue() {
+        if let Some(message) = peer_mailbox.try_recv() {
             break message;
         }
         // The mock model says SENT_TO_PEER whatever `message_session`
@@ -1116,8 +1118,11 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
         );
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert_eq!(message.body, "PING_FROM_TUI");
-    let sender = message.sender;
+    assert_eq!(message.body.sent, "PING_FROM_TUI");
+    let sender = match message.from {
+        hrdr_agent::Origin::Peer(sender) => sender,
+        other => panic!("the delivered message must carry its sender, got {other:?}"),
+    };
     // Polled: under a loaded parallel run a live session's probe can miss its
     // deadline. Other tests' sessions share the directory and can share an id;
     // the id and cwd pair is what names one session, as `message_session` uses.
@@ -1203,6 +1208,7 @@ fn two_live_tuis_message_each_other() -> Result<(), String> {
             format!("pty-observer-{}", std::process::id()),
             "pty observer".into(),
             "/pty-observer".into(),
+            hrdr_agent::Mailbox::new(),
         ))
         .unwrap();
     let text = |id: &str, reply: &str| {
@@ -1323,8 +1329,8 @@ fn two_live_tuis_message_each_other() -> Result<(), String> {
 
 /// 12b. A live TUI that starts a new session stops publishing the old one and
 ///      publishes the new one under a fresh id; quitting it while a turn runs
-///      reports the peer messages it never delivered — the one queued behind
-///      the turn and the one still in its inbox.
+///      reports the peer messages it never delivered — those still waiting on
+///      its mailbox.
 #[test]
 fn a_switched_tui_session_republishes_and_its_exit_reports_undelivered_messages()
 -> Result<(), String> {
@@ -1345,6 +1351,7 @@ fn a_switched_tui_session_republishes_and_its_exit_reports_undelivered_messages(
             format!("pty-switch-peer-{}", std::process::id()),
             "pty switch peer".into(),
             "/pty-switch-peer".into(),
+            hrdr_agent::Mailbox::new(),
         ))
         .unwrap();
     let text =

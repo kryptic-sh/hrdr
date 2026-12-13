@@ -39,6 +39,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The Homebrew formula's description starts with a capital**: "Herder — fast,
   agentic coding harness for OpenAI-compatible models", as `brew style`
   requires. The AUR package and the Scoop manifest are unchanged.
+- **Peer messages go straight onto the agent's `Mailbox`.** `Messaging::start`
+  takes the session's `Arc<Mailbox>`, and an authenticated `Payload::Message` is
+  delivered as `Envelope::peer(...)` on it: the wire's `SendStatus` is the
+  mailbox's, so `QueueFull` now means the agent's own bounds. The local-IPC
+  layer's private inbox and its byte accounting are gone, the TUI's hand-off is
+  a mailbox drain that only wakes an idle agent, the headless `feed` hop is
+  gone, and rotation takes a replaced session's peer messages off the shared
+  mailbox and reports them. (`crates/hrdr-agent`, `crates/hrdr-tui`,
+  `apps/hrdr`).
+- **Queued messages are delivered in a batch.** The run loop's next drain takes
+  every message waiting on the mailbox, peers included; the old
+  one-peer-at-a-time stagger was the second inbox's hand-off, not a delivery
+  rule. The mailbox bound is what limits what waits. (`crates/hrdr-agent`).
+- **A peer message counts twice against the shared message budget.** A body is
+  counted as `sent` + `display` — equal for a peer, so a 64 KiB wire frame costs
+  128 KiB and eight queued frames fill the 1 MiB bound. That budget is now
+  shared with the user's own input, so a peer flood can make a typed message be
+  refused; the composer shows it and hands the text back. Counting a peer body
+  once is a later, deliberate change if it turns out to be wanted.
+  (`crates/hrdr-agent`).
 
 ### Removed
 
@@ -47,8 +67,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Steer::peer`, `Steer::peer(PeerMessage)` and `Envelope::from_steer` are
   removed, and an envelope's `Origin` is the only provenance — build one with
   `Envelope::user` or `Envelope::peer`. `AgentRegistry::enqueue` and
-  `AgentRegistry::send_prompt` take an `Envelope`, and `Messaging::dequeue`
-  returns the `PeerMessage` for its caller to wrap. (`crates/hrdr-agent`).
+  `AgentRegistry::send_prompt` take an `Envelope`. `Messaging::dequeue`,
+  `Messaging::wait` and `AgentRegistry::has_pending_peer` are gone with the IPC
+  layer's inbox: a frontend owns the mailbox it passes to `Messaging::start` and
+  drains that. (`crates/hrdr-agent`).
 
 ## [0.25.0] - 2026-12-12
 

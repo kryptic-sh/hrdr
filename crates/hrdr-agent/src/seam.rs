@@ -25,11 +25,10 @@ use crate::{PeerIdentity, PeerMessage, Steer};
 pub const MAX_INBOX_MESSAGES: usize = 128;
 
 /// Most bytes a [`Mailbox`] will queue, counted as the queued bodies'
-/// `sent.len() + display.len()` — attachments are **not** counted.
-///
-/// The local-IPC layer (`messaging`) spends this same budget but accounts a peer
-/// message as its body plus the sender metadata; moving that layer onto the
-/// mailbox unifies the two accountings in a later slice.
+/// `sent.len() + display.len()`. Every origin is counted the same way, a peer
+/// message included: its text rides in both fields, so a 64 KiB wire frame costs
+/// twice its length here. Attachments are **not** counted — they are the one
+/// part of a message this budget still ignores.
 pub const MAX_INBOX_BYTES: usize = 1024 * 1024;
 
 /// Who an [`Address`] names within a session.
@@ -275,6 +274,40 @@ impl Mailbox {
         let envelope = state.queue.remove(index)?;
         state.bytes -= envelope.len_bytes();
         Some(envelope)
+    }
+
+    /// Remove every queued envelope `matches` and return them, oldest first,
+    /// leaving the rest in order. The removed envelopes release their share of
+    /// the byte budget.
+    pub fn take_all(&self, mut matches: impl FnMut(&Envelope) -> bool) -> Vec<Envelope> {
+        let mut state = self.lock();
+        let mut taken = Vec::new();
+        let mut index = 0;
+        while index < state.queue.len() {
+            if matches(&state.queue[index]) {
+                let envelope = state
+                    .queue
+                    .remove(index)
+                    .expect("the index is inside the queue");
+                state.bytes -= envelope.len_bytes();
+                taken.push(envelope);
+            } else {
+                index += 1;
+            }
+        }
+        taken
+    }
+
+    /// The oldest queued peer envelope's sender and text, without cloning the
+    /// queue.
+    pub fn first_peer(&self) -> Option<(PeerIdentity, String)> {
+        self.lock()
+            .queue
+            .iter()
+            .find_map(|envelope| match &envelope.from {
+                Origin::Peer(sender) => Some((sender.clone(), envelope.body.sent.clone())),
+                _ => None,
+            })
     }
 }
 
@@ -752,6 +785,87 @@ mod tests {
             SendStatus::Accepted,
             "recv must release the received envelope's bytes"
         );
+    }
+
+    #[test]
+    fn take_all_takes_only_matching_envelopes_in_order_and_frees_their_bytes() {
+        let mailbox = Mailbox::new();
+        for envelope in [
+            user_envelope("human one"),
+            peer_envelope("peer one"),
+            user_envelope("human two"),
+            peer_envelope("peer two"),
+        ] {
+            assert_eq!(mailbox.send(envelope), SendStatus::Accepted);
+        }
+        assert_eq!(mailbox.len(), 4, "the fixtures do not merge");
+
+        let taken = mailbox.take_all(|envelope| envelope.from.is_peer());
+        let bodies: Vec<&str> = taken
+            .iter()
+            .map(|envelope| envelope.body.sent.as_str())
+            .collect();
+        assert_eq!(bodies, ["peer one", "peer two"], "oldest first");
+        let left: Vec<String> = mailbox
+            .snapshot()
+            .into_iter()
+            .map(|envelope| envelope.body.sent)
+            .collect();
+        assert_eq!(
+            left,
+            ["human one", "human two"],
+            "the rest keep their order"
+        );
+
+        // What it removed is available again, byte budget included.
+        let mailbox = Mailbox::new();
+        let half = MAX_INBOX_BYTES / 2;
+        for _ in 0..2 {
+            assert_eq!(
+                mailbox.send(sized_envelope(Origin::Peer(peer_identity()), half)),
+                SendStatus::Accepted
+            );
+        }
+        assert_eq!(
+            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), 1)),
+            SendStatus::QueueFull
+        );
+        assert_eq!(
+            mailbox.take_all(|envelope| envelope.from.is_peer()).len(),
+            2
+        );
+        assert_eq!(
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity()),
+                MAX_INBOX_BYTES
+            )),
+            SendStatus::Accepted,
+            "take_all releases the byte budget of what it removed"
+        );
+    }
+
+    #[test]
+    fn first_peer_names_the_oldest_peer_without_removing_it() {
+        let mailbox = Mailbox::new();
+        assert!(mailbox.first_peer().is_none());
+        assert_eq!(mailbox.send(user_envelope("human")), SendStatus::Accepted);
+        assert!(
+            mailbox.first_peer().is_none(),
+            "a human message is not a peer"
+        );
+        assert_eq!(
+            mailbox.send(peer_envelope("from one")),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send(peer_envelope("from two")),
+            SendStatus::Accepted
+        );
+
+        let (sender, text) = mailbox.first_peer().expect("a peer envelope");
+        assert_eq!(sender, peer_identity());
+        assert_eq!(text, "from one", "the oldest peer, not the newest");
+        assert_eq!(mailbox.len(), 3, "first_peer removes nothing");
     }
 
     #[test]

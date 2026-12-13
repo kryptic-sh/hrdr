@@ -2860,6 +2860,38 @@ async fn provenance_queue_cancel_restores_only_humans_and_reports_discarded_peer
     }
 }
 
+/// `/clear` replaces the conversation and drains the mailbox with it, so an
+/// accepted peer message is discarded — and said so. That holds on an idle
+/// session and over a running turn, whose cancel path reports into a transcript
+/// the reset wipes.
+#[tokio::test]
+async fn clear_reports_the_peer_messages_it_discards() {
+    for running in [false, true] {
+        let mut h = Harness::new(vec![]).await;
+        if running {
+            h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+        }
+        {
+            h.app.mailbox.send(queued_peer("first"));
+            h.app.mailbox.send(queued_peer("second"));
+        }
+        h.app.clear_all();
+        assert!(
+            h.app.mailbox.is_empty(),
+            "running={running}: the reset takes every queued message"
+        );
+        let reported = h
+            .app
+            .toasts
+            .history()
+            .any(|toast| toast.body.contains("Discarded 2 queued peer message"));
+        assert!(
+            reported,
+            "running={running}: a peer discard must be visible after the reset"
+        );
+    }
+}
+
 /// Up on an empty box takes a queued message back for editing — and TAKES it,
 /// rather than copying it.
 #[tokio::test]
