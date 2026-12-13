@@ -166,22 +166,15 @@ only the list. Delete a line when its question is answered.
   a parked call's transcript block is still settled as interrupted by the abort
   while its panel row says running — decide how the block should read ("moved to
   background #N").
-- **One messaging seam — slice 1 on main, slice 2 parked.** Slice 1 shipped
-  2026-12-13: `crates/hrdr-agent/src/seam.rs` holds the seam's types and the
-  queue policy (bounds, FIFO, the non-peer merge rule) that
-  `AgentRegistry::enqueue` and the IPC layer's `State.inbox` used to own
-  separately, and nothing uses it yet. Slice 2 — `SteeringQueue` replaced by the
-  mailbox across the registry, the run loop, delegation, the TUI and headless —
-  is committed on **`wip/messaging-seam-slice-b`** (`0591287`). It compiles and
-  its scoped suite is green
-  (`cargo nextest run -p hrdr-agent -p hrdr-tui -p hrdr --all-features`: 1771
-  passed, 6 skipped), but it has had no third review round and no workspace
-  gate, so it is parked, not delivered. What is left: review round 3 over the
-  two fixes made after round 2 (a `Record::Error` line in the transcript for the
-  early-failure arm, and `PromptDelivery::TooLarge` separated from `QueueFull`
-  via `Envelope::len_bytes`), then the full gate, then push. After that, plan
-  01's remaining slices: tool reports onto the seam, `local_ipc` behind it, and
-  the cross-transport tests.
+- **One messaging seam — slices 1 and 2 on main.** Slice 1 shipped 2026-12-13:
+  `crates/hrdr-agent/src/seam.rs` holds the seam's types and the queue policy
+  (bounds, FIFO, the non-peer merge rule) that `AgentRegistry::enqueue` and the
+  IPC layer's `State.inbox` used to own separately. Slice 2 landed 2026-12-13:
+  `SteeringQueue` replaced by `Mailbox` across the registry, the run loop,
+  delegation, the TUI and headless, and a refused send reported rather than
+  dropped. What is left is plan 01's last slices: `drain_background`'s delivery
+  onto the seam (deciding the same-origin merge rule recorded below it),
+  `local_ipc` behind the seam, and the cross-transport tests.
 - **A merge drops the incoming envelope's `Origin`.** `Mailbox::send` merges an
   adjacent non-peer envelope into the back entry and keeps that entry's origin,
   so an `Origin::Tool` report merged onto a queued `Origin::User` steer is

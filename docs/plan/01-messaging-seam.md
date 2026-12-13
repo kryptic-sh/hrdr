@@ -399,6 +399,13 @@ Slice 1 landed on 2026-12-13: `crates/hrdr-agent/src/seam.rs` adds `Address`,
 `AgentId`, `Origin`, `Envelope`, `Mailbox`, `Transport` and `InProcess`. Nothing
 uses it yet.
 
+Slice 2 landed on 2026-12-13: `SteeringQueue` is gone — `Mailbox` is held per
+entry by `AgentRegistry` and threaded through `Agent::run`/`drain_steering`,
+delegation, the TUI and headless, and a refused send is reported back
+(`QueueFull`, or `PromptDelivery::TooLarge` on `Envelope::len_bytes`) instead of
+dropped. Still open: slices 3–5 — tool reports onto the seam, `local_ipc` behind
+it, and the cross-transport tests.
+
 ## Order of work
 
 1. **Investigation — done** (code trace 2026-12-08). Both messaging layers are
