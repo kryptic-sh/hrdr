@@ -166,12 +166,22 @@ only the list. Delete a line when its question is answered.
   a parked call's transcript block is still settled as interrupted by the abort
   while its panel row says running — decide how the block should read ("moved to
   background #N").
-- **One messaging seam — remaining open design questions** — queue ownership
-  (Q1), cross-session child discovery (Q2), sub-agent grant/revoke, DM
-  surfacing, child-to-main visibility and sub-agent caps (Q4), in-process
-  delivery rules (Q5), and `task_steer`/`drain_background` migration (Q6).
-  _Session coordination and queued work → Queue item 6 /
-  [docs/plan/01-messaging-seam.md](plan/01-messaging-seam.md)._
+- **One messaging seam — slice 1 landed, slices 2–5 open.** Slice 1 shipped
+  2026-12-13: `crates/hrdr-agent/src/seam.rs` holds the seam's types and the
+  queue policy (bounds, FIFO, the non-peer merge rule) that
+  `AgentRegistry::enqueue` and the IPC layer's `State.inbox` used to own
+  separately, and nothing uses it yet. Remaining, in order, in
+  [plan 01](plan/01-messaging-seam.md): migrate sub-agent steering and
+  `task_steer` onto the mailbox, then `drain_background`'s delivery, then
+  `local_ipc` behind the seam, then the cross-transport tests.
+- **A merge drops the incoming envelope's `Origin`.** `Mailbox::send` merges an
+  adjacent non-peer envelope into the back entry and keeps that entry's origin,
+  so an `Origin::Tool` report merged onto a queued `Origin::User` steer is
+  recorded as `User`; only non-`User` origins are written to the session file
+  (`Session::save`'s `origin` field), so the tool marker is also lost on resume.
+  Exact parity with `AgentRegistry::enqueue` today, so nothing regressed —
+  decide with slice 3, which gives tool reports `Origin::Tool`, whether the rule
+  becomes "merge only same-origin" or stays "any non-peer pair".
 - **`git branch -D` guard vs explicit user approval** — build a per-call
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
