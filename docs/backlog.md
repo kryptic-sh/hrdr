@@ -166,14 +166,22 @@ only the list. Delete a line when its question is answered.
   a parked call's transcript block is still settled as interrupted by the abort
   while its panel row says running — decide how the block should read ("moved to
   background #N").
-- **One messaging seam — slice 1 landed, slices 2–5 open.** Slice 1 shipped
+- **One messaging seam — slice 1 on main, slice 2 parked.** Slice 1 shipped
   2026-12-13: `crates/hrdr-agent/src/seam.rs` holds the seam's types and the
   queue policy (bounds, FIFO, the non-peer merge rule) that
   `AgentRegistry::enqueue` and the IPC layer's `State.inbox` used to own
-  separately, and nothing uses it yet. Remaining, in order, in
-  [plan 01](plan/01-messaging-seam.md): migrate sub-agent steering and
-  `task_steer` onto the mailbox, then `drain_background`'s delivery, then
-  `local_ipc` behind the seam, then the cross-transport tests.
+  separately, and nothing uses it yet. Slice 2 — `SteeringQueue` replaced by the
+  mailbox across the registry, the run loop, delegation, the TUI and headless —
+  is committed on **`wip/messaging-seam-slice-b`** (`0591287`). It compiles and
+  its scoped suite is green
+  (`cargo nextest run -p hrdr-agent -p hrdr-tui -p hrdr --all-features`: 1771
+  passed, 6 skipped), but it has had no third review round and no workspace
+  gate, so it is parked, not delivered. What is left: review round 3 over the
+  two fixes made after round 2 (a `Record::Error` line in the transcript for the
+  early-failure arm, and `PromptDelivery::TooLarge` separated from `QueueFull`
+  via `Envelope::len_bytes`), then the full gate, then push. After that, plan
+  01's remaining slices: tool reports onto the seam, `local_ipc` behind it, and
+  the cross-transport tests.
 - **A merge drops the incoming envelope's `Origin`.** `Mailbox::send` merges an
   adjacent non-peer envelope into the back entry and keeps that entry's origin,
   so an `Origin::Tool` report merged onto a queued `Origin::User` steer is
@@ -182,6 +190,26 @@ only the list. Delete a line when its question is answered.
   Exact parity with `AgentRegistry::enqueue` today, so nothing regressed —
   decide with slice 3, which gives tool reports `Origin::Tool`, whether the rule
   becomes "merge only same-origin" or stays "any non-peer pair".
+- **`@file` read-state is marked before a send that can be refused.**
+  `prepare_outgoing_via` (`crates/hrdr-app/src/commands/helpers.rs`) calls
+  `mark_files_read` on the message's inlined `@file`s before `App::queue_main`
+  decides whether the message is queued, so a refused message (full mailbox, or
+  one message over the byte bound) leaves those files marked read although the
+  model never received them. The composer and the attachment bytes are already
+  restored on refusal; this is the last side effect one leaves. Moving the
+  marking to the accepted path changes `prepare_outgoing_via`'s contract for
+  every caller, so it wants its own change.
+- **A `thinking` toggle separate from verbose mode.** `App.verbose` (set by
+  `/verbose on`) both expands every tool result and renders the model's
+  reasoning blocks in full — `thinking_open` follows it — so there is no way to
+  read thinking without also expanding tool output, and no way to keep tool
+  output tight while watching the reasoning. Add a `thinking = true|false`
+  config key plus `HRDR_THINKING`, its clap flag, and a `/thinking` command that
+  flips it and reports like `/verbose` does (mirror the verbose accessor on
+  `hrdr-app`'s command host); render reasoning from that flag instead of from
+  `verbose`, so each works with the other off. Related: `verbose`'s own doc
+  comment claims the coupling is deliberate, so it needs rewriting with the
+  change.
 - **`git branch -D` guard vs explicit user approval** — build a per-call
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
