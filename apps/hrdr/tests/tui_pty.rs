@@ -1116,8 +1116,8 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
         );
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert_eq!(message.sent, "PING_FROM_TUI");
-    let sender = message.peer.expect("peer provenance");
+    assert_eq!(message.body, "PING_FROM_TUI");
+    let sender = message.sender;
     // Polled: under a loaded parallel run a live session's probe can miss its
     // deadline. Other tests' sessions share the directory and can share an id;
     // the id and cwd pair is what names one session, as `message_session` uses.

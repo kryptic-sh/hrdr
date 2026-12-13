@@ -1890,7 +1890,7 @@ mod tests {
         let mut events = Vec::new();
         agent
             .deliver_user_message(
-                crate::Steer::plain(typed),
+                crate::Envelope::user(crate::Steer::plain(typed)),
                 /*opening*/ true,
                 &mut |e| events.push(e),
             )
@@ -1919,7 +1919,7 @@ mod tests {
         // A mid-turn steer with the SAME matching text does not recall.
         agent
             .deliver_user_message(
-                crate::Steer::plain(typed),
+                crate::Envelope::user(crate::Steer::plain(typed)),
                 /*opening*/ false,
                 &mut |_| {},
             )
@@ -6921,10 +6921,10 @@ mod tests {
         let cfg = AgentConfig::default();
         let mut agent = Agent::new(cfg).unwrap();
         let mailbox = crate::Mailbox::new();
-        mailbox.send(crate::Envelope::from_steer(crate::Steer::plain(
+        mailbox.send(crate::Envelope::user(crate::Steer::plain(
             "use ripgrep instead",
         )));
-        mailbox.send(crate::Envelope::from_steer(crate::Steer::plain(
+        mailbox.send(crate::Envelope::user(crate::Steer::plain(
             "and skip the tests",
         )));
         assert!(Agent::has_steering(&mailbox));
@@ -6975,12 +6975,12 @@ mod tests {
             agent: "reviewer".into(),
         };
         for envelope in [
-            crate::Envelope::from_steer(crate::Steer::plain("human one")),
-            crate::Envelope::from_steer(crate::Steer::peer(crate::PeerMessage {
+            crate::Envelope::user(crate::Steer::plain("human one")),
+            crate::Envelope::peer(crate::PeerMessage {
                 sender: peer.clone(),
                 body: "peer one".into(),
-            })),
-            crate::Envelope::from_steer(crate::Steer::plain("human two")),
+            }),
+            crate::Envelope::user(crate::Steer::plain("human two")),
         ] {
             assert_eq!(
                 mailbox.send(envelope),

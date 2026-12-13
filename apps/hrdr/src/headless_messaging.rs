@@ -96,8 +96,8 @@ fn feed(runtime: &Messaging, mailbox: &Mailbox, refused: &AtomicUsize) {
     {
         return;
     }
-    if let Some(steer) = runtime.dequeue() {
-        note_refusal(mailbox.send(Envelope::from_steer(steer)), refused);
+    if let Some(message) = runtime.dequeue() {
+        note_refusal(mailbox.send(Envelope::peer(message)), refused);
     }
 }
 

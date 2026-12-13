@@ -153,7 +153,7 @@ async fn close_racing_delivery_preserves_every_accepted_message() {
         if let Ok(status) = status {
             assert_eq!(status, SendStatus::Accepted);
         }
-        assert_eq!(target.dequeue().unwrap().sent, "racing");
+        assert_eq!(target.dequeue().unwrap().body, "racing");
         assert!(target.dequeue().is_none());
         assert_eq!(target.close().await, 0);
     }
@@ -172,15 +172,15 @@ async fn native_sessions_preserve_attribution_and_idle_wakeup() {
     let ((), status) = tokio::join!(b.wait(), a.send(&target, "literal /command @file".into()));
     assert_eq!(status.unwrap(), SendStatus::Accepted);
     let message = b.dequeue().unwrap();
-    assert_eq!(message.sent, "literal /command @file");
+    assert_eq!(message.body, "literal /command @file");
     assert_eq!(
-        message.peer,
-        Some(PeerIdentity {
+        message.sender,
+        PeerIdentity {
             session_id: "a".into(),
             session_name: "duplicate".into(),
             cwd: "/one".into(),
             agent: "main".into()
-        })
+        }
     );
     assert!(b.dequeue().is_none());
     assert_eq!(
@@ -188,7 +188,7 @@ async fn native_sessions_preserve_attribution_and_idle_wakeup() {
         SendStatus::Accepted
     );
     timeout(DEADLINE, b.wait()).await.unwrap();
-    assert_eq!(b.dequeue().unwrap().sent, "before poll");
+    assert_eq!(b.dequeue().unwrap().body, "before poll");
 }
 
 #[tokio::test]
@@ -208,7 +208,7 @@ async fn native_inbox_count_bytes_and_utf8_limits() {
         SendStatus::QueueFull
     );
     for _ in 0..MAX_INBOX_MESSAGES {
-        assert_eq!(b.dequeue().unwrap().sent, "x");
+        assert_eq!(b.dequeue().unwrap().body, "x");
     }
     let text = "é".repeat(MAX_MESSAGE_BYTES / 2);
     let metadata_bytes = "a".len() + "duplicate".len() + "/one".len() + "main".len();
@@ -231,7 +231,7 @@ async fn native_inbox_count_bytes_and_utf8_limits() {
         SendStatus::QueueFull
     );
     assert_eq!(b.shared.state.lock().unwrap().bytes, MAX_INBOX_BYTES);
-    assert_eq!(b.dequeue().unwrap().sent, text);
+    assert_eq!(b.dequeue().unwrap().body, text);
     assert_eq!(
         a.send(&target, text.clone()).await.unwrap(),
         SendStatus::Accepted
@@ -261,7 +261,7 @@ async fn native_refresh_close_and_new_generation() {
         b.send(&a.descriptor(), "refreshed".into()).await.unwrap(),
         SendStatus::Accepted
     );
-    let peer = a.dequeue().unwrap().peer.unwrap();
+    let peer = a.dequeue().unwrap().sender;
     assert_eq!(peer.session_name, "renamed");
     assert_eq!(peer.cwd, "/three");
     // The rename keeps the endpoint but not the old id: an address naming it is
@@ -276,7 +276,7 @@ async fn native_refresh_close_and_new_generation() {
         SendStatus::Accepted
     );
     assert_eq!(b.close().await, 1);
-    assert_eq!(b.dequeue().unwrap().sent, "pending");
+    assert_eq!(b.dequeue().unwrap().body, "pending");
     assert!(b.dequeue().is_none());
     assert_eq!(b.close().await, 0);
     assert_eq!(
@@ -505,15 +505,15 @@ async fn native_cross_process_runtime_delivery_and_pid_rejection() {
             .success()
     );
     let message = parent.dequeue().unwrap();
-    assert_eq!(message.sent, "from child process");
+    assert_eq!(message.body, "from child process");
     assert_eq!(
-        message.peer,
-        Some(PeerIdentity {
+        message.sender,
+        PeerIdentity {
             session_id: "child".into(),
             session_name: "duplicate".into(),
             cwd: "/child".into(),
             agent: "main".into()
-        })
+        }
     );
     assert!(parent.dequeue().is_none());
 }
@@ -546,7 +546,7 @@ async fn a_message_waits_out_a_directory_held_past_the_wire_deadline() {
         SendStatus::Accepted
     );
     release.join().unwrap();
-    assert_eq!(b.dequeue().unwrap().sent, "through a busy directory");
+    assert_eq!(b.dequeue().unwrap().body, "through a busy directory");
     a.close().await;
     b.close().await;
 }

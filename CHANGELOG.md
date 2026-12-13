@@ -6,6 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **One messaging seam for every hop to an agent.** `crates/hrdr-agent` gains a
+  `seam` module — `Address`, `AgentId`, `Origin`, `Envelope`, `Mailbox`,
+  `Transport` and `InProcess`. A channel is an address plus a bounded, ordered,
+  policy-aware mailbox; an `Envelope` carries an `Origin` and a `Steer`; and a
+  transport only moves an envelope between addresses, never queues or applies
+  policy itself. (`crates/hrdr-agent`).
+
+### Changed
+
+- **Every message to an agent goes through its `Mailbox`.** The queue's bounds
+  and its merge rule for adjacent non-peer messages live on the mailbox once,
+  and a send it refuses is reported back instead of silently dropped:
+  `SendStatus::QueueFull`, or `PromptDelivery::QueueFull` /
+  `PromptDelivery::TooLarge` when the message alone is over the byte budget.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
+
+### Removed
+
+- **Breaking (pre-1.0): one carrier of provenance.** `hrdr_agent::SteeringQueue`
+  and `hrdr_agent::steering_queue` are gone in favour of `Mailbox`;
+  `Steer::peer`, `Steer::peer(PeerMessage)` and `Envelope::from_steer` are
+  removed, and an envelope's `Origin` is the only provenance — build one with
+  `Envelope::user` or `Envelope::peer`. `AgentRegistry::enqueue` and
+  `AgentRegistry::send_prompt` take an `Envelope`, and `Messaging::dequeue`
+  returns the `PeerMessage` for its caller to wrap. (`crates/hrdr-agent`).
+
 ## [0.25.0] - 2026-12-12
 
 ### Breaking

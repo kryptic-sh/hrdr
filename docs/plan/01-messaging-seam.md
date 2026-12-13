@@ -290,8 +290,7 @@ mailbox, carried by whichever transport reaches it.
 // crates/hrdr-agent/src/seam.rs
 pub enum AgentId { Main, Task(u64) }
 
-/// Where a message comes from. One field replaces today's pair of
-/// `Steer::peer` and the `MessageOrigin` chosen at push time.
+/// Where a message comes from — the single home for provenance.
 pub enum Origin {
     User,
     Peer(PeerIdentity),   // verified sender; framed and never user-processed
@@ -316,10 +315,9 @@ pub trait Transport: Send + Sync {
 ```
 
 `SendStatus` is the existing wire enum, reused: `Accepted`, `QueueFull`,
-`SessionChanged`, `Unavailable`. `Steer::peer` is folded into `Origin`, so
-provenance has one home; `MessageOrigin` is derived from `Origin` when the
-message is appended to history, which keeps the session file's origin names
-unchanged.
+`SessionChanged`, `Unavailable`. `Origin` is the only carrier of provenance;
+`MessageOrigin` is derived from it when the message is appended to history,
+which keeps the session file's origin names unchanged.
 
 ### Answers
 
@@ -405,6 +403,15 @@ delegation, the TUI and headless, and a refused send is reported back
 (`QueueFull`, or `PromptDelivery::TooLarge` on `Envelope::len_bytes`) instead of
 dropped. Still open: slices 3–5 — tool reports onto the seam, `local_ipc` behind
 it, and the cross-transport tests.
+
+Slice 3 landed on 2026-12-13: `Origin` is the only carrier of provenance —
+`Steer::peer`, `Steer::peer(PeerMessage)` and `Envelope::from_steer` are
+deleted, `Mailbox::send`'s two-way fold is gone and it stores an envelope's
+origin as given, and `Envelope::user`/`Envelope::peer` replace the bridge.
+`Agent::deliver_user_message` takes the envelope and routes on its origin, and
+`Messaging::dequeue` hands back the `PeerMessage` for its caller to wrap. Still
+open: the design note's remaining slices — `drain_background`'s report onto the
+seam, `local_ipc` behind it, and the cross-transport tests.
 
 ## Order of work
 

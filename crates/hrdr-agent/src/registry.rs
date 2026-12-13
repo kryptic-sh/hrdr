@@ -1212,39 +1212,33 @@ impl AgentRegistry {
         })
     }
 
-    /// Take the message at the head of agent `key`'s queue.
-    pub fn take_pending(&self, key: u64) -> Option<crate::Steer> {
+    /// Take the message at the head of agent `key`'s queue, provenance and all.
+    pub fn take_pending(&self, key: u64) -> Option<Envelope> {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
                 .and_then(|e| e.mailbox.try_recv())
-                .map(|envelope| envelope.body)
         })
     }
 
     /// Take the newest human message for editing, leaving every peer queued.
     /// Unlike [`Self::take_pending`], this skips peer deliveries rather than
     /// converting an agent's words into a human draft.
-    pub fn take_newest_human_pending(&self, key: u64) -> Option<crate::Steer> {
+    pub fn take_newest_human_pending(&self, key: u64) -> Option<Envelope> {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
                 .and_then(|e| e.mailbox.take_newest(|envelope| !envelope.from.is_peer()))
-                .map(|envelope| envelope.body)
         })
     }
 
     /// Atomically take all queued messages, retaining provenance for the caller
     /// to distinguish human drafts from peer deliveries.
-    pub fn drain_pending(&self, key: u64) -> Vec<crate::Steer> {
+    pub fn drain_pending(&self, key: u64) -> Vec<Envelope> {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .map(|e| {
-                    std::iter::from_fn(|| e.mailbox.try_recv())
-                        .map(|envelope| envelope.body)
-                        .collect()
-                })
+                .map(|e| std::iter::from_fn(|| e.mailbox.try_recv()).collect())
                 .unwrap_or_default()
         })
     }
@@ -1862,19 +1856,23 @@ mod tests {
         live.register(entry(1));
 
         // A peer delivery is not a human message: Ctrl+Enter must not flush it.
-        let mut peer = crate::Steer::plain("from another session");
-        peer.peer = Some(crate::PeerIdentity {
-            session_id: "s".to_string(),
-            session_name: "n".to_string(),
-            cwd: "/".to_string(),
-            agent: "main".to_string(),
-        });
-        live.enqueue(1, crate::Envelope::from_steer(peer));
+        live.enqueue(
+            1,
+            crate::Envelope::peer(crate::PeerMessage {
+                sender: crate::PeerIdentity {
+                    session_id: "s".to_string(),
+                    session_name: "n".to_string(),
+                    cwd: "/".to_string(),
+                    agent: "main".to_string(),
+                },
+                body: "from another session".to_string(),
+            }),
+        );
         assert_eq!(live.pending_humans(1), 0, "a peer is not a human steer");
 
         live.enqueue(
             1,
-            crate::Envelope::from_steer(crate::Steer::plain("typed by the user")),
+            crate::Envelope::user(crate::Steer::plain("typed by the user")),
         );
         assert_eq!(live.pending_humans(1), 1);
     }
@@ -1968,7 +1966,7 @@ mod tests {
         assert!(matches!(
             live.send_prompt(
                 key,
-                crate::Envelope::from_steer(crate::Steer::plain("keep going"))
+                crate::Envelope::user(crate::Steer::plain("keep going"))
             ),
             Some(PromptDelivery::Declined)
         ));
@@ -2142,7 +2140,7 @@ mod tests {
 
         let delivery = live.send_prompt(
             1,
-            crate::Envelope::from_steer(crate::Steer::plain("look at auth too")),
+            crate::Envelope::user(crate::Steer::plain("look at auth too")),
         );
         assert!(matches!(delivery, Some(PromptDelivery::Steered)));
         assert_eq!(
@@ -2169,10 +2167,7 @@ mod tests {
         let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
         for i in 0..crate::seam::MAX_INBOX_MESSAGES {
             assert_eq!(
-                mailbox.send(crate::Envelope::from_steer(peer_steer(
-                    "s",
-                    &format!("queued {i}")
-                ))),
+                mailbox.send(peer_envelope("s", &format!("queued {i}"))),
                 crate::messaging::SendStatus::Accepted
             );
         }
@@ -2180,7 +2175,7 @@ mod tests {
         assert!(matches!(
             live.send_prompt(
                 1,
-                crate::Envelope::from_steer(crate::Steer::plain("one too many"))
+                crate::Envelope::user(crate::Steer::plain("one too many"))
             ),
             Some(PromptDelivery::QueueFull)
         ));
@@ -2203,7 +2198,7 @@ mod tests {
 
         let text = "x".repeat(crate::seam::MAX_INBOX_BYTES);
         assert!(matches!(
-            live.send_prompt(1, crate::Envelope::from_steer(crate::Steer::plain(text))),
+            live.send_prompt(1, crate::Envelope::user(crate::Steer::plain(text))),
             Some(PromptDelivery::TooLarge)
         ));
         assert!(
@@ -2233,7 +2228,7 @@ mod tests {
 
         let delivery = live.send_prompt(
             1,
-            crate::Envelope::from_steer(crate::Steer::plain("now summarise")),
+            crate::Envelope::user(crate::Steer::plain("now summarise")),
         );
         assert!(matches!(delivery, Some(PromptDelivery::Declined)));
         assert!(!live.with(|v| v[0].running), "no turn was started on it");
@@ -2263,10 +2258,7 @@ mod tests {
             let window = live.retention_window();
             tokio::spawn(async move { live.await_steer(1, &notify, window).await })
         };
-        let delivery = live.send_prompt(
-            1,
-            crate::Envelope::from_steer(crate::Steer::plain("more work")),
-        );
+        let delivery = live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("more work")));
         assert!(
             matches!(delivery, Some(PromptDelivery::Steered)),
             "a retained run accepts the prompt"
@@ -2306,10 +2298,7 @@ mod tests {
             "the marker is gone, so nothing is addressable"
         );
         assert!(matches!(
-            live.send_prompt(
-                1,
-                crate::Envelope::from_steer(crate::Steer::plain("too late"))
-            ),
+            live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("too late"))),
             Some(PromptDelivery::Declined)
         ));
         assert!(
@@ -2692,10 +2681,7 @@ mod tests {
         // The run refused it by leaving, so the sender must hear the same thing:
         // accepted into nothing is exactly what must not happen.
         assert!(matches!(
-            live.send_prompt(
-                1,
-                crate::Envelope::from_steer(crate::Steer::plain("too late"))
-            ),
+            live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("too late"))),
             Some(PromptDelivery::Declined)
         ));
         assert!(
@@ -2724,10 +2710,7 @@ mod tests {
         };
 
         assert!(matches!(
-            live.send_prompt(
-                1,
-                crate::Envelope::from_steer(crate::Steer::plain("more work"))
-            ),
+            live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("more work"))),
             Some(PromptDelivery::Steered)
         ));
         assert!(
@@ -2794,11 +2777,8 @@ mod tests {
     fn a_prompt_to_a_released_agent_is_reported_not_swallowed() {
         let live = AgentRegistry::new();
         assert!(
-            live.send_prompt(
-                99,
-                crate::Envelope::from_steer(crate::Steer::plain("hello?"))
-            )
-            .is_none()
+            live.send_prompt(99, crate::Envelope::user(crate::Steer::plain("hello?")))
+                .is_none()
         );
     }
 
@@ -3296,7 +3276,7 @@ mod tests {
         let live = AgentRegistry::new();
         live.register(entry(1));
         live.begin_turn(1);
-        live.enqueue(1, crate::Envelope::from_steer(crate::Steer::plain("next")));
+        live.enqueue(1, crate::Envelope::user(crate::Steer::plain("next")));
 
         assert!(
             matches!(live.continue_or_finish(1), TurnEnd::Continue),
@@ -3314,8 +3294,8 @@ mod tests {
         );
     }
 
-    fn peer_steer(sender: &str, body: &str) -> crate::Steer {
-        crate::Steer::peer(crate::PeerMessage {
+    fn peer_envelope(sender: &str, body: &str) -> crate::Envelope {
+        crate::Envelope::peer(crate::PeerMessage {
             sender: crate::PeerIdentity {
                 session_id: sender.into(),
                 session_name: sender.into(),
@@ -3326,38 +3306,40 @@ mod tests {
         })
     }
 
-    fn assert_separate_queue(first: crate::Steer, second: crate::Steer) {
+    fn human_message(text: &str) -> crate::Envelope {
+        crate::Envelope::user(crate::Steer::plain(text))
+    }
+
+    fn assert_separate_queue(first: crate::Envelope, second: crate::Envelope) {
         let live = AgentRegistry::new();
         live.register(entry(1));
-        live.enqueue(1, crate::Envelope::from_steer(first.clone()));
-        live.enqueue(1, crate::Envelope::from_steer(second.clone()));
+        live.enqueue(1, first.clone());
+        live.enqueue(1, second.clone());
         for expected in [first, second] {
             let actual = live.take_pending(1).expect("each message stays queued");
-            assert_eq!(actual.peer, expected.peer);
-            assert_eq!(actual.display, expected.display);
-            assert_eq!(actual.sent, expected.sent);
+            assert_eq!(actual, expected);
         }
         assert!(live.take_pending(1).is_none());
     }
 
     #[test]
     fn provenance_queue_human_then_peer() {
-        assert_separate_queue(crate::Steer::plain("human"), peer_steer("a", "peer"));
+        assert_separate_queue(human_message("human"), peer_envelope("a", "peer"));
     }
 
     #[test]
     fn provenance_queue_peer_then_human() {
-        assert_separate_queue(peer_steer("a", "peer"), crate::Steer::plain("human"));
+        assert_separate_queue(peer_envelope("a", "peer"), human_message("human"));
     }
 
     #[test]
     fn provenance_queue_different_peers() {
-        assert_separate_queue(peer_steer("a", "first"), peer_steer("b", "second"));
+        assert_separate_queue(peer_envelope("a", "first"), peer_envelope("b", "second"));
     }
 
     #[test]
     fn provenance_queue_same_peer_stays_separate() {
-        assert_separate_queue(peer_steer("a", "first"), peer_steer("a", "second"));
+        assert_separate_queue(peer_envelope("a", "first"), peer_envelope("a", "second"));
     }
 
     #[test]
@@ -3366,10 +3348,7 @@ mod tests {
         live.register(entry(1));
         live.enqueue(
             1,
-            crate::Envelope::from_steer(peer_steer(
-                "sender\u{1b}[2J\u{202e}",
-                "body\r\u{1b}[2J\u{202e}",
-            )),
+            peer_envelope("sender\u{1b}[2J\u{202e}", "body\r\u{1b}[2J\u{202e}"),
         );
         let pending = live.pending(1);
         assert_eq!(pending.len(), 1);
@@ -3379,7 +3358,7 @@ mod tests {
         assert!(pending[0].contains("body"));
         assert!(!pending[0].contains(['\r', '\u{1b}', '\u{202e}']));
         assert_eq!(
-            live.take_pending(1).unwrap().display,
+            live.take_pending(1).unwrap().body.display,
             "body\r\u{1b}[2J\u{202e}"
         );
     }
@@ -3404,21 +3383,22 @@ mod tests {
         live.begin_turn(1);
         live.enqueue(
             1,
-            crate::Envelope::from_steer(
+            crate::Envelope::user(
                 crate::Steer::plain("first").with_attachments(vec![png("a.png")]),
             ),
         );
         live.enqueue(
             1,
-            crate::Envelope::from_steer(
+            crate::Envelope::user(
                 crate::Steer::plain("second").with_attachments(vec![png("b.png")]),
             ),
         );
 
         let merged = live.take_pending(1).expect("one merged message");
-        assert_eq!(merged.sent, "first\nsecond");
+        assert_eq!(merged.body.sent, "first\nsecond");
         assert_eq!(
             merged
+                .body
                 .attachments
                 .iter()
                 .map(|a| a.filename())
@@ -3444,7 +3424,7 @@ mod tests {
         live.register(entry(7));
         let (agent, mailbox) = live.handle(7).expect("a live sub-agent is addressable");
         // The mailbox is the one `run` drains, so a send is a mid-turn injection.
-        mailbox.send(crate::Envelope::from_steer(crate::Steer::plain("steer me")));
+        mailbox.send(crate::Envelope::user(crate::Steer::plain("steer me")));
         assert_eq!(mailbox.len(), 1);
         // And the agent itself is reachable for a further turn.
         assert!(agent.try_lock().is_ok());

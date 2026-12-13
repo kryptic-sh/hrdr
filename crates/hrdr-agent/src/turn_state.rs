@@ -57,7 +57,7 @@ impl Agent {
         for envelope in pending {
             // `opening = false`: no hook, so this never returns `Err`.
             let _ = self
-                .deliver_user_message(envelope.body, /*opening*/ false, on_event)
+                .deliver_user_message(envelope, /*opening*/ false, on_event)
                 .await;
         }
         delivered

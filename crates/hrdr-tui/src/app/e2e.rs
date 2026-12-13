@@ -2483,7 +2483,7 @@ async fn a_queued_message_rides_in_with_the_tool_results() {
         .registry
         .take_pending(hrdr_agent::MAIN_KEY)
         .expect("the agent takes it off its own queue");
-    h.inject(AgentEvent::Steered(taken.display));
+    h.inject(AgentEvent::Steered(taken.body.display));
     assert_eq!(
         user_entries(&h),
         ["actually, use ripgrep"],
@@ -2765,8 +2765,8 @@ async fn a_restored_steer_lands_above_what_is_being_typed() {
     assert_eq!(h.app.editor.content(), "queued thought\nhalf-typed");
 }
 
-fn queued_peer(body: &str) -> hrdr_agent::Steer {
-    hrdr_agent::Steer::peer(hrdr_agent::PeerMessage {
+fn queued_peer(body: &str) -> hrdr_agent::Envelope {
+    hrdr_agent::Envelope::peer(hrdr_agent::PeerMessage {
         sender: hrdr_agent::PeerIdentity {
             session_id: "peer-session".into(),
             session_name: "review".into(),
@@ -2785,21 +2785,17 @@ async fn provenance_queue_recall_skips_peers_and_preserves_their_order() {
     let second = queued_peer("second peer");
     h.app
         .mailbox
-        .send(hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::plain(
+        .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::plain(
             "older human",
         )));
+    h.app.mailbox.send(first.clone());
     h.app
         .mailbox
-        .send(hrdr_agent::Envelope::from_steer(first.clone()));
-    h.app
-        .mailbox
-        .send(hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::new(
+        .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::new(
             "expanded human",
             "newer human",
         )));
-    h.app
-        .mailbox
-        .send(hrdr_agent::Envelope::from_steer(second.clone()));
+    h.app.mailbox.send(second.clone());
     h.press(KeyCode::Up);
     assert_eq!(h.app.editor.content(), "newer human");
     h.app.editor.set_content("");
@@ -2813,9 +2809,7 @@ async fn provenance_queue_recall_skips_peers_and_preserves_their_order() {
     assert_eq!(h.app.editor.content(), "");
     for expected in [first, second] {
         let actual = h.app.registry.take_pending(hrdr_agent::MAIN_KEY).unwrap();
-        assert_eq!(actual.peer, expected.peer);
-        assert_eq!(actual.sent, expected.sent);
-        assert_eq!(actual.display, expected.display);
+        assert_eq!(actual, expected);
     }
     assert!(h.app.pending().is_empty());
 }
@@ -2826,24 +2820,16 @@ async fn provenance_queue_cancel_restores_only_humans_and_reports_discarded_peer
         let mut h = Harness::new(vec![]).await;
         h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
         {
-            h.app
-                .mailbox
-                .send(hrdr_agent::Envelope::from_steer(queued_peer(
-                    "peer\u{1b}[2J",
-                )));
+            h.app.mailbox.send(queued_peer("peer\u{1b}[2J"));
             if human {
                 h.app
                     .mailbox
-                    .send(hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::new(
+                    .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::new(
                         "expanded",
                         "human draft",
                     )));
             }
-            h.app
-                .mailbox
-                .send(hrdr_agent::Envelope::from_steer(queued_peer(
-                    "another peer",
-                )));
+            h.app.mailbox.send(queued_peer("another peer"));
         }
         h.app.editor.set_content("typing");
         h.app.cancel_turn();
@@ -2935,11 +2921,7 @@ async fn a_message_past_the_mailbox_bound_is_refused_visibly() {
     // queued turn, so it could never reach the bound.
     for i in 0..hrdr_agent::seam::MAX_INBOX_MESSAGES {
         assert_eq!(
-            h.app
-                .mailbox
-                .send(hrdr_agent::Envelope::from_steer(queued_peer(&format!(
-                    "peer {i}"
-                )))),
+            h.app.mailbox.send(queued_peer(&format!("peer {i}"))),
             hrdr_agent::messaging::SendStatus::Accepted
         );
     }
@@ -2993,11 +2975,7 @@ async fn a_refused_message_returns_its_attachment_and_is_not_announced() {
     // A full mailbox: the idle submit's opener cannot be taken.
     for i in 0..hrdr_agent::seam::MAX_INBOX_MESSAGES {
         assert_eq!(
-            h.app
-                .mailbox
-                .send(hrdr_agent::Envelope::from_steer(queued_peer(&format!(
-                    "peer {i}"
-                )))),
+            h.app.mailbox.send(queued_peer(&format!("peer {i}"))),
             hrdr_agent::messaging::SendStatus::Accepted
         );
     }
@@ -3164,7 +3142,7 @@ async fn every_transcript_row_is_rendered_through_the_block_path() {
     h.app.transcript_mut().push(Entry::diff("+added"));
     h.app.registry.enqueue(
         hrdr_agent::MAIN_KEY,
-        hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::plain("queued msg")),
+        hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("queued msg")),
     );
 
     let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
@@ -8222,7 +8200,7 @@ async fn done_reasserts_the_durable_session_id_after_a_busy_refresh() {
     // must see the durable id rather than the stale construction id.
     h.app.registry.enqueue(
         hrdr_agent::MAIN_KEY,
-        hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::plain("continue")),
+        hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("continue")),
     );
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     h.app.on_turn_msg(TurnMsg::Done(None));
@@ -15015,8 +14993,8 @@ async fn an_image_mentioned_mid_turn_rides_the_steer() {
         .registry
         .take_pending(hrdr_agent::MAIN_KEY)
         .expect("the mid-turn message is on the agent's queue");
-    assert_eq!(queued.attachments.len(), 1, "queued with its image");
-    assert_eq!(queued.attachments[0].filename(), "shot.png");
+    assert_eq!(queued.body.attachments.len(), 1, "queued with its image");
+    assert_eq!(queued.body.attachments[0].filename(), "shot.png");
     h.pump().await;
 }
 
@@ -15118,15 +15096,15 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         .take_pending(sub_key)
         .expect("the message reached the sub-agent's queue");
     assert_eq!(
-        queued.attachments.len(),
+        queued.body.attachments.len(),
         1,
         "the image went to the sub-agent, not to main"
     );
-    assert_eq!(queued.attachments[0].filename(), "shot.png");
+    assert_eq!(queued.body.attachments[0].filename(), "shot.png");
     assert!(
-        queued.sent.contains("Image 1: `shot.png`"),
+        queued.body.sent.contains("Image 1: `shot.png`"),
         "labelled for the sub-agent's model too: {:?}",
-        queued.sent
+        queued.body.sent
     );
     // And it went *there*: main's queue never saw it.
     assert!(
@@ -15420,7 +15398,7 @@ async fn a_finished_sub_agent_inside_its_window_is_steered_from_its_pane() {
         .registry
         .take_pending(sub_key)
         .expect("the message reached the retained sub-agent's queue");
-    assert_eq!(queued.sent, "one more thing");
+    assert_eq!(queued.body.sent, "one more thing");
     assert!(
         h.app.registry.take_pending(hrdr_agent::MAIN_KEY).is_none(),
         "the main agent was not sent the sub-agent's message"

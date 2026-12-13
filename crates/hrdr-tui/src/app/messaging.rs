@@ -576,7 +576,7 @@ impl App {
             }
             return;
         }
-        let Some(steer) = active.runtime.dequeue() else {
+        let Some(message) = active.runtime.dequeue() else {
             if trace {
                 trace_wake(format_args!(
                     "maybe_deliver_peer inbox_empty pending={pending} running={running}"
@@ -593,12 +593,11 @@ impl App {
             // A message can now wake a session nobody has typed into yet. Claim its
             // id before the turn, as a typed first message does, so a sub-agent the
             // turn spawns has its transcript directory.
-            self.reserve_session_id(&steer.sent);
+            self.reserve_session_id(&message.body);
         }
-        let status = self.registry.enqueue(
-            hrdr_agent::MAIN_KEY,
-            hrdr_agent::Envelope::from_steer(steer),
-        );
+        let status = self
+            .registry
+            .enqueue(hrdr_agent::MAIN_KEY, hrdr_agent::Envelope::peer(message));
         if status != hrdr_agent::messaging::SendStatus::Accepted {
             // The mailbox is bounded: the message was accepted on arrival and has
             // nowhere to go now, so say so rather than drop it in silence.

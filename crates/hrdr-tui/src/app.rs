@@ -2722,7 +2722,7 @@ impl App {
         // every message twice.
         let delivered = self
             .registry
-            .send_prompt(key, hrdr_agent::Envelope::from_steer(steer));
+            .send_prompt(key, hrdr_agent::Envelope::user(steer));
         self.sync_panes();
         match delivered {
             // It is the sub-agent's message now, so the transcript says what it
@@ -3342,7 +3342,10 @@ impl App {
         // whatever turn came next, minutes later. The composer is the one place
         // they are visible and under the user's control.
         let pending = self.registry.drain_pending(hrdr_agent::MAIN_KEY);
-        let peer_count = pending.iter().filter(|steer| steer.peer.is_some()).count();
+        let peer_count = pending
+            .iter()
+            .filter(|envelope| envelope.from.is_peer())
+            .count();
         if peer_count != 0 {
             self.push_entry(Entry::system(format!(
                 "Discarded {peer_count} queued peer messages on cancellation."
@@ -3350,8 +3353,8 @@ impl App {
         }
         let pending: Vec<String> = pending
             .into_iter()
-            .filter(|steer| steer.peer.is_none())
-            .map(|steer| steer.display)
+            .filter(|envelope| !envelope.from.is_peer())
+            .map(|envelope| envelope.body.display)
             .collect();
         if pending.is_empty() {
             self.push_entry(Entry::system(hrdr_app::cancel_message(0)));
@@ -3556,7 +3559,7 @@ impl App {
     fn queue_main(&mut self, steer: hrdr_agent::Steer) -> bool {
         let display = steer.display.clone();
         let attachments = steer.attachments.clone();
-        let envelope = hrdr_agent::Envelope::from_steer(steer);
+        let envelope = hrdr_agent::Envelope::user(steer);
         // An envelope over the whole byte budget is refused on an empty queue too,
         // so calling it a full queue would promise a retry that cannot work.
         if envelope.len_bytes() > hrdr_agent::seam::MAX_INBOX_BYTES {
@@ -3874,9 +3877,10 @@ impl App {
     /// was said to it rather than something waiting for the main agent.
     fn take_queued_into_input(&mut self) -> bool {
         let key = self.panes.active_pane().id.key();
-        let Some(steer) = self.registry.take_newest_human_pending(key) else {
+        let Some(envelope) = self.registry.take_newest_human_pending(key) else {
             return false;
         };
+        let steer = envelope.body;
         // The recalled text is a draft again, so keep the completion popup dormant
         // over it — the same reason `history_prev` does.
         self.suppress_completions = true;

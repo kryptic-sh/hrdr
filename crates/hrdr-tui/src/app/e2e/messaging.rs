@@ -380,8 +380,8 @@ async fn the_model_lists_other_sessions_and_messages_one_as_this_session() {
     .unwrap();
     assert!(sent.contains("\"accepted\""), "{sent}");
     let delivered = recipient.dequeue().expect("the message was queued");
-    assert_eq!(delivered.sent, "rebase done");
-    let sender = delivered.peer.expect("peer provenance");
+    assert_eq!(delivered.body, "rebase done");
+    let sender = delivered.sender;
     assert_eq!(sender.session_id, id, "the runtime names the sender");
     assert_eq!(sender.cwd, h.app.dir_cwd.display().to_string());
 

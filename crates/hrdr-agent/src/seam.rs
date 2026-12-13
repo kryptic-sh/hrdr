@@ -19,7 +19,7 @@ use hrdr_llm::MessageOrigin;
 use tokio::sync::Notify;
 
 use crate::messaging::SendStatus;
-use crate::{PeerIdentity, Steer};
+use crate::{PeerIdentity, PeerMessage, Steer};
 
 /// Most envelopes a [`Mailbox`] will queue.
 pub const MAX_INBOX_MESSAGES: usize = 128;
@@ -58,8 +58,8 @@ impl Address {
     }
 }
 
-/// Where a message comes from: the single home for provenance that today is
-/// split between `Steer::peer` and the `MessageOrigin` chosen at push time.
+/// Where a message comes from: the single home for provenance, which history
+/// records through [`Origin::message_origin`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
     /// The user speaking — in a pane, or through the main agent acting for them.
@@ -79,11 +79,7 @@ impl Origin {
         matches!(self, Self::Peer(_))
     }
 
-    /// The provenance [`Steer`]s used to carry here, recorded in history.
-    ///
-    /// `Origin` is the whole answer because [`Mailbox::send`] folds a body's
-    /// `Steer::peer` into it; once that field is deleted the duplicate is gone
-    /// rather than merely normalised.
+    /// The provenance history records for a message from here.
     pub fn message_origin(&self) -> MessageOrigin {
         match self {
             Self::User => MessageOrigin::User,
@@ -102,18 +98,21 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    /// The envelope a bare [`Steer`] becomes, with the body's `Steer::peer`
-    /// folded into the origin.
-    ///
-    /// This is the temporary bridge [`Mailbox::send`] documents: the two
-    /// carriers of peer-ness agree here, and stay until `Steer::peer` is
-    /// deleted and every sender names its [`Origin`] itself.
-    pub fn from_steer(steer: Steer) -> Self {
-        let from = match &steer.peer {
-            Some(peer) => Origin::Peer(peer.clone()),
-            None => Origin::User,
-        };
-        Self { from, body: steer }
+    /// A message from the user — in a pane, or sent by the main agent acting for
+    /// them.
+    pub fn user(body: Steer) -> Self {
+        Self {
+            from: Origin::User,
+            body,
+        }
+    }
+
+    /// A message a verified peer sent, whose provenance is the sender it names.
+    pub fn peer(message: PeerMessage) -> Self {
+        Self {
+            from: Origin::Peer(message.sender),
+            body: Steer::plain(message.body),
+        }
     }
 
     /// What this envelope costs the mailbox's byte budget: the queued body's
@@ -156,30 +155,10 @@ impl Mailbox {
 
     /// Queue `envelope`, merging it into the previous one where the policy says
     /// to, or refuse it when the mailbox is closed or the envelope does not fit.
-    ///
-    /// A body that still carries `Steer::peer` and its [`Origin`] are first
-    /// folded into agreement — the body's identity into the origin when the
-    /// origin is not a peer, and the origin's into a body that has none — so what
-    /// is queued says the same thing in both fields and the merge rule reads
-    /// [`Origin`] alone. The fold is needed only until the next slice deletes
-    /// `Steer::peer`.
-    pub fn send(&self, mut envelope: Envelope) -> SendStatus {
+    pub fn send(&self, envelope: Envelope) -> SendStatus {
         let mut state = self.lock();
         if state.closed {
             return SendStatus::Unavailable;
-        }
-        // `Steer::peer` is the other peer-ness carrier until the next slice
-        // deletes it. Fold both ways: `turn_loop` branches on `body.peer` while
-        // `message_origin` reads `Origin`, so a peer that arrived in only one of
-        // them would be framed as one and processed as the other.
-        if let Some(peer) = &envelope.body.peer
-            && !envelope.from.is_peer()
-        {
-            envelope.from = Origin::Peer(peer.clone());
-        } else if envelope.body.peer.is_none()
-            && let Origin::Peer(peer) = &envelope.from
-        {
-            envelope.body.peer = Some(peer.clone());
         }
         // When the user types multiple lines while the agent is running, each
         // push is a separate message on the queue. Merging adjacent messages
@@ -187,8 +166,7 @@ impl Mailbox {
         // the full system prompt and tool definitions, and would be delivered as
         // a separate round-trip — for a burst of lines that are really one
         // thought. A peer message is never merged on either side: its framing
-        // must reach the model as its own message. The fold above has already
-        // put both fields in agreement, so this rule reads `Origin` alone.
+        // must reach the model as its own message.
         let merge =
             !envelope.from.is_peer() && state.queue.back().is_some_and(|last| !last.from.is_peer());
         // The count bound is on queued messages, and a merge adds none — so it
@@ -368,37 +346,14 @@ mod tests {
     }
 
     fn peer_envelope(text: impl Into<String>) -> Envelope {
-        Envelope {
-            from: Origin::Peer(peer_identity()),
-            body: Steer::plain(text),
-        }
+        Envelope::peer(PeerMessage {
+            sender: peer_identity(),
+            body: text.into(),
+        })
     }
 
     fn user_envelope(text: impl Into<String>) -> Envelope {
-        Envelope {
-            from: Origin::User,
-            body: Steer::plain(text),
-        }
-    }
-
-    /// An envelope whose two peer-ness carriers disagree: the origin says user,
-    /// the body still says peer.
-    fn misfiled_peer_envelope(text: impl Into<String>) -> Envelope {
-        Envelope {
-            from: Origin::User,
-            body: Steer {
-                peer: Some(peer_identity()),
-                ..Steer::plain(text)
-            },
-        }
-    }
-
-    /// The reverse disagreement: the body says nothing, the origin says peer.
-    fn origin_only_peer_envelope(text: impl Into<String>) -> Envelope {
-        Envelope {
-            from: Origin::Peer(peer_identity()),
-            body: Steer::plain(text),
-        }
+        Envelope::user(Steer::plain(text))
     }
 
     /// An envelope whose body costs exactly `bytes` against the byte budget.
@@ -598,18 +553,19 @@ mod tests {
     }
 
     #[test]
-    fn a_misfiled_peer_envelope_is_queued_with_its_origin_corrected() {
+    fn an_envelope_is_queued_with_the_origin_it_came_with() {
         let mailbox = Mailbox::new();
         assert_eq!(
-            mailbox.send(misfiled_peer_envelope("peer one")),
+            mailbox.send(peer_envelope("peer one")),
             SendStatus::Accepted
         );
         let delivered = mailbox.try_recv().expect("one envelope");
         assert_eq!(
             delivered.from,
             Origin::Peer(peer_identity()),
-            "the body's peer identity becomes the envelope's origin"
+            "a peer envelope keeps the sender it named"
         );
+        assert_eq!(delivered.body.sent, "peer one");
 
         assert_eq!(mailbox.send(user_envelope("human")), SendStatus::Accepted);
         let human = mailbox.try_recv().expect("one envelope");
@@ -621,38 +577,20 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_origin_fills_in_the_bodys_peer_identity() {
-        // The shape a wire `PeerMessage` becomes: the origin knows the sender,
-        // the body has no `Steer::peer` yet.
-        let mailbox = Mailbox::new();
-        assert_eq!(
-            mailbox.send(origin_only_peer_envelope("peer one")),
-            SendStatus::Accepted
-        );
-        let delivered = mailbox.try_recv().expect("one envelope");
-        assert_eq!(delivered.from, Origin::Peer(peer_identity()));
-        assert_eq!(
-            delivered.body.peer,
-            Some(peer_identity()),
-            "a consumer reading either field must see the same peer"
-        );
-    }
-
-    #[test]
-    fn a_peer_message_is_never_merged_whichever_field_carries_it() {
+    fn a_peer_origin_is_never_merged() {
         let mailbox = Mailbox::new();
         assert_eq!(
             mailbox.send(user_envelope("human one")),
             SendStatus::Accepted
         );
         assert_eq!(
-            mailbox.send(misfiled_peer_envelope("peer one")),
+            mailbox.send(peer_envelope("peer one")),
             SendStatus::Accepted
         );
         assert_eq!(
             mailbox.len(),
             2,
-            "a peer body must not merge into a human message"
+            "a peer must not merge into a human message"
         );
 
         assert_eq!(
@@ -662,17 +600,17 @@ mod tests {
         assert_eq!(
             mailbox.len(),
             3,
-            "a human message must not merge into a peer body"
+            "a human message must not merge into a peer"
         );
 
         assert_eq!(
-            mailbox.send(origin_only_peer_envelope("peer two")),
+            mailbox.send(peer_envelope("peer two")),
             SendStatus::Accepted
         );
         assert_eq!(
             mailbox.len(),
             4,
-            "a peer origin must not merge into a human message"
+            "a peer must not merge into a human message"
         );
 
         assert_eq!(
@@ -682,7 +620,7 @@ mod tests {
         assert_eq!(
             mailbox.len(),
             5,
-            "a human message must not merge into a peer origin"
+            "a human message must not merge into a peer"
         );
 
         let bodies: Vec<String> = drain(&mailbox)

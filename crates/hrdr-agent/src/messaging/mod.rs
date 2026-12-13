@@ -3,7 +3,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-use crate::{PeerIdentity, PeerMessage, Steer};
+use crate::{PeerIdentity, PeerMessage};
 use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
 use protocol::{DEADLINE, Hello, Payload, Reply, Request, SessionRef, VERSION};
 pub use protocol::{MAX_MESSAGE_BYTES, SendStatus};
@@ -231,11 +231,11 @@ impl Messaging {
     }
 
     /// Removing a message releases its byte and count budget, not wakeup polling.
-    pub fn dequeue(&self) -> Option<Steer> {
+    pub fn dequeue(&self) -> Option<PeerMessage> {
         let mut state = self.shared.state.lock().unwrap();
         let message = state.inbox.pop_front()?;
         state.bytes -= message_bytes(&message);
-        Some(Steer::peer(message))
+        Some(message)
     }
 
     /// Single frontend consumer. Register before inspecting the queue so arrival

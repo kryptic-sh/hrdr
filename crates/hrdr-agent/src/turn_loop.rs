@@ -848,7 +848,7 @@ impl Agent {
         // to the loop.
         let opening = mailbox.try_recv();
         if let Some(opening) = opening {
-            self.deliver_user_message(opening.body, /*opening*/ true, &mut on_event)
+            self.deliver_user_message(opening, /*opening*/ true, &mut on_event)
                 .await?;
         }
         let defs = self.tools.defs();
@@ -1357,36 +1357,53 @@ impl Agent {
         Ok(())
     }
 
-    /// Deliver one queued user message into the turn: (opening only) run the
-    /// `user_prompt` hook, then emit [`AgentEvent::Steered`] carrying the display
-    /// form and push the (possibly hook-augmented) `sent` text into history.
+    /// Deliver one queued envelope into the turn: a peer send is framed as
+    /// untrusted input and recorded as peer provenance, with no human prompt
+    /// processing; a user message is (opening only) run through the
+    /// `user_prompt` hook, then emitted as [`AgentEvent::Steered`] carrying the
+    /// display form and pushed — with its history provenance — into history.
     ///
-    /// The single path a user message takes to reach the model, whether it opens
-    /// a turn or steers one already in flight — so a normal message and a steering
-    /// message are the same thing (a queued message), differing only in *when*
-    /// they are drained. Both announce themselves with `Steered`, so every user
-    /// turn is in the event stream.
+    /// The single path a queued message takes to reach the model, whether it
+    /// opens a turn or steers one already in flight — so a normal message and a
+    /// steering message are the same thing (a queued message), differing only in
+    /// *when* they are drained. Both announce themselves with `Steered`, so every
+    /// user turn is in the event stream.
     ///
     /// Returns `Err` only when a `user_prompt` hook blocks the turn (opening
     /// only); a mid-turn steer never runs the hook, so it never blocks.
     pub(crate) async fn deliver_user_message<F: FnMut(AgentEvent)>(
         &mut self,
-        msg: Steer,
+        envelope: Envelope,
         opening: bool,
         on_event: &mut F,
     ) -> Result<()> {
-        if let Some(sender) = msg.peer {
-            let text = PeerMessage {
-                sender: sender.clone(),
-                body: msg.sent,
+        let Envelope { from, body: msg } = envelope;
+        // Routing is explicit for every origin rather than "peer vs everything
+        // else": a tool report or a harness nudge is not the user speaking, and
+        // the next slice routes `drain_background`'s report through the seam as
+        // `Origin::Tool`. Taking the user path below would give it `user_prompt`
+        // hooks, memory recall and a human-looking `Steered` row it must not
+        // have — so the debug suite trips here the moment one is sent.
+        match &from {
+            Origin::Peer(sender) => {
+                let text = PeerMessage {
+                    sender: sender.clone(),
+                    body: msg.sent,
+                }
+                .framed();
+                on_event(AgentEvent::PeerDelivered {
+                    sender: sender.clone(),
+                    text: text.clone(),
+                });
+                self.push_user_message(text, MessageOrigin::Peer);
+                return Ok(());
             }
-            .framed();
-            on_event(AgentEvent::PeerDelivered {
-                sender,
-                text: text.clone(),
-            });
-            self.push_user_message(text, MessageOrigin::Peer);
-            return Ok(());
+            Origin::User => {}
+            Origin::Tool(_) | Origin::System => debug_assert!(
+                false,
+                "a tool report or harness nudge reached the user delivery path: it would run \
+                 user_prompt hooks and memory recall and be shown as a human turn"
+            ),
         }
         let mut sent = msg.sent;
         // The user's original text, before any hook/recall augmentation — recall
@@ -1447,11 +1464,10 @@ impl Agent {
             sent.push_str(&block);
         }
         // The model reads the expanded (`sent`) form; the transcript shows what was
-        // typed (`display`). Opener or mid-turn correction, this is the user
-        // speaking, so both are plain `User` turns: the origin marker records WHO
-        // sent a message, not when it arrived.
+        // typed (`display`). The origin marker records WHO sent a message, not when
+        // it arrived.
         on_event(AgentEvent::Steered(msg.display));
-        self.push_user_message_with(sent, MessageOrigin::User, msg.attachments);
+        self.push_user_message_with(sent, from.message_origin(), msg.attachments);
         Ok(())
     }
 

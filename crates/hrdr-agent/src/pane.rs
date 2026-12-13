@@ -1128,7 +1128,7 @@ mod tests {
         // And the user says something to it while it is busy.
         live.enqueue(
             1,
-            crate::Envelope::from_steer(crate::Steer::new("<expanded @file blob>", "check auth")),
+            crate::Envelope::user(crate::Steer::new("<expanded @file blob>", "check auth")),
         );
 
         panes.sync(&live);
@@ -1147,7 +1147,7 @@ mod tests {
 
         // The agent takes it off its own queue; nothing else has to be told.
         let taken = live.take_pending(1).expect("it was queued on the agent");
-        assert_eq!(taken.sent, "<expanded @file blob>");
+        assert_eq!(taken.body.sent, "<expanded @file blob>");
         panes.sync(&live);
         assert!(panes.subs()[0].pending.is_empty());
     }
@@ -1436,18 +1436,15 @@ mod tests {
     fn peer_pending_is_safe_attributed_and_stable() {
         let live = live_with(&[1]);
         live.update(1, |e| {
-            e.mailbox
-                .send(crate::Envelope::from_steer(crate::Steer::peer(
-                    crate::PeerMessage {
-                        sender: crate::PeerIdentity {
-                            session_id: "session-123".into(),
-                            session_name: "audit\u{1b}[2J\u{202e}".into(),
-                            cwd: "repo\u{2066}".into(),
-                            agent: "reviewer\u{7}".into(),
-                        },
-                        body: "hello\r\u{1b}[2J\u{202e}\u{2069}".into(),
-                    },
-                )));
+            e.mailbox.send(crate::Envelope::peer(crate::PeerMessage {
+                sender: crate::PeerIdentity {
+                    session_id: "session-123".into(),
+                    session_name: "audit\u{1b}[2J\u{202e}".into(),
+                    cwd: "repo\u{2066}".into(),
+                    agent: "reviewer\u{7}".into(),
+                },
+                body: "hello\r\u{1b}[2J\u{202e}\u{2069}".into(),
+            }));
         });
         let mut panes = PaneSet::new();
         panes.sync(&live);
@@ -1477,7 +1474,7 @@ mod tests {
     fn peer_pending_same_length_sender_and_body_changes_rebuild() {
         let live = live_with(&[1]);
         let peer = |session_id: &str, body: &str| {
-            crate::Envelope::from_steer(crate::Steer::peer(crate::PeerMessage {
+            crate::Envelope::peer(crate::PeerMessage {
                 sender: crate::PeerIdentity {
                     session_id: session_id.into(),
                     session_name: "audit".into(),
@@ -1485,7 +1482,7 @@ mod tests {
                     agent: "reviewer".into(),
                 },
                 body: body.into(),
-            }))
+            })
         };
         live.update(1, |e| {
             e.mailbox = crate::Mailbox::new();
@@ -1528,11 +1525,10 @@ mod tests {
 
         // The agent is handed one steer; the next sync sees it.
         live.update(1, |e| {
-            e.mailbox
-                .send(crate::Envelope::from_steer(crate::Steer::new(
-                    "<expanded @file blob>",
-                    "check auth",
-                )));
+            e.mailbox.send(crate::Envelope::user(crate::Steer::new(
+                "<expanded @file blob>",
+                "check auth",
+            )));
         });
         SNAPSHOT_BUILDS.with(|n| n.set(0));
         panes.sync(&live);
@@ -1553,7 +1549,7 @@ mod tests {
         // order.
         live.update(1, |e| {
             e.mailbox
-                .send(crate::Envelope::from_steer(crate::Steer::plain("one more")));
+                .send(crate::Envelope::user(crate::Steer::plain("one more")));
         });
         SNAPSHOT_BUILDS.with(|n| n.set(0));
         panes.sync(&live);

@@ -1504,9 +1504,8 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
     // text (attachments are not counted) overflows it cannot be handed to the
     // turn at all, and saying so is better than running a turn that never sees
     // the question.
-    if mailbox.send(hrdr_agent::Envelope::from_steer(
-        outgoing.into_steer(display),
-    )) != hrdr_agent::messaging::SendStatus::Accepted
+    if mailbox.send(hrdr_agent::Envelope::user(outgoing.into_steer(display)))
+        != hrdr_agent::messaging::SendStatus::Accepted
     {
         anyhow::bail!(
             "the prompt is too large for the agent's message queue ({} bytes of queued text)",

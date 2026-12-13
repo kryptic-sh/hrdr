@@ -825,7 +825,7 @@ async fn spawn_background(
                 // byte bound (attachments are not counted) or when there is no
                 // live entry to send to. Failing the run says so; an opener-less
                 // turn would answer a question nobody received.
-                if live.enqueue(live_key, crate::Envelope::from_steer(opening))
+                if live.enqueue(live_key, crate::Envelope::user(opening))
                     != crate::messaging::SendStatus::Accepted
                 {
                     return Err(anyhow::anyhow!(
@@ -2262,10 +2262,7 @@ impl hrdr_tools::Tool for SteerTool {
         // sub-agent is a message from the user in lieu of the user, so it takes
         // the user's path rather than a parallel one.
         let message = Steer::plain(prompt).with_labelled_attachments(attachments);
-        match self
-            .live
-            .send_prompt(key, crate::Envelope::from_steer(message))
-        {
+        match self.live.send_prompt(key, crate::Envelope::user(message)) {
             Some(PromptDelivery::Steered) => Ok(format!("Steered background task #{id}.")),
             // The message alone is over the queue's whole budget: waiting for the
             // agent to drain cannot help, so the caller has to change the message.
@@ -4582,10 +4579,7 @@ mod attachment_tests {
             "the retained run is cancelled, and nothing holds its marker any more"
         );
         assert!(matches!(
-            live.send_prompt(
-                key,
-                crate::Envelope::from_steer(crate::Steer::plain("more"))
-            ),
+            live.send_prompt(key, crate::Envelope::user(crate::Steer::plain("more"))),
             Some(PromptDelivery::Declined)
         ));
         assert!(

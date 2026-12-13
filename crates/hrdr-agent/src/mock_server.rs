@@ -410,7 +410,7 @@ impl Agent {
         F: FnMut(AgentEvent),
     {
         let mailbox = Mailbox::new();
-        mailbox.send(Envelope::from_steer(crate::Steer::plain(input)));
+        mailbox.send(Envelope::user(crate::Steer::plain(input)));
         self.run(mailbox, on_event).await
     }
 }
@@ -525,8 +525,10 @@ async fn a_steers_attachments_land_on_the_user_message() {
 
     agent
         .deliver_user_message(
-            crate::Steer::new("what is this", "what is @shot.png")
-                .with_attachments(vec![png.clone()]),
+            crate::Envelope::user(
+                crate::Steer::new("what is this", "what is @shot.png")
+                    .with_attachments(vec![png.clone()]),
+            ),
             /*opening*/ false,
             &mut |_| {},
         )
@@ -540,7 +542,11 @@ async fn a_steers_attachments_land_on_the_user_message() {
     // A text-only message still carries none — the field is not a place
     // stray state can accumulate.
     agent
-        .deliver_user_message(crate::Steer::plain("and now?"), false, &mut |_| {})
+        .deliver_user_message(
+            crate::Envelope::user(crate::Steer::plain("and now?")),
+            false,
+            &mut |_| {},
+        )
         .await
         .unwrap();
     assert!(agent.messages.last().unwrap().attachments.is_empty());
@@ -3339,7 +3345,7 @@ async fn steering_lands_after_the_tool_result() {
 
     let mailbox = Mailbox::new();
     // The opener rides the same queue as a steer — enqueued before the run.
-    mailbox.send(Envelope::from_steer(crate::Steer::plain("read the file")));
+    mailbox.send(Envelope::user(crate::Steer::plain("read the file")));
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     // Queued "while the tool runs": the first request is already in
     // flight by the time `run` drains again, before request 2.
@@ -3351,7 +3357,7 @@ async fn steering_lands_after_the_tool_result() {
         agent
             .run(mailbox.clone(), |ev| {
                 if matches!(&ev, AgentEvent::ToolStart { .. }) {
-                    q.send(Envelope::from_steer(crate::Steer::plain("use ripgrep")));
+                    q.send(Envelope::user(crate::Steer::plain("use ripgrep")));
                 }
                 events.push(ev);
             })
@@ -3441,7 +3447,7 @@ async fn a_steer_resets_the_tool_round_budget() {
     cfg.max_steps = 2;
     let mut agent = Agent::new(cfg).unwrap();
     let mailbox = Mailbox::new();
-    mailbox.send(Envelope::from_steer(crate::Steer::plain("read the file")));
+    mailbox.send(Envelope::user(crate::Steer::plain("read the file")));
 
     let mut events: Vec<AgentEvent> = Vec::new();
     let pushed = std::cell::Cell::new(false);
@@ -3452,9 +3458,7 @@ async fn a_steer_resets_the_tool_round_budget() {
                 // Submitted *while the first tool runs* — after round
                 // 1's drain, so the reset applies to the rounds after.
                 if matches!(&ev, AgentEvent::ToolStart { .. }) && !pushed.replace(true) {
-                    q.send(Envelope::from_steer(crate::Steer::plain(
-                        "and pile on more work",
-                    )));
+                    q.send(Envelope::user(crate::Steer::plain("and pile on more work")));
                 }
                 events.push(ev);
             })
@@ -3635,7 +3639,7 @@ async fn a_text_only_answer_ends_the_turn_with_steering_pending() {
 
     let mailbox = Mailbox::new();
     // The opener rides the same queue as a steer — enqueued before the run.
-    mailbox.send(Envelope::from_steer(crate::Steer::plain("a question")));
+    mailbox.send(Envelope::user(crate::Steer::plain("a question")));
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     // Submitted while the answer streams: the only drain point left is a
     // request that never comes, because the model called no tool.
@@ -3649,7 +3653,7 @@ async fn a_text_only_answer_ends_the_turn_with_steering_pending() {
                 // arrive as several.
                 if matches!(&ev, AgentEvent::Text(_)) && !submitted {
                     submitted = true;
-                    q.send(Envelope::from_steer(crate::Steer::plain("and also this")));
+                    q.send(Envelope::user(crate::Steer::plain("and also this")));
                 }
                 events.push(ev);
             })
@@ -8439,7 +8443,7 @@ async fn a_run_cancelled_in_a_steered_continuation_is_released() {
                     let key = live.with(|v| v[0].key);
                     live.enqueue(
                         key,
-                        crate::Envelope::from_steer(crate::Steer::plain("and one more thing")),
+                        crate::Envelope::user(crate::Steer::plain("and one more thing")),
                     );
                 }
                 1 => continuation.notify_one(),
@@ -8563,7 +8567,7 @@ async fn a_steered_turn_persists_to_the_durable_transcript() {
     let mut tx = Some(tx);
     live.enqueue(
         key,
-        crate::Envelope::from_steer(crate::Steer::plain("now summarise")),
+        crate::Envelope::user(crate::Steer::plain("now summarise")),
     );
     live.start_turn(
         key,
@@ -9814,7 +9818,7 @@ async fn a_message_queued_after_a_turn_drives_a_second_delegated_turn() {
             {
                 live_hook.enqueue(
                     key,
-                    crate::Envelope::from_steer(crate::Steer::plain("and now summarise")),
+                    crate::Envelope::user(crate::Steer::plain("and now summarise")),
                 );
             }
         },

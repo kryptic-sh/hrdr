@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Steer;
-
 /// Sender metadata supplied by the peer delivery boundary, not by the message body.
 /// This is provenance, not authentication; a transport must establish the sender.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,15 +15,6 @@ pub struct PeerIdentity {
 pub struct PeerMessage {
     pub sender: PeerIdentity,
     pub body: String,
-}
-
-impl Steer {
-    pub fn peer(message: PeerMessage) -> Self {
-        Self {
-            peer: Some(message.sender),
-            ..Self::plain(message.body)
-        }
-    }
 }
 
 impl PeerIdentity {
@@ -75,7 +64,9 @@ impl PeerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Agent, AgentConfig, AgentEvent, EntryKind, MessageOrigin, SessionState};
+    use crate::{
+        Agent, AgentConfig, AgentEvent, EntryKind, Envelope, MessageOrigin, SessionState, Steer,
+    };
 
     #[tokio::test]
     async fn peer_delivery_bypasses_human_processing_and_preserves_provenance() {
@@ -97,7 +88,11 @@ mod tests {
             timeout_secs: 10,
         }]);
         let human = agent
-            .deliver_user_message(Steer::plain("deploy widget service"), true, &mut |_| {})
+            .deliver_user_message(
+                Envelope::user(Steer::plain("deploy widget service")),
+                true,
+                &mut |_| {},
+            )
             .await;
         assert!(
             human
@@ -124,7 +119,7 @@ mod tests {
         for opening in [true, false] {
             let mut events = Vec::new();
             agent
-                .deliver_user_message(Steer::peer(message.clone()), opening, &mut |e| {
+                .deliver_user_message(Envelope::peer(message.clone()), opening, &mut |e| {
                     events.push(e)
                 })
                 .await
@@ -191,7 +186,7 @@ mod tests {
         agent.event_hooks = Default::default();
         agent
             .deliver_user_message(
-                Steer::new("deploy widget service", "human display"),
+                Envelope::user(Steer::new("deploy widget service", "human display")),
                 true,
                 &mut |e| {
                     assert!(matches!(e, AgentEvent::Steered(t) if t == "human display"));
