@@ -126,7 +126,7 @@ impl Envelope {
 #[derive(Default)]
 struct State {
     queue: VecDeque<Envelope>,
-    /// The queued envelopes' [`Envelope::bytes`], kept in step with the queue.
+    /// The queued envelopes' [`Envelope::len_bytes`], kept in step with the queue.
     bytes: usize,
     /// No new envelope is admitted; what is queued is still drained.
     closed: bool,

@@ -3543,7 +3543,7 @@ mod background_publication_tests {
         let slots = Arc::new(SubagentSlots::default());
         let slot = slots.acquire(false, 1).expect("a free read-only slot");
         let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
-        // `Envelope::bytes` counts `sent` + `display` and not attachments, so the
+        // `Envelope::len_bytes` counts `sent` + `display` and not attachments, so the
         // brief's own text past the byte bound is what gets the opening refused.
         let brief = "x".repeat(crate::seam::MAX_INBOX_BYTES);
 

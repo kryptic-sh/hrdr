@@ -3563,7 +3563,7 @@ impl App {
             let bytes = envelope.len_bytes();
             self.restore_composer(&display, attachments);
             self.system(format!(
-                "that message is too large for the agent's queue ({bytes} of {} bytes) — \
+                "that message costs {bytes} against the agent's {}-byte queue budget — \
                  shorten it or split it into several messages",
                 hrdr_agent::seam::MAX_INBOX_BYTES
             ));

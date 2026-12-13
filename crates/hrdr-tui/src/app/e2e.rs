@@ -3040,7 +3040,10 @@ async fn an_oversize_main_message_is_too_large_not_a_full_queue() {
         "the message is back where it was typed"
     );
     let toast = h.app.toasts.last_body().unwrap_or_default();
-    assert!(toast.contains("too large"), "the pane says why: {toast}");
+    assert!(
+        toast.contains("against the agent's") && toast.contains("shorten it or split"),
+        "the pane says what the message costs and what to do about it: {toast}"
+    );
     assert!(
         !toast.contains("queue is full"),
         "an empty queue is not the reason: {toast}"
