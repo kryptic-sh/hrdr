@@ -31,3 +31,7 @@ phase file says what is intended, in what order, and what is still open; the
   (2026-12-13) — blocked on 01 and 03; an adapter per harness over the same
   authenticated envelope, so hrdr, Claude Code, Codex and antigravity sessions
   can address each other
+- [11 — Releasing sub-agents](11-release-subagents.md) — planned (2026-12-13) —
+  a `task_release` tool that ends a finished run's retention on demand, and a
+  line in every sub-agent report asking the main agent to release an agent it no
+  longer needs

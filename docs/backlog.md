@@ -265,6 +265,18 @@ only the list. Delete a line when its question is answered.
   sets no `child_transcript_dir`, so its sub-agents persist nothing). Plan:
   [06-subagent-lifecycle.md](plan/06-subagent-lifecycle.md). _Session
   coordination and queued work → Queue item 10._
+- **Sub-agents outlive their usefulness — there is no way to release one.** A
+  finished run is retained for `retention_subagent_purge_after` (seven days) so
+  `task_steer` can reach it again, and nothing in the session ever ends that
+  early: a session that delegates steadily accumulates live agents, each holding
+  its own `Agent`, mailbox and context. Plan:
+  [11 — Releasing sub-agents](plan/11-release-subagents.md) — a `task_release`
+  tool (`{ id, all? }`, refusing a running run and one whose report is still
+  owed, dropping the entry, row and live agent while keeping the transcript),
+  and a line appended to every sub-agent report telling the main agent to keep
+  the agent only while follow-up work remains and to release it otherwise. Open
+  in the plan: whether the window itself should shrink as a backstop, and an
+  opt-in release-on-delivery.
 - **Another instance's sweep can still compress a live process's retained
   transcript.** The guard that leaves a retained run's transcript alone
   (`AgentRegistry::retained_transcript_stems` →
