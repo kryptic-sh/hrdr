@@ -1,8 +1,14 @@
 # 01 — One messaging seam
 
-Status: **investigation — Step 1 code trace complete** (started 2026-12-02;
-traced 2026-12-08). Nothing implemented yet; waiting on owner sign-off for the
-remaining open design questions below before writing Step 2's design note.
+Status: **design drafted — implementation starting** (started 2026-12-02; code
+trace 2026-12-08; Step 2 design note 2026-12-13). The five open questions below
+are answered with recommendations in
+[Design note (Step 2)](#design-note-step-2), and implementation proceeds on
+those answers unless the owner says otherwise.
+
+Order: this first, then
+[03 — Peer messaging across machines](03-remote-messaging.md), then
+[10 — Messaging across harnesses](10-cross-harness-messaging.md).
 
 ## What is wanted
 
@@ -264,30 +270,148 @@ Traced end to end across the current source (2026-12-08).
    `drain_background` (child result → parent) must keep working or be expressed
    as the new seam; decide which, and migrate rather than duplicate.
 
+## Design note (Step 2)
+
+Drafted 2026-12-13. Each open question from the section above gets an answer
+with its reason; the types follow. This is the shape the implementation slices
+build, so a mistake here is cheap now and expensive later.
+
+### The idea
+
+A **channel** is an address plus a **mailbox**. The mailbox _is_ the queue:
+bounded, ordered, policy-aware. A **transport** only moves an envelope between
+addresses — it never queues and never applies policy. Every hop in the system —
+parent → child, session → session, and later machine → machine — is a send on a
+mailbox, carried by whichever transport reaches it.
+
+### Types
+
+```rust
+// crates/hrdr-agent/src/seam.rs
+pub enum AgentId { Main, Task(u64) }
+
+/// Where a message comes from. One field replaces today's pair of
+/// `Steer::peer` and the `MessageOrigin` chosen at push time.
+pub enum Origin {
+    User,
+    Peer(PeerIdentity),   // verified sender; framed and never user-processed
+    Tool(u64),            // a background task's report
+    System(NudgeKind),    // goal/TODO nudges and wrap-up prompts
+}
+
+pub struct Envelope { from: Origin, body: Steer }
+
+pub struct Mailbox { /* bounded deque + Notify + closed flag */ }
+
+impl Mailbox {
+    pub fn send(&self, envelope: Envelope) -> SendStatus;
+    pub fn try_recv(&self) -> Option<Envelope>;
+    pub async fn recv(&self) -> Option<Envelope>;   // wakes an idle run
+    pub fn close(&self);
+}
+
+pub trait Transport: Send + Sync {
+    async fn deliver(&self, to: &Address, envelope: Envelope) -> io::Result<SendStatus>;
+}
+```
+
+`SendStatus` is the existing wire enum, reused: `Accepted`, `QueueFull`,
+`SessionChanged`, `Unavailable`. `Steer::peer` is folded into `Origin`, so
+provenance has one home; `MessageOrigin` is derived from `Origin` when the
+message is appended to history, which keeps the session file's origin names
+unchanged.
+
+### Answers
+
+**Q1 — queue ownership: the mailbox owns it.** Policy is identical on both
+transports: bounds, ordering, one message at a time on a busy agent, peer
+entries never merged. Today that policy exists twice — in the registry
+(`AgentRegistry::enqueue` merging adjacent non-peer `Steer`s,
+`take_newest_human_pending` skipping peers) and in the IPC layer
+(`messaging::State.inbox` with `MAX_INBOX_MESSAGES` / `MAX_INBOX_BYTES`, plus
+the TUI hand-off in `App::maybe_deliver_peer`). One queue type is what makes
+this one seam. The run loop keeps driving it: `Agent::run(steering)` becomes
+`Agent::run(mailbox)`, and `drain_steering` becomes a `try_recv` loop.
+`SendStatus::QueueFull` then means the mailbox is full, on every transport.
+
+**Q2 — cross-session child discovery: no.** `sessions` lists sessions. A child's
+address is handed out inside its own session by the registry, which is exactly
+what the 2026-12-03 group-chat decision grants: siblings in one session can
+address each other. Exposing children in discovery would make them cross-session
+peers, which the task-scoped certificate of [03](03-remote-messaging.md) does
+not cover.
+
+**Q4 — capability and visibility: a flag on the entry, a notice in the
+transcript.** `AgentEntry.peer_access: bool`, default `false`, granted by the
+main agent through one tool that names the scope (same session for now; remote
+later), and dropped when the task ends. A child → child message is delivered to
+both mailboxes and recorded once in the session transcript as
+`AgentEvent::PeerRelayed` — a notice, not an injected message, so it cannot
+steer the main agent's turn. That satisfies "the main agent sees every such
+exchange and can intervene" without a second delivery path. A child never sees
+another child's DM: mailboxes are addressed, not broadcast.
+
+**Q5 — in-process delivery rules: unchanged, inherited.** Same bounds, same
+one-at-a-time rule on a busy agent, same wake of an idle agent, same report of
+undelivered messages on rotation and exit. They live in `Mailbox` once, and the
+in-process transport differs only in how the envelope reaches it.
+
+**Q6 — the existing seams: migrate both.** `task_steer` becomes a `send` on the
+child's mailbox (`Origin::User` — the main agent acts for the user, as
+`MessageOrigin::User`'s own doc says), which is the same call a sibling's
+message makes. `drain_background` keeps the `BackgroundTask` row, because it is
+UI state the pane and the panel read, but its _delivery_ becomes a seam message
+with `Origin::Tool` instead of a direct push into history.
+
+### The two transports
+
+- **In process** — the registry holds each agent's `Arc<Mailbox>`; `deliver`
+  looks the address up and calls `send`. No bytes, no wake path beyond
+  `Mailbox::recv`.
+- **Local** — `Messaging` becomes a `Transport` plus a receiver that pushes
+  accepted messages into the session's main mailbox. `messaging::State.inbox`
+  and its bounds move into `Mailbox`; `Messaging::dequeue`,
+  `AgentRegistry::has_pending_peer` and `App::maybe_deliver_peer`'s hand-off all
+  go away, because the loop now just drains the mailbox.
+- **Remote** — [03](03-remote-messaging.md)'s TCP + envelope is a third
+  `Transport` with nothing above it changing. That it drops in without touching
+  `Mailbox`, `Envelope` or the run loop is the test of this design.
+
+### Migration slices
+
+1. `seam.rs`: `Address`, `AgentId`, `Origin`, `Envelope`, `Mailbox`,
+   `Transport`, the in-process transport. Unit tests for the bounds, ordering,
+   the merge policy, and close.
+2. Move sub-agent steering and `task_steer` onto it: the registry holds
+   `Arc<Mailbox>` per entry, `Agent::run` takes the mailbox, `SteeringQueue` is
+   removed.
+3. Move `drain_background`'s delivery onto it, leaving the `BackgroundTask` row
+   alone.
+4. Move `local_ipc` behind it: `Messaging` implements `Transport`, the state
+   inbox and the TUI hand-off are deleted, and `maybe_deliver_peer` becomes a
+   mailbox drain.
+5. Tests: a child asks the parent and is answered; a session and a sub-agent
+   exchange through the same path; the whole `local_ipc` suite unchanged.
+6. A changelog entry per slice under `[Unreleased]`, and any deferred finding in
+   the backlog.
+
 ## Order of work
 
-1. **Investigation (code trace complete 2026-12-08; awaiting owner sign-off).**
-   Both messaging layers are traced end to end in
-   [Message entry and exit map](#message-entry-and-exit-map) above. Remaining
-   owner decisions to settle before Step 2's design note:
-   - **Q1 (queue ownership):** whether the channel owns the inbox/steering queue
-     or the agent run loop keeps owning `SteeringQueue` as today.
-   - **Q2 (cross-session child discovery):** whether a sub-agent is also
-     reachable through discovery outside its own session.
-   - **Q4 (capabilities & visibility):** how a sub-agent's messaging grant is
-     represented and revoked; how the main agent's copy of a child-to-child DM
-     is surfaced (message, notice, or transcript entry); whether a child sees
-     another child's DM to the main agent; and what that means for per-repo
-     sub-agent caps and provenance.
-   - **Q5 (in-process delivery rules):** whether the in-process transport
-     inherits the session layer's delivery guarantees unchanged (ordering, one
-     message at a time on a busy agent, undelivered reporting on rotation/exit,
-     wake of an idle runtime).
-   - **Q6 (existing seams):** whether `task_steer` (parent → child) and
-     `drain_background` (child result → parent) stay as-is or migrate onto the
-     new seam.
-2. Design note in this file: the seam's types and the two transports.
-3. Implement the seam with the in-process transport first (parent ↔ child), then
-   move the IPC transport behind it without changing its behaviour.
-4. Tests: a child asking the parent and being answered; a session and a
+1. **Investigation — done** (code trace 2026-12-08). Both messaging layers are
+   traced end to end in
+   [Message entry and exit map](#message-entry-and-exit-map) above. The five
+   open decisions are answered in [Design note (Step 2)](#design-note-step-2):
+   - **Q1 (queue ownership):** answered _the mailbox owns it_.
+   - **Q2 (cross-session child discovery):** answered _no_.
+   - **Q4 (capabilities & visibility):** answered _a `peer_access` flag, and a
+     transcript notice for child-to-child traffic_.
+   - **Q5 (in-process delivery rules):** answered _unchanged, inherited_.
+   - **Q6 (existing seams):** answered _migrate both onto the seam_.
+2. **Design note — done** (2026-12-13): the seam's types and the two transports,
+   in [Design note (Step 2)](#design-note-step-2).
+3. **Implement, in the five slices the design note lists** — in-process
+   transport and the mailbox first (parent ↔ child), then `task_steer`, then
+   `drain_background`'s delivery, then the IPC transport behind it with its
+   behaviour unchanged.
+4. **Tests:** a child asking the parent and being answered; a session and a
    sub-agent exchanging through the same code path; the IPC suite unchanged.
