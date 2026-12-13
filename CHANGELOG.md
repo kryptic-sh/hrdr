@@ -31,6 +31,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now goes through `Agent::deliver_user_message` with its tool provenance
   instead of a direct history push — still without user-prompt hooks, memory
   recall or a `Steered` event. (`crates/hrdr-agent`).
+- **A release's notes are the changelog's section for the tag**, not GitHub's
+  generated list of commits. The release carries the same files as before: the
+  archives, packages and `.sha256` files, the completions and man page tarball,
+  and the Alpine `.apk`. A prerelease tag (one with a hyphen) skips the Alpine
+  package and the AUR, Homebrew and Scoop updates.
 
 ### Removed
 

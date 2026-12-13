@@ -24,7 +24,12 @@ Conventions:
 
 ---
 
-## Considered and declined 2026-11-29 — moving the publishing secrets off the org
+## Superseded 2026-12-14 — moving the publishing secrets off the org
+
+**Superseded:** the owner has since decided, for every kryptic-sh repository, to
+move the publishing secrets into each repository's `release` environment; the
+steps for hrdr are under [CI and release pipeline](#ci-and-release-pipeline).
+The 2026-11-29 decision below is kept for its reasoning and the facts it read.
 
 `AUR_SSH_KEY`, `BREW_SSH_KEY`, `CARGO_REGISTRY_TOKEN` and `SCOOP_SSH_KEY` stay
 **organization** secrets with visibility `all`, so a job on any ref of any
@@ -44,19 +49,114 @@ read the secrets.
 What did ship on 2026-11-28, for hrdr only: rulesets keep `main` from
 force-pushes and deletion, keep `v*` tags from being moved or deleted, and let
 only repository admins create them; the `release` environment admits `v*` tags
-only, with admin bypass off, and every publish job in `ci.yml` runs in it. Not
-verified by a push: the rulesets were read back from the API, not exercised,
-since a probe that wrongly succeeded would rewind `main` or move a release tag.
+only, with admin bypass off, and every job in `ci.yml` that reads a publishing
+secret runs in it. Not verified by a push: the rulesets were read back from the
+API, not exercised, since a probe that wrongly succeeded would rewind `main` or
+move a release tag.
 
-Since 2026-11-29 every action in `ci.yml` and `cron.yml` is pinned by commit SHA
-(with its exact version as a comment) and both container images by digest, so a
-re-pointed tag cannot reach a job that holds a credential. The packages
-`aur-bin` and `alpine` install from their distributions' mirrors at run time are
-not pinned; those are signature-checked by `pacman` and `apk`. Since 2026-12-09
-`.github/dependabot.yml` (`github-actions`, weekly on Monday) refreshes the
-SHA-pinned `uses:` actions; the two job `container:` image digests (`archlinux`
-and `alpine` in `ci.yml`) are not covered by Dependabot's `github-actions`
-ecosystem and stay manually refreshed at release cuts.
+Since 2026-11-29 every third-party action in `ci.yml` and `cron.yml` is pinned
+by commit SHA (with its exact version as a comment) and the `archlinux`
+container image by digest (the `alpine` one too, until the move below). The
+packages `aur-bin` installs from Arch's mirrors at run time are not pinned;
+`pacman` checks their signatures. Since 2026-12-09 `.github/dependabot.yml`
+(`github-actions`, weekly on Monday) refreshes the `uses:` references (the
+SHA-pinned third-party actions and the tag-pinned `kryptic-sh/actions`); the job
+`container:` image digest (`archlinux` in `ci.yml`) is not covered by
+Dependabot's `github-actions` ecosystem and stays manually refreshed at release
+cuts. Since the move onto `kryptic-sh/actions` (the CI section below) that
+repository's actions are pinned by exact tag (`v0.5.0`), not by commit, and the
+Alpine image digest is the action's own default. `publish-crates` runs
+tag-pinned `kryptic-sh/actions` code with `CARGO_REGISTRY_TOKEN`, so a
+re-pointed tag there would reach that token.
+
+## CI and release pipeline
+
+- **A release moved onto the shared `kryptic-sh/actions` and has not run yet.**
+  `.github/workflows/ci.yml` now releases through `github-release`,
+  `crates-publish` and `alpine-apk` (pinned `v0.5.0`), with `preflight`,
+  `rehearse-release` and `ci-verdict`. Nothing but its static checks has run:
+  the next tag is the proof, so read that run's jobs and the release's assets
+  against v0.25.0's (the archives, packages and `.sha256` files, and
+  `hrdr-<tag>-completions-man.tar.gz`, now packaged by the
+  `x86_64-unknown-linux-gnu` build leg). Not verified until then: the generated
+  APKBUILD in place of `pkg/alpine/APKBUILD.in` (compared by reading
+  `alpine-apk`'s `render_generated` at `v0.5.0` against the template: the same
+  files at the same paths; the `.apk` itself was not built), the
+  `rehearse-release` job, and `crates-publish` over the seven publishable crates
+  in the order it derives from the dependency graph, which replaces the explicit
+  `ORDER` list and its drift check (nothing in `ci.yml` lists the crates now).
+  The old template began with a `# Maintainer:` line, which abuild reads into
+  the `.apk`'s maintainer field (from memory, unverified); the generated package
+  has none, so that field is dropped, and `alpine-apk` v0.5.0 has no
+  `maintainer` input. A `maintainer` input is requested of kryptic-sh/actions
+  (not yet filed). The `clippy`, `test`, `leak-guard`, `smoke` and `build` jobs
+  keep their own `setup-rust-toolchain` steps: they are macOS and Windows
+  matrices, which `rust-setup` does not run on. `changes` still picks two job
+  groups (`rust`, `deps`) in `scripts/ci-changes.sh`, so there is no per-job
+  list for `ci-result` to be checked against; a job added with the wrong group
+  name would read as skipped. Left as it is until the groups need splitting.
+- **The release environment and its secrets.** The `release` environment exists,
+  with a `v*` tag policy and no secrets yet. Until the owner sets them, the jobs
+  that use it (`publish-crates`, `aur-bin`, `brew-tap`, `scoop-bucket`) read the
+  organisation's copies. The owner runs, for each of `CARGO_REGISTRY_TOKEN`,
+  `AUR_SSH_KEY`, `BREW_SSH_KEY` and `SCOOP_SSH_KEY`:
+  `gh secret set <NAME> --env release -R kryptic-sh/hrdr`, then narrows or
+  removes the organisation's copies. `github-release` and `alpine` no longer run
+  in the `release` environment: they read no secret (the workflow's own token,
+  with `contents: write`), so the environment's `v*` tag policy no longer stands
+  behind them and only their `if:` gates them to a `v*` ref.
+- **The AUR, Homebrew and Scoop jobs are still hand-written in `ci.yml`.** They
+  wait for `kryptic-sh/actions` phase 03: `aur-bin`, `brew-tap` and
+  `scoop-bucket` exist on that repository's main, unreleased. Moving to
+  `brew-tap` also needs `pkg/homebrew/hrdr.rb.in` rewritten in the action's
+  style: no `url` or `sha256` inside `on_arm` / `on_intel` (use
+  `if Hardware::CPU.arm?`) and no `shells: [:bash, :zsh, :fish]` argument to
+  `generate_completions_from_executable` (the action's default is the same
+  three). Their steps are unchanged. They already had `environment: release` and
+  ran on tags only; what changed is `needs` (`publish-crates` and `alpine`
+  instead of `publish-github-release`), an explicit `!cancelled()` in their
+  `if:` so a skipped `alpine` does not skip them, and a prerelease skip (a
+  hyphenated tag: makepkg rejects a hyphenated pkgver, and the stable tap and
+  bucket should not get prereleases), which `tag-release-status` allows.
+- **`publish-crates` against the old publish script.** The old job skipped any
+  version already on crates.io, retried a `429` up to six times (the timestamp
+  crates.io gives, else eleven minutes) and paused 25 s after each crate.
+  `crates-publish` at `v0.5.0` keeps the same `429` handling, but skips a
+  published version only when it is the same code and fails otherwise, which is
+  stricter: a re-run of a tag whose crates were published from a different tree
+  now fails instead of skipping. It also waits for the sparse index to list each
+  crate it published, for at most 600 s, where the old script paced a fixed 25 s
+  and let cargo wait for the index, so `v0.5.0` can fail where the old one
+  passed if the index takes longer. `kryptic-sh/actions` main adds a
+  configurable longer wait (`index-wait`) and retries on a 5xx and on a
+  dependency not indexed yet; it comes with the next tag, so bump the pin then.
+- **A new workspace member is published without a decision.** The old `ORDER`
+  list and its drift check made every new publishable member an explicit choice
+  before a release. `crates-publish` publishes every member without
+  `publish = false`, so a new one goes to crates.io on the next tag as a
+  brand-new crate, under crates.io's new-crate rate limit. The action's `crates`
+  input only names which crates to publish and in what order, so it cannot
+  restore the check; a member that should stay private needs `publish = false`
+  before the tag.
+- **A dispatched run on a tag ref still publishes unwatched.** The publish jobs
+  gate on `startsWith(github.ref, 'refs/tags/v')`, not on the event, so a
+  `workflow_dispatch` on a tag ref publishes (a dispatch from a branch publishes
+  nothing). `github-release` refuses to overwrite assets, so a dispatch on an
+  already released tag fails there before anything else publishes.
+  `tag-release-status` still requires `github.event_name == 'push'`, so nothing
+  checks that dispatched run's release jobs. Fix: gate the publish jobs on the
+  event too, or let `tag-release-status` run for `workflow_dispatch` as well.
+- **Files not passing `prettier --check`** (neither was clean before the
+  migration). In `ci.yml`, the `run:` of "Pin the ConPTY host" in `test` and in
+  `leak-guard`; in `cron.yml`, the double-quoted `cron:` schedule. Formatting
+  only; run `prettier --write` on them in a change of their own. The migration's
+  own lines are clean.
+- **The parked branch `wip/messaging-seam-inbound` edits `CHANGELOG.md`'s
+  `[Unreleased]`**, as the migration does (a `Changed` entry), so merging one
+  after the other may need the two `Changed` lists joined by hand. It does not
+  touch `.github`.
+
+---
 
 ## Questions for the owner — index, 2026-10-15
 
