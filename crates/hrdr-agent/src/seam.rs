@@ -102,8 +102,23 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    /// What this envelope costs the mailbox's byte budget.
-    fn bytes(&self) -> usize {
+    /// The envelope a bare [`Steer`] becomes, with the body's `Steer::peer`
+    /// folded into the origin.
+    ///
+    /// This is the temporary bridge [`Mailbox::send`] documents: the two
+    /// carriers of peer-ness agree here, and stay until `Steer::peer` is
+    /// deleted and every sender names its [`Origin`] itself.
+    pub fn from_steer(steer: Steer) -> Self {
+        let from = match &steer.peer {
+            Some(peer) => Origin::Peer(peer.clone()),
+            None => Origin::User,
+        };
+        Self { from, body: steer }
+    }
+
+    /// What this envelope costs the mailbox's byte budget: the queued body's
+    /// `sent.len() + display.len()`. Attachments are **not** counted.
+    pub fn len_bytes(&self) -> usize {
         self.body.sent.len() + self.body.display.len()
     }
 }
@@ -184,10 +199,10 @@ impl Mailbox {
         // A merge puts a `'\n'` in front of each of the two strings, and those
         // bytes count against the same budget.
         let separator = if merge { 2 } else { 0 };
-        if state.bytes + envelope.bytes() + separator > MAX_INBOX_BYTES {
+        if state.bytes + envelope.len_bytes() + separator > MAX_INBOX_BYTES {
             return SendStatus::QueueFull;
         }
-        let incoming = envelope.bytes();
+        let incoming = envelope.len_bytes();
         if merge && let Some(last) = state.queue.back_mut() {
             last.body.display.push('\n');
             last.body.display.push_str(&envelope.body.display);
@@ -211,7 +226,7 @@ impl Mailbox {
     pub fn try_recv(&self) -> Option<Envelope> {
         let mut state = self.lock();
         let envelope = state.queue.pop_front()?;
-        state.bytes -= envelope.bytes();
+        state.bytes -= envelope.len_bytes();
         Some(envelope)
     }
 
@@ -229,7 +244,7 @@ impl Mailbox {
             {
                 let mut state = self.lock();
                 if let Some(envelope) = state.queue.pop_front() {
-                    state.bytes -= envelope.bytes();
+                    state.bytes -= envelope.len_bytes();
                     return Some(envelope);
                 }
                 if state.closed {
@@ -254,6 +269,28 @@ impl Mailbox {
 
     pub fn is_empty(&self) -> bool {
         self.lock().queue.is_empty()
+    }
+
+    /// The queued envelopes, oldest first, cloned.
+    ///
+    /// A reader that has to answer a question about the queue — what is waiting,
+    /// how much of it is peer traffic — reads this rather than holding the lock
+    /// across its own work.
+    pub fn snapshot(&self) -> Vec<Envelope> {
+        self.lock().queue.iter().cloned().collect()
+    }
+
+    /// Remove and return the newest queued envelope `matches`, leaving the rest
+    /// in order.
+    ///
+    /// "Newest" is what a recall needs: taking the most recent human message back
+    /// for editing must not disturb a peer delivery queued after it.
+    pub fn take_newest(&self, matches: impl FnMut(&Envelope) -> bool) -> Option<Envelope> {
+        let mut state = self.lock();
+        let index = state.queue.iter().rposition(matches)?;
+        let envelope = state.queue.remove(index)?;
+        state.bytes -= envelope.len_bytes();
+        Some(envelope)
     }
 }
 

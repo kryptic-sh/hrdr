@@ -830,10 +830,10 @@ pub(crate) struct App {
     /// Active TODO rows the panel lists before folding the rest behind its
     /// `more` row (config `todo_panel_max_items`).
     pub(crate) todo_panel_max_items: usize,
-    /// The running turn's steering queue. `Agent::run` drains it before each
-    /// request — i.e. right after a round's tool results — so a queued message
-    /// rides in with them. Empty when no turn is running.
-    steering: hrdr_agent::SteeringQueue,
+    /// The running turn's mailbox. `Agent::run` drains it before each request —
+    /// i.e. right after a round's tool results — so a queued message rides in
+    /// with them. Empty when no turn is running.
+    mailbox: std::sync::Arc<hrdr_agent::Mailbox>,
     /// A `/compact` typed while the agent was busy: the pane it was requested
     /// for and the summary-steering message, run once the turn ends. Deliberately
     /// NOT a steer — a steer reaches the model mid-turn; a compaction must wait
@@ -1199,7 +1199,7 @@ impl App {
             todo_completed_at: HashMap::new(),
             todo_ttl,
             todo_panel_max_items,
-            steering: hrdr_agent::steering_queue(),
+            mailbox: hrdr_agent::Mailbox::new(),
             pending_compaction: None,
             messaging,
             turn_unseen: false,
@@ -1286,7 +1286,7 @@ impl App {
         // the edge, and nowhere else.
         self.registry.register_session(
             self.agent.clone(),
-            self.steering.clone(),
+            self.mailbox.clone(),
             reference.model().to_string(),
             Some(reference.provider().to_string()),
             base_url,
@@ -1801,7 +1801,7 @@ impl App {
                 // nothing drains it and `Done` re-sends it as a turn of its own.
                 // (While compacting, nothing is in `run()` to drain it at all.)
                 let steer = self.steer_for_main(input);
-                self.registry.enqueue(hrdr_agent::MAIN_KEY, steer);
+                self.queue_main(steer);
             } else {
                 self.spawn_turn(input);
             }
@@ -2043,6 +2043,10 @@ impl App {
     /// twice. Every path that *sends* to the session's agent goes through here —
     /// the mid-turn steer and the fresh turn alike — so neither can quietly drop
     /// what the other carries.
+    ///
+    /// Nothing is noted in the transcript here: the notice belongs to delivery
+    /// ([`Self::queue_main`]), so a message the mailbox refuses can go back whole
+    /// instead of leaving a row claiming an image the model never received.
     fn steer_for_main(&mut self, input: String) -> hrdr_agent::Steer {
         let mut out = hrdr_app::prepare_outgoing_via(
             &self.agent,
@@ -2051,7 +2055,6 @@ impl App {
             self.unix_style_paths(),
         );
         out.attach(std::mem::take(&mut self.pending_attachments));
-        self.note_attachments(out.attachments());
         out.into_steer(input)
     }
 
@@ -2717,7 +2720,9 @@ impl App {
         // own entry; the pane is rebuilt from that record by `sync_panes`. Nothing
         // is folded into the transcript here — doing it in both places would show
         // every message twice.
-        let delivered = self.registry.send_prompt(key, steer);
+        let delivered = self
+            .registry
+            .send_prompt(key, hrdr_agent::Envelope::from_steer(steer));
         self.sync_panes();
         match delivered {
             // It is the sub-agent's message now, so the transcript says what it
@@ -2725,6 +2730,27 @@ impl App {
             // never received would be a claim about state that is not true.
             Some(hrdr_agent::PromptDelivery::Steered) => {
                 self.note_attachments(&carried);
+            }
+            // The message alone is over the queue's whole budget: no drain can
+            // make room for it, so the composer gets it back to be shortened.
+            Some(hrdr_agent::PromptDelivery::TooLarge) => {
+                self.restore_composer(&input, pending);
+                self.system(
+                    "that message is too large for the sub-agent's queue — it cannot be delivered \
+                     even when the queue is empty, so shorten it or split it into several messages"
+                        .to_string(),
+                );
+            }
+            // The run is live but its queue is at its bound: nothing was
+            // delivered and no turn was started, so the composer gets the whole
+            // message back instead of a refusal about a run that is gone.
+            Some(hrdr_agent::PromptDelivery::QueueFull) => {
+                self.restore_composer(&input, pending);
+                self.system(
+                    "that sub-agent's queue is full — the message was not queued. Send it again \
+                     once its turn has drained what is already waiting"
+                        .to_string(),
+                );
             }
             // Finished, and no longer retained (its window closed, or a cancel
             // took it): the run that held the context is gone, so there is nothing
@@ -3501,14 +3527,70 @@ impl App {
         // Prepare the outgoing message: expand `@file` mentions and route any
         // `@agent` mention to the matching sub-agent via a delegation directive.
         let steer = self.steer_for_main(input);
+        // Queue the opener first. The mailbox is bounded, and a refusal must leave
+        // nothing behind: reserving the id first would mint a session, mark a turn
+        // in progress and seed its mirror with a message the agent never gets.
+        let sent = steer.sent.clone();
+        if !self.queue_main(steer) {
+            return;
+        }
         // Reserve the session id from what the user actually sent (seeds the saved
-        // mirror so a first save is named), then enqueue the message as the turn's
-        // opener onto the agent's own queue — the same queue a mid-turn steer lands
-        // on. `run` drains it, emits `Steered`, and the frontend folds that into the
-        // user entry; nothing is pushed into the transcript here.
-        self.reserve_session_id_with_turn(&steer.sent, true);
-        self.registry.enqueue(hrdr_agent::MAIN_KEY, steer);
+        // mirror so a first save is named), then launch the turn over the opener
+        // now queued on the agent's own mailbox. `run` drains it, emits `Steered`,
+        // and the frontend folds that into the user entry; nothing is pushed into
+        // the transcript here. `launch_turn` is the reservation's only consumer and
+        // it runs after both of the steps above.
+        self.reserve_session_id_with_turn(&sent, true);
         self.launch_turn();
+    }
+
+    /// Queue a message for the session's agent, or put it back where it was
+    /// typed and say so.
+    ///
+    /// The mailbox is bounded, so a burst past its limits is a refusal a pane has
+    /// to show: a message dropped in silence reads back as one that was sent. The
+    /// attachments ride back with the text when it is refused — an
+    /// [`hrdr_tools::Attachment`]'s bytes live behind an `Arc`, so holding a copy
+    /// costs a pointer — and are only noted in the transcript once the agent has
+    /// taken the message.
+    fn queue_main(&mut self, steer: hrdr_agent::Steer) -> bool {
+        let display = steer.display.clone();
+        let attachments = steer.attachments.clone();
+        let envelope = hrdr_agent::Envelope::from_steer(steer);
+        // An envelope over the whole byte budget is refused on an empty queue too,
+        // so calling it a full queue would promise a retry that cannot work.
+        if envelope.len_bytes() > hrdr_agent::seam::MAX_INBOX_BYTES {
+            let bytes = envelope.len_bytes();
+            self.restore_composer(&display, attachments);
+            self.system(format!(
+                "that message is too large for the agent's queue ({bytes} of {} bytes) — \
+                 shorten it or split it into several messages",
+                hrdr_agent::seam::MAX_INBOX_BYTES
+            ));
+            return false;
+        }
+        match self.registry.enqueue(hrdr_agent::MAIN_KEY, envelope) {
+            hrdr_agent::messaging::SendStatus::Accepted => {
+                self.note_attachments(&attachments);
+                true
+            }
+            status => {
+                self.restore_composer(&display, attachments);
+                let why = match status {
+                    hrdr_agent::messaging::SendStatus::Unavailable => {
+                        "there is no agent to send to"
+                    }
+                    hrdr_agent::messaging::SendStatus::QueueFull => "the agent's queue is full",
+                    // `SessionChanged` is the session layer's, and `Accepted` is
+                    // handled above; either way the message was not taken.
+                    _ => "the agent did not take the message",
+                };
+                self.system(format!(
+                    "{why} — that message was not queued and is back in the input box"
+                ));
+                false
+            }
+        }
     }
 
     /// Run a turn against the model. Any opener is drained from the agent's steering
@@ -3881,7 +3963,7 @@ impl App {
                 }
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 self.turn_unseen = true;
-                let has_pending = self.steering.lock().map(|q| !q.is_empty()).unwrap_or(false);
+                let has_pending = !self.mailbox.is_empty();
                 // `refresh_subagent_dir` may have skipped this while the completed
                 // turn held the mutex. Retry now, before saving or launching queued
                 // steering, so every following request carries the durable id.
@@ -4046,7 +4128,7 @@ impl App {
                 self.scroll_offset = 0;
                 // Resume any queued work now that the context is compact: `run`
                 // drains the head as its opener (shown via the folded `Steered`).
-                let has_pending = self.steering.lock().map(|q| !q.is_empty()).unwrap_or(false);
+                let has_pending = !self.mailbox.is_empty();
                 if has_pending {
                     self.launch_turn();
                 }
@@ -4165,7 +4247,7 @@ impl App {
     /// Messages handed to the running turn but not yet delivered.
     #[cfg(test)]
     pub(crate) fn steering_len_for_test(&self) -> usize {
-        self.steering.lock().map(|q| q.len()).unwrap_or(0)
+        self.mailbox.len()
     }
 
     /// Start the inference clock from a test, without spawning a real turn.
@@ -4377,7 +4459,7 @@ mod tests {
             pending_notices: Vec::new(),
             turn: hrdr_agent::TurnStats::default(),
             agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
-            steering: hrdr_agent::steering_queue(),
+            mailbox: hrdr_agent::Mailbox::new(),
             running: false,
             compacting: false,
             done: false,

@@ -595,7 +595,16 @@ impl App {
             // turn spawns has its transcript directory.
             self.reserve_session_id(&steer.sent);
         }
-        self.registry.enqueue(hrdr_agent::MAIN_KEY, steer);
+        let status = self.registry.enqueue(
+            hrdr_agent::MAIN_KEY,
+            hrdr_agent::Envelope::from_steer(steer),
+        );
+        if status != hrdr_agent::messaging::SendStatus::Accepted {
+            // The mailbox is bounded: the message was accepted on arrival and has
+            // nowhere to go now, so say so rather than drop it in silence.
+            self.system("a peer message was not delivered: the agent's queue is full".to_string());
+            return;
+        }
         if !running {
             if trace_enabled {
                 trace_wake(format_args!(

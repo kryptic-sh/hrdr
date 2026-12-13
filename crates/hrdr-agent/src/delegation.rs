@@ -637,7 +637,7 @@ async fn spawn_background(
     sub.cost_total = cost_total;
     sub.cost_partial = cost_partial;
     sub.ctx.lsp = lsp;
-    let steering = steering_queue();
+    let mailbox = Mailbox::new();
     let sub = Arc::new(tokio::sync::Mutex::new(sub));
     // Open the durable transcript first, so a clone can ride on the live-registry
     // entry (from where `record` writes every event — the delegated run AND any
@@ -683,7 +683,7 @@ async fn spawn_background(
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
         agent: Some(Arc::clone(&sub)),
-        steering: Arc::clone(&steering),
+        mailbox: Arc::clone(&mailbox),
         running: true,
         compacting: false,
         done: false,
@@ -810,13 +810,28 @@ async fn spawn_background(
             // context; `out` (and the durable transcript) still exist so a
             // run that ends mid-tool-call with no closing text has a fallback.
             let mut final_segment = String::new();
+            // Whether a stretch's report has reached the row. An error the loop
+            // itself publishes must not be reported again by the fail-once arm
+            // below; one raised before the loop ever published (a refused opening
+            // is the case) is.
+            let mut published = false;
             let result: anyhow::Result<()> = async {
                 // Hand the task to the agent as the turn's opening: enqueue it onto
                 // the very queue `run` drains. `run` pops it, emits `Steered`, and
                 // pushes it into history — so its record opens with the question and
                 // not just the answer, exactly as a steered follow-up turn does.
                 let generation = live.begin_turn(live_key);
-                live.enqueue(live_key, opening);
+                // Refused only when the brief's own text is past the mailbox's
+                // byte bound (attachments are not counted) or when there is no
+                // live entry to send to. Failing the run says so; an opener-less
+                // turn would answer a question nobody received.
+                if live.enqueue(live_key, crate::Envelope::from_steer(opening))
+                    != crate::messaging::SendStatus::Accepted
+                {
+                    return Err(anyhow::anyhow!(
+                        "the task brief is too large for the sub-agent's message queue"
+                    ));
+                }
                 let mut run_guard = RunGuard::new(live.clone(), live_key, generation);
                 let usage_live = live.clone();
                 loop {
@@ -824,7 +839,7 @@ async fn spawn_background(
                     // run is not holding its `Agent` while it waits for a prompt.
                     let turn = {
                         let mut sub = sub.lock().await;
-                        sub.run(Arc::clone(&steering), |ev| {
+                        sub.run(Arc::clone(&mailbox), |ev| {
                             // Its run is recorded on its own entry — what it did and what it
                             // spent. This is the *only* way a background sub-agent's work
                             // reaches a frontend: its `task` call returned the instant it was
@@ -918,6 +933,7 @@ async fn spawn_background(
                         },
                         cfg_read_only,
                     );
+                    published = true;
                     out.clear();
                     final_segment.clear();
                     // The report is out and the agent is idle now, so it stops
@@ -973,15 +989,41 @@ async fn spawn_background(
                 Ok(())
             }
             .await;
-            result
+            (result, published)
         })
         .catch_unwind()
         .await;
-        // A panic has no settlement of its own — the loop publishes a stretch only
-        // once its turn returns — so it is published here, from the task that
-        // caught it.
-        let panic = match result {
-            Ok(_) => None,
+        // A run that stops without a settlement of its own — a panic, or an error
+        // raised before the loop could publish a stretch (a refused opening is
+        // one) — is reported here, from the task that saw it. A panic also closes
+        // the transcript, because nothing else will.
+        let abort = match result {
+            Ok((Ok(()), _)) => None,
+            // The loop publishes a stretch before it propagates that stretch's
+            // error, so this arm is a run that never got as far as its loop: it
+            // still owes the parent a report and the transcript a terminal frame.
+            Ok((Err(error), false)) => {
+                if let Some(ts) = &ts_outer
+                    && let Ok(mut t) = ts.lock()
+                {
+                    // The same pair `close_run_stretch` writes: the reason first,
+                    // so the durable transcript says why the run failed — replay
+                    // folds it back into a notice — and the terminal frame after.
+                    t.write(&transcript_log::Record::Error {
+                        msg: format!("{error:#}"),
+                        ts: hrdr_tools::unix_now(),
+                    });
+                    t.write(&transcript_log::Record::End {
+                        status: transcript_log::EndStatus::Failed,
+                        bytes: 0,
+                        ts: hrdr_tools::unix_now(),
+                    });
+                }
+                Some(format!("(background task failed: {error})"))
+            }
+            // Already published and closed by `close_run_stretch`: reporting it
+            // again would hand the parent the same failure twice.
+            Ok((Err(_), true)) => None,
             Err(panic_err) => {
                 let msg = panic_err
                     .downcast_ref::<&str>()
@@ -1011,11 +1053,12 @@ async fn spawn_background(
                 Some(format!("(background task panicked: {msg})"))
             }
         };
-        if let Some(text) = panic {
+        if let Some(text) = abort {
             publish_background_report(&reg_done, id, text, cfg_read_only);
         }
-        // The sub-agent is idle now (RunGuard's drop inside catch_unwind already
-        // sets running=false, done=true). Its report for the last stretch is owed
+        // The sub-agent is idle now: RunGuard's drop inside catch_unwind already set
+        // that for every run that reached its loop, and the update below settles the
+        // one that never did (a refused opening). Its report for the last stretch is owed
         // to the main agent until `drain_background` folds it in, and after that
         // the entry stays addressable until its retention window closes — so the
         // finish time is stamped here even when the run ended on an error, which
@@ -2219,8 +2262,27 @@ impl hrdr_tools::Tool for SteerTool {
         // sub-agent is a message from the user in lieu of the user, so it takes
         // the user's path rather than a parallel one.
         let message = Steer::plain(prompt).with_labelled_attachments(attachments);
-        match self.live.send_prompt(key, message) {
+        match self
+            .live
+            .send_prompt(key, crate::Envelope::from_steer(message))
+        {
             Some(PromptDelivery::Steered) => Ok(format!("Steered background task #{id}.")),
+            // The message alone is over the queue's whole budget: waiting for the
+            // agent to drain cannot help, so the caller has to change the message.
+            Some(PromptDelivery::TooLarge) => anyhow::bail!(
+                "background task #{id} was not steered: the message is larger than the \
+                 sub-agent's queue can hold, even when it is empty — shorten it or split it \
+                 into several steers. {}",
+                running_tasks_hint(&self.live)
+            ),
+            // The agent is live but its queue is at its bound: the prompt is not
+            // delivered and no turn was started, which is a different thing to say
+            // than the run being gone.
+            Some(PromptDelivery::QueueFull) => anyhow::bail!(
+                "background task #{id} was not steered: the sub-agent's queue is full, so the \
+                 prompt was not delivered. Try again once its turn has drained what is queued. {}",
+                running_tasks_hint(&self.live)
+            ),
             // Finished or cancelled, and past its retention window: its agent is
             // gone, so there is nothing left to run a turn. Which of the two it
             // was decides what happened to the report: a cancelled run's was
@@ -3458,6 +3520,116 @@ mod background_publication_tests {
         );
     }
 
+    /// A brief the mailbox refuses must not become a ghost run. The run stops
+    /// before its loop, so nothing has published a stretch: the task still owes
+    /// the parent a failure report, the entry must not stay `running` (no
+    /// `RunGuard` was ever built), and the transcript must close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_brief_is_reported_and_settles_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let subagents = dir.path().join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let live = AgentRegistry::new();
+        let tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>> = Arc::new(Mutex::new(Vec::new()));
+        let handles = bg_handles();
+        let cfg = AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            // Nothing listens here; the run is refused before its first request.
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            read_only: true,
+            sandbox: hrdr_tools::SandboxMode::Read,
+            ..Default::default()
+        };
+        let slots = Arc::new(SubagentSlots::default());
+        let slot = slots.acquire(false, 1).expect("a free read-only slot");
+        let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
+        // `Envelope::bytes` counts `sent` + `display` and not attachments, so the
+        // brief's own text past the byte bound is what gets the opening refused.
+        let brief = "x".repeat(crate::seam::MAX_INBOX_BYTES);
+
+        spawn_background(
+            cfg,
+            brief,
+            Vec::new(),
+            "sub-task".to_string(),
+            None,
+            slot,
+            Arc::clone(&slots),
+            1,
+            &tasks,
+            &handles,
+            Arc::new(std::sync::Mutex::new(0.0)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
+            cell,
+            live.clone(),
+        )
+        .await
+        .expect("the spawn acknowledges the task it started");
+        let id = tasks.lock().unwrap()[0].id;
+
+        // Await the run's own task: it settles the row, the entry and the
+        // transcript before it exits, so this is the deterministic point at which
+        // all three can be read.
+        let handle = {
+            let mut published = handles.lock().unwrap();
+            let index = published
+                .iter()
+                .position(|(task_id, _)| *task_id == id)
+                .expect("the run's handle is published");
+            published.swap_remove(index).1
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle)
+            .await
+            .expect("a refused run publishes its failure instead of hanging")
+            .expect("the run task does not panic");
+
+        let row = tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|task| task.id == id)
+            .cloned()
+            .expect("the row is still registered");
+
+        let result = row.result.as_deref().expect("the row carries a report");
+        assert!(result.starts_with("(background task failed: "), "{result}");
+        assert!(result.contains("too large"), "{result}");
+        assert!(!row.cancelled, "nothing cancelled it: {row:?}");
+        assert!(
+            hrdr_tools::report_is_owed(&row),
+            "the main agent is owed this report: {row:?}"
+        );
+
+        live.with(|entries| {
+            let entry = entries
+                .iter()
+                .find(|e| e.bg_id == Some(id))
+                .expect("the run's entry is registered");
+            assert!(!entry.running, "the run is not left running");
+            assert!(entry.done, "and it is marked finished");
+            assert!(
+                entry.retention.finished_at.is_some(),
+                "the settle stamped its finish time"
+            );
+        });
+
+        // The transcript opened with `Start` and closes with the failed `End`,
+        // with the reason between them — the same `Error` record a failed turn
+        // writes, so a replayed run says why it failed.
+        let stem = live.subagent_runs()[0].transcript_stem.clone();
+        let text = std::fs::read_to_string(subagents.join(format!("{stem}.jsonl")))
+            .expect("the run wrote its transcript");
+        assert!(text.contains("\"t\":\"start\""), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("\"t\":\"error\"") && line.contains("too large")),
+            "the transcript carries the reason, not just the failed status: {text}"
+        );
+        assert!(text.contains("\"t\":\"end\""), "{text}");
+        assert!(text.contains("\"status\":\"failed\""), "{text}");
+    }
+
     /// A detached tool call is not a sub-agent or a command: its cancel reply
     /// says exactly what it is.
     #[tokio::test]
@@ -4124,7 +4296,7 @@ mod attachment_tests {
             agent: Some(Arc::new(tokio::sync::Mutex::new(
                 Agent::new(AgentConfig::default()).unwrap(),
             ))),
-            steering: steering_queue(),
+            mailbox: Mailbox::new(),
             running,
             compacting: false,
             // A finished run is done, and its answer already reached the parent
@@ -4168,8 +4340,9 @@ mod attachment_tests {
         let queued = live.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .and_then(|e| e.steering.lock().ok().and_then(|mut q| q.pop_front()))
+                .and_then(|e| e.mailbox.try_recv())
                 .expect("the message reached the sub-agent's queue")
+                .body
         });
         assert_eq!(queued.attachments.len(), 1);
         assert_eq!(queued.attachments[0].filename(), "shot.png");
@@ -4217,8 +4390,9 @@ mod attachment_tests {
         let queued = live.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .and_then(|e| e.steering.lock().ok().and_then(|mut q| q.pop_front()))
+                .and_then(|e| e.mailbox.try_recv())
                 .expect("the message reached the sub-agent's queue")
+                .body
         });
 
         let built = crate::Steer::plain("here is the failure").with_labelled_attachments(
@@ -4267,7 +4441,7 @@ mod attachment_tests {
 
         let (running, queued) = live.with(|v| {
             let e = v.iter().find(|e| e.key == key).expect("still retained");
-            (e.running, e.steering.lock().unwrap().len())
+            (e.running, e.mailbox.len())
         });
         assert!(!running, "no turn was started on it");
         assert_eq!(queued, 0, "and the message was not left on its queue");
@@ -4408,11 +4582,14 @@ mod attachment_tests {
             "the retained run is cancelled, and nothing holds its marker any more"
         );
         assert!(matches!(
-            live.send_prompt(key, crate::Steer::plain("more")),
+            live.send_prompt(
+                key,
+                crate::Envelope::from_steer(crate::Steer::plain("more"))
+            ),
             Some(PromptDelivery::Declined)
         ));
         assert!(
-            live.with(|v| v[0].steering.lock().unwrap().is_empty()),
+            live.with(|v| v[0].mailbox.is_empty()),
             "the refused message was not left on a queue"
         );
     }

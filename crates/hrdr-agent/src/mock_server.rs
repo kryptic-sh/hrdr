@@ -7,8 +7,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
 use super::{
-    Agent, AgentConfig, AgentEvent, ChatMessage, GoalItem, MessageOrigin, Role, TodoItem,
-    steering_queue,
+    Agent, AgentConfig, AgentEvent, ChatMessage, Envelope, GoalItem, Mailbox, MessageOrigin, Role,
+    TodoItem,
 };
 
 use hrdr_llm::{FunctionCall, ToolCall};
@@ -401,17 +401,17 @@ fn instant_retries() -> hrdr_llm::RetryPolicy {
 
 impl Agent {
     /// Drive one turn with `input` as its opener: enqueue it on a fresh
-    /// steering queue (the way a caller opens a turn) and run. The
+    /// mailbox (the way a caller opens a turn) and run. The
     /// queue-driven `run` pops it as the opening. For an opener-less turn
-    /// (nothing to deliver), call `agent.run(steering_queue(), cb)`
+    /// (nothing to deliver), call `agent.run(Mailbox::new(), cb)`
     /// directly instead.
     async fn run_input<F>(&mut self, input: &str, on_event: F) -> anyhow::Result<()>
     where
         F: FnMut(AgentEvent),
     {
-        let q = steering_queue();
-        q.lock().unwrap().push_back(crate::Steer::plain(input));
-        self.run(q, on_event).await
+        let mailbox = Mailbox::new();
+        mailbox.send(Envelope::from_steer(crate::Steer::plain(input)));
+        self.run(mailbox, on_event).await
     }
 }
 
@@ -1038,7 +1038,7 @@ async fn a_panicking_tool_closes_its_transcript_entry() {
     let live = crate::AgentRegistry::new();
     live.register_session(
         Arc::new(tokio::sync::Mutex::new(agent)),
-        steering_queue(),
+        Mailbox::new(),
         "m".to_string(),
         None,
         server.base_url(),
@@ -1927,7 +1927,7 @@ async fn agent_run_a_fired_cron_delivers_its_reminder_with_the_cancel_hint() {
     // Opener-less turn: nothing to deliver, so `run` proceeds straight
     // to the loop, which drains the background entry before the request.
     agent
-        .run(steering_queue(), |ev| events.push(ev))
+        .run(Mailbox::new(), |ev| events.push(ev))
         .await
         .unwrap();
 
@@ -3337,12 +3337,9 @@ async fn steering_lands_after_the_tool_result() {
     ])
     .await;
 
-    let steering = steering_queue();
+    let mailbox = Mailbox::new();
     // The opener rides the same queue as a steer — enqueued before the run.
-    steering
-        .lock()
-        .unwrap()
-        .push_back(crate::Steer::plain("read the file"));
+    mailbox.send(Envelope::from_steer(crate::Steer::plain("read the file")));
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     // Queued "while the tool runs": the first request is already in
     // flight by the time `run` drains again, before request 2.
@@ -3350,13 +3347,11 @@ async fn steering_lands_after_the_tool_result() {
     // already happened, so the next request is what carries it.
     let mut events: Vec<AgentEvent> = Vec::new();
     {
-        let q = steering.clone();
+        let q = mailbox.clone();
         agent
-            .run(steering.clone(), |ev| {
+            .run(mailbox.clone(), |ev| {
                 if matches!(&ev, AgentEvent::ToolStart { .. }) {
-                    q.lock()
-                        .unwrap()
-                        .push_back(crate::Steer::plain("use ripgrep"));
+                    q.send(Envelope::from_steer(crate::Steer::plain("use ripgrep")));
                 }
                 events.push(ev);
             })
@@ -3374,7 +3369,7 @@ async fn steering_lands_after_the_tool_result() {
         })
         .collect();
     assert_eq!(steered, ["read the file", "use ripgrep"], "delivered once");
-    assert!(steering.lock().unwrap().is_empty(), "drained");
+    assert!(mailbox.is_empty(), "drained");
 
     // In the conversation it sits after the tool result, not before it.
     let msgs = agent.messages();
@@ -3445,24 +3440,21 @@ async fn a_steer_resets_the_tool_round_budget() {
     let mut cfg = test_cfg(server.base_url(), dir.path());
     cfg.max_steps = 2;
     let mut agent = Agent::new(cfg).unwrap();
-    let steering = steering_queue();
-    steering
-        .lock()
-        .unwrap()
-        .push_back(crate::Steer::plain("read the file"));
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::from_steer(crate::Steer::plain("read the file")));
 
     let mut events: Vec<AgentEvent> = Vec::new();
     let pushed = std::cell::Cell::new(false);
     {
-        let q = steering.clone();
+        let q = mailbox.clone();
         agent
-            .run(steering.clone(), |ev| {
+            .run(mailbox.clone(), |ev| {
                 // Submitted *while the first tool runs* — after round
                 // 1's drain, so the reset applies to the rounds after.
                 if matches!(&ev, AgentEvent::ToolStart { .. }) && !pushed.replace(true) {
-                    q.lock()
-                        .unwrap()
-                        .push_back(crate::Steer::plain("and pile on more work"));
+                    q.send(Envelope::from_steer(crate::Steer::plain(
+                        "and pile on more work",
+                    )));
                 }
                 events.push(ev);
             })
@@ -3641,28 +3633,23 @@ async fn a_text_only_answer_ends_the_turn_with_steering_pending() {
     ])])
     .await;
 
-    let steering = steering_queue();
+    let mailbox = Mailbox::new();
     // The opener rides the same queue as a steer — enqueued before the run.
-    steering
-        .lock()
-        .unwrap()
-        .push_back(crate::Steer::plain("a question"));
+    mailbox.send(Envelope::from_steer(crate::Steer::plain("a question")));
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     // Submitted while the answer streams: the only drain point left is a
     // request that never comes, because the model called no tool.
     let mut events: Vec<AgentEvent> = Vec::new();
     {
-        let q = steering.clone();
+        let q = mailbox.clone();
         let mut submitted = false;
         agent
-            .run(steering.clone(), |ev| {
+            .run(mailbox.clone(), |ev| {
                 // Once, on the first streamed chunk — the answer may
                 // arrive as several.
                 if matches!(&ev, AgentEvent::Text(_)) && !submitted {
                     submitted = true;
-                    q.lock()
-                        .unwrap()
-                        .push_back(crate::Steer::plain("and also this"));
+                    q.send(Envelope::from_steer(crate::Steer::plain("and also this")));
                 }
                 events.push(ev);
             })
@@ -3685,7 +3672,7 @@ async fn a_text_only_answer_ends_the_turn_with_steering_pending() {
         .collect();
     assert_eq!(steered, ["a question"], "only the opener was delivered");
     assert_eq!(
-        steering.lock().unwrap().len(),
+        mailbox.len(),
         1,
         "still pending, for the frontend to re-send as its own turn"
     );
@@ -4029,7 +4016,7 @@ async fn a_context_overflow_compacts_once_without_spending_the_retry_budget() {
     }
     let mut notices: Vec<String> = Vec::new();
     agent
-        .run(steering_queue(), |ev| {
+        .run(Mailbox::new(), |ev| {
             if let AgentEvent::Notice(n) = ev {
                 notices.push(n);
             }
@@ -4810,7 +4797,7 @@ async fn a_drain_time_context_overflow_compacts_once_and_retries() {
     }
     let mut events = Vec::new();
     agent
-        .run(steering_queue(), |event| events.push(event))
+        .run(Mailbox::new(), |event| events.push(event))
         .await
         .expect("drain-time overflow should compact and retry");
 
@@ -6869,7 +6856,7 @@ async fn overflow_retry_fails_clearly_when_compaction_cannot_shrink() {
     // Opener-less: nothing enqueued — the turn runs on the history already
     // present (an interrupted tool round), which is what overflows.
     let err = agent
-        .run(steering_queue(), |_| {})
+        .run(Mailbox::new(), |_| {})
         .await
         .expect_err("must fail, not silently loop on an unshrinkable overflow");
     let msg = err.to_string();
@@ -7123,7 +7110,7 @@ async fn assert_proactive_compaction_precedes_request(last_prompt_tokens: Option
     }
 
     agent
-        .run(steering_queue(), |_| {})
+        .run(Mailbox::new(), |_| {})
         .await
         .expect("proactive compaction and the ordinary request succeed");
 
@@ -8450,7 +8437,10 @@ async fn a_run_cancelled_in_a_steered_continuation_is_released() {
             move |idx| match idx {
                 0 => {
                     let key = live.with(|v| v[0].key);
-                    live.enqueue(key, crate::Steer::plain("and one more thing"));
+                    live.enqueue(
+                        key,
+                        crate::Envelope::from_steer(crate::Steer::plain("and one more thing")),
+                    );
                 }
                 1 => continuation.notify_one(),
                 _ => {}
@@ -8571,7 +8561,10 @@ async fn a_steered_turn_persists_to_the_durable_transcript() {
     let key = live.with(|v| v[0].key);
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let mut tx = Some(tx);
-    live.enqueue(key, crate::Steer::plain("now summarise"));
+    live.enqueue(
+        key,
+        crate::Envelope::from_steer(crate::Steer::plain("now summarise")),
+    );
     live.start_turn(
         key,
         move |ev| {
@@ -9769,7 +9762,7 @@ async fn a_retained_sub_agent_is_released_when_its_window_closes() {
         "a finished run's report was delivered, and it says so: {err}"
     );
     assert!(
-        live.with(|v| v[0].steering.lock().unwrap().is_empty()),
+        live.with(|v| v[0].mailbox.is_empty()),
         "nothing was queued into a task that has left"
     );
     // And it is no longer held: the prune collects it once delivered.
@@ -9819,7 +9812,10 @@ async fn a_message_queued_after_a_turn_drives_a_second_delegated_turn() {
             if req_idx == 0
                 && let Some(key) = live_hook.with(|v| v.first().map(|e| e.key))
             {
-                live_hook.enqueue(key, crate::Steer::plain("and now summarise"));
+                live_hook.enqueue(
+                    key,
+                    crate::Envelope::from_steer(crate::Steer::plain("and now summarise")),
+                );
             }
         },
     )
@@ -10136,6 +10132,12 @@ async fn a_failed_write_task_still_carries_the_review_note() {
     assert!(
         result.contains("background task failed"),
         "the failure is reported: {result}"
+    );
+    assert_eq!(
+        result.matches("background task failed").count(),
+        1,
+        "and reported once: the loop published this stretch, so the fail-once arm \
+         must not publish it again: {result}"
     );
     assert!(
         result.contains("REVIEW THEM LIKE A PR"),

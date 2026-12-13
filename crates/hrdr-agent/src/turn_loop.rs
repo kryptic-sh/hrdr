@@ -812,10 +812,11 @@ impl Agent {
         )
     }
 
-    /// Run one user turn to completion, emitting events as it goes. `steering` is
-    /// a shared queue the caller can push to mid-turn (see [`SteeringQueue`]);
-    /// pass [`steering_queue()`] when there's no interactive steering.
-    pub async fn run<F>(&mut self, steering: SteeringQueue, mut on_event: F) -> Result<()>
+    /// Run one user turn to completion, emitting events as it goes. `mailbox` is
+    /// the agent's incoming queue; a sender can push to it mid-turn (see
+    /// [`Mailbox`]). Pass a fresh [`Mailbox::new`] when there's no interactive
+    /// steering.
+    pub async fn run<F>(&mut self, mailbox: Arc<Mailbox>, mut on_event: F) -> Result<()>
     where
         F: FnMut(AgentEvent),
     {
@@ -839,18 +840,15 @@ impl Agent {
             INTERRUPTED_TOOL_RESULT,
             Some(&self.ctx.background_tasks),
         );
-        // Drain the turn opener from the queue — the same queue a mid-turn steer
-        // lands on. A normal turn has one waiting (the caller enqueued it); an
-        // opener-less turn — nothing queued — exists only to hand the agent
-        // something already in its history (a `!command`'s output, a landed
-        // background result), so it skips delivery and proceeds straight to the
-        // loop.
-        let opening = steering
-            .lock()
-            .map(|mut q| q.pop_front())
-            .unwrap_or_default();
+        // Drain the turn opener from the mailbox — the same queue a mid-turn
+        // steer lands on. A normal turn has one waiting (the caller enqueued
+        // it); an opener-less turn — nothing queued — exists only to hand the
+        // agent something already in its history (a `!command`'s output, a
+        // landed background result), so it skips delivery and proceeds straight
+        // to the loop.
+        let opening = mailbox.try_recv();
         if let Some(opening) = opening {
-            self.deliver_user_message(opening, /*opening*/ true, &mut on_event)
+            self.deliver_user_message(opening.body, /*opening*/ true, &mut on_event)
                 .await?;
         }
         let defs = self.tools.defs();
@@ -889,7 +887,7 @@ impl Agent {
             // instead of running out mid-way. `step` counts 1-based from here,
             // so the round that follows a reset reads as round 1 of the fresh
             // budget.
-            if self.drain_steering(&steering, &mut on_event).await {
+            if self.drain_steering(&mailbox, &mut on_event).await {
                 step = 0;
             }
             step += 1;

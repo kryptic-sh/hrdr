@@ -1944,8 +1944,7 @@ mod tests {
         estimate_tokens_in_messages, estimate_tokens_in_tools, flatten_tool_protocol,
         format_duration, in_git_repo, mega_turn_tail_start, parse_env_bool,
         provider_alias_collision_error, repair_dangling_tool_calls, resolve, resolve_child_dir,
-        steering_queue, strip_user_timestamp, subagent_base_config, tail_window,
-        timestamped_user_message,
+        strip_user_timestamp, subagent_base_config, tail_window, timestamped_user_message,
     };
     use crate::cwd_slug;
     use crate::registry;
@@ -3707,7 +3706,7 @@ mod tests {
             let live = AgentRegistry::new();
             live.register_session(
                 Arc::clone(&shared),
-                steering_queue(),
+                crate::Mailbox::new(),
                 "m".to_string(),
                 None,
                 String::new(),
@@ -3738,7 +3737,7 @@ mod tests {
         let live = AgentRegistry::new();
         live.register_session(
             Arc::clone(&shared),
-            steering_queue(),
+            crate::Mailbox::new(),
             "m".to_string(),
             None,
             String::new(),
@@ -6642,7 +6641,7 @@ mod tests {
                 agent: Some(Arc::new(tokio::sync::Mutex::new(
                     Agent::new(AgentConfig::default()).unwrap(),
                 ))),
-                steering: steering_queue(),
+                mailbox: crate::Mailbox::new(),
                 running: false,
                 compacting: false,
                 done: true,
@@ -6921,32 +6920,35 @@ mod tests {
     async fn drain_steering_injects_messages_and_signals() {
         let cfg = AgentConfig::default();
         let mut agent = Agent::new(cfg).unwrap();
-        let steering = steering_queue();
-        {
-            let mut q = steering.lock().unwrap();
-            q.push_back(crate::Steer::plain("use ripgrep instead"));
-            q.push_back(crate::Steer::plain("and skip the tests"));
-        }
-        assert!(Agent::has_steering(&steering));
+        let mailbox = crate::Mailbox::new();
+        mailbox.send(crate::Envelope::from_steer(crate::Steer::plain(
+            "use ripgrep instead",
+        )));
+        mailbox.send(crate::Envelope::from_steer(crate::Steer::plain(
+            "and skip the tests",
+        )));
+        assert!(Agent::has_steering(&mailbox));
 
         let mut events = Vec::new();
         agent
-            .drain_steering(&steering, &mut |e| events.push(e))
+            .drain_steering(&mailbox, &mut |e| events.push(e))
             .await;
 
-        // Both messages are appended as user turns — stamped with an entry-time
-        // timestamp like every user-role turn (they go through the same
-        // `push_user_message` chokepoint), and tagged `User`: a steer is the
-        // user speaking, so it counts as a real turn boundary…
+        // The mailbox merges two adjacent human messages into one queued turn, so
+        // the pair arrives as a single user message carrying both, in order —
+        // stamped with an entry-time timestamp like every user-role turn (they go
+        // through the same `push_user_message` chokepoint), and tagged `User`: a
+        // steer is the user speaking, so it counts as a real turn boundary…
         let msgs = agent.messages();
-        let second_last = msgs[msgs.len() - 2].content.as_deref().unwrap();
-        assert!(second_last.starts_with('[') && second_last.ends_with("] use ripgrep instead"));
         let last = msgs[msgs.len() - 1].content.as_deref().unwrap();
-        assert!(last.starts_with('[') && last.ends_with("] and skip the tests"));
+        assert!(
+            last.starts_with('[') && last.ends_with("] use ripgrep instead\nand skip the tests"),
+            "{last:?}"
+        );
         assert!(msgs[msgs.len() - 1].role == Role::User);
         assert_eq!(msgs[msgs.len() - 1].origin, MessageOrigin::User);
-        // …a Steered event fires for each carrying the raw (unstamped) text the
-        // frontend displays…
+        // …a Steered event fires carrying the raw (unstamped) text the frontend
+        // displays…
         let steered: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -6954,9 +6956,88 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(steered, ["use ripgrep instead", "and skip the tests"]);
+        assert_eq!(steered, ["use ripgrep instead\nand skip the tests"]);
         // …and the queue is drained.
-        assert!(!Agent::has_steering(&steering));
+        assert!(!Agent::has_steering(&mailbox));
+    }
+
+    /// The drain walks **every** queued envelope, in order. A human burst folds
+    /// into one queued turn, so this mixes a peer in: peer entries never merge, and
+    /// the batch path has to deliver each with its own provenance.
+    #[tokio::test]
+    async fn drain_steering_delivers_each_non_merged_envelope_with_its_provenance() {
+        let mut agent = Agent::new(AgentConfig::default()).unwrap();
+        let mailbox = crate::Mailbox::new();
+        let peer = crate::PeerIdentity {
+            session_id: "peer-session".into(),
+            session_name: "audit".into(),
+            cwd: "/repo".into(),
+            agent: "reviewer".into(),
+        };
+        for envelope in [
+            crate::Envelope::from_steer(crate::Steer::plain("human one")),
+            crate::Envelope::from_steer(crate::Steer::peer(crate::PeerMessage {
+                sender: peer.clone(),
+                body: "peer one".into(),
+            })),
+            crate::Envelope::from_steer(crate::Steer::plain("human two")),
+        ] {
+            assert_eq!(
+                mailbox.send(envelope),
+                crate::messaging::SendStatus::Accepted
+            );
+        }
+        assert_eq!(mailbox.len(), 3, "nothing merged: peer boundaries hold");
+
+        let mut events = Vec::new();
+        assert!(
+            agent
+                .drain_steering(&mailbox, &mut |e| events.push(e))
+                .await,
+            "the drain delivered the batch"
+        );
+        assert!(!Agent::has_steering(&mailbox), "the whole batch is drained");
+
+        // Every envelope reached history, in order and with its own provenance.
+        let delivered: Vec<(MessageOrigin, String)> = agent
+            .messages()
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .map(|m| (m.origin, m.content.clone().unwrap_or_default()))
+            .collect();
+        assert_eq!(delivered.len(), 3, "one message per envelope");
+        assert_eq!(delivered[0].0, MessageOrigin::User);
+        assert!(
+            delivered[0].1.ends_with("] human one"),
+            "{:?}",
+            delivered[0].1
+        );
+        assert_eq!(delivered[1].0, MessageOrigin::Peer);
+        assert!(delivered[1].1.contains("peer one"), "{:?}", delivered[1].1);
+        assert_eq!(delivered[2].0, MessageOrigin::User);
+        assert!(
+            delivered[2].1.ends_with("] human two"),
+            "{:?}",
+            delivered[2].1
+        );
+
+        // The humans announce delivery as steers; the peer announces its sender.
+        let steered: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Steered(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(steered, ["human one", "human two"]);
+        let announced: Vec<&crate::PeerIdentity> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::PeerDelivered { sender, .. } => Some(sender),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(announced, [&peer]);
     }
 
     #[test]
@@ -7098,7 +7179,7 @@ mod tests {
                     agent: Some(Arc::new(tokio::sync::Mutex::new(
                         Agent::new(AgentConfig::default()).unwrap(),
                     ))),
-                    steering: steering_queue(),
+                    mailbox: crate::Mailbox::new(),
                     running: true,
                     compacting: false,
                     done: false,
@@ -7116,7 +7197,7 @@ mod tests {
                 Arc::new(tokio::sync::Mutex::new(
                     Agent::new(AgentConfig::default()).unwrap(),
                 )),
-                steering_queue(),
+                crate::Mailbox::new(),
                 String::new(),
                 None,
                 String::new(),
@@ -7222,7 +7303,7 @@ mod tests {
                     agent: Some(Arc::new(tokio::sync::Mutex::new(
                         Agent::new(AgentConfig::default()).unwrap(),
                     ))),
-                    steering: steering_queue(),
+                    mailbox: crate::Mailbox::new(),
                     running: bg_id == id1,
                     compacting: false,
                     done: bg_id == id2,
@@ -7245,7 +7326,7 @@ mod tests {
                 Arc::new(tokio::sync::Mutex::new(
                     Agent::new(AgentConfig::default()).unwrap(),
                 )),
-                steering_queue(),
+                crate::Mailbox::new(),
                 String::new(),
                 None,
                 String::new(),

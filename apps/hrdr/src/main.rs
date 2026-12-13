@@ -1495,20 +1495,29 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
     }
     // Headless runs have no interactive steering: enqueue the prompt as the
     // turn's opener (the same queue an interactive steer would use) and run.
-    let steering = hrdr_agent::steering_queue();
+    let mailbox = hrdr_agent::Mailbox::new();
     // Sent and displayed forms are the same here (nothing echoes a headless
     // prompt back), so the expanded text is both — plus any `@image.png` /
     // `@doc.pdf` attachments, which ride on the message rather than in it.
     let display = outgoing.text().to_string();
-    steering
-        .lock()
-        .unwrap()
-        .push_back(outgoing.into_steer(display));
+    // The mailbox is bounded, unlike the queue this replaced: a prompt whose own
+    // text (attachments are not counted) overflows it cannot be handed to the
+    // turn at all, and saying so is better than running a turn that never sees
+    // the question.
+    if mailbox.send(hrdr_agent::Envelope::from_steer(
+        outgoing.into_steer(display),
+    )) != hrdr_agent::messaging::SendStatus::Accepted
+    {
+        anyhow::bail!(
+            "the prompt is too large for the agent's message queue ({} bytes of queued text)",
+            hrdr_agent::seam::MAX_INBOX_BYTES
+        );
+    }
     let messaging = headless_messaging::HeadlessMessaging::start(
         session_messaging,
         &agent.cwd(),
         &prompt,
-        &steering,
+        &mailbox,
         quiet,
     )
     .await;
@@ -1586,10 +1595,10 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
     };
     // The prompt's turn, then one more per peer message it accepted (see
     // `headless_messaging`): the command ends once that bounded queue drains.
-    let mut result = agent.run(steering.clone(), &mut on_event).await;
+    let mut result = agent.run(mailbox.clone(), &mut on_event).await;
     if let Some(messaging) = &messaging {
-        while result.is_ok() && messaging.next_turn(&steering).await {
-            result = agent.run(steering.clone(), &mut on_event).await;
+        while result.is_ok() && messaging.next_turn(&mailbox).await {
+            result = agent.run(mailbox.clone(), &mut on_event).await;
         }
     }
     if let Some(messaging) = messaging {

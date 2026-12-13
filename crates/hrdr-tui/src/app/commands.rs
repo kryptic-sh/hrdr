@@ -176,9 +176,9 @@ impl super::App {
             self.push_entry(Entry::notice(hrdr_app::PROJECT_DOCS_RELOADED_MSG));
         }
         self.registry.clear_pending(hrdr_agent::MAIN_KEY);
-        if let Ok(mut q) = self.steering.lock() {
-            q.clear();
-        }
+        // The same mailbox the registry's entry drains, emptied here too so a
+        // `/clear` before that entry exists still leaves nothing queued.
+        while self.mailbox.try_recv().is_some() {}
         if let Ok(mut todos) = self.todos.lock() {
             todos.clear();
         }

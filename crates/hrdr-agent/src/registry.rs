@@ -31,7 +31,8 @@ use std::sync::{Arc, Mutex};
 use futures_util::FutureExt;
 use tokio::task::JoinHandle;
 
-use crate::{Agent, SteeringQueue};
+use crate::messaging::SendStatus;
+use crate::{Agent, Envelope, Mailbox, Origin};
 
 /// Monotonic key source for delegated agents. Distinct from `BG_SEQ` (which
 /// numbers *background* runs, and which the model sees as `task#N`): this keys
@@ -48,10 +49,10 @@ static LIVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 pub const MAIN_KEY: u64 = 0;
 
 /// Queue presentation preserves peer provenance without exposing terminal controls.
-pub(crate) fn pending_display(steer: &crate::Steer) -> String {
-    match &steer.peer {
-        Some(sender) => sender.presentation(&steer.display),
-        None => steer.display.clone(),
+pub(crate) fn pending_display(envelope: &Envelope) -> String {
+    match &envelope.from {
+        Origin::Peer(sender) => sender.presentation(&envelope.body.display),
+        _ => envelope.body.display.clone(),
     }
 }
 
@@ -145,8 +146,16 @@ pub enum PromptDelivery {
     /// agent had finished and was still retained, so it starts another turn on the
     /// same agent with its context intact.
     Steered,
-    /// The agent was idle: **nothing was delivered** and no turn was started.
+    /// The message did not reach the agent: it was idle or gone (released,
+    /// cancelled, never started), so **nothing was delivered** and no turn was
+    /// started.
     Declined,
+    /// The agent was live but its mailbox refused the message at one of its
+    /// bounds, so **nothing was delivered** and no turn was started.
+    QueueFull,
+    /// The message is larger than the agent's whole queue budget, so it could
+    /// never be delivered — not even to an empty queue. **Nothing was queued.**
+    TooLarge,
 }
 
 /// Why a finished run has nothing left to steer — what a
@@ -342,9 +351,9 @@ pub struct AgentEntry {
     /// not a guarantee, and the run is view-only until the scope can be rebuilt
     /// exactly.
     pub agent: Option<Arc<tokio::sync::Mutex<Agent>>>,
-    /// The steering queue its `run` is draining. Push here to inject a message
-    /// into the turn already in flight.
-    pub steering: SteeringQueue,
+    /// The mailbox its `run` is draining. Push here to inject a message into the
+    /// turn already in flight.
+    pub mailbox: Arc<Mailbox>,
     /// A turn is in flight on this agent (a delegated task, or one the user drove
     /// from its view).
     pub running: bool,
@@ -381,8 +390,8 @@ pub struct AgentEntry {
     /// The saved session this row was **restored** from, when it did not come from
     /// a run spawned in this process. `None` for every live agent.
     ///
-    /// A restored run has no live events — its own `Agent`, its steering queue and
-    /// its event log all died with the process that ran it — so its pane's
+    /// A restored run has no live events — its own `Agent`, its mailbox and its
+    /// event log all died with the process that ran it — so its pane's
     /// transcript comes from [`RestoredRun::history`] instead of a replay. Slice 2
     /// is what gives it an `Agent` again: it rebuilds one from
     /// [`RestoredRun::record`]'s scope (`read_only`, `allowed_tools`, `sandbox`,
@@ -672,7 +681,7 @@ impl AgentRegistry {
     pub fn register_session(
         &self,
         agent: Arc<tokio::sync::Mutex<Agent>>,
-        steering: SteeringQueue,
+        mailbox: Arc<Mailbox>,
         model: String,
         provider: Option<String>,
         base_url: String,
@@ -714,7 +723,7 @@ impl AgentRegistry {
                 // Nobody delegated to it and nothing waits on its answer — the
                 // reason `done`/`delivered` below are meaningless for it.
                 agent: Some(agent),
-                steering,
+                mailbox,
                 running: false,
                 compacting: false,
                 // The session's agent is never finished, never owed, never pruned
@@ -816,7 +825,7 @@ impl AgentRegistry {
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
             agent: None,
-            steering: crate::steering_queue(),
+            mailbox: Mailbox::new(),
             running: false,
             compacting: false,
             done: true,
@@ -1146,34 +1155,18 @@ impl AgentRegistry {
     /// The queue is the agent's, not a frontend's: what is waiting to be said to an
     /// agent is a fact about that agent. A frontend reads it back with
     /// [`Self::pending`] to show it, and does not keep a copy.
-    pub fn enqueue(&self, key: u64, msg: crate::Steer) {
+    ///
+    /// The merge rule and the bounds both live on the [`Mailbox`], so an envelope
+    /// is refused rather than silently dropped when the mailbox is full
+    /// ([`SendStatus::QueueFull`]) or when no live entry holds `key`
+    /// ([`SendStatus::Unavailable`]): a caller that cannot lose the message must
+    /// handle the status.
+    pub fn enqueue(&self, key: u64, envelope: Envelope) -> SendStatus {
         self.with(|v| {
-            if let Some(e) = v.iter().find(|e| e.key == key)
-                && let Ok(mut q) = e.steering.lock()
-            {
-                // When the user types multiple lines while the agent is running,
-                // each `spawn_turn` call pushes a separate message on the queue.
-                // Merging adjacent messages avoids splitting them into separate
-                // user turns — each of which carries the full system prompt and
-                // tool definitions, and would be delivered as a separate
-                // round-trip — for a burst of lines that are really one thought.
-                if let Some(last) = q.back_mut()
-                    && last.peer.is_none()
-                    && msg.peer.is_none()
-                {
-                    last.display.push('\n');
-                    last.display.push_str(&msg.display);
-                    last.sent.push('\n');
-                    last.sent.push_str(&msg.sent);
-                    // The merged text still refers to them, so the attachments
-                    // merge too — dropping them here would leave the labels in
-                    // `sent` pointing at images the model never received.
-                    last.attachments.extend(msg.attachments);
-                } else {
-                    q.push_back(msg);
-                }
-            }
-        });
+            v.iter()
+                .find(|e| e.key == key)
+                .map_or(SendStatus::Unavailable, |e| e.mailbox.send(envelope))
+        })
     }
 
     /// Whether a peer message is waiting on the agent's queue.
@@ -1186,30 +1179,26 @@ impl AgentRegistry {
     /// queued and leaves a peer message to the normal queue.
     pub fn pending_humans(&self, key: u64) -> usize {
         self.with(|v| {
-            v.iter()
-                .find(|e| e.key == key)
-                .and_then(|e| {
-                    e.steering
-                        .lock()
-                        .ok()
-                        .map(|q| q.iter().filter(|steer| steer.peer.is_none()).count())
-                })
-                .unwrap_or(0)
+            v.iter().find(|e| e.key == key).map_or(0, |e| {
+                e.mailbox
+                    .snapshot()
+                    .iter()
+                    .filter(|envelope| !envelope.from.is_peer())
+                    .count()
+            })
         })
     }
 
     /// How many peer messages are waiting on the agent's queue.
     pub fn pending_peers(&self, key: u64) -> usize {
         self.with(|v| {
-            v.iter()
-                .find(|e| e.key == key)
-                .and_then(|e| {
-                    e.steering
-                        .lock()
-                        .ok()
-                        .map(|q| q.iter().filter(|steer| steer.peer.is_some()).count())
-                })
-                .unwrap_or(0)
+            v.iter().find(|e| e.key == key).map_or(0, |e| {
+                e.mailbox
+                    .snapshot()
+                    .iter()
+                    .filter(|envelope| envelope.from.is_peer())
+                    .count()
+            })
         })
     }
 
@@ -1217,15 +1206,9 @@ impl AgentRegistry {
     /// terminal-safe rather than presented as human input.
     pub fn pending(&self, key: u64) -> Vec<String> {
         self.with(|v| {
-            v.iter()
-                .find(|e| e.key == key)
-                .and_then(|e| {
-                    e.steering
-                        .lock()
-                        .ok()
-                        .map(|q| q.iter().map(pending_display).collect())
-                })
-                .unwrap_or_default()
+            v.iter().find(|e| e.key == key).map_or_else(Vec::new, |e| {
+                e.mailbox.snapshot().iter().map(pending_display).collect()
+            })
         })
     }
 
@@ -1234,7 +1217,8 @@ impl AgentRegistry {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .and_then(|e| e.steering.lock().ok().and_then(|mut q| q.pop_front()))
+                .and_then(|e| e.mailbox.try_recv())
+                .map(|envelope| envelope.body)
         })
     }
 
@@ -1243,12 +1227,10 @@ impl AgentRegistry {
     /// converting an agent's words into a human draft.
     pub fn take_newest_human_pending(&self, key: u64) -> Option<crate::Steer> {
         self.with(|v| {
-            v.iter().find(|e| e.key == key).and_then(|e| {
-                e.steering.lock().ok().and_then(|mut q| {
-                    let index = q.iter().rposition(|steer| steer.peer.is_none())?;
-                    q.remove(index)
-                })
-            })
+            v.iter()
+                .find(|e| e.key == key)
+                .and_then(|e| e.mailbox.take_newest(|envelope| !envelope.from.is_peer()))
+                .map(|envelope| envelope.body)
         })
     }
 
@@ -1258,7 +1240,11 @@ impl AgentRegistry {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .and_then(|e| e.steering.lock().ok().map(|mut q| q.drain(..).collect()))
+                .map(|e| {
+                    std::iter::from_fn(|| e.mailbox.try_recv())
+                        .map(|envelope| envelope.body)
+                        .collect()
+                })
                 .unwrap_or_default()
         })
     }
@@ -1291,12 +1277,8 @@ impl AgentRegistry {
             let Some(e) = v.iter_mut().find(|e| e.key == key) else {
                 return TurnEnd::Gone;
             };
-            // Poison-tolerant, like every other lock here.
-            let has_more = !e
-                .steering
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty();
+            // Poison-free by construction: the mailbox recovers a poisoned lock.
+            let has_more = !e.mailbox.is_empty();
             if has_more {
                 return TurnEnd::Continue;
             }
@@ -1411,12 +1393,7 @@ impl AgentRegistry {
     fn retained_prompt(&self, key: u64) -> Option<bool> {
         self.with(|v| {
             let e = v.iter().find(|e| e.key == key)?;
-            Some(
-                !e.steering
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_empty(),
-            )
+            Some(!e.mailbox.is_empty())
         })
     }
 
@@ -1428,11 +1405,7 @@ impl AgentRegistry {
             let Some(e) = v.iter_mut().find(|e| e.key == key) else {
                 return false;
             };
-            let queued = !e
-                .steering
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty();
+            let queued = !e.mailbox.is_empty();
             if !queued {
                 e.retention.linger = None;
             }
@@ -1507,17 +1480,17 @@ impl AgentRegistry {
         self.with(|v| v.iter().find(|e| e.key == key).map(|e| e.usage))
     }
 
-    /// The steering queue and agent handle for `key`, if it is still live.
+    /// The mailbox and agent handle for `key`, if it is still live.
     ///
     /// `None` when the key names no entry **and** when it names a restored
     /// (view-only) row: such a row has no `Agent` of its own, and handing out
     /// anything else — the session's agent, a freshly built one — would run a turn
     /// on the wrong agent, or on one with a tool scope the restored run never had.
-    pub fn handle(&self, key: u64) -> Option<(Arc<tokio::sync::Mutex<Agent>>, SteeringQueue)> {
+    pub fn handle(&self, key: u64) -> Option<(Arc<tokio::sync::Mutex<Agent>>, Arc<Mailbox>)> {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .and_then(|e| Some((Arc::clone(e.agent.as_ref()?), Arc::clone(&e.steering))))
+                .and_then(|e| Some((Arc::clone(e.agent.as_ref()?), Arc::clone(&e.mailbox))))
         })
     }
 
@@ -1541,6 +1514,10 @@ impl AgentRegistry {
     ///   installed.
     /// * the agent is **released** — expired, cancelled, never started — the prompt
     ///   is **refused** ([`PromptDelivery::Declined`]) and nothing is queued.
+    /// * the message alone is **larger than the whole queue** — refused
+    ///   ([`PromptDelivery::TooLarge`]), because no amount of draining will fit it.
+    /// * its **mailbox is full** — the prompt is refused
+    ///   ([`PromptDelivery::QueueFull`]) and nothing is queued.
     ///
     /// A run restored from a saved session is refused here too: it is registered
     /// idle and has no `Agent` to run, which is what keeps a restore view-only
@@ -1548,7 +1525,7 @@ impl AgentRegistry {
     ///
     /// `None` when the sub-agent has already been released (finished, delivered and
     /// pruned), so a caller can say so rather than swallow the prompt.
-    pub fn send_prompt(&self, key: u64, input: crate::Steer) -> Option<PromptDelivery> {
+    pub fn send_prompt(&self, key: u64, envelope: Envelope) -> Option<PromptDelivery> {
         // Decide and enqueue under the SAME entry lock the worker takes in
         // `continue_or_finish`, so a steer can't be pushed into the queue
         // *after* the worker has read it empty and marked the turn finished (a
@@ -1565,13 +1542,20 @@ impl AgentRegistry {
                     _ => return Some(PromptDelivery::Declined),
                 }
             };
-            // Poison-tolerant like every other lock here: a queue whose
-            // mutex was poisoned by an unrelated panic must not silently
-            // eat the message while this reports it delivered.
-            e.steering
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push_back(input);
+            // The message's own cost, checked before the mailbox: an envelope over
+            // the whole byte budget is refused on an empty queue too, so "wait for
+            // it to drain" would be advice that can never come true.
+            if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
+                return Some(PromptDelivery::TooLarge);
+            }
+            // The mailbox's own status is the answer: accepted means queued (or
+            // merged into what was), `QueueFull` is its bounds, and anything else
+            // means nothing was delivered.
+            match e.mailbox.send(envelope) {
+                SendStatus::Accepted => {}
+                SendStatus::QueueFull => return Some(PromptDelivery::QueueFull),
+                _ => return Some(PromptDelivery::Declined),
+            }
             // The wait reads the queue under this same lock, so a permit fired
             // here can never be lost: either it sees the message first, or the
             // wait's `notified()` resolves and it re-reads the queue.
@@ -1606,7 +1590,7 @@ impl AgentRegistry {
         D: FnOnce(TurnOutcome) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send,
     {
-        let (agent, steering) = self.handle(key)?;
+        let (agent, mailbox) = self.handle(key)?;
         // The turn clock belongs to the agent whose turn it is, so a frontend
         // showing that agent shows its loader.
         let generation = self.begin_turn(key);
@@ -1637,7 +1621,7 @@ impl AgentRegistry {
             // and the guard above is what ends the turn on that path.)
             let run = async {
                 let mut a = agent.lock().await;
-                a.run(steering, &mut on_event).await
+                a.run(mailbox, &mut on_event).await
             };
             let outcome = match std::panic::AssertUnwindSafe(run).catch_unwind().await {
                 Ok(Ok(())) => TurnOutcome::default(),
@@ -1782,7 +1766,7 @@ impl Drop for RunGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AgentConfig, steering_queue};
+    use crate::AgentConfig;
 
     fn entry(key: u64) -> AgentEntry {
         let agent = Agent::new(AgentConfig {
@@ -1819,7 +1803,7 @@ mod tests {
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
             agent: Some(Arc::new(tokio::sync::Mutex::new(agent))),
-            steering: steering_queue(),
+            mailbox: Mailbox::new(),
             running: true,
             compacting: false,
             done: false,
@@ -1885,10 +1869,13 @@ mod tests {
             cwd: "/".to_string(),
             agent: "main".to_string(),
         });
-        live.enqueue(1, peer);
+        live.enqueue(1, crate::Envelope::from_steer(peer));
         assert_eq!(live.pending_humans(1), 0, "a peer is not a human steer");
 
-        live.enqueue(1, crate::Steer::plain("typed by the user"));
+        live.enqueue(
+            1,
+            crate::Envelope::from_steer(crate::Steer::plain("typed by the user")),
+        );
         assert_eq!(live.pending_humans(1), 1);
     }
 
@@ -1979,7 +1966,10 @@ mod tests {
         // Nothing can run a turn on it, and a prompt is refused.
         assert!(live.handle(key).is_none());
         assert!(matches!(
-            live.send_prompt(key, crate::Steer::plain("keep going")),
+            live.send_prompt(
+                key,
+                crate::Envelope::from_steer(crate::Steer::plain("keep going"))
+            ),
             Some(PromptDelivery::Declined)
         ));
 
@@ -2148,16 +2138,18 @@ mod tests {
     async fn a_prompt_to_a_busy_agent_steers_the_turn_in_flight() {
         let live = AgentRegistry::new();
         live.register(entry(1)); // `entry` is running
-        let steering = live.with(|v| Arc::clone(&v[0].steering));
+        let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
 
-        let delivery = live.send_prompt(1, crate::Steer::plain("look at auth too"));
+        let delivery = live.send_prompt(
+            1,
+            crate::Envelope::from_steer(crate::Steer::plain("look at auth too")),
+        );
         assert!(matches!(delivery, Some(PromptDelivery::Steered)));
         assert_eq!(
-            steering
-                .lock()
-                .unwrap()
+            mailbox
+                .snapshot()
                 .iter()
-                .map(|s| s.sent.clone())
+                .map(|envelope| envelope.body.sent.clone())
                 .collect::<Vec<_>>(),
             vec!["look at auth too".to_string()],
             "it reaches the queue the agent's run() drains"
@@ -2165,6 +2157,58 @@ mod tests {
         assert!(
             live.with(|v| v[0].running),
             "steering does not start a second turn"
+        );
+    }
+
+    /// A prompt the mailbox cannot take is reported as `QueueFull`, not quietly
+    /// dropped and not as `Declined` (which means the run is gone).
+    #[test]
+    fn a_prompt_past_the_mailbox_bound_is_queue_full() {
+        let live = AgentRegistry::new();
+        live.register(entry(1)); // running, so only the mailbox decides
+        let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
+        for i in 0..crate::seam::MAX_INBOX_MESSAGES {
+            assert_eq!(
+                mailbox.send(crate::Envelope::from_steer(peer_steer(
+                    "s",
+                    &format!("queued {i}")
+                ))),
+                crate::messaging::SendStatus::Accepted
+            );
+        }
+
+        assert!(matches!(
+            live.send_prompt(
+                1,
+                crate::Envelope::from_steer(crate::Steer::plain("one too many"))
+            ),
+            Some(PromptDelivery::QueueFull)
+        ));
+        assert_eq!(
+            mailbox.len(),
+            crate::seam::MAX_INBOX_MESSAGES,
+            "the refused prompt was not queued past the bound"
+        );
+    }
+
+    /// One message over the queue's whole budget is refused on an **empty** queue
+    /// as `TooLarge`: no amount of draining can make it fit, so it is not a
+    /// `QueueFull` whose retry advice would be false.
+    #[test]
+    fn an_oversize_prompt_is_too_large_even_on_an_empty_queue() {
+        let live = AgentRegistry::new();
+        live.register(entry(1)); // running, so no retention refusal intervenes
+        let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
+        assert!(mailbox.is_empty(), "the queue has nothing to drain");
+
+        let text = "x".repeat(crate::seam::MAX_INBOX_BYTES);
+        assert!(matches!(
+            live.send_prompt(1, crate::Envelope::from_steer(crate::Steer::plain(text))),
+            Some(PromptDelivery::TooLarge)
+        ));
+        assert!(
+            mailbox.is_empty(),
+            "the oversize prompt was not queued at all"
         );
     }
 
@@ -2185,13 +2229,16 @@ mod tests {
             e.running = false;
             e.done = true;
         });
-        let steering = live.with(|v| Arc::clone(&v[0].steering));
+        let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
 
-        let delivery = live.send_prompt(1, crate::Steer::plain("now summarise"));
+        let delivery = live.send_prompt(
+            1,
+            crate::Envelope::from_steer(crate::Steer::plain("now summarise")),
+        );
         assert!(matches!(delivery, Some(PromptDelivery::Declined)));
         assert!(!live.with(|v| v[0].running), "no turn was started on it");
         assert!(
-            steering.lock().unwrap().is_empty(),
+            mailbox.is_empty(),
             "and nothing was left on its queue to be picked up later"
         );
     }
@@ -2208,7 +2255,7 @@ mod tests {
         let TurnEnd::Retained(notify) = live.continue_or_finish(1) else {
             panic!("an empty queue settles the run and retains it");
         };
-        let steering = live.with(|v| Arc::clone(&v[0].steering));
+        let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
 
         // Wait in the background, exactly as the delegated run does.
         let waiter = {
@@ -2216,7 +2263,10 @@ mod tests {
             let window = live.retention_window();
             tokio::spawn(async move { live.await_steer(1, &notify, window).await })
         };
-        let delivery = live.send_prompt(1, crate::Steer::plain("more work"));
+        let delivery = live.send_prompt(
+            1,
+            crate::Envelope::from_steer(crate::Steer::plain("more work")),
+        );
         assert!(
             matches!(delivery, Some(PromptDelivery::Steered)),
             "a retained run accepts the prompt"
@@ -2225,11 +2275,7 @@ mod tests {
             waiter.await.unwrap(),
             "the wait sees the queued prompt rather than sleeping out the window"
         );
-        assert_eq!(
-            steering.lock().unwrap().len(),
-            1,
-            "it is the next turn's opener, untouched"
-        );
+        assert_eq!(mailbox.len(), 1, "it is the next turn's opener, untouched");
         assert!(live.reopen_retained(1), "the retained agent opens again");
         assert!(live.is_running(1), "as a running turn");
         assert!(
@@ -2260,11 +2306,14 @@ mod tests {
             "the marker is gone, so nothing is addressable"
         );
         assert!(matches!(
-            live.send_prompt(1, crate::Steer::plain("too late")),
+            live.send_prompt(
+                1,
+                crate::Envelope::from_steer(crate::Steer::plain("too late"))
+            ),
             Some(PromptDelivery::Declined)
         ));
         assert!(
-            live.with(|v| v[0].steering.lock().unwrap().is_empty()),
+            live.with(|v| v[0].mailbox.is_empty()),
             "and the message was not left on its queue"
         );
     }
@@ -2643,11 +2692,14 @@ mod tests {
         // The run refused it by leaving, so the sender must hear the same thing:
         // accepted into nothing is exactly what must not happen.
         assert!(matches!(
-            live.send_prompt(1, crate::Steer::plain("too late")),
+            live.send_prompt(
+                1,
+                crate::Envelope::from_steer(crate::Steer::plain("too late"))
+            ),
             Some(PromptDelivery::Declined)
         ));
         assert!(
-            live.with(|v| v[0].steering.lock().unwrap().is_empty()),
+            live.with(|v| v[0].mailbox.is_empty()),
             "nothing was queued behind a run that has left"
         );
         live.prune();
@@ -2672,7 +2724,10 @@ mod tests {
         };
 
         assert!(matches!(
-            live.send_prompt(1, crate::Steer::plain("more work")),
+            live.send_prompt(
+                1,
+                crate::Envelope::from_steer(crate::Steer::plain("more work"))
+            ),
             Some(PromptDelivery::Steered)
         ));
         assert!(
@@ -2739,8 +2794,11 @@ mod tests {
     fn a_prompt_to_a_released_agent_is_reported_not_swallowed() {
         let live = AgentRegistry::new();
         assert!(
-            live.send_prompt(99, crate::Steer::plain("hello?"))
-                .is_none()
+            live.send_prompt(
+                99,
+                crate::Envelope::from_steer(crate::Steer::plain("hello?"))
+            )
+            .is_none()
         );
     }
 
@@ -3238,7 +3296,7 @@ mod tests {
         let live = AgentRegistry::new();
         live.register(entry(1));
         live.begin_turn(1);
-        live.enqueue(1, crate::Steer::plain("next"));
+        live.enqueue(1, crate::Envelope::from_steer(crate::Steer::plain("next")));
 
         assert!(
             matches!(live.continue_or_finish(1), TurnEnd::Continue),
@@ -3271,8 +3329,8 @@ mod tests {
     fn assert_separate_queue(first: crate::Steer, second: crate::Steer) {
         let live = AgentRegistry::new();
         live.register(entry(1));
-        live.enqueue(1, first.clone());
-        live.enqueue(1, second.clone());
+        live.enqueue(1, crate::Envelope::from_steer(first.clone()));
+        live.enqueue(1, crate::Envelope::from_steer(second.clone()));
         for expected in [first, second] {
             let actual = live.take_pending(1).expect("each message stays queued");
             assert_eq!(actual.peer, expected.peer);
@@ -3308,7 +3366,10 @@ mod tests {
         live.register(entry(1));
         live.enqueue(
             1,
-            peer_steer("sender\u{1b}[2J\u{202e}", "body\r\u{1b}[2J\u{202e}"),
+            crate::Envelope::from_steer(peer_steer(
+                "sender\u{1b}[2J\u{202e}",
+                "body\r\u{1b}[2J\u{202e}",
+            )),
         );
         let pending = live.pending(1);
         assert_eq!(pending.len(), 1);
@@ -3343,11 +3404,15 @@ mod tests {
         live.begin_turn(1);
         live.enqueue(
             1,
-            crate::Steer::plain("first").with_attachments(vec![png("a.png")]),
+            crate::Envelope::from_steer(
+                crate::Steer::plain("first").with_attachments(vec![png("a.png")]),
+            ),
         );
         live.enqueue(
             1,
-            crate::Steer::plain("second").with_attachments(vec![png("b.png")]),
+            crate::Envelope::from_steer(
+                crate::Steer::plain("second").with_attachments(vec![png("b.png")]),
+            ),
         );
 
         let merged = live.take_pending(1).expect("one merged message");
@@ -3374,16 +3439,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handle_exposes_the_retained_agent_and_its_steering_queue() {
+    async fn handle_exposes_the_retained_agent_and_its_mailbox() {
         let live = AgentRegistry::new();
         live.register(entry(7));
-        let (agent, steering) = live.handle(7).expect("a live sub-agent is addressable");
-        // The queue is the one `run` drains, so a push is a mid-turn injection.
-        steering
-            .lock()
-            .unwrap()
-            .push_back(crate::Steer::plain("steer me"));
-        assert_eq!(steering.lock().unwrap().len(), 1);
+        let (agent, mailbox) = live.handle(7).expect("a live sub-agent is addressable");
+        // The mailbox is the one `run` drains, so a send is a mid-turn injection.
+        mailbox.send(crate::Envelope::from_steer(crate::Steer::plain("steer me")));
+        assert_eq!(mailbox.len(), 1);
         // And the agent itself is reachable for a further turn.
         assert!(agent.try_lock().is_ok());
         assert!(live.handle(999).is_none(), "an unknown key is not a handle");

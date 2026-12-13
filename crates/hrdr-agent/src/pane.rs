@@ -615,10 +615,11 @@ impl From<&AgentEntry> for LiveSnapshot {
             done: e.done,
             compacting: e.compacting,
             pending: e
-                .steering
-                .lock()
-                .map(|q| q.iter().map(crate::registry::pending_display).collect())
-                .unwrap_or_default(),
+                .mailbox
+                .snapshot()
+                .iter()
+                .map(crate::registry::pending_display)
+                .collect(),
             tool_id: e.tool_id.clone(),
             delegation: delegation_of(e),
             restored: e.restored.as_ref().map(std::sync::Arc::clone),
@@ -637,8 +638,8 @@ fn delegation_of(entry: &AgentEntry) -> Option<String> {
 }
 
 /// Whether the pane already shows everything `sync` would copy off `entry` —
-/// a diff that lets an unchanged agent skip its snapshot build. Human queue
-/// comparisons allocate nothing; peers regenerate their safe presentation.
+/// a diff that lets an unchanged agent skip its snapshot build. Peers regenerate
+/// their safe presentation; humans compare their display text.
 /// `false` for a pane that is not there yet: a fresh pane starts from
 /// `Default`s no live entry matches.
 fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
@@ -647,22 +648,14 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
         (false, true) => PaneStatus::Done,
         (false, false) => PaneStatus::Idle,
     };
-    // Compare human display strings directly and peers by attributed presentation.
-    // A poisoned lock counts as changed: the snapshot path falls back
-    // to an empty default, which is what the pane would otherwise diverge from.
-    let pending_holds = match entry.steering.lock() {
-        Ok(q) => {
-            q.len() == pane.pending.len()
-                && q.iter().zip(&pane.pending).all(|(s, p)| {
-                    if s.peer.is_some() {
-                        crate::registry::pending_display(s) == *p
-                    } else {
-                        s.display == *p
-                    }
-                })
-        }
-        Err(_) => false,
-    };
+    // Compare on the same presentation the snapshot builds, so a peer and a
+    // human entry can never look equal to a pane showing the other.
+    let queued = entry.mailbox.snapshot();
+    let pending_holds = queued.len() == pane.pending.len()
+        && queued
+            .iter()
+            .zip(&pane.pending)
+            .all(|(envelope, p)| crate::registry::pending_display(envelope) == *p);
     pane.status == status
         && pane.turn == entry.turn
         && pane.compacting == entry.compacting
@@ -1036,7 +1029,7 @@ mod tests {
         };
         live.register_session(
             agent(),
-            crate::steering_queue(),
+            crate::Mailbox::new(),
             "opus".to_string(),
             Some("claude".to_string()),
             "https://api".to_string(),
@@ -1133,7 +1126,10 @@ mod tests {
         // It decides to summarize itself — nothing asked it to.
         live.update(1, |e| e.compacting = true);
         // And the user says something to it while it is busy.
-        live.enqueue(1, crate::Steer::new("<expanded @file blob>", "check auth"));
+        live.enqueue(
+            1,
+            crate::Envelope::from_steer(crate::Steer::new("<expanded @file blob>", "check auth")),
+        );
 
         panes.sync(&live);
         let p = &panes.subs()[0];
@@ -1258,7 +1254,7 @@ mod tests {
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
             agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
-            steering: crate::steering_queue(),
+            mailbox: crate::Mailbox::new(),
             running: false,
             compacting: false,
             done: false,
@@ -1317,7 +1313,7 @@ mod tests {
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),
                 agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
-                steering: crate::steering_queue(),
+                mailbox: crate::Mailbox::new(),
                 running: false,
                 compacting: false,
                 done: true,
@@ -1440,18 +1436,18 @@ mod tests {
     fn peer_pending_is_safe_attributed_and_stable() {
         let live = live_with(&[1]);
         live.update(1, |e| {
-            e.steering
-                .lock()
-                .unwrap()
-                .push_back(crate::Steer::peer(crate::PeerMessage {
-                    sender: crate::PeerIdentity {
-                        session_id: "session-123".into(),
-                        session_name: "audit\u{1b}[2J\u{202e}".into(),
-                        cwd: "repo\u{2066}".into(),
-                        agent: "reviewer\u{7}".into(),
+            e.mailbox
+                .send(crate::Envelope::from_steer(crate::Steer::peer(
+                    crate::PeerMessage {
+                        sender: crate::PeerIdentity {
+                            session_id: "session-123".into(),
+                            session_name: "audit\u{1b}[2J\u{202e}".into(),
+                            cwd: "repo\u{2066}".into(),
+                            agent: "reviewer\u{7}".into(),
+                        },
+                        body: "hello\r\u{1b}[2J\u{202e}\u{2069}".into(),
                     },
-                    body: "hello\r\u{1b}[2J\u{202e}\u{2069}".into(),
-                }));
+                )));
         });
         let mut panes = PaneSet::new();
         panes.sync(&live);
@@ -1480,29 +1476,28 @@ mod tests {
     #[test]
     fn peer_pending_same_length_sender_and_body_changes_rebuild() {
         let live = live_with(&[1]);
+        let peer = |session_id: &str, body: &str| {
+            crate::Envelope::from_steer(crate::Steer::peer(crate::PeerMessage {
+                sender: crate::PeerIdentity {
+                    session_id: session_id.into(),
+                    session_name: "audit".into(),
+                    cwd: "repo".into(),
+                    agent: "reviewer".into(),
+                },
+                body: body.into(),
+            }))
+        };
         live.update(1, |e| {
-            e.steering
-                .lock()
-                .unwrap()
-                .push_back(crate::Steer::peer(crate::PeerMessage {
-                    sender: crate::PeerIdentity {
-                        session_id: "id-a".into(),
-                        session_name: "audit".into(),
-                        cwd: "repo".into(),
-                        agent: "reviewer".into(),
-                    },
-                    body: "hello".into(),
-                }));
+            e.mailbox = crate::Mailbox::new();
+            e.mailbox.send(peer("id-a", "hello"));
         });
         let mut panes = PaneSet::new();
         panes.sync(&live);
         let before = panes.subs()[0].pending.clone();
+        // The same length, a different sender: the pane must still rebuild.
         live.update(1, |e| {
-            e.steering.lock().unwrap()[0]
-                .peer
-                .as_mut()
-                .unwrap()
-                .session_id = "id-b".into();
+            e.mailbox = crate::Mailbox::new();
+            e.mailbox.send(peer("id-b", "hello"));
         });
         SNAPSHOT_BUILDS.with(|n| n.set(0));
         panes.sync(&live);
@@ -1510,10 +1505,10 @@ mod tests {
         assert_ne!(panes.subs()[0].pending, before);
         assert!(panes.subs()[0].pending[0].contains("id-b"));
         let before = panes.subs()[0].pending.clone();
+        // The same length, a different body: likewise.
         live.update(1, |e| {
-            let mut queue = e.steering.lock().unwrap();
-            queue[0].display = "world".into();
-            queue[0].sent = "world".into();
+            e.mailbox = crate::Mailbox::new();
+            e.mailbox.send(peer("id-b", "world"));
         });
         SNAPSHOT_BUILDS.with(|n| n.set(0));
         panes.sync(&live);
@@ -1533,10 +1528,11 @@ mod tests {
 
         // The agent is handed one steer; the next sync sees it.
         live.update(1, |e| {
-            e.steering
-                .lock()
-                .unwrap()
-                .push_back(crate::Steer::new("<expanded @file blob>", "check auth"));
+            e.mailbox
+                .send(crate::Envelope::from_steer(crate::Steer::new(
+                    "<expanded @file blob>",
+                    "check auth",
+                )));
         });
         SNAPSHOT_BUILDS.with(|n| n.set(0));
         panes.sync(&live);
@@ -1552,19 +1548,19 @@ mod tests {
         panes.sync(&live);
         assert_eq!(SNAPSHOT_BUILDS.with(std::cell::Cell::get), 0);
 
-        // A second steer is picked up in order, queue and pane aligned.
+        // A second human steer merges into the first — one queued turn, which is
+        // the mailbox's rule for adjacent messages — and the pane picks it up in
+        // order.
         live.update(1, |e| {
-            e.steering
-                .lock()
-                .unwrap()
-                .push_back(crate::Steer::plain("one more"));
+            e.mailbox
+                .send(crate::Envelope::from_steer(crate::Steer::plain("one more")));
         });
         SNAPSHOT_BUILDS.with(|n| n.set(0));
         panes.sync(&live);
         assert_eq!(SNAPSHOT_BUILDS.with(std::cell::Cell::get), 1);
         assert_eq!(
             panes.subs()[0].pending,
-            vec!["check auth".to_string(), "one more".to_string()]
+            vec!["check auth\none more".to_string()]
         );
     }
 }

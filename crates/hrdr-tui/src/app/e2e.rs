@@ -2783,12 +2783,23 @@ async fn provenance_queue_recall_skips_peers_and_preserves_their_order() {
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     let first = queued_peer("first peer");
     let second = queued_peer("second peer");
-    h.app.steering.lock().unwrap().extend([
-        hrdr_agent::Steer::plain("older human"),
-        first.clone(),
-        hrdr_agent::Steer::new("expanded human", "newer human"),
-        second.clone(),
-    ]);
+    h.app
+        .mailbox
+        .send(hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::plain(
+            "older human",
+        )));
+    h.app
+        .mailbox
+        .send(hrdr_agent::Envelope::from_steer(first.clone()));
+    h.app
+        .mailbox
+        .send(hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::new(
+            "expanded human",
+            "newer human",
+        )));
+    h.app
+        .mailbox
+        .send(hrdr_agent::Envelope::from_steer(second.clone()));
     h.press(KeyCode::Up);
     assert_eq!(h.app.editor.content(), "newer human");
     h.app.editor.set_content("");
@@ -2815,12 +2826,24 @@ async fn provenance_queue_cancel_restores_only_humans_and_reports_discarded_peer
         let mut h = Harness::new(vec![]).await;
         h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
         {
-            let mut queue = h.app.steering.lock().unwrap();
-            queue.push_back(queued_peer("peer\u{1b}[2J"));
+            h.app
+                .mailbox
+                .send(hrdr_agent::Envelope::from_steer(queued_peer(
+                    "peer\u{1b}[2J",
+                )));
             if human {
-                queue.push_back(hrdr_agent::Steer::new("expanded", "human draft"));
+                h.app
+                    .mailbox
+                    .send(hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::new(
+                        "expanded",
+                        "human draft",
+                    )));
             }
-            queue.push_back(queued_peer("another peer"));
+            h.app
+                .mailbox
+                .send(hrdr_agent::Envelope::from_steer(queued_peer(
+                    "another peer",
+                )));
         }
         h.app.editor.set_content("typing");
         h.app.cancel_turn();
@@ -2896,6 +2919,133 @@ async fn an_edited_message_is_queued_once_not_twice() {
         ["use the red one"],
         "one message on the queue, and it is the edited one"
     );
+}
+
+/// The mailbox is bounded, so a burst past it is refused — visibly, and with no
+/// session state left behind. The text goes back into the composer and the pane
+/// says why; a message dropped in silence would read back as one that was sent.
+///
+/// The agent is idle, so this is `spawn_turn`'s turn-opening path: the
+/// reservation must come *after* the send, or a refusal would leave a minted id,
+/// a turn marked in progress, and a saved mirror naming a message nobody got.
+#[tokio::test]
+async fn a_message_past_the_mailbox_bound_is_refused_visibly() {
+    let mut h = Harness::new(vec![]).await;
+    // Peers fill the queue without merging: a burst of human messages is one
+    // queued turn, so it could never reach the bound.
+    for i in 0..hrdr_agent::seam::MAX_INBOX_MESSAGES {
+        assert_eq!(
+            h.app
+                .mailbox
+                .send(hrdr_agent::Envelope::from_steer(queued_peer(&format!(
+                    "peer {i}"
+                )))),
+            hrdr_agent::messaging::SendStatus::Accepted
+        );
+    }
+    assert!(
+        !h.app.running(),
+        "the agent is idle, so submitting opens a turn through `spawn_turn`"
+    );
+    assert!(h.app.state().id.is_none(), "no session has been minted yet");
+
+    h.type_str("one too many");
+    h.press(KeyCode::Enter);
+
+    assert_eq!(
+        h.app.editor.content(),
+        "one too many",
+        "the refused message is back where it was typed"
+    );
+    assert_eq!(
+        h.app.mailbox.len(),
+        hrdr_agent::seam::MAX_INBOX_MESSAGES,
+        "and nothing was queued past the bound"
+    );
+    assert!(
+        h.app.state().id.is_none(),
+        "a refused opener must not mint a session id"
+    );
+    assert!(
+        !h.app.state().turn_in_progress,
+        "nor leave a turn marked in progress"
+    );
+}
+
+/// A refused message goes back **whole**: the image the composer held returns
+/// with the text, and nothing is added to the transcript claiming the model was
+/// shown bytes it never received.
+#[tokio::test]
+async fn a_refused_message_returns_its_attachment_and_is_not_announced() {
+    let mut h = Harness::new(vec![]).await;
+    let m = mock_clipboard(hjkl_clipboard::Capabilities::all());
+    m.preset_available(
+        hjkl_clipboard::Selection::Clipboard,
+        Ok(vec![hjkl_clipboard::MimeType::Png]),
+    );
+    m.preset_get(
+        hjkl_clipboard::Selection::Clipboard,
+        hjkl_clipboard::MimeType::Png,
+        Ok(png_bytes(64)),
+    );
+    h.app.clipboard = Some(hjkl_clipboard::Clipboard::with_backend(Box::new(m)));
+
+    // A full mailbox: the idle submit's opener cannot be taken.
+    for i in 0..hrdr_agent::seam::MAX_INBOX_MESSAGES {
+        assert_eq!(
+            h.app
+                .mailbox
+                .send(hrdr_agent::Envelope::from_steer(queued_peer(&format!(
+                    "peer {i}"
+                )))),
+            hrdr_agent::messaging::SendStatus::Accepted
+        );
+    }
+
+    h.type_str("look at this");
+    h.ctrl(']'); // paste an image onto the composer
+    assert_eq!(h.app.pending_attachments.len(), 1, "the composer holds it");
+    h.press(KeyCode::Enter);
+
+    assert_eq!(h.app.editor.content(), "look at this", "the text came back");
+    assert_eq!(
+        h.app.pending_attachments.len(),
+        1,
+        "and the image came back with it"
+    );
+    assert_eq!(h.app.pending_attachments[0].filename(), "pasted-1.png");
+    assert!(
+        !h.app
+            .transcript()
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::Notice(t) if t.starts_with("attached "))),
+        "a refused message must not claim the model was shown it"
+    );
+}
+
+/// A message over the queue's whole budget is refused as too large, not as a
+/// full queue: no drain can make room for it, so the pane says to shorten or
+/// split it instead of promising a retry that cannot work.
+#[tokio::test]
+async fn an_oversize_main_message_is_too_large_not_a_full_queue() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    let huge = "x".repeat(hrdr_agent::seam::MAX_INBOX_BYTES);
+    h.app.editor.set_content(&huge);
+    h.press(KeyCode::Enter);
+
+    assert_eq!(
+        h.app.editor.content(),
+        huge.as_str(),
+        "the message is back where it was typed"
+    );
+    let toast = h.app.toasts.last_body().unwrap_or_default();
+    assert!(toast.contains("too large"), "the pane says why: {toast}");
+    assert!(
+        !toast.contains("queue is full"),
+        "an empty queue is not the reason: {toast}"
+    );
+    assert!(h.app.mailbox.is_empty(), "nothing was queued");
 }
 
 /// With nothing queued, Up on an empty box is history, exactly as before.
@@ -3009,9 +3159,10 @@ async fn every_transcript_row_is_rendered_through_the_block_path() {
     .await;
     h.submit("run it").await;
     h.app.transcript_mut().push(Entry::diff("+added"));
-    h.app
-        .registry
-        .enqueue(hrdr_agent::MAIN_KEY, hrdr_agent::Steer::plain("queued msg"));
+    h.app.registry.enqueue(
+        hrdr_agent::MAIN_KEY,
+        hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::plain("queued msg")),
+    );
 
     let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
@@ -6862,7 +7013,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: true,
         compacting: false,
         done: false,
@@ -7003,7 +7154,7 @@ fn register_subagent_with_tool(app: &mut App, key: u64, call_id: &str, result: &
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
         done: true,
@@ -7555,7 +7706,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: true,
         compacting: false,
         done: false,
@@ -7611,7 +7762,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
     let mut h = Harness::new(vec![]).await;
 
     let sub = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
-    let steering = hrdr_agent::steering_queue();
+    let mailbox = hrdr_agent::Mailbox::new();
     h.app.registry.register(hrdr_agent::AgentEntry {
         key: 1,
         bg_id: None,
@@ -7633,7 +7784,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
-        steering: steering.clone(),
+        mailbox: mailbox.clone(),
         // Mid-turn: a message must be delivered as steering, not a new turn.
         running: true,
         compacting: false,
@@ -7653,11 +7804,10 @@ async fn the_input_box_routes_to_the_focused_agent() {
     h.submit("check the auth module too").await;
 
     // It reached the sub-agent's steering queue — the one its `run` drains.
-    let steered: Vec<String> = steering
-        .lock()
-        .unwrap()
+    let steered: Vec<String> = mailbox
+        .snapshot()
         .iter()
-        .map(|s| s.display.clone())
+        .map(|envelope| envelope.body.display.clone())
         .collect();
     assert_eq!(
         steered,
@@ -7739,7 +7889,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: true,
         compacting: false,
         done: false,
@@ -7895,7 +8045,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
         done: true,
@@ -8067,9 +8217,10 @@ async fn done_reasserts_the_durable_session_id_after_a_busy_refresh() {
 
     // A queued steer can launch another turn immediately from `Done`; its request
     // must see the durable id rather than the stale construction id.
-    h.app
-        .registry
-        .enqueue(hrdr_agent::MAIN_KEY, hrdr_agent::Steer::plain("continue"));
+    h.app.registry.enqueue(
+        hrdr_agent::MAIN_KEY,
+        hrdr_agent::Envelope::from_steer(hrdr_agent::Steer::plain("continue")),
+    );
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     h.app.on_turn_msg(TurnMsg::Done(None));
 
@@ -9342,7 +9493,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: true,
         compacting: false,
         done: false,
@@ -14209,7 +14360,7 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
         done: false,
@@ -14297,7 +14448,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: true,
         compacting: false,
         done: false,
@@ -14747,7 +14898,7 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
         done: true,
@@ -14940,7 +15091,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: true,
         compacting: false,
         done: false,
@@ -15008,7 +15159,7 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
         agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub_agent))),
-        steering: hrdr_agent::steering_queue(),
+        mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
         done: true,

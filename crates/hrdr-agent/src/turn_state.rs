@@ -2,7 +2,7 @@
 //! `lib.rs` manageable.
 
 use crate::{
-    Agent, AgentEvent, ChatMessage, MessageOrigin, Steer, SteeringQueue, timestamped_user_message,
+    Agent, AgentEvent, ChatMessage, Envelope, Mailbox, MessageOrigin, timestamped_user_message,
 };
 use std::sync::Arc;
 
@@ -47,29 +47,26 @@ impl Agent {
     /// so delivery cannot block: the returned `Result` is always `Ok` here.
     pub(crate) async fn drain_steering<F: FnMut(AgentEvent)>(
         &mut self,
-        steering: &SteeringQueue,
+        mailbox: &Mailbox,
         on_event: &mut F,
     ) -> bool {
-        let pending: Vec<Steer> = steering
-            .lock()
-            .map(|mut q| q.drain(..).collect())
-            .unwrap_or_default();
+        let pending: Vec<Envelope> = std::iter::from_fn(|| mailbox.try_recv()).collect();
         // Whether anything was delivered: the turn loop resets its round
         // budget on a steer (see `Agent::run`).
         let delivered = !pending.is_empty();
-        for msg in pending {
+        for envelope in pending {
             // `opening = false`: no hook, so this never returns `Err`.
             let _ = self
-                .deliver_user_message(msg, /*opening*/ false, on_event)
+                .deliver_user_message(envelope.body, /*opening*/ false, on_event)
                 .await;
         }
         delivered
     }
 
-    /// Whether the steering queue has any undelivered messages.
+    /// Whether the mailbox has any undelivered messages.
     #[cfg(test)]
-    pub(crate) fn has_steering(steering: &SteeringQueue) -> bool {
-        steering.lock().map(|q| !q.is_empty()).unwrap_or(false)
+    pub(crate) fn has_steering(mailbox: &Mailbox) -> bool {
+        !mailbox.is_empty()
     }
 
     /// What every background result ends with: the same "additional work, not a

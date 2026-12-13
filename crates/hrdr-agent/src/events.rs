@@ -91,19 +91,6 @@ pub enum AgentEvent {
     TurnDone,
 }
 
-/// A shared FIFO of user messages submitted *during* a running turn ("steering").
-///
-/// The frontend pushes to it while a turn runs; [`Agent::run`] drains it before
-/// each model request. Since a request is only issued after the previous round's
-/// tool results were appended, a steering message lands **immediately after
-/// those results** — the model reads its tool output and the correction in the
-/// same context, and can change course.
-///
-/// A message still pending when the model answers without calling a tool is
-/// *not* delivered: that turn is over, and the frontend re-sends it as a turn of
-/// its own. Whatever it leaves behind is the frontend's to clear.
-pub type SteeringQueue = Arc<Mutex<std::collections::VecDeque<Steer>>>;
-
 /// One message waiting to reach an agent: what the model will read, and what the
 /// user actually typed.
 ///
@@ -219,9 +206,4 @@ impl Steer {
         self.attachments = attachments;
         self
     }
-}
-
-/// Create an empty [`SteeringQueue`].
-pub fn steering_queue() -> SteeringQueue {
-    Arc::new(Mutex::new(std::collections::VecDeque::new()))
 }
