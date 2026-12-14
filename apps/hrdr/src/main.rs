@@ -1464,6 +1464,14 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
                 .flatten();
     }
     let session_messaging = config.session_messaging;
+    let session_id = headless_messaging::session_id();
+    // Point sub-agent transcripts at this run's session directory (matching the
+    // TUI layout) regardless of whether IPC session messaging is enabled.
+    let subagent_dir =
+        hrdr_agent::child_transcript_dir(&config.cwd.display().to_string(), &session_id);
+    config.child_transcript_dir = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
+        subagent_dir,
+    ))));
     let mut agent = Agent::new(config)?;
     // Prepare the outgoing prompt: expand `@file` mentions and route any
     // `@agent` mention to the matching sub-agent (parity with the TUI), and
@@ -1521,6 +1529,7 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
     }
     let messaging = headless_messaging::HeadlessMessaging::start(
         session_messaging,
+        session_id,
         &agent.cwd(),
         &prompt,
         &mailbox,

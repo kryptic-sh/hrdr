@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Headless sub-agent transcript persistence.** `hrdr run` now populates
+  `AgentConfig::child_transcript_dir` from its `run-<pid>` session id (shared
+  with `HeadlessMessaging` and set even when `session_messaging` is disabled),
+  so delegated sub-agents persist their `.jsonl` display transcripts and `.json`
+  state snapshots under
+  `<XDG_DATA_HOME>/hrdr/sessions/<cwd>/subagents/run-<pid>/` just like the TUI.
+  (`apps/hrdr`).
 - **Hover state for every clickable row and segment.** Tracked the pointer cell
   (`App::hover`) on `MouseEventKind::Moved`, resolved the active clickable
   target with modal priority (`App::hovered_rect` covering `modal_close`,

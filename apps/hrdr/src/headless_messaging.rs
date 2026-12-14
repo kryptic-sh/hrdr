@@ -12,6 +12,12 @@ use std::sync::Arc;
 use hrdr_agent::Mailbox;
 use hrdr_agent::messaging::Messaging;
 
+/// The session id for a headless run (`run-<pid>`), shared by IPC discovery and
+/// the sub-agent transcript directory.
+pub(crate) fn session_id() -> String {
+    format!("run-{}", std::process::id())
+}
+
 pub(crate) struct HeadlessMessaging {
     runtime: Arc<Messaging>,
 }
@@ -22,6 +28,7 @@ impl HeadlessMessaging {
     /// goes on without it.
     pub(crate) async fn start(
         enabled: bool,
+        session_id: String,
         cwd: &std::path::Path,
         prompt: &str,
         mailbox: &Arc<Mailbox>,
@@ -35,14 +42,7 @@ impl HeadlessMessaging {
             .unwrap_or_else(|| hrdr_agent::default_session_name(&cwd));
         let started = async {
             let directory = hrdr_tools::local_ipc::UserDirectory::open()?;
-            Messaging::start(
-                directory,
-                format!("run-{}", std::process::id()),
-                name,
-                cwd,
-                mailbox.clone(),
-            )
-            .await
+            Messaging::start(directory, session_id, name, cwd, mailbox.clone()).await
         }
         .await;
         let runtime = match started {

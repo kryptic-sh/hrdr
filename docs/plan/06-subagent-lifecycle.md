@@ -9,9 +9,14 @@ and a resume restores each run as a **view-only row** with its history
 2026-12-12: a finished run stays addressable for the configured sub-agent
 retention window (`retention_subagent_purge_after`, seven days by default; `0`
 never releases it) counted from the settle, so `task_steer` and a message typed
-into its pane run another turn on the same agent, with its context intact. Still
-open: rebuilding a **restored** run into a live agent from its recorded scope
-(fail closed), and headless parity.
+into its pane run another turn on the same agent, with its context intact.
+Headless sub-agent persistence (Slice 4) shipped 2026-12-14: `hrdr run` now sets
+`child_transcript_dir` from its `run-<pid>` session id (regardless of whether
+`session_messaging` is enabled), so its delegated sub-agents persist `.jsonl`
+transcripts and `.json` snapshots under `subagents/<session-id>/` like the TUI.
+Still open: rebuilding a **restored** run into a live agent from its recorded
+scope (Slice 3, fail closed), plus headless resume and final docs/backlog
+closeout.
 
 Investigation complete; the transcripts already exist on disk, nothing reads
 them back, and no sub-agent survives a restart as an addressable agent.
@@ -82,8 +87,9 @@ spawned ──run──▶ running ──settle──▶ completed (retained, ad
   `AgentRegistry::prune`, `AgentRegistry::retention_window` (overridable so a
   test can reach the expiry), `send_prompt`'s retained branch and
   `await_steer`/`reopen_retained` on the registry.
-- Headless (`apps/hrdr run`) never sets `child_transcript_dir`, so its
-  sub-agents persist nothing.
+- Headless (`apps/hrdr run`) sets `child_transcript_dir` from its `run-<pid>`
+  session id (shared with `HeadlessMessaging`), so its sub-agents persist
+  `.jsonl` transcripts and `.json` snapshots under `subagents/<session-id>/`.
 
 ## Slices
 
@@ -150,10 +156,13 @@ Shipped 2026-12-12.
 
 ### 4. Headless parity and cleanup
 
-- Set `child_transcript_dir` for `apps/hrdr run` so its sub-agents persist like
-  the TUI's, and make resume work from the headless path too.
-- Document the lifecycle in the README and the `task`/`task_steer` descriptions;
-  close the backlog items this replaces.
+- **Shipped (2026-12-14):** Set `child_transcript_dir` for `apps/hrdr run`
+  (sharing `run-<pid>` with `HeadlessMessaging`, enabled even when
+  `session_messaging` is off) so its sub-agents persist `.jsonl` transcripts and
+  `.json` snapshots like the TUI's.
+- Remaining: make resume work from the headless path too; document the lifecycle
+  in the README and the `task`/`task_steer` descriptions; close the backlog
+  items this replaces.
 
 ## Traps
 
