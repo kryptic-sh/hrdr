@@ -251,24 +251,14 @@ only the list. Delete a line when its question is answered.
   a parked call's transcript block is still settled as interrupted by the abort
   while its panel row says running — decide how the block should read ("moved to
   background #N").
-- **One messaging seam — slices 1–5 landed, slice 6 open.** Slice 1 shipped
-  2026-12-13: `crates/hrdr-agent/src/seam.rs` holds the seam's types and the
-  queue policy (bounds, FIFO, the merge rule) that `AgentRegistry::enqueue` and
-  the IPC layer's `State.inbox` used to own separately. Slice 2 landed
-  2026-12-13: `SteeringQueue` replaced by `Mailbox` across the registry, the run
-  loop, delegation, the TUI and headless, and a refused send reported rather
-  than dropped. Slice 3 landed 2026-12-13: `Origin` is the only carrier of
-  provenance, `deliver_user_message` routes on it, and the peer bridge helpers
-  are gone. Slice 4 landed 2026-12-13: `drain_background` delivers its report as
-  an `Origin::Tool` envelope through `deliver_user_message`, whose new arm keeps
-  the tool provenance without hook, recall or `Steered`; in the same slice
-  `Mailbox::send`'s merge rule narrowed to `Origin::User` pairs. Slice 5 landed
-  with inbound `local_ipc` delivery on `Mailbox`: `Messaging::start` takes the
-  session's `Arc<Mailbox>`, the IPC inbox and
-  `Messaging::dequeue`/`wait`/`has_pending_peer` are gone, `maybe_deliver_peer`
-  only wakes an idle agent, rotation stops admission before taking a replaced
-  session's peers off the shared mailbox and reporting them, and `/clear` counts
-  what it discards. Only slice 6 (the cross-transport tests) remains.
+- **One messaging seam — follow-ups left open after plan 01 shipped.** Two
+  pieces from plan 01's design were left out of the migration
+  (`crates/hrdr-agent/src/seam.rs`) and remain open:
+  1. `AgentEntry.peer_access` grant/revoke tool and `AgentEvent::PeerRelayed`
+     transcript notice for child-to-child DMs.
+  2. `impl Transport for Messaging` outbound trait implementation (inbound
+     `local_ipc` delivery moved onto `Mailbox`, while outbound `Messaging::send`
+     remains direct).
 - **`@file` read-state is marked before a send that can be refused.**
   `prepare_outgoing_via` (`crates/hrdr-app/src/commands/helpers.rs`) calls
   `mark_files_read` on the message's inlined `@file`s before `App::queue_main`
@@ -403,9 +393,9 @@ only the list. Delete a line when its question is answered.
   the last returns "the user wants to talk about this" with the question echoed.
   Esc/`[X]` cancels rather than hanging; headless `run`/`models` answers "no
   interactive user". Sub-agents do **not** get the tool: they ask through the
-  messaging seam's child→parent direction
-  ([plan 01](plan/01-messaging-seam.md)), and until that lands they put the
-  question in their report and end the turn. No parent↔child ask/answer tool
+  messaging seam's child→parent direction (plan 01, shipped;
+  `crates/hrdr-agent/src/seam.rs`), and until sub-agent peer tools land they put
+  the question in their report and end the turn. No parent↔child ask/answer tool
   pair — that would duplicate the seam (owner decision 2026-12-12).
 - **Transcript notices and diffs must come from watched files on disk, not only
   from `edit`/`write` arguments.** Models that edit through `python`, `sed` or
@@ -618,28 +608,26 @@ push each verified slice to `main` before proceeding to the next slice.
    (missing/mis-categorized/miscounted)? adopt `x-codex-turn-state` /
    `x-openai-subagent`? Then implement evidenced parity, and never log tokens or
    send private request contents as diagnostics.
-6. **One messaging seam.** Plan 01's design is answered and its first five
-   slices are landed (2026-12-13): the seam types and mailbox, `Mailbox` across
-   the registry and run loop, `Origin` as the only provenance, background
-   reports on the seam, and `local_ipc` delivering straight into the session's
-   mailbox. **Decided 2026-12-03:** every agent — main and sub-agent alike —
-   gets the same peer chat interface (`sessions` / `message_session`), but a
-   sub-agent's peer access is off by default and is granted by the main agent
-   (or an orchestrator) when it will help the work. The session is effectively a
-   group chat: main ↔ sub-agent traffic is visible to the session, while a
-   granted child messages another sub-agent directly (a DM, not routed through
-   the main agent). The main agent reads every such DM and can intervene or send
-   guidance from it. A send is SMS/email-shaped: the sender is told it was sent,
-   a reply arrives as just another message (no read receipt, no blocking ask).
-   That makes each sub-agent an addressable endpoint (`PeerIdentity.agent` is
-   always `"main"` today); this seam and the authenticated envelope (item 7)
-   carry the identity. The design note (`docs/plan/01-messaging-seam.md`,
-   "Design note (Step 2)") answers Q1 (the mailbox owns the queue), Q2 (no child
-   discovery outside its session), Q4 (`peer_access` plus a `PeerRelayed`
-   notice), Q5 (in-process rules inherited, with the second queue's staggered
-   hand-off gone) and Q6 (migrate `task_steer` and `drain_background`; both are
-   on the seam). What is left is the cross-transport tests. Item 1's sub-agent
-   peer parity belongs to this work.
+6. **One messaging seam.** Plan 01 shipped (2026-12-14;
+   `crates/hrdr-agent/src/seam.rs`): the seam types and `Mailbox`, `Mailbox`
+   across the registry and run loop, `Origin` as the only provenance,
+   `drain_background` reports on the seam, inbound `local_ipc` delivering
+   straight into the session's mailbox, and cross-transport tests. **Decided
+   2026-12-03:** every agent — main and sub-agent alike — gets the same peer
+   chat interface (`sessions` / `message_session`), but a sub-agent's peer
+   access is off by default and is granted by the main agent (or an
+   orchestrator) when it will help the work. The session is effectively a group
+   chat: main ↔ sub-agent traffic is visible to the session, while a granted
+   child messages another sub-agent directly (a DM, not routed through the main
+   agent). The main agent reads every such DM and can intervene or send guidance
+   from it. A send is SMS/email-shaped: the sender is told it was sent, a reply
+   arrives as just another message (no read receipt, no blocking ask). That
+   makes each sub-agent an addressable endpoint (`PeerIdentity.agent` is always
+   `"main"` today); this seam and the authenticated envelope (item 7) carry the
+   identity. Still open from plan 01: `AgentEntry.peer_access` grant/revoke tool
+   and `AgentEvent::PeerRelayed` transcript notice for child-to-child DMs, plus
+   `impl Transport for Messaging` outbound trait implementation. Item 1's
+   sub-agent peer parity belongs to this work.
 7. **Authenticated agent-to-agent messaging.** Decisions recorded:
    install→session→child Ed25519 chain, `0600` install key in the config
    directory, signed envelope on every transport, TCP+Noise IK first, configured

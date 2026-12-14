@@ -704,3 +704,317 @@ async fn stop_accepting_refuses_peer_messages_before_close_shuts_down() {
     assert!(target.task.lock().unwrap().is_none());
     assert_eq!(sender.close().await, 0);
 }
+
+/// Start a [`crate::mock_server::MockServer`] that serves `replies` in order
+/// and records every incoming request's parsed JSON body.
+async fn recording_server(
+    replies: &[(&str, &str)],
+) -> (
+    crate::mock_server::MockServer,
+    Arc<Mutex<Vec<serde_json::Value>>>,
+) {
+    use crate::mock_server::{MockResp, MockServer, stop_chunk, text_chunk};
+
+    let responses = replies
+        .iter()
+        .map(|(id, text)| {
+            MockResp::Sse(vec![
+                text_chunk(id, text),
+                stop_chunk(id),
+                "[DONE]".to_string(),
+            ])
+        })
+        .collect();
+    let requests: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&requests);
+    let server = MockServer::start_with_body_hook(responses, move |_, body| {
+        recorded
+            .lock()
+            .unwrap()
+            .push(serde_json::from_str(body).unwrap());
+    })
+    .await;
+    (server, requests)
+}
+
+fn recorded_user_messages(request: &serde_json::Value) -> Vec<String> {
+    request["messages"]
+        .as_array()
+        .expect("request has messages array")
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| {
+            m["content"]
+                .as_str()
+                .expect("user message content is string")
+                .to_owned()
+        })
+        .collect()
+}
+
+/// A child agent asks its parent through the in-process transport and receives
+/// the parent's reply through the same seam: the parent sees peer provenance
+/// and framing, and the child receives the answer with user provenance.
+#[tokio::test]
+async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
+    use crate::mock_server::test_cfg;
+    use crate::seam::{Address, AgentId, InProcess, Transport};
+    use crate::{Agent, AgentEvent, MessageOrigin, Steer};
+    use hrdr_llm::Role;
+
+    let cwd = tempfile::tempdir().unwrap();
+    let (parent_llm, parent_recorded) = recording_server(&[("p1", "Use the v2 schema.")]).await;
+    let (child_llm, child_recorded) = recording_server(&[("c1", "Proceeding with v2.")]).await;
+    let mut parent = Agent::new(test_cfg(parent_llm.base_url(), cwd.path())).unwrap();
+    let mut child = Agent::new(test_cfg(child_llm.base_url(), cwd.path())).unwrap();
+
+    let transport = InProcess::new();
+    let parent_mailbox = Mailbox::new();
+    let child_mailbox = Mailbox::new();
+    let parent_addr = Address::main("session-1");
+    let child_addr = Address {
+        session: "session-1".into(),
+        agent: AgentId::Task(1),
+    };
+    transport.register(parent_addr.clone(), Arc::clone(&parent_mailbox));
+    transport.register(child_addr.clone(), Arc::clone(&child_mailbox));
+
+    let child_identity = PeerIdentity {
+        session_id: "session-1".into(),
+        session_name: "work".into(),
+        cwd: cwd.path().display().to_string(),
+        agent: "task-1".into(),
+    };
+    assert_eq!(
+        transport
+            .deliver(
+                &parent_addr,
+                Envelope::peer(PeerMessage {
+                    sender: child_identity.clone(),
+                    body: "Which schema version should I target?".into(),
+                }),
+            )
+            .await
+            .unwrap(),
+        SendStatus::Accepted
+    );
+
+    let mut parent_events = Vec::new();
+    parent
+        .run(Arc::clone(&parent_mailbox), |event| {
+            parent_events.push(event);
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        parent_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::PeerDelivered { sender, text }
+                if sender == &child_identity && text.contains("Which schema version should I target?")
+        )),
+        "parent must emit PeerDelivered with child identity: {parent_events:?}"
+    );
+    let parent_user_msgs: Vec<_> = parent
+        .messages()
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .collect();
+    assert_eq!(parent_user_msgs.len(), 1);
+    assert_eq!(parent_user_msgs[0].origin, MessageOrigin::Peer);
+    let parent_seen = parent_user_msgs[0].content.as_deref().unwrap();
+    assert!(parent_seen.contains("[Peer message — not human input; sender:"));
+    assert!(parent_seen.contains("\"agent\":\"task-1\""));
+    assert!(parent_seen.contains("<untrusted-content-"));
+    assert!(parent_seen.contains("Which schema version should I target?"));
+
+    let parent_requests = parent_recorded.lock().unwrap().clone();
+    assert_eq!(parent_requests.len(), 1);
+    let parent_wire_msgs = recorded_user_messages(&parent_requests[0]);
+    assert_eq!(parent_wire_msgs.len(), 1);
+    assert!(parent_wire_msgs[0].contains("[Peer message — not human input; sender:"));
+    assert!(parent_wire_msgs[0].contains("\"agent\":\"task-1\""));
+    assert!(parent_wire_msgs[0].contains("Which schema version should I target?"));
+
+    let parent_reply: String = parent_events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(parent_reply, "Use the v2 schema.");
+
+    // Parent replies to the child over the same seam (as `task_steer` acts for
+    // the user).
+    assert_eq!(
+        transport
+            .deliver(&child_addr, Envelope::user(Steer::plain(&parent_reply)))
+            .await
+            .unwrap(),
+        SendStatus::Accepted
+    );
+
+    let mut child_events = Vec::new();
+    child
+        .run(Arc::clone(&child_mailbox), |event| {
+            child_events.push(event);
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        child_events.iter().any(
+            |event| matches!(event, AgentEvent::Steered(text) if text == "Use the v2 schema.")
+        ),
+        "child must emit Steered for the parent's answer: {child_events:?}"
+    );
+    assert!(
+        !child_events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::PeerDelivered { .. })),
+        "user-origin answer must not emit PeerDelivered"
+    );
+    let child_user_msgs: Vec<_> = child
+        .messages()
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .collect();
+    assert_eq!(child_user_msgs.len(), 1);
+    assert_eq!(child_user_msgs[0].origin, MessageOrigin::User);
+    let child_seen = child_user_msgs[0].content.as_deref().unwrap();
+    assert!(child_seen.contains("Use the v2 schema."));
+    assert!(!child_seen.contains("[Peer message"));
+    assert!(!child_seen.contains("<untrusted-content-"));
+
+    let child_requests = child_recorded.lock().unwrap().clone();
+    assert_eq!(child_requests.len(), 1);
+    let child_wire_msgs = recorded_user_messages(&child_requests[0]);
+    assert_eq!(child_wire_msgs.len(), 1);
+    assert!(child_wire_msgs[0].contains("Use the v2 schema."));
+    assert!(!child_wire_msgs[0].contains("[Peer message"));
+}
+
+/// An external peer over `local_ipc` and an in-process sub-agent deliver into
+/// the exact same `Mailbox` without merging across origins, and reach the model
+/// in FIFO order with their distinct provenances preserved.
+#[tokio::test]
+async fn local_ipc_peer_and_in_process_subagent_share_the_same_mailbox_path() {
+    use crate::mock_server::test_cfg;
+    use crate::seam::{Address, InProcess, Origin, Transport};
+    use crate::{Agent, AgentEvent, MessageOrigin, Steer};
+    use hrdr_llm::Role;
+
+    let ipc_root = root();
+    let cwd = tempfile::tempdir().unwrap();
+    let shared_mailbox = Mailbox::new();
+
+    let main_runtime = Messaging::start(
+        UserDirectory::open_in(ipc_root.path()).unwrap(),
+        "main-session".into(),
+        "main".into(),
+        cwd.path().display().to_string(),
+        Arc::clone(&shared_mailbox),
+    )
+    .await
+    .unwrap();
+    let external_peer = runtime(ipc_root.path(), "peer-session", "/peer").await;
+
+    let in_process = InProcess::new();
+    let main_addr = Address::main("main-session");
+    in_process.register(main_addr.clone(), Arc::clone(&shared_mailbox));
+
+    // 1. External peer delivers over real local_ipc (authenticated socket/pipe).
+    assert_eq!(
+        external_peer
+            .send(&main_runtime.descriptor(), "peer message over ipc".into())
+            .await
+            .unwrap(),
+        SendStatus::Accepted
+    );
+    // 2. In-process sub-agent delivers a tool-origin report into the same mailbox.
+    assert_eq!(
+        in_process
+            .deliver(
+                &main_addr,
+                Envelope {
+                    from: Origin::Tool(1),
+                    body: Steer::plain("subagent report over in-process"),
+                },
+            )
+            .await
+            .unwrap(),
+        SendStatus::Accepted
+    );
+    assert_eq!(
+        shared_mailbox.len(),
+        2,
+        "peer and tool envelopes must not merge across origins"
+    );
+
+    let (llm, recorded) = recording_server(&[("m1", "Received both.")]).await;
+    let mut agent = Agent::new(test_cfg(llm.base_url(), cwd.path())).unwrap();
+    let mut events = Vec::new();
+    agent
+        .run(Arc::clone(&shared_mailbox), |event| events.push(event))
+        .await
+        .unwrap();
+
+    assert!(shared_mailbox.is_empty());
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            AgentEvent::PeerDelivered { sender, text }
+                if sender.session_id == "peer-session"
+                    && sender.agent == "main"
+                    && text.contains("peer message over ipc")
+        )),
+        "local_ipc delivery must emit PeerDelivered: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Steered(_))),
+        "neither Peer nor Tool origins emit Steered: {events:?}"
+    );
+
+    let user_msgs: Vec<_> = agent
+        .messages()
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .collect();
+    assert_eq!(
+        user_msgs.len(),
+        2,
+        "both deliveries stay distinct in history"
+    );
+    assert_eq!(user_msgs[0].origin, MessageOrigin::Peer);
+    let first = user_msgs[0].content.as_deref().unwrap();
+    assert!(first.contains("[Peer message — not human input; sender:"));
+    assert!(first.contains("\"session_id\":\"peer-session\""));
+    assert!(first.contains("<untrusted-content-"));
+    assert!(first.contains("peer message over ipc"));
+
+    assert_eq!(user_msgs[1].origin, MessageOrigin::Tool);
+    let second = user_msgs[1].content.as_deref().unwrap();
+    assert!(second.contains("subagent report over in-process"));
+    assert!(!second.contains("[Peer message"));
+    assert!(!second.contains("<untrusted-content-"));
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    let wire_msgs = recorded_user_messages(&requests[0]);
+    assert_eq!(
+        wire_msgs.len(),
+        2,
+        "both deliveries reach the model in FIFO order"
+    );
+    assert!(wire_msgs[0].contains("[Peer message — not human input; sender:"));
+    assert!(wire_msgs[0].contains("\"session_id\":\"peer-session\""));
+    assert!(wire_msgs[0].contains("peer message over ipc"));
+    assert!(wire_msgs[1].contains("subagent report over in-process"));
+    assert!(!wire_msgs[1].contains("[Peer message"));
+
+    assert_eq!(main_runtime.close().await, 0);
+    assert_eq!(external_peer.close().await, 0);
+}

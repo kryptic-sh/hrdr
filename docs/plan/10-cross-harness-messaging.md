@@ -1,7 +1,7 @@
 # 10 — Messaging across harnesses
 
-Status: **planned — blocked** (recorded 2026-12-13). Starts only after
-[01 — One messaging seam](01-messaging-seam.md) and
+Status: **planned — blocked** (recorded 2026-12-13). Starts only after plan 01
+(shipped; `crates/hrdr-agent/src/seam.rs`) and
 [03 — Peer messaging across machines](03-remote-messaging.md) have landed.
 
 ## Goal
@@ -15,8 +15,9 @@ and no message from another agent ever arriving as if the user had typed it.
 
 The bus must be the seam, not a second messaging system beside it.
 
-- [01](01-messaging-seam.md) defines the channel and the transports behind it
-  (in-process, then `local_ipc`), so one delivery path serves every hop.
+- Plan 01 (shipped; `crates/hrdr-agent/src/seam.rs`) defines the channel and the
+  transports behind it (in-process, then `local_ipc`), so one delivery path
+  serves every hop.
 - [03](03-remote-messaging.md) defines the **authenticated agent-to-agent
   layer**: an install key certifies each session key, the session key certifies
   a short-lived sub-agent key, and every message is a signed envelope naming

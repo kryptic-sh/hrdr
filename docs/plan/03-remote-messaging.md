@@ -2,11 +2,12 @@
 
 Status: **discussion / plan** (2026-12-02). Nothing implemented.
 
-**Order: this starts only after [01 — One messaging seam](01-messaging-seam.md)
-lands**, and [10 — Messaging across harnesses](10-cross-harness-messaging.md)
-follows this one. Remote is a third transport behind that seam, not a parallel
-messaging system; building it first would duplicate the identity, inbox and wake
-logic that 01 exists to unify.
+**Order: plan 01 (shipped; `crates/hrdr-agent/src/seam.rs`) is the prerequisite;
+this is next**, and
+[10 — Messaging across harnesses](10-cross-harness-messaging.md) follows this
+one. Remote is a third transport behind that seam, not a parallel messaging
+system; building it first would duplicate the identity, inbox and wake logic
+that 01 exists to unify.
 
 ## Goal
 
@@ -32,12 +33,12 @@ machine.
 
 ## Where it plugs in
 
-The plan for one messaging seam ([01](01-messaging-seam.md)) is a channel with
-an addressable endpoint and a transport behind it. Remote is a third transport:
-`local_ipc` (today), an SSH transport (phase 1), a tailnet TCP transport (phase
-3), and a relay (phase 4, only if store-and-forward is wanted). Nothing above
-the transport — the inbox, the steering queue, `Steer`, wake, provenance —
-changes.
+The messaging seam (plan 01, shipped; `crates/hrdr-agent/src/seam.rs`) is a
+channel with an addressable endpoint and a transport behind it. Remote is a
+third transport: `local_ipc` (today), an SSH transport (phase 1), a tailnet TCP
+transport (phase 3), and a relay (phase 4, only if store-and-forward is wanted).
+Nothing above the transport — the inbox, the steering queue, `Steer`, wake,
+provenance — changes.
 
 ## Authentication is a layer, not a transport
 
@@ -187,8 +188,9 @@ and a second trust boundary. Only worth it if offline delivery is a requirement.
 
 ## Phased plan
 
-0. **The seam** ([01](01-messaging-seam.md)) — in-process and local transports
-   behind one channel. Prerequisite; nothing here starts before it.
+0. **The seam** (plan 01, shipped; `crates/hrdr-agent/src/seam.rs`) — in-process
+   and local transports behind one channel. Prerequisite; nothing here starts
+   before it.
 1. **Session keys and signed envelopes, on every transport.** Per-session
    Ed25519 identity, pairing with fingerprint confirmation, a signed envelope
    naming session and agent with a body content type (default `text/markdown`),

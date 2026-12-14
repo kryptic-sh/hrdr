@@ -43,7 +43,7 @@ pub(crate) fn assistant_with_calls(ids: &[&str]) -> ChatMessage {
 // ── helpers ──────────────────────────────────────────────────────────
 
 /// A pre-canned HTTP response to serve for one request.
-enum MockResp {
+pub(crate) enum MockResp {
     /// An SSE stream: each string is emitted as `data: <s>\n\n`.
     Sse(Vec<String>),
     /// An SSE stream with its framing already encoded.
@@ -143,7 +143,7 @@ impl MockResp {
 
 /// Minimal in-process HTTP server. Serves responses from the queue in
 /// order, one per accepted connection.
-struct MockServer {
+pub(crate) struct MockServer {
     port: u16,
     _handle: tokio::task::JoinHandle<()>,
 }
@@ -167,7 +167,7 @@ impl MockServer {
         Self::start_with_request_hook(responses, move |idx, _, _| on_request(idx)).await
     }
 
-    async fn start_with_body_hook<H>(responses: Vec<MockResp>, on_request: H) -> Self
+    pub(crate) async fn start_with_body_hook<H>(responses: Vec<MockResp>, on_request: H) -> Self
     where
         H: Fn(usize, &str) + Send + Sync + 'static,
     {
@@ -275,13 +275,13 @@ impl MockServer {
         }
     }
 
-    fn base_url(&self) -> String {
+    pub(crate) fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}/v1", self.port)
     }
 }
 
 /// Build a minimal `ChatCompletionChunk` SSE line with assistant text.
-fn text_chunk(id: &str, text: &str) -> String {
+pub(crate) fn text_chunk(id: &str, text: &str) -> String {
     serde_json::to_string(&json!({
                 "id": id,
                 "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": null}]
@@ -290,7 +290,7 @@ fn text_chunk(id: &str, text: &str) -> String {
 }
 
 /// Build a stop chunk (finish_reason = "stop").
-fn stop_chunk(id: &str) -> String {
+pub(crate) fn stop_chunk(id: &str) -> String {
     serde_json::to_string(&json!({
         "id": id,
         "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
@@ -378,7 +378,7 @@ fn length_stop_chunk(id: &str) -> String {
 /// shipped schedule would make each of those tests sit through minutes
 /// of backoff. The counts — how many attempts, in what order — are
 /// untouched, and they are what these tests assert on.
-fn test_cfg(base_url: String, cwd: &std::path::Path) -> AgentConfig {
+pub(crate) fn test_cfg(base_url: String, cwd: &std::path::Path) -> AgentConfig {
     AgentConfig {
         base_url,
         model: "local://test-model".parse().unwrap(),

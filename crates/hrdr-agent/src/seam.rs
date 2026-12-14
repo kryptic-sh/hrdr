@@ -6,9 +6,6 @@
 //! Every hop in the system (parent → child, session → session, and later
 //! machine → machine) is a send on a mailbox, carried by whichever transport
 //! reaches it.
-//!
-//! See `docs/plan/01-messaging-seam.md`, "Design note (Step 2)", for the design
-//! this is the first slice of.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;

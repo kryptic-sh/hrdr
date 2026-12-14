@@ -3,7 +3,7 @@
 Status: **planned** (2026-12-12). Nothing implemented.
 
 The main-agent half stands on its own; a sub-agent's ask needs the child→parent
-direction of [01 — One messaging seam](01-messaging-seam.md).
+direction of plan 01 (shipped; `crates/hrdr-agent/src/seam.rs`).
 
 ## Goal
 
@@ -50,10 +50,11 @@ prose.
   returns before `editor.wants_submit` is consulted. Ctrl+Enter is swallowed, so
   it cannot flush the turn out from under the question.
 - **Sub-agents do not get the tool** — not in their tool set, like the jail
-  lists. Questions go through the messaging seam's child→parent direction once
-  [01](01-messaging-seam.md) lands; until then a delegated prompt says to put
-  the question in the report and end the turn. **No parent↔child ask/answer tool
-  pair**; that would duplicate the seam.
+  lists. Questions go through the messaging seam's child→parent direction (plan
+  01, shipped; `crates/hrdr-agent/src/seam.rs`) once sub-agent peer tools land;
+  until then a delegated prompt says to put the question in the report and end
+  the turn. **No parent↔child ask/answer tool pair**; that would duplicate the
+  seam.
 - **No interactive user** (headless `run`, `models`, a manually started detached
   turn) returns "no interactive user — ask in your report instead" immediately,
   and the fixed last option is not offered there.
