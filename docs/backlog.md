@@ -373,15 +373,6 @@ only the list. Delete a line when its question is answered.
   opener is `apps/hrdr/src/logging.rs`'s `open_log`. Fixing it needs the writer
   to re-open the file per record (nothing then holds it), or a platform-specific
   cleanup that actually works on Windows.
-- **Goal/TODO nudges must not fire while a sub-agent is running.** The model
-  ends its turn because it is waiting for that run, so the turn-end TODO
-  reminder and goal nudge in `crates/hrdr-agent/src/turn_loop.rs` should be
-  gated on "a sub-agent is running" — the registry's running-sub-agent signal
-  (`AgentRegistry::is_running` for entries with a `bg_id`) — not on the main
-  agent's own state. `Agent::bg_handle_count() == 0` is not that signal: it also
-  counts a settled retained run's waiting task, so the nudge stays suppressed
-  for the whole retention window. `goal_nudge_timeout_secs` / `goal_nudge_due`
-  drive the separate mid-turn reminder.
 - **`ask` tool (user-facing question with options)** — planned as
   `docs/plan/09-ask-user-tool.md`. Main-agent only: a full-page popup listing
   the model's 2–5 options plus a fixed last option "Chat about this"; picking

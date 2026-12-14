@@ -1027,7 +1027,7 @@ impl Agent {
                 // sub-agent still doing that work. Give it exactly one chance
                 // per turn to either finish the list or explicitly defer it,
                 // instead of silently accepting the promise as done.
-                if !nudged_this_turn && self.bg_handle_count() == 0 {
+                if !nudged_this_turn && !self.has_running_subagent() {
                     // An item linked to a still-running watch is waiting, not
                     // neglected: its watch's delivery wakes the agent to it.
                     let watches = self
@@ -1129,7 +1129,7 @@ impl Agent {
                 // turn with goals still pending either keeps working toward
                 // them, pauses one it is setting aside (`goal pause <id>`), or
                 // cancels each one explicitly (achieved or abandoned).
-                if !suppress_goal_nudge && !nudged_this_turn && self.bg_handle_count() == 0 {
+                if !suppress_goal_nudge && !nudged_this_turn && !self.has_running_subagent() {
                     let pending = self.active_goals();
                     if !pending.is_empty() {
                         nudged_this_turn = true;

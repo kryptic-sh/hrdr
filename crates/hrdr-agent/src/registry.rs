@@ -1145,6 +1145,23 @@ impl AgentRegistry {
         self.with(|v| v.iter().any(|e| e.key == key && e.running))
     }
 
+    /// Whether any background sub-agent is currently active: either a turn is
+    /// in flight (`running == true`) or a settled, retained sub-agent has a
+    /// queued steer waiting for its worker to wake and reopen
+    /// (`retention.linger.is_some() && !mailbox.is_empty()`).
+    ///
+    /// Ignores the session's own agent ([`MAIN_KEY`], whose `bg_id` is `None`)
+    /// and idle retained sub-agents waiting for a follow-up prompt with an
+    /// empty mailbox.
+    pub fn has_running_subagent(&self) -> bool {
+        self.with(|v| {
+            v.iter().any(|e| {
+                e.bg_id.is_some()
+                    && (e.running || (e.retention.linger.is_some() && !e.mailbox.is_empty()))
+            })
+        })
+    }
+
     /// Whether agent `key` is summarizing its own context.
     pub fn is_compacting(&self, key: u64) -> bool {
         self.with(|v| v.iter().any(|e| e.key == key && e.compacting))
@@ -3453,5 +3470,92 @@ mod tests {
         // And the agent itself is reachable for a further turn.
         assert!(agent.try_lock().is_ok());
         assert!(live.handle(999).is_none(), "an unknown key is not a handle");
+    }
+
+    #[test]
+    fn has_running_subagent_tracks_only_running_background_entries() {
+        let live = AgentRegistry::new();
+        assert!(
+            !live.has_running_subagent(),
+            "empty registry has no running sub-agent"
+        );
+
+        // Session's own agent running (`bg_id: None`) must not count.
+        live.register(entry(MAIN_KEY));
+        assert!(live.is_running(MAIN_KEY));
+        assert!(
+            !live.has_running_subagent(),
+            "MAIN_KEY running does not count as a running sub-agent"
+        );
+
+        // A non-background entry (`bg_id: None`) does not count either.
+        live.register(entry(1));
+        assert!(live.is_running(1));
+        assert!(
+            !live.has_running_subagent(),
+            "non-background entry does not count as a running sub-agent"
+        );
+
+        // A running background sub-agent (`bg_id: Some(_)`) counts.
+        let mut sub = entry(2);
+        sub.bg_id = Some(7);
+        live.register(sub);
+        assert!(
+            live.has_running_subagent(),
+            "running background sub-agent must be reported"
+        );
+
+        // Once settled into retention (with `linger` armed), it no longer counts.
+        assert!(
+            matches!(live.continue_or_finish(2), TurnEnd::Retained(_)),
+            "empty mailbox settles the sub-agent into retention"
+        );
+        assert!(
+            live.with(|v| v
+                .iter()
+                .find(|e| e.key == 2)
+                .is_some_and(|e| e.retention.linger.is_some())),
+            "retention linger must be armed on the settled entry"
+        );
+        assert!(
+            !live.has_running_subagent(),
+            "settled, retained sub-agent must not count as running"
+        );
+
+        // Steering the settled, retained sub-agent queues work before the
+        // worker wakes and calls `reopen_retained`; that wake-up window must
+        // already count as active so the main agent does not fire a nudge.
+        assert!(
+            matches!(
+                live.send_prompt(2, Envelope::user(crate::Steer::plain("follow up"))),
+                Some(PromptDelivery::Steered)
+            ),
+            "retained sub-agent accepts a follow-up steer"
+        );
+        assert!(
+            !live.is_running(2),
+            "reopen_retained has not run yet after send_prompt"
+        );
+        assert!(
+            live.has_running_subagent(),
+            "retained sub-agent with a queued steer waking up must count as active"
+        );
+
+        // Reopening hands off to `running = true`; draining the queued prompt
+        // keeps it active until the turn settles again.
+        assert!(live.reopen_retained(2));
+        assert!(live.take_pending(2).is_some());
+        assert!(live.is_running(2));
+        assert!(
+            live.has_running_subagent(),
+            "reopened sub-agent remains active after draining its mailbox"
+        );
+
+        // Settling again with an empty mailbox clears the active signal.
+        assert!(matches!(live.continue_or_finish(2), TurnEnd::Retained(_)));
+        assert!(
+            !live.has_running_subagent(),
+            "settling again with an empty mailbox clears the active signal"
+        );
     }
 }

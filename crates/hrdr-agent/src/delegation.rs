@@ -3292,6 +3292,16 @@ impl Agent {
             0
         }
     }
+
+    /// Whether any background sub-agent delegated by this agent currently has a
+    /// turn in flight.
+    ///
+    /// Unlike [`Self::bg_handle_count`], which also counts settled sub-agents
+    /// lingering for their retention window, this returns `false` once every
+    /// delegated sub-agent has settled.
+    pub fn has_running_subagent(&self) -> bool {
+        self.registry.has_running_subagent()
+    }
 }
 
 #[cfg(test)]

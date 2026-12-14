@@ -2371,6 +2371,45 @@ async fn agent_run_no_nudge_when_todos_completed_or_cancelled() {
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
 
+/// Register a running background sub-agent entry (`bg_id = Some(bg_id)`,
+/// `running = true`) in `agent.registry` for turn-loop nudge tests.
+fn register_background_subagent(agent: &Agent, key: u64, bg_id: u64, dir: &std::path::Path) {
+    let sub = Agent::new(test_cfg("http://127.0.0.1:1".to_string(), dir)).unwrap();
+    agent.registry.register(crate::AgentEntry {
+        key,
+        bg_id: Some(bg_id),
+        tool_id: None,
+        label: "bg-subagent".to_string(),
+        model: "m".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: Default::default(),
+        goals: Default::default(),
+        usage: crate::AgentUsage::default(),
+        events: crate::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: crate::TurnStats::default(),
+        agent: Some(Arc::new(tokio::sync::Mutex::new(sub))),
+        mailbox: Mailbox::new(),
+        running: true,
+        compacting: false,
+        done: false,
+        delivered: false,
+        pinned: false,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention: Default::default(),
+    });
+}
+
 /// Pending TODOs may describe work delegated to a background sub-agent.
 /// While one is running, a text-only response ends normally instead of
 /// injecting a false "continue now" nudge.
@@ -2397,6 +2436,8 @@ async fn agent_run_no_nudge_while_a_background_subagent_is_running() {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     });
     agent.bg_handles.lock().unwrap().push((1, handle));
+    register_background_subagent(&agent, 1, 1, dir.path());
+    assert!(agent.has_running_subagent());
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
@@ -2416,6 +2457,209 @@ async fn agent_run_no_nudge_while_a_background_subagent_is_running() {
             .iter()
             .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("unfinished TODOs"))),
         "no nudge Notice: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+}
+
+/// A pending goal does not fire a turn-end nudge while a background sub-agent
+/// is still running.
+#[tokio::test]
+async fn agent_run_no_goal_nudge_while_a_background_subagent_is_running() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "Waiting on the sub-agent."),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    *agent.goals().lock().unwrap() = vec![GoalItem {
+        content: "ship the fix".to_string(),
+        id: 1,
+        status: "pending".to_string(),
+    }];
+    register_background_subagent(&agent, 1, 1, dir.path());
+    assert!(agent.has_running_subagent());
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("check status", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|m| m.origin == MessageOrigin::Nudge),
+        "no goal nudge while delegated work is running"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("pending goals"))),
+        "no goal nudge Notice: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+}
+
+/// A settled, retained sub-agent still has a lingering background task handle
+/// (`bg_handle_count() > 0`), but it is no longer running — so an unfinished
+/// TODO must still trigger the turn-end nudge.
+#[tokio::test]
+async fn agent_run_nudges_unfinished_todo_when_subagent_is_settled_and_retained() {
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            text_chunk("c1", "I'll finish reviewing shortly."),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Understood, continuing."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    *agent.todos().lock().unwrap() = vec![TodoItem {
+        content: "review the change".to_string(),
+        id: 0,
+        status: "in_progress".to_string(),
+        evidence: None,
+        waits_on: None,
+        waits_on_todo: None,
+    }];
+    let handle = tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    });
+    agent.bg_handles.lock().unwrap().push((1, handle));
+    register_background_subagent(&agent, 1, 1, dir.path());
+    assert!(matches!(
+        agent.registry.continue_or_finish(1),
+        crate::TurnEnd::Retained(_)
+    ));
+    assert_eq!(
+        agent.bg_handle_count(),
+        1,
+        "lingering retention task keeps bg_handle_count > 0"
+    );
+    assert!(
+        !agent.has_running_subagent(),
+        "settled retained sub-agent is not running"
+    );
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("review it", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    let nudges: Vec<&ChatMessage> = agent
+        .messages()
+        .iter()
+        .filter(|m| m.origin == MessageOrigin::Nudge)
+        .collect();
+    assert_eq!(
+        nudges.len(),
+        1,
+        "settled retained sub-agent must not suppress TODO nudge: {nudges:?}"
+    );
+    assert!(
+        nudges[0]
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .contains("review the change"),
+        "nudge must name the unfinished TODO: {:?}",
+        nudges[0].content
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("unfinished TODOs"))),
+        "expected unfinished TODOs Notice: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+}
+
+/// A settled, retained sub-agent with a lingering task handle must not suppress
+/// the turn-end goal nudge either.
+#[tokio::test]
+async fn agent_run_nudges_pending_goal_when_subagent_is_settled_and_retained() {
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            text_chunk("c1", "Done for now."),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Continuing toward the goal."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    *agent.goals().lock().unwrap() = vec![GoalItem {
+        content: "ship the fix".to_string(),
+        id: 1,
+        status: "pending".to_string(),
+    }];
+    let handle = tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    });
+    agent.bg_handles.lock().unwrap().push((1, handle));
+    register_background_subagent(&agent, 1, 1, dir.path());
+    assert!(matches!(
+        agent.registry.continue_or_finish(1),
+        crate::TurnEnd::Retained(_)
+    ));
+    assert_eq!(
+        agent.bg_handle_count(),
+        1,
+        "lingering retention task keeps bg_handle_count > 0"
+    );
+    assert!(
+        !agent.has_running_subagent(),
+        "settled retained sub-agent is not running"
+    );
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("check status", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    let nudges: Vec<&ChatMessage> = agent
+        .messages()
+        .iter()
+        .filter(|m| m.origin == MessageOrigin::Nudge)
+        .collect();
+    assert_eq!(
+        nudges.len(),
+        1,
+        "settled retained sub-agent must not suppress goal nudge: {nudges:?}"
+    );
+    assert!(
+        nudges[0]
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .contains("ship the fix"),
+        "nudge must name the pending goal: {:?}",
+        nudges[0].content
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("pending goals"))),
+        "expected pending goals Notice: {events:?}"
     );
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }

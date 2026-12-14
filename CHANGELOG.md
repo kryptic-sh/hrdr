@@ -72,6 +72,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   layer's inbox: a frontend owns the mailbox it passes to `Messaging::start` and
   drains that. (`crates/hrdr-agent`).
 
+### Fixed
+
+- **Settled, retained sub-agents no longer suppress turn-end TODO and goal
+  nudges.** `turn_loop` now gates both turn-end nudges on
+  `Agent::has_running_subagent` (backed by `AgentRegistry::has_running_subagent`
+  for background entries that are running or have a queued steer waking a
+  retained worker) instead of `Agent::bg_handle_count() == 0`, which also
+  counted idle settled sub-agents whose task handles were still lingering for
+  their retention window. (`crates/hrdr-agent`).
+
 ## [0.25.0] - 2026-12-12
 
 ### Breaking
