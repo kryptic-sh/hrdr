@@ -31,16 +31,29 @@ Plan 01 (one messaging seam) is mid-flight. Slices 1–4 are on `main`
 rebased onto `main` (the only conflict was `CHANGELOG.md`, resolved by keeping
 both sides' `[Unreleased]` entries).
 
+**What the unlanded commit contains** (`5e9f5da`, 16 files): inbound local IPC
+through the seam. `Messaging::start` takes the session's `Arc<Mailbox>` and
+delivers an authenticated `Payload::Message` as `Envelope::peer(..)`; the IPC
+inbox, `dequeue`, `wait` and `AgentRegistry::has_pending_peer` are gone; the TUI
+hand-off (`maybe_deliver_peer`) only wakes an idle agent; headless has no `feed`
+hop; `Mailbox` gained `take_all`/`first_peer`; `close_messaging` takes a
+replaced session's peers off the shared mailbox and reports them; `/clear`
+counts and reports what it discards; the plan and changelog record batching, the
+shared budget and the doubled peer cost. The wire protocol and the outbound path
+(`Messaging::send`, `sessions`/`message_session`) are untouched.
+
 **First steps, in order**
 
 1. `git switch wip/messaging-seam-inbound`, `git pull --ff-only`,
    `git rebase main` (nothing should conflict).
 2. Run the full gate. Check `gatr mode` first: on 2026-12-14 it was
-   `low-compute`, which forbids a local workspace-wide gate — in that case push
-   the branch and let CI run it: `git push origin wip/messaging-seam-inbound`,
-   then `gh run list --commit <full sha>` for the run id and
-   `gh run watch <id> --exit-status`. Pass the **full** sha: a short one matches
-   no run.
+   `low-compute`, which forbids a local workspace-wide gate — then let CI run
+   it. **A branch push does not trigger CI** (`ci.yml` runs on `main`, tags and
+   pull requests only), so dispatch it on the branch:
+   `gh workflow run ci.yml --ref wip/messaging-seam-inbound`, then
+   `gh run list --branch wip/messaging-seam-inbound` for the run id and
+   `gh run watch <id> --exit-status`. Pass a **full** sha to
+   `gh run list --commit`; a short one matches no run.
 3. A second review round over the fixes made after review round 1 (read the diff
    of `5e9f5da`, not the whole slice again). Round 1 found no wire,
    authentication or provenance blocker; its two blockers are fixed on the
