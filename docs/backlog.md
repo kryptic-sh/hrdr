@@ -174,10 +174,9 @@ only the list. Delete a line when its question is answered.
 - **Which peer-comparison features to build** — none is a fix; each is a product
   choice: session search, prompt-size introspection, shell parsing instead of
   regex guardrails, runtime tool descriptions, per-model behaviour as data,
-  deferred tool loading, an ask-the-user tool, one permission evaluator,
-  per-call escalation, a "something changed" channel, session env vars for shell
-  commands (default off), and a truncation-cap experiment. _Peer-comparison
-  findings still open._
+  deferred tool loading, one permission evaluator, per-call escalation, a
+  "something changed" channel, session env vars for shell commands (default
+  off), and a truncation-cap experiment. _Peer-comparison findings still open._
 - **The guardrail-to-model escalations** — `AGENTS.md` content scanning (wants
   evidence of a real attempt first), teeth for the test nudge, and an evidence
   gate that judges relevance. _Top of the list._
@@ -304,16 +303,16 @@ only the list. Delete a line when its question is answered.
   `crates/hrdr-editor/src/plain.rs:173`, and vim may claim it, so prefer F2 or
   `/errors` unless that binding is displaced). _Session coordination and queued
   work → Queue item 12._
-- **`ask` tool (user-facing question with options)** — planned as
-  `docs/plan/09-ask-user-tool.md`. Main-agent only: a full-page popup listing
-  the model's 2–5 options plus a fixed last option "Chat about this"; picking
-  the last returns "the user wants to talk about this" with the question echoed.
-  Esc/`[X]` cancels rather than hanging; headless `run`/`models` answers "no
-  interactive user". Sub-agents do **not** get the tool: they ask through the
-  messaging seam's child→parent direction (plan 01, shipped;
-  `crates/hrdr-agent/src/seam.rs`), and until sub-agent peer tools land they put
-  the question in their report and end the turn. No parent↔child ask/answer tool
-  pair — that would duplicate the seam (owner decision 2026-12-12).
+- **`ask` tool follow-ups (left open after plan 09 shipped).** Three product
+  calls remain open: (1) **repeated asks in one turn** — `ask` counts as one
+  tool round and one `max_steps` step, and `RepeatGuard` already catches an
+  identical third call; decide whether to cap or nudge after a second ask in one
+  turn; (2) **jailed main agent** — `cap_to_jail_set` currently drops `ask`;
+  decide whether a jailed interactive session should keep it (`JAIL_TOOLS` would
+  have to name it); and (3) **numbering the fixed `"Chat about this"` row** — it
+  is rendered and keyed `1..=9` alongside the options up to nine without being
+  returned as a numbered choice; decide whether it should be unnumbered at every
+  size.
 - **Transcript notices and diffs must come from watched files on disk, not only
   from `edit`/`write` arguments.** Models that edit through `python`, `sed` or
   shell redirection leave changes invisible today. On a watched-file change,
@@ -1655,10 +1654,6 @@ outlier is most likely to be a mistake rather than a stance.
   fully-featured main agent: `ToolRegistry::with_defaults` plus what
   `Agent::new` adds). _Decisive caveat:_ that is ~4-6k tokens, usually cached.
   **Do it if MCP tool counts get large, not now.**
-- **Ask-the-user affordance.** Verified absent (`grep -rn "AskUser|ask_user"` →
-  0). Three of four peers have one; hrdr's autonomy posture (headless runs,
-  NDJSON, cost caps) is the reason it does not, which makes this a stance — but
-  an unrecorded one until now.
 
 ### Editing and tool ergonomics
 

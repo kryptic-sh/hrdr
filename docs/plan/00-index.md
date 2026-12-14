@@ -29,9 +29,11 @@ phase file says what is intended, in what order, and what is still open; the
 - 08 — File log and errors panel — shipped 2026-12-12 — the process's `tracing`
   warnings and errors go to a rotated state-dir file and an in-memory ring
   instead of over the alt screen, and `/errors` lists them
-- [09 — `ask`: a user-facing question with options](09-ask-user-tool.md) —
-  planned (2026-12-12) — main-agent only; sub-agents ask through the messaging
-  seam, and there is no parent↔child ask/answer tool pair
+- 09 — `ask`: a user-facing question with options — shipped 2026-12-14 —
+  main-agent-only `AskTool` (`ask_user` / `max_ask_options` config and env vars,
+  no deadline, opted out of the untrusted-content envelope, headless fallback)
+  and full-page TUI `AskModal` with `"Chat about this"`, hover, and `Esc`/`[X]`
+  cancel
 - [10 — Messaging across harnesses](10-cross-harness-messaging.md) — planned
   (2026-12-13) — blocked on 01 and 03; an adapter per harness over the same
   authenticated envelope, so hrdr, Claude Code, Codex and antigravity sessions

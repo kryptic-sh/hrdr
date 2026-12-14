@@ -8,6 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`ask` tool for interactive user decisions (`AskTool`).** Added the
+  main-agent-only `ask` tool (no tool deadline, `wraps_own_output` opted out of
+  the untrusted-content envelope) with `ask_user` (`$HRDR_ASK_USER`, default
+  `true`) and `max_ask_options` (`$HRDR_MAX_ASK_OPTIONS`, default `5`, clamped
+  `2..=9`), plus a full-page TUI modal (`AskModal` / `draw_ask_modal`) with
+  numbered/clickable options, pointer hover support, a fixed `"Chat about this"`
+  row, `Esc`/`[X]` cancellation, and an immediate "no interactive user" error in
+  headless runs (`hrdr run`). (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-tui`).
 - **Live, fail-closed rebuild of restored sub-agent runs.** Resuming a session
   now reconstructs each settled `PersistedSubagentRun` into a live, retained,
   steerable sub-agent (`rebuild_restored_agent` / `Agent::restore_subagent_run`)

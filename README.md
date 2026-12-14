@@ -63,11 +63,12 @@ sudo rpm -i hrdr-*.rpm
 - **A deliberately small tool set.** `read`, `write`, `edit`, `replace`
   (project-wide substitution with a diff and a `dry_run`), `todo`, `verify`,
   `fetch`, `search`, `command` (load one of the user's / project's reusable
-  procedures — see "Commands"), a shell, and any MCP-server tools. More tools is
-  not more capability, it is more to choose between on every turn: a dedicated
-  tool earns its place only when it carries a guarantee the shell cannot —
-  atomicity, a harness invariant, or something with no shell equivalent. So
-  `move`/`copy`/ `delete` are `mv`/`cp`/`rm` (guardrail-checked),
+  procedures — see "Commands"), `ask` (put a question with options in front of
+  the user when their decision blocks you), a shell, and any MCP-server tools.
+  More tools is not more capability, it is more to choose between on every turn:
+  a dedicated tool earns its place only when it carries a guarantee the shell
+  cannot — atomicity, a harness invariant, or something with no shell
+  equivalent. So `move`/`copy`/ `delete` are `mv`/`cp`/`rm` (guardrail-checked),
   `grep`/`find`/`ls`/`tree` are `rg`/`ls` in one call, `watch` is ending your
   turn, and the LSP `definition`/ `references`/`rename` lookups are gone (2
   calls in 9,350 — available and ignored). The four search tools survive
@@ -1072,6 +1073,21 @@ Turn it off with `session_messaging = false` in config or
 `$HRDR_SESSION_MESSAGING=0`. `$HRDR_IPC_DIR` replaces the parent of the
 discovery directory (`/tmp` on Unix, the local AppData folder on Windows), which
 gives a group of sessions a private scope of their own.
+
+### Asking the user
+
+The main agent has an **`ask` tool** for putting a question with 2–5 options in
+front of you when your decision blocks the work. In the TUI it opens a full-page
+modal with clickable rows, `Up`/`Down` + `Enter`, and `1`–`9` shortcuts (when
+the composer is empty), plus a fixed **"Chat about this"** row so you can answer
+in chat instead of picking an option; `Esc` or `[X]` cancels without hanging.
+Headless runs (`hrdr run`) return "no interactive user" immediately, and
+sub-agents do not get the tool.
+
+```toml
+ask_user = true        # default; set false or $HRDR_ASK_USER=0 to omit the ask tool
+max_ask_options = 5    # default ($HRDR_MAX_ASK_OPTIONS); clamped to 2..=9
+```
 
 ### Session naming
 
