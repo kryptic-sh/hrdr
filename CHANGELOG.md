@@ -74,6 +74,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Background command deliveries keep their overflow spool pointer.**
+  `run_background_command` now clamps `bg_ctx.max_output` to
+  `COMMAND_REPORT_MAX_BYTES` before calling `run_streamed_command` and drops the
+  post-hoc `truncate_middle` pass, so truncation happens once and the
+  `overflow_preview` `"full output ... saved to <path>"` pointer is never cut
+  out of the middle — including for user `!command` runs. (`crates/hrdr-tools`,
+  `crates/hrdr-tui`).
 - **Settled, retained sub-agents no longer suppress turn-end TODO and goal
   nudges.** `turn_loop` now gates both turn-end nudges on
   `Agent::has_running_subagent` (backed by `AgentRegistry::has_running_subagent`

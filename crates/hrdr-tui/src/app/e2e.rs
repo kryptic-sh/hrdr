@@ -11052,7 +11052,7 @@ async fn bang_command_output_is_bounded_and_spooled_exactly() {
         payload.len()
     );
     assert!(
-        result.len() < 60_000,
+        result.len() < 32_000,
         "the reported result is bounded: {} bytes",
         result.len()
     );
@@ -11062,7 +11062,8 @@ async fn bang_command_output_is_bounded_and_spooled_exactly() {
     );
     assert!(log_len > 0, "the live log streamed the output");
     // The run spilled its full output to one spool file under the tool output
-    // dir; the report itself is the bounded head/tail view.
+    // dir; the report itself is the bounded head/tail view with the spool
+    // pointer intact.
     let spools: Vec<_> = std::fs::read_dir(hrdr_tools::tool_output_dir())
         .expect("output spool directory exists")
         .map(|entry| entry.expect("read output spool entry"))
@@ -11072,7 +11073,13 @@ async fn bang_command_output_is_bounded_and_spooled_exactly() {
         1,
         "the run wrote exactly one output spool (#{id})"
     );
-    let saved = std::fs::read(spools[0].path()).expect("read complete output spool");
+    let spool_path = spools[0].path();
+    let expected_pointer = format!("saved to {}", hrdr_tools::display_path(&spool_path, true));
+    assert!(
+        result.contains("full output (") && result.contains(&expected_pointer),
+        "the delivered result keeps the spool pointer {expected_pointer:?}: {result:?}"
+    );
+    let saved = std::fs::read(&spool_path).expect("read complete output spool");
     assert_eq!(
         saved.len(),
         payload.len(),

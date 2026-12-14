@@ -457,7 +457,9 @@ struct ShellArgs {
 const COMMAND_LOG_MAX_BYTES: usize = 64 * 1024;
 
 /// Cap on the delivered result for a background command — matches
-/// `BACKGROUND_REPORT_MAX_BYTES`.
+/// `BACKGROUND_REPORT_MAX_BYTES`. Applied to `bg_ctx.max_output` before
+/// `run_streamed_command` runs so truncation happens once and the
+/// `overflow_preview` spool pointer is never cut out of the middle.
 const COMMAND_REPORT_MAX_BYTES: usize = 24_000;
 
 /// The JSON-Schema for the `shell` tool; only the command description differs by
@@ -877,7 +879,7 @@ async fn run_background_command(job: BackgroundCommandJob) {
         raised_from,
         keep_ansi,
         cancel,
-        bg_ctx,
+        mut bg_ctx,
     } = job;
     // Register for cancellation BEFORE checking `cancelled` in the registry so
     // a `task_cancel` that landed right after `v.push(...)` cannot be missed.
@@ -895,6 +897,12 @@ async fn run_background_command(job: BackgroundCommandJob) {
         }
     }
 
+    // Cap the display budget before `run_streamed_command` runs so truncation
+    // happens once: a second `truncate_middle` pass afterwards would cut out
+    // the middle of the already-bounded body — exactly where `overflow_preview`
+    // puts the spool pointer.
+    bg_ctx.max_output = bg_ctx.max_output.min(COMMAND_REPORT_MAX_BYTES);
+
     let before = bg_ctx.tracked_sigs();
     let outcome = tokio::select! {
         biased;
@@ -908,7 +916,7 @@ async fn run_background_command(job: BackgroundCommandJob) {
     };
 
     bg_ctx.note_modifying_command(&before, &command);
-    let mut formatted = match run {
+    let mut result = match run {
         Ok(run) => {
             let mut text = if bg_ctx.sandbox.wrap_tool_results {
                 crate::wrap_untrusted(&format!("$ {command}"), &run.output)
@@ -935,10 +943,9 @@ async fn run_background_command(job: BackgroundCommandJob) {
     };
     if let Some(asked) = raised_from {
         let note = crate::timeout_floor_note(asked, timeout.as_secs());
-        formatted.push('\n');
-        formatted.push_str(&note);
+        result.push('\n');
+        result.push_str(&note);
     }
-    let result = crate::truncate_middle(&formatted, COMMAND_REPORT_MAX_BYTES);
 
     let mut v = bg_ctx
         .background_tasks
@@ -3090,5 +3097,87 @@ mod tests {
         ] {
             assert_eq!(tool.background_label(&args, true), expected);
         }
+    }
+
+    /// A background command whose output overflows its display cap — even when
+    /// the caller's `max_output` exceeds `COMMAND_REPORT_MAX_BYTES` (as `!command`
+    /// and raised `tool_max_bytes` configs do) — must be truncated once so the
+    /// delivered report keeps the `overflow_preview` spool pointer to the full
+    /// output on disk.
+    #[tokio::test]
+    async fn overflowing_background_command_preserves_spool_pointer() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut payload = String::new();
+        for i in 1..=1200 {
+            use std::fmt::Write;
+            let _ = writeln!(
+                payload,
+                "line-{i:04}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            );
+        }
+        assert!(payload.len() > super::COMMAND_REPORT_MAX_BYTES * 2);
+        std::fs::write(dir.path().join("big.txt"), &payload).unwrap();
+
+        let command = match shell {
+            Shell::Bash | Shell::Posix => "cat big.txt",
+            Shell::PowerShell => "Get-Content big.txt",
+        };
+        let mut ctx = ToolContext::new(dir.path());
+        ctx.enforce_timeout_floor = false;
+        // Larger than `COMMAND_REPORT_MAX_BYTES`: the old post-hoc
+        // `truncate_middle` pass cut the middle right where `overflow_preview`
+        // placed the spool pointer.
+        ctx.max_output = super::COMMAND_REPORT_MAX_BYTES * 2;
+        ctx.max_output_lines = 5_000;
+        let tool = ShellTool::new(shell);
+
+        let ack = tool
+            .execute(
+                json!({
+                    "command": command,
+                    "background": true,
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let id = parse_bg_id(&ack);
+
+        let task = wait_bg_done(&ctx, id, Duration::from_secs(10)).await;
+        assert!(task.done && !task.cancelled);
+        let result = task.result.as_deref().expect("background result");
+
+        assert!(
+            result.len() <= super::COMMAND_REPORT_MAX_BYTES + 2_000,
+            "delivered result stays bounded near COMMAND_REPORT_MAX_BYTES: {} bytes",
+            result.len()
+        );
+        assert!(result.contains("line-0001-"), "head preserved: {result}");
+        assert!(result.contains("line-1200-"), "tail preserved: {result}");
+        assert!(
+            result.contains("[exit status: 0]"),
+            "exit status preserved: {result}"
+        );
+
+        let spool = ctx
+            .spooled_output_for(command)
+            .expect("background run recorded its overflow spool");
+        let expected_pointer = format!(
+            "saved to {}",
+            crate::display_path(&spool, ctx.unix_style_paths)
+        );
+        assert!(
+            result.contains("full output (") && result.contains(&expected_pointer),
+            "delivered result preserves spool pointer {expected_pointer:?}: {result}"
+        );
+        assert_eq!(
+            std::fs::read(&spool).expect("read complete spool file"),
+            payload.as_bytes(),
+            "spool file holds the complete output"
+        );
+        let _ = std::fs::remove_file(&spool);
     }
 }

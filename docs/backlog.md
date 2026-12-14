@@ -291,18 +291,6 @@ only the list. Delete a line when its question is answered.
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
   coordination and queued work → Queue item 8._
-- **Background command deliveries can lose their spool pointer.**
-  `run_background_command` re-truncates the already-bounded body with
-  `truncate_middle(&formatted, COMMAND_REPORT_MAX_BYTES)`, which cuts from the
-  middle — exactly where `overflow_preview` put the "full output … saved to
-  <path>" line — so a background command that overflowed its display caps is
-  reported to the model with no pointer to the complete output (the spool file
-  itself is written and complete). Now affects a user `!command` too, whose
-  transcript block used to show the pointer. Fix: truncate once, in
-  `run_streamed_command`'s own caps, or re-truncate through `truncate_saved` so
-  the pointer survives. Verified by
-  `bang_command_output_is_bounded_and_spooled_exactly` (asserts the spool is
-  exact and the result bounded; it cannot assert the pointer).
 - **Background commands panel — presentation left** — slices 1 and 2 shipped
   (2026-12-11, 2026-12-12: running count, live panel, click/`/background` popup,
   and the configured `retention_command_purge_after` window for finished
