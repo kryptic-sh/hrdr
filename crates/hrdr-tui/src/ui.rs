@@ -167,7 +167,14 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     // modals: when one is open it owns the transcript page (and every key), so
     // the completion popup stands down. Each returns the screen rect of its
     // `[X]`, which the mouse handler closes it with.
-    app.modal_close = if let Some(sel) = &app.model_selector {
+    // The `ask` question page outranks every other modal; when open it owns the
+    // transcript page (and every key), even if a selector or notice popup is
+    // open beneath it. Clear `ask_hits` unconditionally before dispatch so a
+    // closed or too-small ask never leaves stale rects from the previous frame.
+    app.ask_hits.clear();
+    app.modal_close = if app.ask_open() {
+        draw_ask_modal(f, app, chunks[0])
+    } else if let Some(sel) = &app.model_selector {
         draw_model_selector(
             f,
             &app.theme,
@@ -425,6 +432,126 @@ mod popup_title_tests {
             ("output", "session tokens: ↑1 input · ↓2 output")
         );
     }
+}
+
+/// Full-page modal for the `ask` tool: wraps the question, lists each model
+/// option plus the fixed "Chat about this" row as clickable rows, and publishes
+/// their [`HitRect`]s into `app.ask_hits` for click and hover handling.
+///
+/// Returns `None` when `modal_frame` cannot lay out the page (terminal too
+/// small), leaving `app.ask_hits` empty while keeping the request answerable
+/// via keys (Esc / arrows / Enter / digits).
+fn draw_ask_modal(f: &mut Frame, app: &mut App, area: Rect) -> Option<HitRect> {
+    let ask = app.ask.as_ref()?;
+    let theme = &app.theme;
+    let (inner, close) = modal_frame(f, theme, area, "question", true)?;
+    let bg = theme.user_bg;
+    let inner_w = inner.width as usize;
+    let bottom = inner.y.saturating_add(inner.height);
+
+    let q_para = Paragraph::new(Line::from(Span::styled(
+        expand_tabs(&ask.question),
+        Style::default()
+            .fg(theme.assistant)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD),
+    )))
+    .wrap(Wrap { trim: false });
+    let q_height = (q_para.line_count(inner.width) as u16).min(inner.height);
+    if q_height > 0 {
+        f.render_widget(
+            q_para,
+            Rect {
+                x: inner.x,
+                y: inner.y,
+                width: inner.width,
+                height: q_height,
+            },
+        );
+    }
+
+    // One blank row between the wrapped question and the option list.
+    let mut y = inner.y.saturating_add(q_height).saturating_add(1);
+    let total_rows = ask.row_count();
+    for i in 0..total_rows {
+        if y >= bottom {
+            break;
+        }
+        let is_selected = i == ask.selected;
+        let label = ask
+            .options
+            .get(i)
+            .map(String::as_str)
+            .unwrap_or(crate::app::ask::CHAT_ABOUT_THIS);
+        let caret = if is_selected { "▸ " } else { "  " };
+        let number = if i < 9 {
+            format!("{}. ", i + 1)
+        } else {
+            "   ".to_string()
+        };
+        let prefix = format!("{caret}{number}");
+        let prefix_w = UnicodeWidthStr::width(prefix.as_str());
+        let text_w = inner_w.saturating_sub(prefix_w);
+        let text = truncate_columns(&expand_tabs(label), text_w);
+        let used = prefix_w + UnicodeWidthStr::width(text.as_str());
+        let pad = inner_w.saturating_sub(used);
+
+        let line = if is_selected {
+            Line::from(Span::styled(
+                format!("{prefix}{text}{}", " ".repeat(pad)),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(theme.user)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        } else {
+            Line::from(vec![
+                Span::styled(prefix, Style::default().fg(theme.dim).bg(bg)),
+                Span::styled(
+                    format!("{text}{}", " ".repeat(pad)),
+                    Style::default().fg(theme.user).bg(bg),
+                ),
+            ])
+        };
+
+        let row_rect = Rect {
+            x: inner.x,
+            y,
+            width: inner.width,
+            height: 1,
+        };
+        f.render_widget(Paragraph::new(line), row_rect);
+        app.ask_hits.push((
+            HitRect {
+                x: row_rect.x,
+                y: row_rect.y,
+                w: row_rect.width,
+                h: row_rect.height,
+            },
+            i,
+        ));
+        y = y.saturating_add(1);
+    }
+
+    // Blank row + dim key hint when there is vertical room.
+    let hint_y = y.saturating_add(1);
+    if hint_y < bottom {
+        let hint = truncate_columns("Up/Down · 1-9 · Enter to pick · Esc to cancel", inner_w);
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                hint,
+                Style::default().fg(theme.dim).bg(bg),
+            ))),
+            Rect {
+                x: inner.x,
+                y: hint_y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+    }
+
+    Some(close)
 }
 
 /// A slash command's data output (`/status`, `/cost`, `/help`, …) as a full page

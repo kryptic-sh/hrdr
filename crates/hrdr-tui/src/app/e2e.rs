@@ -23,6 +23,7 @@ use super::{Action, App, Entry, EntryKind, LoginModal, StatusBarMode, TurnMsg};
 use crate::ui;
 use hrdr_agent::AgentConfig;
 
+mod ask;
 mod messaging;
 mod statusline;
 mod title;
@@ -470,6 +471,24 @@ impl Harness {
         self.type_str(msg);
         self.press(KeyCode::Enter);
         self.pump().await;
+    }
+
+    /// Drain turn messages until an `ask` modal is open and backed by a live
+    /// queued request. Bounded so a missing ask fails the test instead of
+    /// hanging. Never use `pump` while an ask is open: the tool keeps the turn
+    /// running until answered or cancelled.
+    async fn await_ask(&mut self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if self.app.ask_open() {
+                    return;
+                }
+                let msg = self.rx.recv().await.expect("turn channel closed");
+                self.app.on_turn_msg(msg);
+            }
+        })
+        .await
+        .expect("the ask modal opened within 10s");
     }
 
     /// Pump agent events until the transcript shows `name`'s call open (started,

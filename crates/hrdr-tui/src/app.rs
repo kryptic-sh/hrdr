@@ -57,6 +57,7 @@ fn current_config_stamp() -> (Option<SystemTime>, Option<u64>) {
 
 use crate::theme::Theme;
 
+pub(crate) mod ask;
 mod commands;
 mod completion;
 use completion::CompletionKind;
@@ -69,6 +70,7 @@ pub(crate) mod statusline;
 mod title;
 mod util;
 
+pub(crate) use ask::AskModal;
 pub(crate) use completion::Completions;
 use hrdr_agent::display_dir_with_style;
 use hrdr_app::{git_branch, is_known_command, is_quit_command};
@@ -265,6 +267,9 @@ pub(crate) enum TurnMsg {
     SwitchComplete(hrdr_app::PaneId, hrdr_app::SwitchCompletion),
     /// Turn finished; `Some` carries an error string.
     Done(Option<String>),
+    /// An `ask` tool call pushed a request into [`App::pending_asks`]; this
+    /// unit wake tells the UI loop to install the question modal.
+    Ask,
     /// Session messaging started, publishing this registration; `true` when it
     /// is published under the provisional id of a session with none yet.
     MessagingStarted(
@@ -880,6 +885,20 @@ pub(crate) struct App {
     /// it dismisses the modal exactly as Esc does. `None` when no modal is open,
     /// or when the open one has no close button (the `/login` switch).
     pub(crate) modal_close: Option<HitRect>,
+    /// Queued `ask` tool requests awaiting a user answer (or abort/flush
+    /// cancellation). Shared with the bridge task spawned in [`App::new`].
+    pub(crate) pending_asks: Arc<Mutex<std::collections::VecDeque<hrdr_tools::AskRequest>>>,
+    /// Pulsed with `notify_one()` whenever the bridge pushes a request into
+    /// [`Self::pending_asks`], so [`Self::interrupt_and_flush`] wakes even while
+    /// the event loop's `select!` is suspended.
+    ask_arrived: Arc<tokio::sync::Notify>,
+    /// View state for the open `ask` question page, built from the front of
+    /// [`Self::pending_asks`].
+    pub(crate) ask: Option<AskModal>,
+    /// Clickable screen rects for each visible row of the open `ask` page
+    /// (model options plus the fixed "Chat about this" row) → 0-based row index,
+    /// replaced every painted frame and cleared on close or too-small frames.
+    pub(crate) ask_hits: Vec<(HitRect, usize)>,
     /// Clickable screen rects for each visible tool block → the transcript
     /// entry it toggles, set during draw. A click anywhere on a tool group
     /// (its summary or any of its rendered calls) toggles the whole group;
@@ -1052,6 +1071,10 @@ impl App {
         let mut agent = Agent::new(config)?;
         messaging.register_tools(&mut agent);
         session_name::register_tools(&mut agent, session_name.clone());
+        let (ask_queue, mut ask_rx) = hrdr_tools::AskQueue::channel();
+        agent.set_ask_queue(Some(ask_queue));
+        let pending_asks = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let ask_arrived = Arc::new(tokio::sync::Notify::new());
         let todos = agent.todos();
         let goals = agent.goals();
         let crons = agent.crons();
@@ -1067,6 +1090,20 @@ impl App {
         // user types `:name` into.
         let project_instructions = agent.project_instructions();
         let (tx, rx) = mpsc::channel(TUI_EVENT_CAP);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let pending = Arc::clone(&pending_asks);
+            let arrived = Arc::clone(&ask_arrived);
+            let tx = tx.clone();
+            handle.spawn(async move {
+                while let Some(req) = ask_rx.recv().await {
+                    pending.lock().unwrap().push_back(req);
+                    arrived.notify_one();
+                    if tx.send(TurnMsg::Ask).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         let editor: Box<dyn TuiEditorEngine> = if vim_mode {
             Box::new(VimEngine::new())
         } else {
@@ -1222,6 +1259,10 @@ impl App {
             end_button: None,
             background_button: None,
             modal_close: None,
+            pending_asks,
+            ask_arrived,
+            ask: None,
+            ask_hits: Vec::new(),
             tool_hits: Vec::new(),
             tool_groups: HashMap::new(),
             thinking_open: std::collections::HashSet::new(),
@@ -1441,6 +1482,12 @@ impl App {
                 return Action::None;
             }
             self.pending_fork = None;
+        }
+
+        // The `ask` question page outranks every other modal and owns every key
+        // while open; nothing falls through to selectors, popups, or chords.
+        if self.ask_open() {
+            return self.ask_key(key);
         }
 
         // The `/model` selector modal captures every key while it is open.
@@ -2128,6 +2175,12 @@ impl App {
             {
                 return Some(rect);
             }
+            if self.ask_open() {
+                if let Some((rect, _)) = self.ask_hits.iter().find(|(r, _)| r.contains(col, row)) {
+                    return Some(*rect);
+                }
+                return None;
+            }
             if !self.selector_owns_mouse()
                 && let Some(rect) = self.background_button
                 && rect.contains(col, row)
@@ -2205,6 +2258,19 @@ impl App {
                 crossterm::event::KeyCode::Esc,
                 crossterm::event::KeyModifiers::empty(),
             ));
+            return true;
+        }
+        if self.ask_open() {
+            if let MouseEventKind::Down(MouseButton::Left) = m.kind
+                && let Some((_, row)) = self
+                    .ask_hits
+                    .iter()
+                    .find(|(r, _)| r.contains(m.column, m.row))
+            {
+                let row = *row;
+                self.selection = None;
+                self.pick_ask_row(row);
+            }
             return true;
         }
         if let Some(sel) = &mut self.model_selector {
@@ -2335,7 +2401,8 @@ impl App {
     /// selectors render over that whole region, so a click there belongs to the
     /// page and never reaches the blocks the page is covering.
     fn modal_owns_page(&self) -> bool {
-        self.model_selector.is_some()
+        self.ask_open()
+            || self.model_selector.is_some()
             || self.session_selector.is_some()
             || self.theme_selector.is_some()
             || self.effort_selector.is_some()
@@ -3636,8 +3703,29 @@ impl App {
         // drop would turn the park back into a kill.
         self.reap_cancelled_turn().await;
         // Calls that cannot detach keep running; wait them out rather than let
-        // the next turn work on a tree one of them is still writing.
-        self.park_waitouts.wait().await;
+        // the next turn work on a tree one of them is still writing. Keep
+        // draining any `ask` requests that arrive during the wait so a parked
+        // `ask` call settles promptly instead of hanging the flush.
+        let ask_arrived = Arc::clone(&self.ask_arrived);
+        let park_waitouts = Arc::clone(&self.park_waitouts);
+        loop {
+            let notified = ask_arrived.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            self.drain_asks_cancelled();
+            if park_waitouts.is_empty() {
+                break;
+            }
+            tokio::select! {
+                () = park_waitouts.wait() => {
+                    self.drain_asks_cancelled();
+                    if park_waitouts.is_empty() {
+                        break;
+                    }
+                }
+                () = &mut notified => {}
+            }
+        }
         self.flush_in_flight = false;
         // The queue survived the abort untouched, and `run` drains it as this
         // turn's opener and steering messages.
@@ -3658,6 +3746,7 @@ impl App {
             self.quit_reap = Some(handle);
         }
         self.registry.end_turn(hrdr_agent::MAIN_KEY);
+        self.drain_asks_cancelled();
         // The turn never reached `Done`, so nothing has autosaved the visible
         // user message + whatever partial reply streamed in before the
         // cancel. Persist it now — the same best-effort save every other
@@ -4159,6 +4248,9 @@ impl App {
                 self.push_entry(Entry::diff(text));
                 // Same rationale as TurnMsg::System above: passive async output.
             }
+            TurnMsg::Ask => {
+                self.install_next_ask();
+            }
             TurnMsg::Done(err) => {
                 // A cancelled turn took the handle with it *and* marked the agent
                 // idle; a `Done` arriving after that is stale. Both signals are
@@ -4166,6 +4258,7 @@ impl App {
                 if self.turn_handle.take().is_none() && !self.running() {
                     return;
                 }
+                self.drain_asks_cancelled();
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 self.turn_unseen = true;
                 let has_pending = !self.mailbox.is_empty();
