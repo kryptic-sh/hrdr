@@ -89,10 +89,12 @@ reach those secrets.
   `maintainer` input. A `maintainer` input is requested of kryptic-sh/actions
   (not yet filed). The `clippy`, `test`, `leak-guard`, `smoke` and `build` jobs
   keep their own `setup-rust-toolchain` steps: they are macOS and Windows
-  matrices, which `rust-setup` does not run on. `changes` still picks two job
-  groups (`rust`, `deps`) in `scripts/ci-changes.sh`, so there is no per-job
-  list for `ci-result` to be checked against; a job added with the wrong group
-  name would read as skipped. Left as it is until the groups need splitting.
+  matrices. `rust-setup` now runs on both (macOS in capr's checks; Windows with
+  a toolchain file from `v0.6.2`, which fixed its "directory name is invalid"
+  failure), so they can move to it. `changes` still picks two job groups
+  (`rust`, `deps`) in `scripts/ci-changes.sh`, so there is no per-job list for
+  `ci-result` to be checked against; a job added with the wrong group name would
+  read as skipped. Left as it is until the groups need splitting.
 - **The release environment and its secrets.** The `release` environment exists,
   with a `v*` tag policy and no secrets yet. Until the owner sets them, the jobs
   that use it (`publish-crates`, `aur-bin`, `brew-tap`, `scoop-bucket`) read the
@@ -135,6 +137,11 @@ reach those secrets.
   `tag-release-status` still requires `github.event_name == 'push'`, so nothing
   checks that dispatched run's release jobs. Fix: gate the publish jobs on the
   event too, or let `tag-release-status` run for `workflow_dispatch` as well.
+- **Windows flake: `graceful_exit_writes_the_clean_shutdown_marker_to_disk`.**
+  Failed once on `windows-latest` in run 49172591823 (attempt 1) with "the
+  graceful save never became readable … os error 3" (path not found), and passed
+  on re-run. Not investigated: whether the test reads the marker before the
+  graceful exit's write lands, or the temp directory is gone by then.
 
 ---
 
