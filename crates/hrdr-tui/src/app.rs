@@ -534,6 +534,10 @@ pub(crate) struct App {
     /// The agent's live sub-agent registry — the source the pane list is
     /// reconciled against, and where a pane's steering queue and `Agent` come from.
     pub(crate) registry: hrdr_agent::AgentRegistry,
+    /// Durable `(transcript_dir, transcript_stem)` of the active sub-agent pane
+    /// last seen live in the registry. Used by [`Self::sync_panes`] to fall back
+    /// to the restored-row path when the viewed sub-agent is released while open.
+    active_subagent_identity: Option<(u64, std::path::PathBuf, String)>,
     /// Shared cell for the sub-agent transcript dir, handed to the agent config
     /// and refreshed whenever the session id is assigned (see
     /// [`Self::refresh_subagent_dir`]).
@@ -1112,6 +1116,7 @@ impl App {
             subagent_dir,
             session_name,
             registry,
+            active_subagent_identity: None,
             panes: {
                 let mut panes = hrdr_app::PaneSet::new();
                 *panes.main_mut().state_mut() = state;
@@ -2664,9 +2669,29 @@ impl App {
         self.panes.main_mut().state_mut()
     }
 
+    /// Look up the durable pointer for a sub-agent run by its `(transcript_dir,
+    /// transcript_stem)` identity across both live-recorded runs and the
+    /// session's saved list.
+    fn find_persisted_subagent_run(
+        &self,
+        dir: &std::path::Path,
+        stem: &str,
+    ) -> Option<hrdr_agent::PersistedSubagentRun> {
+        self.registry
+            .subagent_runs()
+            .into_iter()
+            .chain(self.state().subagent_runs.iter().cloned())
+            .find(|r| r.transcript_dir == dir && r.transcript_stem == stem)
+    }
+
     /// Reconcile the pane list against the agent's live sub-agents, and refresh
     /// the main pane's row. Called each frame: `sync` is also what *pins* the pane
     /// being viewed, which is the only thing keeping the agent from releasing it.
+    ///
+    /// When the sub-agent currently on screen is released explicitly (e.g. via
+    /// `task_release`), its live entry is gone from the registry; if it has a
+    /// durable run pointer, fall back to the view-only restored-row path so the
+    /// visible transcript stays open instead of vanishing mid-read.
     pub(crate) fn sync_panes(&mut self) {
         // The registry drives every pane's status, main included — so tell it
         // whether the session's agent is working.
@@ -2674,10 +2699,76 @@ impl App {
         self.registry
             .update(hrdr_agent::MAIN_KEY, |e| e.running = running);
         let prev_active = self.panes.active();
+
+        let mut fallback_target: Option<(hrdr_app::PaneId, hrdr_app::PaneView)> = None;
+        if !prev_active.is_main() {
+            let still_present = self
+                .registry
+                .with(|entries| entries.iter().any(|e| e.key == prev_active.key()));
+            if !still_present
+                && let Some((key, dir, stem)) = self.active_subagent_identity.as_ref()
+                && *key == prev_active.key()
+            {
+                let existing_restored = self.registry.with(|entries| {
+                    entries
+                        .iter()
+                        .find(|e| {
+                            e.restored.is_some()
+                                && e.transcript_dir.as_deref() == Some(dir.as_path())
+                                && e.transcript_stem.as_deref() == Some(stem.as_str())
+                        })
+                        .map(|e| e.key)
+                });
+                let restored_key = existing_restored.or_else(|| {
+                    let run = self.find_persisted_subagent_run(dir, stem)?;
+                    let fallback_transcript = self.panes.active_pane().transcript().clone();
+                    let fallback_usage = self.panes.active_pane().state().usage;
+                    let (history, usage) = match run.load(self.unix_style_paths()) {
+                        Ok(Some(saved)) => (saved.state.transcript, saved.state.usage),
+                        _ => (fallback_transcript, fallback_usage),
+                    };
+                    self.registry.register_restored_run(run, history, usage)
+                });
+                if let Some(restored_key) = restored_key {
+                    let view = hrdr_app::PaneView {
+                        scroll: self.scroll_offset,
+                        draft: self.editor.content(),
+                    };
+                    fallback_target = Some((hrdr_app::PaneId(restored_key), view));
+                }
+            }
+        }
+
         self.panes.sync(&self.registry);
-        if self.panes.active() != prev_active {
+
+        if let Some((restored_id, view)) = fallback_target {
+            self.panes.focus(restored_id);
+            self.scroll_offset = view.scroll;
+            self.editor.set_content(&view.draft);
+            self.panes.active_pane_mut().view = view;
+            self.panes.sync(&self.registry);
+            self.clear_transcript_hits();
+            crate::ui::clear_transcript_cache();
+        } else if self.panes.active() != prev_active {
             self.clear_transcript_hits();
         }
+
+        let active = self.panes.active();
+        self.active_subagent_identity = if active.is_main() {
+            None
+        } else {
+            self.registry.with(|entries| {
+                entries
+                    .iter()
+                    .find(|e| e.key == active.key())
+                    .and_then(|e| {
+                        if e.restored.is_some() {
+                            return None;
+                        }
+                        Some((e.key, e.transcript_dir.clone()?, e.transcript_stem.clone()?))
+                    })
+            })
+        };
     }
 
     /// Send `input` to the sub-agent whose pane is on screen.
@@ -2818,11 +2909,14 @@ impl App {
                 }
             }
             // Released while we were looking at it (finished, delivered, and the
-            // prune won the race). Fall back rather than swallow what was typed —
-            // and move panes *before* the draft goes back, since focusing a pane
-            // restores that pane's own draft over whatever is in the box.
+            // prune or `task_release` won the race). If `sync_panes` above fell
+            // back to a view-only restored pane, stay on it; otherwise fall back
+            // to main *before* the draft goes back, since focusing a pane restores
+            // that pane's own draft over whatever is in the box.
             None => {
-                self.focus_pane(hrdr_app::PaneId::MAIN);
+                if !self.registry.restored(self.panes.active().key()) {
+                    self.focus_pane(hrdr_app::PaneId::MAIN);
+                }
                 self.restore_composer(&input, pending);
                 self.system("that sub-agent has finished and been released".to_string());
             }

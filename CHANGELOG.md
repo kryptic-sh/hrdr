@@ -8,6 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Releasing finished sub-agents on demand (`task_release`) and retention
+  reminder.** Added the `task_release` tool (`{ id?, all? }`, backed by
+  `AgentRegistry::release`) to drop a settled, delivered sub-agent's live
+  `Agent`, mailbox, retention bookkeeping, and `/background` row while keeping
+  its durable transcript on disk and session cost totals intact (refusing
+  running tasks and runs with undelivered reports; falling back to the view-only
+  restored-row pane if the user is viewing it). Appended a retention reminder
+  naming `task_steer` and `task_release` to `BackgroundKind::Task` deliveries
+  only. (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **Separate `thinking` toggle for reasoning blocks.** Added the
   `thinking = true|false` config key (default `false`), `HRDR_THINKING`
   environment variable, `--thinking` CLI flag, and `/thinking [on|off]` slash

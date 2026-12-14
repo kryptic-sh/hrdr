@@ -17601,3 +17601,240 @@ async fn a_reload_clears_the_terminal_before_the_next_frame() {
         hrdr_app::ColorDepth::TrueColor
     });
 }
+
+/// Releasing a finished sub-agent while the user is viewing `main` closes its
+/// pane and removes its `/background` row cleanly.
+#[tokio::test]
+async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_removes_its_background_row()
+ {
+    let mut h = Harness::new(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let stem = "000-explore";
+    let sub_key = hrdr_agent::AgentRegistry::next_key();
+
+    let mut entry = finished_subagent_entry(
+        sub_key,
+        hrdr_agent::Retention {
+            finished_at: Some(std::time::SystemTime::now()),
+            linger: Some(std::sync::Arc::new(tokio::sync::Notify::new())),
+            ..Default::default()
+        },
+    );
+    entry.bg_id = Some(7);
+    entry.transcript_dir = Some(dir.path().to_path_buf());
+    entry.transcript_stem = Some(stem.to_string());
+    h.app.registry.register(entry);
+    h.app
+        .registry
+        .record_subagent_run(hrdr_agent::PersistedSubagentRun {
+            spawn_bg_id: 7,
+            label: "explore".to_string(),
+            transcript_dir: dir.path().to_path_buf(),
+            transcript_stem: stem.to_string(),
+            snapshot: Some(dir.path().join(format!("{stem}.json"))),
+            model: hrdr_agent::ModelRef::new(hrdr_agent::ProviderName::new("local"), "haiku")
+                .unwrap(),
+            base_url: String::new(),
+            cwd: h.app.current_cwd().into(),
+            read_only: true,
+            allowed_tools: None,
+            sandbox: hrdr_tools::SandboxMode::None,
+            unix_style_paths: false,
+            finished_at: Some(std::time::SystemTime::now()),
+        });
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: 7,
+            kind: hrdr_tools::BackgroundKind::Task,
+            tool_id: Some("call-1".to_string()),
+            label: "explore".to_string(),
+            done: true,
+            delivered: true,
+            finished_at: Some(std::time::SystemTime::now()),
+            result: Some("done".to_string()),
+            ..Default::default()
+        });
+    h.app.sync_panes();
+
+    assert_eq!(h.app.panes.active(), hrdr_app::PaneId::MAIN);
+    assert!(
+        h.app
+            .panes
+            .subs()
+            .iter()
+            .any(|p| p.id == hrdr_app::PaneId(sub_key)),
+        "finished sub-agent pane is present before release"
+    );
+    assert!(
+        h.app
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.id == 7),
+        "background row is present before release"
+    );
+
+    assert_eq!(
+        h.app.registry.release(sub_key, false),
+        hrdr_agent::ReleaseOutcome::Released
+    );
+    h.app.background_tasks.lock().unwrap().retain(|t| t.id != 7);
+    h.app.sync_panes();
+    h.render_h(40);
+
+    assert_eq!(h.app.panes.active(), hrdr_app::PaneId::MAIN);
+    assert!(
+        h.app.panes.subs().is_empty(),
+        "released sub-agent pane closes when the user is viewing main"
+    );
+    assert!(
+        h.app.background_tasks.lock().unwrap().is_empty(),
+        "released sub-agent background row is removed"
+    );
+    h.submit("/background").await;
+    assert!(
+        h.app.popup.is_none(),
+        "/background opens no popup after release"
+    );
+    assert_eq!(h.app.toasts.last_body(), Some("no background commands"));
+}
+
+/// Releasing a finished sub-agent while the user is viewing its pane preserves
+/// its visible transcript via the view-only restored-row fallback, refuses
+/// follow-up sends clearly, and lets the user switch away cleanly.
+#[tokio::test]
+async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view_only_transcript() {
+    let mut h = Harness::new(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let stem = "001-audit";
+    let finding = "audit finding: token leak in auth.rs";
+
+    std::fs::write(
+        dir.path().join(format!("{stem}.jsonl")),
+        format!(
+            "{}\n{}\n",
+            r#"{"t":"start","model":"haiku","label":"audit","prompt":"audit auth"}"#,
+            serde_json::json!({ "t": "text", "chunk": finding }),
+        ),
+    )
+    .unwrap();
+    hrdr_app::Session::new(hrdr_app::SessionState {
+        name: "audit".to_string(),
+        ..Default::default()
+    })
+    .save_to_path(&dir.path().join(format!("{stem}.json")), true)
+    .unwrap();
+
+    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    let mut entry = finished_subagent_entry(
+        sub_key,
+        hrdr_agent::Retention {
+            finished_at: Some(std::time::SystemTime::now()),
+            linger: Some(std::sync::Arc::new(tokio::sync::Notify::new())),
+            ..Default::default()
+        },
+    );
+    entry.bg_id = Some(9);
+    entry.label = "audit".to_string();
+    entry.transcript_dir = Some(dir.path().to_path_buf());
+    entry.transcript_stem = Some(stem.to_string());
+    h.app.registry.register(entry);
+    h.app
+        .registry
+        .record(sub_key, &hrdr_agent::AgentEvent::Text(finding.to_string()));
+    h.app
+        .registry
+        .record(sub_key, &hrdr_agent::AgentEvent::TurnDone);
+    h.app
+        .registry
+        .record_subagent_run(hrdr_agent::PersistedSubagentRun {
+            spawn_bg_id: 9,
+            label: "audit".to_string(),
+            transcript_dir: dir.path().to_path_buf(),
+            transcript_stem: stem.to_string(),
+            snapshot: Some(dir.path().join(format!("{stem}.json"))),
+            model: hrdr_agent::ModelRef::new(hrdr_agent::ProviderName::new("local"), "haiku")
+                .unwrap(),
+            base_url: String::new(),
+            cwd: h.app.current_cwd().into(),
+            read_only: true,
+            allowed_tools: None,
+            sandbox: hrdr_tools::SandboxMode::None,
+            unix_style_paths: false,
+            finished_at: Some(std::time::SystemTime::now()),
+        });
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: 9,
+            kind: hrdr_tools::BackgroundKind::Task,
+            tool_id: Some("call-1".to_string()),
+            label: "audit".to_string(),
+            done: true,
+            delivered: true,
+            finished_at: Some(std::time::SystemTime::now()),
+            result: Some(finding.to_string()),
+            ..Default::default()
+        });
+
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+    let before = h.render_h(40);
+    assert_eq!(h.app.panes.active(), hrdr_app::PaneId(sub_key));
+    assert!(
+        before.contains(finding),
+        "live sub-agent pane shows its transcript before release:\n{before}"
+    );
+
+    assert_eq!(
+        h.app.registry.release(sub_key, false),
+        hrdr_agent::ReleaseOutcome::Released
+    );
+    h.app.background_tasks.lock().unwrap().retain(|t| t.id != 9);
+    h.app.sync_panes();
+    let after = h.render_h(40);
+
+    let fallback_id = h.app.panes.active();
+    assert_ne!(
+        fallback_id,
+        hrdr_app::PaneId::MAIN,
+        "releasing a viewed sub-agent must not drop the user back to main"
+    );
+    assert!(
+        h.app.registry.restored(fallback_id.key()),
+        "viewed released pane falls back to a view-only restored row"
+    );
+    assert!(
+        after.contains(finding),
+        "view-only fallback pane preserves the visible transcript:\n{after}"
+    );
+
+    // Steering the view-only fallback pane is refused cleanly and restores the draft.
+    h.type_str("follow-up question");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(hrdr_app::VIEW_ONLY_PANE_MSG),
+        "sending into the released view-only pane reports that it is view-only"
+    );
+    assert_eq!(
+        h.app.editor.content(),
+        "follow-up question",
+        "refused draft is restored to the composer"
+    );
+    assert!(
+        h.app.registry.take_pending(hrdr_agent::MAIN_KEY).is_none(),
+        "refused send never leaks to the main agent"
+    );
+
+    // Switching away to main works cleanly.
+    h.app.focus_pane(hrdr_app::PaneId::MAIN);
+    assert_eq!(h.app.panes.active(), hrdr_app::PaneId::MAIN);
+    let _ = h.render_h(40);
+}
