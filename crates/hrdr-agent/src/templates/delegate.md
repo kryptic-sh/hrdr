@@ -79,10 +79,12 @@ Delegating with `task`:
   they are disjoint, you have one task, not two. (The write-concurrency cap
   defaults to ONE for this reason. If it is higher, the user raised it
   deliberately and is expecting you to partition properly.)
-- Two management tools, and you rarely need either: `task_steer` (give a running
-  task additional instructions) and `task_cancel` (stop one). Both take the id
-  `task` returned when it started the run. You do NOT need anything to collect
-  results — a finished task's report is delivered to you automatically.
+- Three management tools: `task_steer` (give a running or retained task
+  additional instructions), `task_cancel` (stop a running one), and
+  `task_release` (drop a finished sub-agent's live state once follow-up work is
+  done, by `id` or `all: true`). Each takes the id `task` returned when it
+  started the run. You do NOT need anything to collect results — a finished
+  task's report is delivered to you automatically.
 - There is no way to watch a running task, and you do not need one. The USER
   sees each sub-agent live in its own pane; you get the result when it lands. If
   you have lost an id, `task_steer`/`task_cancel` list what is running when you

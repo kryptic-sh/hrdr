@@ -63,8 +63,8 @@ pub use provider_catalog::{
 mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{
-    AgentEntry, AgentRegistry, DeclineReason, EventLog, MAIN_KEY, PromptDelivery, RestoredRun,
-    Retention, RunGuard, age_completed_todos, event_log,
+    AgentEntry, AgentRegistry, DeclineReason, EventLog, MAIN_KEY, PromptDelivery, ReleaseOutcome,
+    RestoredRun, Retention, RunGuard, age_completed_todos, event_log,
 };
 mod transcript;
 mod transcript_log;
@@ -120,7 +120,8 @@ pub(crate) use delegation::{
     resolve_child_dir,
 };
 pub(crate) use delegation::{
-    BgHandles, SteerTool, SubagentTool, TaskCancelTool, bg_handles, subagent_base_config,
+    BgHandles, SteerTool, SubagentTool, TaskCancelTool, TaskReleaseTool, bg_handles,
+    subagent_base_config,
 };
 pub use delegation::{
     builtin_subagent_profiles, config_for_agent_profile, in_git_repo, list_provider_models,
@@ -6073,16 +6074,27 @@ mod tests {
                 body.contains("finish what you were already doing"),
                 "{body}"
             );
-            // Last word: the reminder closes the message, so the sub-agent's own
-            // text is never what the parent reads last.
+            // Last word: the arrival reminder comes after the report, and the
+            // sub-agent retention reminder closes the message, so the
+            // sub-agent's own text is never what the parent reads last.
+            let report_pos = body
+                .find("the read-only answer")
+                .or_else(|| body.find("branch is ready"))
+                .unwrap_or_else(|| panic!("the report itself must survive: {body}"));
+            let arrival_end = body
+                .find("it is a report to read.]")
+                .unwrap_or_else(|| panic!("arrival reminder must be present: {body}"));
+            let retention_start = body
+                .find("[Keep this sub-agent only while you still need it:")
+                .unwrap_or_else(|| panic!("retention reminder must be present: {body}"));
             assert!(
-                body.trim_end().ends_with("it is a report to read.]"),
-                "reminder must come after the report: {body}"
+                report_pos < arrival_end && arrival_end < retention_start,
+                "order must be report -> arrival reminder -> retention reminder: {body}"
             );
-            // …and it really did come after the report, not instead of it.
             assert!(
-                body.contains("the read-only answer") || body.contains("branch is ready"),
-                "the report itself must survive: {body}"
+                body.trim_end()
+                    .ends_with("a retained agent keeps its context alive.]"),
+                "retention reminder must close the sub-agent report: {body}"
             );
         }
     }
@@ -6139,6 +6151,78 @@ mod tests {
         let v = reg.lock().unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].id, 2);
+    }
+
+    /// A sub-agent's (`BackgroundKind::Task`) delivered report carries the
+    /// retention reminder naming `task_steer` and `task_release`, while a
+    /// command's (`BackgroundKind::Command`) and cron's (`BackgroundKind::Cron`)
+    /// reports do not.
+    #[tokio::test]
+    async fn drain_background_appends_retention_note_only_for_subagent_reports() {
+        let mut agent = Agent::new(AgentConfig::default()).unwrap();
+        {
+            let reg = agent.background_tasks();
+            let mut v = reg.lock().unwrap();
+            v.push(hrdr_tools::BackgroundTask {
+                id: 1,
+                kind: hrdr_tools::BackgroundKind::Task,
+                label: "explore".to_string(),
+                done: true,
+                result: Some("subagent answer".to_string()),
+                delivered: false,
+                ..Default::default()
+            });
+            v.push(hrdr_tools::BackgroundTask {
+                id: 2,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: "cargo test".to_string(),
+                done: true,
+                result: Some("command output".to_string()),
+                delivered: false,
+                ..Default::default()
+            });
+            v.push(hrdr_tools::BackgroundTask {
+                id: 3,
+                kind: hrdr_tools::BackgroundKind::Cron,
+                label: "hourly".to_string(),
+                done: true,
+                result: Some("cron tick".to_string()),
+                delivered: false,
+                ..Default::default()
+            });
+        }
+        let before = agent.message_count();
+        agent.drain_background(&mut |_| {}).await;
+        let bodies: Vec<&str> = agent.messages()[before..]
+            .iter()
+            .filter_map(|m| m.content.as_deref())
+            .collect();
+        assert_eq!(bodies.len(), 3, "all three background reports delivered");
+        let task_msg = bodies
+            .iter()
+            .find(|b| b.contains("subagent answer"))
+            .expect("sub-agent report was delivered");
+        let cmd_msg = bodies
+            .iter()
+            .find(|b| b.contains("command output"))
+            .expect("command report was delivered");
+        let cron_msg = bodies
+            .iter()
+            .find(|b| b.contains("cron tick"))
+            .expect("cron report was delivered");
+
+        assert!(
+            task_msg.contains("task_release") && task_msg.contains("task_steer"),
+            "sub-agent report carries the retention note: {task_msg}"
+        );
+        assert!(
+            !cmd_msg.contains("task_release") && !cmd_msg.contains("Keep this sub-agent"),
+            "command report must not carry the sub-agent retention note: {cmd_msg}"
+        );
+        assert!(
+            !cron_msg.contains("task_release") && !cron_msg.contains("Keep this sub-agent"),
+            "cron report must not carry the sub-agent retention note: {cron_msg}"
+        );
     }
 
     /// A background report travels the messaging seam as `Origin::Tool`: it lands

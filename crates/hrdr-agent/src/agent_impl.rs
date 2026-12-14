@@ -169,12 +169,13 @@ impl Agent {
                 registry.clone(),
             );
             tools.register(Arc::new(subagent_tool));
-            // Two management tools, and only two: the ones the MODEL needs and
-            // nothing substitutes for. `task_steer` redirects a running sub-agent on
-            // something the model just learned (the spec was wrong, a sibling's
-            // finding changed the brief); `task_cancel` stops one that became
-            // redundant. `@agent` is the *user* steering — a different actor, not a
-            // replacement.
+            // Three management tools, and only three: the ones the MODEL needs and
+            // nothing substitutes for. `task_steer` redirects a running or retained
+            // sub-agent on something the model just learned (the spec was wrong, a
+            // sibling's finding changed the brief); `task_cancel` stops one that
+            // became redundant; `task_release` drops a finished sub-agent's live
+            // state once follow-up work is done. `@agent` is the *user* steering —
+            // a different actor, not a replacement.
             //
             // What used to be here answered questions nobody asked. `task_list` and
             // `task_output`: the user watches each sub-agent's own pane live, and the
@@ -191,6 +192,10 @@ impl Agent {
                 max_attachment_bytes: config.max_attachment_bytes,
             }));
             tools.register(Arc::new(TaskCancelTool {
+                bg_handles: Arc::clone(&bg_handles),
+                live: registry.clone(),
+            }));
+            tools.register(Arc::new(TaskReleaseTool {
                 bg_handles: Arc::clone(&bg_handles),
                 live: registry.clone(),
             }));

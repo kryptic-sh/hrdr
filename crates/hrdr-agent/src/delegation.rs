@@ -2855,6 +2855,267 @@ impl hrdr_tools::Tool for TaskCancelTool {
     }
 }
 
+/// Outcome of attempting to release one background sub-agent inside
+/// [`TaskReleaseTool`].
+enum SingleRelease {
+    Released { label: Option<String> },
+    Running,
+    ReportOwed,
+    NotSubagent(hrdr_tools::BackgroundKind),
+    AlreadyGone,
+}
+
+/// `task_release`: drop a finished sub-agent's live state (its `Agent`,
+/// mailbox, transcript handle, and background row) on demand instead of waiting
+/// out its retention window.
+pub(crate) struct TaskReleaseTool {
+    pub(crate) bg_handles: BgHandles,
+    pub(crate) live: AgentRegistry,
+}
+
+impl TaskReleaseTool {
+    /// Release one background sub-agent while `handles` and `tasks` are held
+    /// (in the crate's lock order: `handles` before `background_tasks`, and
+    /// `AgentRegistry` inside `background_tasks`). Any lingering worker handle
+    /// is pushed onto `to_abort` so the caller aborts it after dropping locks.
+    fn release_one_locked(
+        &self,
+        handles: &mut Vec<(u64, tokio::task::JoinHandle<()>)>,
+        tasks: &mut Vec<hrdr_tools::BackgroundTask>,
+        id: u64,
+        to_abort: &mut Vec<tokio::task::JoinHandle<()>>,
+    ) -> SingleRelease {
+        let row = tasks.iter().find(|t| t.id == id);
+        if let Some(t) = row
+            && t.kind != hrdr_tools::BackgroundKind::Task
+        {
+            return SingleRelease::NotSubagent(t.kind);
+        }
+        let row_exists = row.is_some();
+        let row_running = row.is_some_and(|t| !t.done && !t.cancelled);
+        let row_owed = row.is_some_and(hrdr_tools::report_is_owed);
+        let row_label = row.map(|t| t.label.clone());
+
+        if row_running {
+            return SingleRelease::Running;
+        }
+        if row_owed {
+            return SingleRelease::ReportOwed;
+        }
+
+        let entry_info = self.live.with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.bg_id == Some(id))
+                .map(|e| (e.key, e.label.clone()))
+        });
+        if let Some((key, entry_label)) = entry_info {
+            match self.live.release(key, row_owed) {
+                crate::ReleaseOutcome::Released => {
+                    tasks.retain(|t| t.id != id);
+                    if let Some(pos) = handles.iter().position(|(hid, _)| *hid == id) {
+                        to_abort.push(handles.remove(pos).1);
+                    }
+                    return SingleRelease::Released {
+                        label: row_label.or(Some(entry_label)),
+                    };
+                }
+                crate::ReleaseOutcome::Running => return SingleRelease::Running,
+                crate::ReleaseOutcome::ReportOwed => return SingleRelease::ReportOwed,
+                crate::ReleaseOutcome::NotFound => {}
+            }
+        }
+
+        if row_exists {
+            tasks.retain(|t| t.id != id);
+            if let Some(pos) = handles.iter().position(|(hid, _)| *hid == id) {
+                to_abort.push(handles.remove(pos).1);
+            }
+            SingleRelease::Released { label: row_label }
+        } else {
+            SingleRelease::AlreadyGone
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for TaskReleaseTool {
+    fn name(&self) -> &'static str {
+        "task_release"
+    }
+    fn description(&self) -> &'static str {
+        "Release a finished background sub-agent (or all releasable finished sub-agents with \
+         `all: true`), ending its retention window now. Drops its live agent, mailbox, and \
+         background row while leaving its transcript on disk untouched. Refuses a running \
+         sub-agent (use `task_cancel` to stop one) and refuses a sub-agent whose report has \
+         not been delivered yet."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer",
+                    "description": "The finished sub-agent task id to release, as returned by `task`."
+                },
+                "all": {
+                    "type": "boolean",
+                    "description": "Release every finished sub-agent whose report has already been delivered (default: false)."
+                }
+            }
+        })
+    }
+    fn read_only(&self) -> bool {
+        false
+    }
+    async fn execute(
+        &self,
+        args: serde_json::Value,
+        ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        let all = match args.get("all") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| {
+                anyhow::anyhow!("task_release expects boolean `all` or an integer `id`.")
+            })?,
+        };
+        let id = match args.get("id") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or_else(|| {
+                anyhow::anyhow!("task_release needs either an integer `id` or `all: true`.")
+            })?),
+        };
+        if all && id.is_some() {
+            anyhow::bail!("task_release takes either `id` or `all: true`, not both.");
+        }
+        if !all && id.is_none() {
+            anyhow::bail!("task_release needs either an integer `id` or `all: true`.");
+        }
+
+        if let Some(id) = id {
+            let mut to_abort = Vec::new();
+            let outcome = {
+                // Lock order: `handles` before `background_tasks`, matching
+                // `register_background_task` and `TaskCancelTool`.
+                let mut handles = self
+                    .bg_handles
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut tasks = ctx
+                    .background_tasks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.release_one_locked(&mut handles, &mut tasks, id, &mut to_abort)
+            };
+            for h in to_abort {
+                h.abort();
+            }
+            return match outcome {
+                SingleRelease::Released { label } => {
+                    let who = match label {
+                        Some(l) if !l.is_empty() => format!("background task #{id} ({l})"),
+                        _ => format!("background task #{id}"),
+                    };
+                    Ok(format!(
+                        "Released {who}: dropped its live agent, mailbox, and background row. \
+                         Its transcript on disk remains."
+                    ))
+                }
+                SingleRelease::Running => anyhow::bail!(
+                    "background task #{id} is still running and cannot be released — use \
+                     `task_cancel` to stop a running task."
+                ),
+                SingleRelease::ReportOwed => anyhow::bail!(
+                    "background task #{id} cannot be released: its report has not been delivered \
+                     yet."
+                ),
+                SingleRelease::NotSubagent(kind) => {
+                    let noun = match kind {
+                        hrdr_tools::BackgroundKind::Command => "background command",
+                        hrdr_tools::BackgroundKind::Cron => "cron reminder",
+                        hrdr_tools::BackgroundKind::Tool => "detached tool call",
+                        hrdr_tools::BackgroundKind::Task => "sub-agent",
+                    };
+                    anyhow::bail!(
+                        "#{id} is a {noun}, not a sub-agent — `task_release` only applies to \
+                         finished sub-agents."
+                    )
+                }
+                SingleRelease::AlreadyGone => Ok(format!(
+                    "Background task #{id} is already gone — nothing to release."
+                )),
+            };
+        }
+
+        let mut to_abort = Vec::new();
+        let (released_ids, skipped_running, skipped_owed) = {
+            let mut handles = self
+                .bg_handles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut tasks = ctx
+                .background_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut candidates: Vec<u64> = tasks
+                .iter()
+                .filter(|t| t.kind == hrdr_tools::BackgroundKind::Task)
+                .map(|t| t.id)
+                .collect();
+            for (_, bg_id, _) in self.live.background_subagents() {
+                candidates.push(bg_id);
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+
+            let mut released_ids = Vec::new();
+            let mut skipped_running = 0usize;
+            let mut skipped_owed = 0usize;
+            for cid in candidates {
+                match self.release_one_locked(&mut handles, &mut tasks, cid, &mut to_abort) {
+                    SingleRelease::Released { .. } => released_ids.push(cid),
+                    SingleRelease::Running => skipped_running += 1,
+                    SingleRelease::ReportOwed => skipped_owed += 1,
+                    SingleRelease::NotSubagent(_) | SingleRelease::AlreadyGone => {}
+                }
+            }
+            (released_ids, skipped_running, skipped_owed)
+        };
+        for h in to_abort {
+            h.abort();
+        }
+
+        let mut skipped = Vec::new();
+        if skipped_running > 0 {
+            skipped.push(format!("{skipped_running} still running"));
+        }
+        if skipped_owed > 0 {
+            skipped.push(format!("{skipped_owed} with an undelivered report"));
+        }
+        let skip_note = if skipped.is_empty() {
+            String::new()
+        } else {
+            format!(" Skipped: {}.", skipped.join(", "))
+        };
+        let n = released_ids.len();
+        if n == 0 {
+            if skipped.is_empty() {
+                Ok("Released 0 sub-agents: no finished sub-agents were retained.".to_string())
+            } else {
+                Ok(format!("Released 0 sub-agents.{skip_note}"))
+            }
+        } else {
+            let noun = if n == 1 { "sub-agent" } else { "sub-agents" };
+            let ids: Vec<String> = released_ids.iter().map(|id| format!("#{id}")).collect();
+            Ok(format!(
+                "Released {n} {noun} ({}): dropped live agent state and background rows; \
+                 transcripts on disk remain.{skip_note}",
+                ids.join(", ")
+            ))
+        }
+    }
+}
+
 /// The full agent-profile set for `config`, layered by precedence — each source
 /// overriding a same-named agent from the one before it:
 /// built-ins < discovered files (`.claude`/`.opencode`/`.hrdr`) < `[[subagent]]`
@@ -5650,5 +5911,318 @@ mod recorded_default_tests {
         );
         assert_eq!(recorded.get("cwd").unwrap(), "vendor/dep");
         assert_eq!(recorded.get("model").unwrap(), "local://tiny");
+    }
+
+    fn register_bg_subagent(
+        live: &AgentRegistry,
+        ctx: &hrdr_tools::ToolContext,
+        handles: &BgHandles,
+        bg_id: u64,
+        label: &str,
+        running: bool,
+        delivered: bool,
+    ) -> u64 {
+        let key = AgentRegistry::next_key();
+        let agent = Agent::new(AgentConfig::default()).unwrap();
+        let linger = (!running).then(|| Arc::new(tokio::sync::Notify::new()));
+        live.register(crate::AgentEntry {
+            key,
+            bg_id: Some(bg_id),
+            tool_id: None,
+            label: label.to_string(),
+            model: "test-model".to_string(),
+            provider: None,
+            base_url: String::new(),
+            effort: None,
+            auto_compact: true,
+            compaction_reserved: 0,
+            auto_compact_at: None,
+            sandbox: hrdr_tools::SandboxMode::None,
+            todos: Default::default(),
+            goals: Default::default(),
+            usage: crate::AgentUsage::default(),
+            events: crate::event_log(),
+            reasoning_open: false,
+            pending_notices: Vec::new(),
+            turn: crate::TurnStats::default(),
+            agent: Some(Arc::new(tokio::sync::Mutex::new(agent))),
+            mailbox: crate::Mailbox::new(),
+            running,
+            compacting: false,
+            done: !running,
+            delivered,
+            pinned: false,
+            transcript: None,
+            transcript_dir: None,
+            transcript_stem: None,
+            restored: None,
+            retention: crate::Retention {
+                finished_at: (!running).then(std::time::SystemTime::now),
+                cancelled: false,
+                linger,
+                armed_window: (!running).then(|| live.retention_window()),
+            },
+        });
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: bg_id,
+                tool_id: None,
+                kind: hrdr_tools::BackgroundKind::Task,
+                label: label.to_string(),
+                log: String::new(),
+                done: !running,
+                result: (!running).then(|| format!("result for #{bg_id}")),
+                delivered,
+                cancelled: false,
+                finished_at: (!running).then(std::time::SystemTime::now),
+                ..Default::default()
+            });
+        let handle = tokio::spawn(std::future::pending::<()>());
+        handles.lock().unwrap().push((bg_id, handle));
+        key
+    }
+
+    #[tokio::test]
+    async fn task_release_drops_a_settled_run_and_task_steer_reports_it_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let live = AgentRegistry::new();
+        let handles = bg_handles();
+        let key = register_bg_subagent(&live, &ctx, &handles, 42, "explore", false, true);
+
+        let release = TaskReleaseTool {
+            bg_handles: Arc::clone(&handles),
+            live: live.clone(),
+        };
+        let out = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 42 }), &ctx)
+            .await
+            .expect("settled delivered run releases cleanly");
+        assert!(
+            out.contains("Released") && out.contains("#42") && out.contains("transcript on disk"),
+            "result names what was released and what remains: {out}"
+        );
+        assert_eq!(live.key_for_bg(42), None, "registry entry was dropped");
+        assert!(live.handle(key).is_none(), "live Agent handle is gone");
+        assert!(
+            ctx.background_tasks.lock().unwrap().is_empty(),
+            "BackgroundTask row was removed"
+        );
+        assert!(
+            handles.lock().unwrap().is_empty(),
+            "lingering worker handle was removed and aborted"
+        );
+
+        let steer = SteerTool {
+            live: live.clone(),
+            max_attachment_bytes: None,
+        };
+        let err = hrdr_tools::Tool::execute(
+            &steer,
+            serde_json::json!({ "id": 42, "prompt": "follow up" }),
+            &ctx,
+        )
+        .await
+        .expect_err("steering a released id fails");
+        assert!(
+            err.to_string().contains("no background task #42"),
+            "task_steer reports the released id as gone: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn task_release_refuses_a_running_run_and_names_task_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let live = AgentRegistry::new();
+        let handles = bg_handles();
+        register_bg_subagent(&live, &ctx, &handles, 5, "coder", true, false);
+
+        let release = TaskReleaseTool {
+            bg_handles: Arc::clone(&handles),
+            live: live.clone(),
+        };
+        let err = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 5 }), &ctx)
+            .await
+            .expect_err("running sub-agent must not be released");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("task_cancel"),
+            "refusal names task_cancel: {msg}"
+        );
+        assert!(live.key_for_bg(5).is_some(), "registry entry is untouched");
+        assert_eq!(ctx.background_tasks.lock().unwrap().len(), 1);
+        assert_eq!(handles.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn task_release_refuses_a_run_whose_report_is_still_owed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let live = AgentRegistry::new();
+        let handles = bg_handles();
+        register_bg_subagent(&live, &ctx, &handles, 6, "review", false, false);
+
+        let release = TaskReleaseTool {
+            bg_handles: Arc::clone(&handles),
+            live: live.clone(),
+        };
+        let err = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 6 }), &ctx)
+            .await
+            .expect_err("owed report must not be released");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("its report has not been delivered yet"),
+            "refusal names the undelivered report: {msg}"
+        );
+        assert!(live.key_for_bg(6).is_some(), "registry entry is untouched");
+        assert_eq!(ctx.background_tasks.lock().unwrap().len(), 1);
+        assert_eq!(handles.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn task_release_is_idempotent_when_id_is_already_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let live = AgentRegistry::new();
+        let handles = bg_handles();
+        let release = TaskReleaseTool {
+            bg_handles: Arc::clone(&handles),
+            live: live.clone(),
+        };
+        let out = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 99 }), &ctx)
+            .await
+            .expect("missing id succeeds idempotently");
+        assert!(
+            out.contains("#99") && out.contains("already gone"),
+            "reply says task is already gone: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn task_release_refuses_non_subagent_background_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let live = AgentRegistry::new();
+        let handles = bg_handles();
+        {
+            let mut tasks = ctx.background_tasks.lock().unwrap();
+            tasks.push(hrdr_tools::BackgroundTask {
+                id: 10,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: "cargo test".to_string(),
+                done: true,
+                delivered: true,
+                ..Default::default()
+            });
+            tasks.push(hrdr_tools::BackgroundTask {
+                id: 11,
+                kind: hrdr_tools::BackgroundKind::Cron,
+                label: "cron".to_string(),
+                done: true,
+                delivered: true,
+                ..Default::default()
+            });
+        }
+        let release = TaskReleaseTool {
+            bg_handles: Arc::clone(&handles),
+            live: live.clone(),
+        };
+        for id in [10u64, 11u64] {
+            let err = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": id }), &ctx)
+                .await
+                .expect_err("non-subagent background rows must be refused");
+            assert!(
+                err.to_string()
+                    .contains("only applies to finished sub-agents"),
+                "clear kind refusal for #{id}: {err}"
+            );
+        }
+        assert_eq!(
+            ctx.background_tasks.lock().unwrap().len(),
+            2,
+            "neither non-subagent row was removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn task_release_all_releases_only_releasable_runs_and_reports_exact_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let live = AgentRegistry::new();
+        let handles = bg_handles();
+        register_bg_subagent(&live, &ctx, &handles, 1, "done-a", false, true);
+        register_bg_subagent(&live, &ctx, &handles, 2, "running-b", true, false);
+        register_bg_subagent(&live, &ctx, &handles, 3, "owed-c", false, false);
+        register_bg_subagent(&live, &ctx, &handles, 4, "done-d", false, true);
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 5,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: "shell".to_string(),
+                done: true,
+                delivered: true,
+                ..Default::default()
+            });
+
+        let release = TaskReleaseTool {
+            bg_handles: Arc::clone(&handles),
+            live: live.clone(),
+        };
+        let out = hrdr_tools::Tool::execute(&release, serde_json::json!({ "all": true }), &ctx)
+            .await
+            .expect("all: true succeeds");
+        assert!(
+            out.contains("Released 2 sub-agents (#1, #4)"),
+            "reports exact count and ids: {out}"
+        );
+        assert!(
+            out.contains("1 still running") && out.contains("1 with an undelivered report"),
+            "reports skipped running and owed runs: {out}"
+        );
+        assert!(live.key_for_bg(1).is_none());
+        assert!(live.key_for_bg(4).is_none());
+        assert!(live.key_for_bg(2).is_some(), "running sub-agent kept");
+        assert!(live.key_for_bg(3).is_some(), "owed sub-agent kept");
+        let remaining_ids: Vec<u64> = ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(
+            remaining_ids,
+            vec![2, 3, 5],
+            "only the two releasable sub-agents were removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn task_release_requires_id_or_all_and_rejects_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let release = TaskReleaseTool {
+            bg_handles: bg_handles(),
+            live: AgentRegistry::new(),
+        };
+        let missing = hrdr_tools::Tool::execute(&release, serde_json::json!({}), &ctx)
+            .await
+            .expect_err("empty args rejected");
+        assert!(
+            missing.to_string().contains("`id`") && missing.to_string().contains("`all: true`"),
+            "usage error names id and all: {missing}"
+        );
+        let both =
+            hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 1, "all": true }), &ctx)
+                .await
+                .expect_err("both id and all: true rejected");
+        assert!(
+            both.to_string().contains("`id`") && both.to_string().contains("`all: true`"),
+            "conflict error names id and all: {both}"
+        );
     }
 }

@@ -182,6 +182,26 @@ pub enum DeclineReason {
     NoWindow,
 }
 
+/// What [`AgentRegistry::release`] decided for a delegated run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseOutcome {
+    /// The settled run was dropped from the registry (its `Agent`, mailbox,
+    /// transcript handle, and retention bookkeeping are gone; the transcript
+    /// file on disk and session cost totals remain untouched).
+    Released,
+    /// The run is still active — a turn is in flight, the run has not settled,
+    /// or a queued steer is waking its retained worker — so releasing it would
+    /// drop work in flight.
+    Running,
+    /// The run has settled, but its report has not been delivered to its parent
+    /// yet, so releasing it would throw away the answer the parent is waiting
+    /// for.
+    ReportOwed,
+    /// No background sub-agent entry with this key exists (already gone,
+    /// [`MAIN_KEY`], restored history, or not a background sub-agent).
+    NotFound,
+}
+
 /// What [`AgentRegistry::continue_or_finish`] decided for a turn that just
 /// ended.
 pub enum TurnEnd {
@@ -1663,6 +1683,70 @@ impl AgentRegistry {
             on_done(outcome).await;
         });
         Some(handle)
+    }
+
+    /// The frontend key of background sub-agent `bg_id`, if it still has a live
+    /// entry in the registry.
+    pub fn key_for_bg(&self, bg_id: u64) -> Option<u64> {
+        self.with(|v| v.iter().find(|e| e.bg_id == Some(bg_id)).map(|e| e.key))
+    }
+
+    /// Every background sub-agent currently in the registry, as
+    /// `(key, bg_id, label)` in registration order.
+    pub fn background_subagents(&self) -> Vec<(u64, u64, String)> {
+        self.with(|v| {
+            v.iter()
+                .filter_map(|e| Some((e.key, e.bg_id?, e.label.clone())))
+                .collect()
+        })
+    }
+
+    /// Drop a settled, delivered background sub-agent from the registry on
+    /// demand, ending its retention window immediately.
+    ///
+    /// Refuses a run that is still active (running, unsettled, or waking on a
+    /// queued steer) with [`ReleaseOutcome::Running`], and refuses one whose
+    /// report has not been delivered yet (`report_owed || !e.delivered`) with
+    /// [`ReleaseOutcome::ReportOwed`]. Non-background entries (including
+    /// [`MAIN_KEY`] and restored history) and unknown keys return
+    /// [`ReleaseOutcome::NotFound`].
+    ///
+    /// On [`ReleaseOutcome::Released`], the entry (its `Agent`, mailbox,
+    /// transcript handle, and retention bookkeeping) is dropped outside the
+    /// entries lock, any lingering [`Self::await_steer`] wait is woken so its
+    /// worker exits promptly, and the transcript file on disk, persisted run
+    /// pointer, and session cost totals remain untouched.
+    pub fn release(&self, key: u64, report_owed: bool) -> ReleaseOutcome {
+        let removed = self.with(|v| {
+            let Some(pos) = v.iter().position(|e| e.key == key) else {
+                return Err(ReleaseOutcome::NotFound);
+            };
+            let e = &v[pos];
+            if e.owns_session() || e.bg_id.is_none() || e.restored.is_some() {
+                return Err(ReleaseOutcome::NotFound);
+            }
+            if e.running || !e.done || (e.retention.linger.is_some() && !e.mailbox.is_empty()) {
+                return Err(ReleaseOutcome::Running);
+            }
+            if report_owed || !e.delivered {
+                return Err(ReleaseOutcome::ReportOwed);
+            }
+            Ok(v.remove(pos))
+        });
+        match removed {
+            Ok(mut entry) => {
+                if let Some(linger) = entry.retention.linger.take() {
+                    linger.notify_one();
+                }
+                self.turns
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&key);
+                drop(entry);
+                ReleaseOutcome::Released
+            }
+            Err(outcome) => outcome,
+        }
     }
 
     /// Drop every entry whose work is over and that nobody is reading: a **live**
@@ -3557,5 +3641,121 @@ mod tests {
             !live.has_running_subagent(),
             "settling again with an empty mailbox clears the active signal"
         );
+    }
+
+    /// Releasing a settled, delivered sub-agent drops its registry entry and
+    /// wakes any lingering `await_steer` wait while preserving its durable
+    /// `PersistedSubagentRun` pointer. Non-background entries (`MAIN_KEY`,
+    /// unknown keys) return `NotFound`.
+    #[tokio::test]
+    async fn releasing_a_settled_run_drops_its_entry_and_wakes_its_linger() {
+        let live = AgentRegistry::new();
+        live.register(entry(MAIN_KEY));
+        live.register(entry(1));
+        live.update(1, |e| e.bg_id = Some(7));
+        live.record_subagent_run(crate::PersistedSubagentRun {
+            spawn_bg_id: 7,
+            label: "explore".to_string(),
+            transcript_dir: "/tmp/sub".into(),
+            transcript_stem: "000-explore".to_string(),
+            ..Default::default()
+        });
+        live.begin_turn(1);
+        let TurnEnd::Retained(notify) = live.continue_or_finish(1) else {
+            panic!("an empty queue settles the run and retains it");
+        };
+        live.update(1, |e| e.delivered = true);
+
+        let waiter = {
+            let live = live.clone();
+            let window = live.retention_window();
+            tokio::spawn(async move { live.await_steer(1, &notify, window).await })
+        };
+        tokio::task::yield_now().await;
+
+        assert_eq!(
+            live.release(MAIN_KEY, false),
+            ReleaseOutcome::NotFound,
+            "the session's own agent can never be released"
+        );
+        assert_eq!(
+            live.release(999, false),
+            ReleaseOutcome::NotFound,
+            "an unknown key reports NotFound"
+        );
+        assert_eq!(live.key_for_bg(7), Some(1));
+        assert_eq!(live.release(1, false), ReleaseOutcome::Released);
+        assert_eq!(live.key_for_bg(7), None, "the released entry is gone");
+        assert!(
+            live.send_prompt(1, Envelope::user(crate::Steer::plain("too late")))
+                .is_none(),
+            "send_prompt reports None once released"
+        );
+        assert_eq!(
+            live.subagent_runs().len(),
+            1,
+            "durable run pointer survives release"
+        );
+        let woken = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+            .await
+            .expect("release wakes the lingering await_steer task promptly")
+            .unwrap();
+        assert!(!woken, "the woken waiter sees the entry is gone and exits");
+    }
+
+    /// Releasing a running sub-agent — or a retained one with a queued steer
+    /// waking its worker — is refused with `ReleaseOutcome::Running` and drops
+    /// nothing.
+    #[test]
+    fn releasing_a_running_or_waking_run_is_refused_and_drops_nothing() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(10);
+            e.running = true;
+            e.done = false;
+            e.delivered = true;
+        });
+        assert_eq!(live.release(1, false), ReleaseOutcome::Running);
+        assert_eq!(live.key_for_bg(10), Some(1), "running entry is kept");
+
+        // Now settle into retention, mark delivered, and enqueue a steer so
+        // the worker is about to wake.
+        live.begin_turn(1);
+        assert!(matches!(live.continue_or_finish(1), TurnEnd::Retained(_)));
+        live.update(1, |e| e.delivered = true);
+        assert!(matches!(
+            live.send_prompt(1, Envelope::user(crate::Steer::plain("follow up"))),
+            Some(PromptDelivery::Steered)
+        ));
+        assert_eq!(
+            live.release(1, false),
+            ReleaseOutcome::Running,
+            "a retained entry with a queued steer waking it is treated as running"
+        );
+        assert_eq!(live.key_for_bg(10), Some(1), "waking entry is kept");
+    }
+
+    /// Releasing a settled sub-agent whose report has not been delivered yet is
+    /// refused with `ReleaseOutcome::ReportOwed` and drops nothing.
+    #[test]
+    fn releasing_a_run_with_an_owed_report_is_refused_and_drops_nothing() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(11);
+            e.running = false;
+            e.done = true;
+            e.delivered = false;
+        });
+        // Even with `report_owed: false`, an undelivered entry is refused.
+        assert_eq!(live.release(1, false), ReleaseOutcome::ReportOwed);
+        assert_eq!(live.key_for_bg(11), Some(1), "undelivered entry is kept");
+
+        // With `e.delivered = true` but `report_owed: true` (from the row),
+        // release is still refused.
+        live.update(1, |e| e.delivered = true);
+        assert_eq!(live.release(1, true), ReleaseOutcome::ReportOwed);
+        assert_eq!(live.key_for_bg(11), Some(1), "owed-report entry is kept");
     }
 }
