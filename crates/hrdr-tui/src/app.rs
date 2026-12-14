@@ -5528,6 +5528,11 @@ mod tests {
     /// a crash. Asserts the file read back from disk, not just the in-memory flag.
     #[tokio::test]
     async fn graceful_exit_writes_the_clean_shutdown_marker_to_disk() {
+        // The session file lives under `XDG_DATA_HOME`, which the e2e harness
+        // swaps for a private root while it runs; hold the same guard, or a
+        // parallel e2e test moves the root between `save_on_graceful_exit` and
+        // `session_file_path` below.
+        let _data_home = super::e2e::isolated_data_home();
         let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
         {
             let mut tasks = app.background_tasks.lock().unwrap();

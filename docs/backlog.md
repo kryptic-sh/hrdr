@@ -265,19 +265,6 @@ only the list. Delete a line when its question is answered.
   `verbose`, so each works with the other off. Related: `verbose`'s own doc
   comment claims the coupling is deliberate, so it needs rewriting with the
   change.
-- **Windows leak-guard flake:
-  `graceful_exit_writes_the_clean_shutdown_marker_to_disk`.** On 2026-12-13 the
-  `no test writes real user state windows-latest` job failed on commit `0c10b95`
-  (run `49117451733`): the test's `Session::load_path` retry loop panicked
-  because the session path it computed sat under a temp directory other than its
-  own `hrdr-test-sandbox-*` root
-  (`…/tmp/hrdr/sessions/c-users-runner-1-appdata-local-temp-tmps9mhxi-…/session.json`)
-  and the load failed with os error 3. The same test passed in the
-  `test Windows` nextest job on that commit and passed when the job was re-run,
-  so it is a race, not a regression: the leak-guard job runs the whole workspace
-  under plain `cargo test` (shared process, threads), where something can change
-  the cwd or an `HRDR` path under the test. Pin the cwd and the sandbox paths
-  the session path derives from, or give the test a serial guard.
 - **`git branch -D` guard vs explicit user approval** — build a per-call
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
