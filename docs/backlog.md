@@ -24,6 +24,64 @@ Conventions:
 
 ---
 
+## Handoff — resume here (2026-12-14)
+
+Plan 01 (one messaging seam) is mid-flight. Slices 1–4 are on `main`
+(`819ff1a`); slice 5 is parked on **`wip/messaging-seam-inbound`** at `5e9f5da`,
+rebased onto `main` (the only conflict was `CHANGELOG.md`, resolved by keeping
+both sides' `[Unreleased]` entries).
+
+**First steps, in order**
+
+1. `git switch wip/messaging-seam-inbound`, `git pull --ff-only`,
+   `git rebase main` (nothing should conflict).
+2. Run the full gate. Check `gatr mode` first: on 2026-12-14 it was
+   `low-compute`, which forbids a local workspace-wide gate — in that case push
+   the branch and let CI run it: `git push origin wip/messaging-seam-inbound`,
+   then `gh run list --commit <full sha>` for the run id and
+   `gh run watch <id> --exit-status`. Pass the **full** sha: a short one matches
+   no run.
+3. A second review round over the fixes made after review round 1 (read the diff
+   of `5e9f5da`, not the whole slice again). Round 1 found no wire,
+   authentication or provenance blocker; its two blockers are fixed on the
+   branch: a rotation notice that called kept messages undelivered (now
+   `Mailbox::take_all` removes them before the close), and `/clear` discarding
+   accepted peers silently (now counted and reported after the transcript
+   reset). Round 1 also asked for, and the branch has: `Envelope::first_peer`
+   instead of a `snapshot()` clone per loop frame, a renamed exit-count test,
+   and coverage for rotation-with-peers, `/clear`-with-peers, the idle-quit
+   count, and two peers batched into the next request.
+4. Land it: fast-forward `main` to the branch, push, then delete the branch
+   (`git branch -d`, `git push origin --delete`).
+
+**Decisions already made — do not re-litigate**
+
+- Queued messages are delivered in a **batch** at the run loop's next request;
+  the old one-peer-at-a-time stagger was the second inbox's hand-off, not a
+  delivery rule.
+- A peer body costs `sent` + `display`, so a 64 KiB wire frame costs 128 KiB and
+  eight fill the 1 MiB buffer — shared now with the user's own input.
+- A replaced session's peers are **discarded and reported**; `/clear` counts
+  what it discards. Releasing a run's retention is plan 11's `task_release`.
+
+**After this slice:** plan 01's last slice (the cross-transport tests), then
+[03 — Peer messaging across machines](plan/03-remote-messaging.md),
+[10 — Messaging across harnesses](plan/10-cross-harness-messaging.md) and
+[11 — Releasing sub-agents](plan/11-release-subagents.md).
+
+**Read first:** `docs/plan/01-messaging-seam.md` (design note plus the slice
+landing notes), `crates/hrdr-agent/src/seam.rs`, and the parked-slice entry
+below.
+
+**This machine:** heavy work runs under `gatr job`, and `gatr mode` decides what
+is allowed; another session may hold the perf lock, in which case cargo waits
+(it can be hours). `~/.cargo/bin/hrdr` shadows the packaged `/usr/bin/hrdr`, so
+reinstall after changing the binary before trusting a manual test. `target/` was
+left at ~26 GB on 2026-12-13 because cleaning would have disturbed a
+measurement; `cargo clean` when nothing else is building is welcome.
+
+---
+
 ## Superseded 2026-12-14 — moving the publishing secrets off the org
 
 **Superseded:** the owner has since decided, for every kryptic-sh repository, to
@@ -272,21 +330,22 @@ only the list. Delete a line when its question is answered.
   `Messaging::dequeue`/`wait`/`has_pending_peer` are gone, the TUI hand-off is a
   mailbox drain, rotation takes a replaced session's peers off the shared
   mailbox and reports them, and `/clear` counts what it discards. It is
-  committed and pushed as **`wip/messaging-seam-inbound`** (`89ec139`). Owed
-  before it lands: the full gate (it never ran — another session's measurement
-  held the `gatr` perf lock when the session ended) and a second review round
-  over the fixes made after round 1. Round 1 found no wire, authentication or
-  provenance blocker; its two blockers — a rotation notice that called kept
-  messages undelivered, and `/clear` discarding accepted peers silently — are
-  fixed on the branch, with `Mailbox::take_all`/`first_peer`, peer-discard
-  reporting, a renamed exit-count test and the missing coverage added. Decisions
-  recorded in the plan and changelog with the slice: messages are delivered in a
-  batch at the run loop's next drain (the old one-peer stagger was the second
-  inbox's artefact, not a delivery rule), and a peer body costs `sent` +
-  `display`, so eight 64 KiB frames fill the 1 MiB budget now shared with the
-  user's own input — counting a peer body once is a later, deliberate change if
-  it proves too tight. What is left after it lands: slice 6, the cross-transport
-  tests.
+  committed and pushed as **`wip/messaging-seam-inbound`** (`5e9f5da`, rebased
+  onto `main`'s `819ff1a` with the `CHANGELOG.md` conflict resolved by keeping
+  both sides' entries). Owed before it lands: the full gate (it never ran —
+  another session's measurement held the `gatr` perf lock when the session
+  ended) and a second review round over the fixes made after round 1. Round 1
+  found no wire, authentication or provenance blocker; its two blockers — a
+  rotation notice that called kept messages undelivered, and `/clear` discarding
+  accepted peers silently — are fixed on the branch, with
+  `Mailbox::take_all`/`first_peer`, peer-discard reporting, a renamed exit-count
+  test and the missing coverage added. Decisions recorded in the plan and
+  changelog with the slice: messages are delivered in a batch at the run loop's
+  next drain (the old one-peer stagger was the second inbox's artefact, not a
+  delivery rule), and a peer body costs `sent` + `display`, so eight 64 KiB
+  frames fill the 1 MiB budget now shared with the user's own input — counting a
+  peer body once is a later, deliberate change if it proves too tight. What is
+  left after it lands: slice 6, the cross-transport tests.
 - **`@file` read-state is marked before a send that can be refused.**
   `prepare_outgoing_via` (`crates/hrdr-app/src/commands/helpers.rs`) calls
   `mark_files_read` on the message's inlined `@file`s before `App::queue_main`
