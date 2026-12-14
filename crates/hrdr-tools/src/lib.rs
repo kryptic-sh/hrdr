@@ -64,11 +64,12 @@ pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
 pub use tools::cron::{CronTool, arm_crons};
 pub use tools::{
-    BackgroundCommand, CommandRun, CommandRun as ShellCommandRun, DEFAULT_TOOL_TIMEOUT_SECS,
-    EditTool, FindTool, GoalTool, GrepTool, LsTool, ReadTool, ReplaceTool, Shell, ShellTool,
-    StartedBackgroundCommand, TodoTool, TreeTool, WriteTool, available_shell_tools,
-    redact_secret_diffs, start_background_command, start_user_command, todo_is_blocked,
-    waits_on_running_watch, watch_dependents_note,
+    AskQueue, AskReply, AskRequest, AskTool, BackgroundCommand, CommandRun,
+    CommandRun as ShellCommandRun, DEFAULT_MAX_ASK_OPTIONS, DEFAULT_TOOL_TIMEOUT_SECS, EditTool,
+    FindTool, GoalTool, GrepTool, LsTool, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS, ReadTool, ReplaceTool,
+    Shell, ShellTool, StartedBackgroundCommand, TodoTool, TreeTool, WriteTool,
+    available_shell_tools, redact_secret_diffs, start_background_command, start_user_command,
+    todo_is_blocked, waits_on_running_watch, watch_dependents_note,
 };
 pub use verification::{CheckKind, Scope, VerificationLedger};
 pub use web::{WebFetchTool, WebSearchTool};
@@ -738,6 +739,11 @@ pub struct ToolContext {
     /// command that looks like a check is classified into it (through `shell`),
     /// so a commit can be told that its green was a green *subset*.
     pub verification: Arc<Mutex<VerificationLedger>>,
+    /// Optional interactive question queue for the `ask` tool. `None` by
+    /// default (headless runs, tests, sub-agents), causing `ask` to fail
+    /// immediately with a "no interactive user" error; only an interactive
+    /// frontend attaches one via `Agent::set_ask_queue`.
+    pub ask: Option<AskQueue>,
     /// Whether a per-call `timeout_secs` shorter than the tool's own default is
     /// raised back to it (see `floored_timeout_secs`). Always true in a real
     /// session; tests set it false so a one-second deadline can still exercise
@@ -773,6 +779,7 @@ impl ToolContext {
             sandbox_notices: Arc::new(SandboxNotices::default()),
             test_nudge: Arc::new(Mutex::new(TestNudgeState::default())),
             verification: Arc::new(Mutex::new(VerificationLedger::default())),
+            ask: None,
             enforce_timeout_floor: true,
         }
     }
@@ -2066,11 +2073,12 @@ pub trait Tool: Send + Sync {
     /// How long a call to this tool may run before the dispatcher cuts it off,
     /// in seconds. The model can override it per call with `timeout_secs`.
     ///
-    /// `None` means **this tool owns its own deadline** and must not be
-    /// preempted. Only `shell` does that: it turns expiry into a *result* —
-    /// partial output with a "timed out" note — which an outer cancellation
-    /// would throw away, leaving the model an error where it could have had
-    /// what was found so far.
+    /// `None` means **this tool owns its own ending** and must not be
+    /// preempted. Only `shell` and `ask` do that: `shell` turns expiry into a
+    /// *result* — partial output with a "timed out" note — which an outer
+    /// cancellation would throw away, leaving the model an error where it could
+    /// have had what was found so far; `ask` waits on a human, so a user
+    /// thinking for several minutes must not get a timeout error.
     ///
     /// Everything else gets [`DEFAULT_TOOL_TIMEOUT_SECS`]. Before this existed,
     /// `grep` and `git` had no time bound at all: they capped how much output they

@@ -56,9 +56,14 @@ use crate::session::SessionNaming;
 
 use hrdr_llm::CacheMode;
 use hrdr_llm::{RetryPolicy, is_anthropic_backend, url_host};
-use hrdr_tools::{DEFAULT_MAX_OUTPUT, DEFAULT_MAX_OUTPUT_LINES, SandboxMode};
+use hrdr_tools::{
+    DEFAULT_MAX_ASK_OPTIONS, DEFAULT_MAX_OUTPUT, DEFAULT_MAX_OUTPUT_LINES, SandboxMode,
+};
 
 // ── Constants ───────────────────────────────────────────────────────────────
+
+/// Expose the `ask` tool to the interactive main agent by default.
+pub const DEFAULT_ASK_USER: bool = true;
 
 /// Default cap on concurrently running read-only sub-agents.
 ///
@@ -656,6 +661,17 @@ pub struct AgentConfig {
     /// human input. Default `true`; `session_messaging = false` or
     /// `$HRDR_SESSION_MESSAGING=0` turns it off.
     pub session_messaging: bool,
+    /// Expose the `ask` tool so the interactive main agent can put a blocking
+    /// question with options in front of the user. Default [`DEFAULT_ASK_USER`];
+    /// `ask_user = false` or `$HRDR_ASK_USER=0` leaves the tool out entirely.
+    /// Never given to delegated sub-agents.
+    pub ask_user: bool,
+    /// Maximum number of options the `ask` tool accepts and advertises in its
+    /// schema (`max_ask_options`, `$HRDR_MAX_ASK_OPTIONS`). Default
+    /// [`DEFAULT_MAX_ASK_OPTIONS`]; clamped to
+    /// [`hrdr_tools::MIN_ASK_OPTIONS`]..=[`hrdr_tools::MAX_ASK_OPTIONS`] (2..=9)
+    /// by `AskTool`.
+    pub max_ask_options: usize,
     /// How an unnamed session is auto-named (`session_naming`,
     /// `$HRDR_SESSION_NAMING`): [`SessionNaming::Cwd`] (default) names it after
     /// the working directory's basename, [`SessionNaming::Msg`] after the first
@@ -1155,6 +1171,8 @@ pub(crate) struct FileConfig {
     pub(crate) subagents: Option<bool>,
     pub(crate) memory: Option<bool>,
     pub(crate) session_messaging: Option<bool>,
+    pub(crate) ask_user: Option<bool>,
+    pub(crate) max_ask_options: Option<usize>,
     /// `session_naming = "cwd" | "msg"`; see [`AgentConfig::session_naming`].
     pub(crate) session_naming: Option<String>,
     pub(crate) memory_dir: Option<String>,
@@ -1493,6 +1511,8 @@ impl Default for AgentConfig {
             subagents: true,
             memory: true,
             session_messaging: true,
+            ask_user: DEFAULT_ASK_USER,
+            max_ask_options: DEFAULT_MAX_ASK_OPTIONS,
             session_naming: SessionNaming::default(),
             todo_ttl: DEFAULT_TODO_TTL_TURNS,
             delegated: false,
@@ -2286,6 +2306,12 @@ impl AgentConfig {
         if let Some(v) = fc.session_messaging {
             self.session_messaging = v;
         }
+        if let Some(v) = fc.ask_user {
+            self.ask_user = v;
+        }
+        if let Some(v) = fc.max_ask_options {
+            self.max_ask_options = v;
+        }
         if let Some(v) = fc.session_naming {
             // Unknown values are refused by `FileConfig::validate`; if one ever
             // reaches here (an env overlay, a programmatic caller), keep the
@@ -2726,6 +2752,14 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
     }),
     ("HRDR_SESSION_MESSAGING", |c, v| {
         c.session_messaging = env_bool(v)?;
+        Ok(())
+    }),
+    ("HRDR_ASK_USER", |c, v| {
+        c.ask_user = env_bool(v)?;
+        Ok(())
+    }),
+    ("HRDR_MAX_ASK_OPTIONS", |c, v| {
+        c.max_ask_options = env_parse(v, "a whole number")?;
         Ok(())
     }),
     ("HRDR_SESSION_NAMING", |c, v| {

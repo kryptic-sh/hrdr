@@ -1,5 +1,6 @@
 //! The built-in tool set (read, write, edit, shell, grep, find, ls, todo, fetch, search).
 
+pub(crate) mod ask;
 pub(crate) mod cron;
 pub(crate) mod edit;
 pub(crate) mod find;
@@ -126,6 +127,10 @@ pub(crate) fn rel_display(
     crate::display_path(path.strip_prefix(cwd).unwrap_or(path), unix_style)
 }
 
+pub use ask::{
+    AskQueue, AskReply, AskRequest, AskTool, DEFAULT_MAX_ASK_OPTIONS, MAX_ASK_OPTIONS,
+    MIN_ASK_OPTIONS,
+};
 pub use edit::EditTool;
 pub use find::FindTool;
 pub use goal::GoalTool;

@@ -225,6 +225,9 @@ impl Agent {
         if config.memory {
             tools.register(Arc::new(hrdr_tools::MemoryTool));
         }
+        if config.ask_user && !config.delegated {
+            tools.register(Arc::new(hrdr_tools::AskTool::new(config.max_ask_options)));
+        }
         // Filesystem confinement, derived once here for every agent — main, sub,
         // and revived alike all come through this constructor, so there is no
         // second place a mode could be decided (see `effective_sandbox`). Resolved
@@ -1658,6 +1661,14 @@ impl Agent {
     /// Number of messages currently in history (including the system prompt).
     pub fn message_count(&self) -> usize {
         self.messages.len()
+    }
+
+    /// Attach the frontend's interactive question queue so the `ask` tool can
+    /// put blocking questions in front of the user. Headless runs leave this
+    /// unset (`None`), causing `ask` to fail immediately with a "no interactive
+    /// user" error.
+    pub fn set_ask_queue(&mut self, queue: Option<hrdr_tools::AskQueue>) {
+        self.ctx.ask = queue;
     }
 
     /// Set how long a completed TODO lingers before ageing out (a frontend may
