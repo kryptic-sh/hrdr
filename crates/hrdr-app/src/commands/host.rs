@@ -214,6 +214,21 @@ pub trait CommandHost {
     /// Apply a `/verbose` mode to the tool-output display, returning the
     /// status line to show (the expansion state lives in the frontend).
     fn set_tool_expansion(&mut self, mode: ExpandMode) -> String;
+    /// Whether the model's reasoning blocks render in full (`/thinking`). The
+    /// frontend owns the toggle state, so a bare `/thinking` reads it back to
+    /// flip it.
+    fn thinking(&self) -> bool {
+        false
+    }
+    /// Apply a `/thinking` toggle to the reasoning-block display, returning the
+    /// status line to show (the state lives in the frontend).
+    fn set_thinking(&mut self, on: bool) -> String {
+        if on {
+            super::helpers::thinking_msg::ON.to_string()
+        } else {
+            super::helpers::thinking_msg::OFF.to_string()
+        }
+    }
 
     /// Persist one setting to the user config file. Default writes directly;
     /// the TUI overrides to also suppress its config hot-reload.

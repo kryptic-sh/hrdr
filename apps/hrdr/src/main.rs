@@ -268,6 +268,10 @@ struct Cli {
     #[arg(long = "no-bell", global = true)]
     no_bell: bool,
 
+    /// Show the model's reasoning blocks in full (default: folded behind summaries).
+    #[arg(long, global = true)]
+    thinking: bool,
+
     /// Icon set for the TUI: nerd (default), unicode, or ascii.
     #[arg(long, global = true)]
     icons: Option<String>,
@@ -445,6 +449,9 @@ fn apply_ui_flags(ui: &mut hrdr_app::UiConfig, cli: &Cli) -> Vec<String> {
     }
     if cli.no_bell {
         ui.bell = false;
+    }
+    if cli.thinking {
+        ui.thinking = true;
     }
     if let Some(i) = &cli.icons {
         ui.icons = Some(i.clone());
@@ -2535,5 +2542,21 @@ mod retention_cli_tests {
                 "{flag} must be rejected as an unknown argument: {err}"
             );
         }
+    }
+
+    #[test]
+    fn thinking_flag_parses_and_sets_ui_config() {
+        let cli = Cli::try_parse_from(["hrdr", "--thinking"]).unwrap();
+        assert!(cli.thinking);
+        let mut ui = UiConfig::default();
+        assert!(!ui.thinking);
+        super::apply_ui_flags(&mut ui, &cli);
+        assert!(ui.thinking);
+
+        let cli = Cli::try_parse_from(["hrdr"]).unwrap();
+        assert!(!cli.thinking);
+        let mut ui = UiConfig::default();
+        super::apply_ui_flags(&mut ui, &cli);
+        assert!(!ui.thinking);
     }
 }

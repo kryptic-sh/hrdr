@@ -1601,7 +1601,7 @@ async fn multi_chunk_text_assembles_correctly() {
 #[tokio::test]
 async fn reasoning_entry_appended_to_transcript() {
     // A reasoning_content SSE delta lands as EntryKind::Reasoning alongside the
-    // normal EntryKind::Assistant — stored regardless of `verbose` (the toggle
+    // normal EntryKind::Assistant — stored regardless of `thinking` (the toggle
     // only gates rendering, see the render test below).
     let mut h = Harness::new(vec![MockReply::TextWithReasoning {
         reasoning: "I am thinking.".to_string(),
@@ -1678,15 +1678,16 @@ async fn init_runs_a_hidden_turn_without_a_visible_user_entry() {
 }
 
 #[tokio::test]
-async fn reasoning_hidden_shows_a_summary_until_verbose() {
-    // Reasoning is hidden by default (there is no /thinking toggle any more):
-    // the thought is stored as EntryKind::Reasoning but renders as a folded
-    // summary line — never the raw text — until /verbose on shows it.
+async fn reasoning_hidden_shows_a_summary_until_thinking() {
+    // Reasoning is hidden by default: the thought is stored as
+    // EntryKind::Reasoning but renders as a folded summary line — never the raw
+    // text — until /thinking on shows it.
     let mut h = Harness::new(vec![MockReply::TextWithReasoning {
         reasoning: "secret thought".to_string(),
         text: "visible reply".to_string(),
     }])
     .await;
+    assert!(!h.app.thinking, "thinking must default to false");
     assert!(!h.app.verbose, "verbose must default to false");
     h.submit("think aloud").await;
     assert!(!h.app.running());
@@ -1703,20 +1704,21 @@ async fn reasoning_hidden_shows_a_summary_until_verbose() {
         screen.contains("visible reply"),
         "text reply missing from render:\n{screen}"
     );
-    // /verbose on shows the thinking in full — there is no separate toggle.
-    h.submit("/verbose on").await;
-    assert!(h.app.verbose, "/verbose on shows reasoning");
+    // /thinking on shows the thinking in full without turning verbose on.
+    h.submit("/thinking on").await;
+    assert!(h.app.thinking, "/thinking on shows reasoning");
+    assert!(!h.app.verbose, "/thinking on leaves verbose off");
     let screen = h.render();
     assert!(
         screen.contains("secret thought"),
-        "/verbose on must render the thinking:\n{screen}"
+        "/thinking on must render the thinking:\n{screen}"
     );
-    // /verbose off folds it back behind the summary.
-    h.submit("/verbose off").await;
-    assert!(!h.app.verbose, "/verbose off hides reasoning");
+    // /thinking off folds it back behind the summary.
+    h.submit("/thinking off").await;
+    assert!(!h.app.thinking, "/thinking off hides reasoning");
     assert!(
         !h.render().contains("secret thought"),
-        "reasoning leaked after /verbose off"
+        "reasoning leaked after /thinking off"
     );
 }
 
@@ -1908,18 +1910,108 @@ async fn verbose_toggles_all_tool_blocks_between_on_and_off() {
     assert!(h.app.verbose, "/verbose on sets the mode on");
     h.submit("/verbose").await;
     assert!(!h.app.verbose, "a bare /verbose flips back off");
-    // /verbose owns the thinking display too: on shows it, off hides it.
+    assert!(!h.app.thinking, "/verbose does not touch thinking");
+}
+
+#[tokio::test]
+async fn thinking_and_verbose_toggles_are_independent() {
+    let mut h = Harness::new(vec![]).await;
+    let t = |secs: i64| hrdr_app::time_from_unix(secs, chrono::Local::now());
+    h.app.transcript_mut().push(Entry::at(
+        EntryKind::Reasoning {
+            text: "THINKING-ONLY-THOUGHT".into(),
+            took_ms: Some(1_200),
+        },
+        t(1_700_000_000),
+    ));
+    let reasoning_id = h.app.transcript().last().unwrap().id();
+    h.app.transcript_mut().push(Entry::at(
+        EntryKind::Tool {
+            id: "c1".into(),
+            name: "shell".into(),
+            args: r#"{"command":"echo hi"}"#.into(),
+            result: "VERBOSE-ONLY-OUTPUT".into(),
+            ok: true,
+            done: true,
+        },
+        t(1_700_000_001),
+    ));
+
+    // Default: both folded.
+    let screen = h.render();
     assert!(
-        !h.app.verbose,
-        "a bare /verbose flip-off also hides reasoning"
+        !screen.contains("THINKING-ONLY-THOUGHT"),
+        "reasoning starts folded:\n{screen}"
     );
-    h.submit("/verbose on").await;
     assert!(
-        h.app.verbose,
-        "/verbose on shows reasoning as well as tools"
+        !screen.contains("VERBOSE-ONLY-OUTPUT"),
+        "tool output starts folded:\n{screen}"
+    );
+
+    // `/thinking` (bare toggle) turns thinking on and repaints immediately
+    // while keeping tool output compact.
+    h.submit("/thinking").await;
+    assert!(h.app.thinking);
+    assert!(!h.app.verbose);
+    let screen = h.render();
+    assert!(
+        screen.contains("THINKING-ONLY-THOUGHT"),
+        "thinking=true renders reasoning in full:\n{screen}"
+    );
+    assert!(
+        !screen.contains("VERBOSE-ONLY-OUTPUT"),
+        "thinking=true must not expand tool output:\n{screen}"
+    );
+
+    // Bare `/thinking` toggles back off and repaints immediately.
+    h.submit("/thinking").await;
+    assert!(!h.app.thinking);
+    let screen = h.render();
+    assert!(
+        !screen.contains("THINKING-ONLY-THOUGHT"),
+        "toggling /thinking off repaints reasoning collapsed:\n{screen}"
+    );
+
+    // `/verbose on` expands tool output while keeping reasoning collapsed.
+    h.submit("/verbose on").await;
+    assert!(h.app.verbose);
+    assert!(!h.app.thinking);
+    let screen = h.render();
+    assert!(
+        screen.contains("VERBOSE-ONLY-OUTPUT"),
+        "verbose=true expands tool output:\n{screen}"
+    );
+    assert!(
+        !screen.contains("THINKING-ONLY-THOUGHT"),
+        "verbose=true must not expand reasoning:\n{screen}"
+    );
+
+    // Individually opening a reasoning block still works while verbose=true,
+    // and `/verbose off` does not close it.
+    h.app.thinking_open.insert(reasoning_id);
+    let screen = h.render();
+    assert!(
+        screen.contains("THINKING-ONLY-THOUGHT") && screen.contains("VERBOSE-ONLY-OUTPUT"),
+        "individually opened reasoning renders alongside expanded tool:\n{screen}"
     );
     h.submit("/verbose off").await;
-    assert!(!h.app.verbose, "/verbose off hides reasoning again");
+    let screen = h.render();
+    assert!(
+        !screen.contains("VERBOSE-ONLY-OUTPUT"),
+        "/verbose off collapses tool output:\n{screen}"
+    );
+    assert!(
+        screen.contains("THINKING-ONLY-THOUGHT"),
+        "/verbose off leaves individually opened reasoning open:\n{screen}"
+    );
+
+    // `/thinking off` clears individually opened reasoning blocks too.
+    h.submit("/thinking off").await;
+    let screen = h.render();
+    assert!(
+        !screen.contains("THINKING-ONLY-THOUGHT"),
+        "/thinking off folds individually opened reasoning:\n{screen}"
+    );
 }
 
 #[tokio::test]
@@ -4697,7 +4789,7 @@ async fn a_thinking_block_renders_no_label() {
         text: "done".into(),
     }])
     .await;
-    h.app.verbose = true; // this test renders the thought in full
+    h.app.thinking = true; // this test renders the thought in full
     h.submit("go").await;
 
     let reasoning = h
@@ -4726,7 +4818,7 @@ async fn a_thinking_block_renders_no_label() {
 
     // Streaming shows no spinner label either.
     let mut h2 = Harness::new(vec![]).await;
-    h2.app.verbose = true; // this half renders the thought too
+    h2.app.thinking = true; // this half renders the thought too
     h2.app
         .transcript_mut()
         .push(Entry::reasoning("streaming thoughts"));
@@ -5600,7 +5692,8 @@ async fn separator_rows_appear_only_between_tinted_blocks() {
         })
     };
     let mut h = Harness::new(vec![]).await;
-    h.app.verbose = true; // the "thought" row is an anchor below
+    h.app.verbose = true;
+    h.app.thinking = true; // the "thought" row is an anchor below
     h.app
         .transcript_mut()
         .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
@@ -5681,7 +5774,8 @@ async fn separator_rows_appear_only_between_tinted_blocks() {
 #[tokio::test]
 async fn a_thought_and_the_output_after_it_share_one_blank_row() {
     let mut h = Harness::new(vec![]).await;
-    h.app.verbose = true; // the "thinking here" row is an anchor below
+    h.app.verbose = true;
+    h.app.thinking = true; // the "thinking here" row is an anchor below
     h.app
         .transcript_mut()
         .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
@@ -6354,7 +6448,7 @@ async fn a_hidden_thought_folds_behind_a_summary_and_expands_on_click() {
     );
 
     // Click the summary: the full thought replaces it (the same block
-    // `/verbose on` would render), and a click anywhere on it folds it back.
+    // `/thinking on` would render), and a click anywhere on it folds it back.
     click_at(&mut h.app, 2, summary_row);
     let screen = h.render();
     assert!(
@@ -6363,7 +6457,7 @@ async fn a_hidden_thought_folds_behind_a_summary_and_expands_on_click() {
     );
     assert!(
         !screen.contains("Thought for 1m 32s"),
-        "the block replaces the summary while open, like /verbose on:\n{screen}"
+        "the block replaces the summary while open, like /thinking on:\n{screen}"
     );
 
     // Click it again: folded back behind the summary.

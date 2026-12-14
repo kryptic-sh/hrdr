@@ -77,6 +77,9 @@ pub struct UiConfig {
     /// Ring the terminal bell when a turn finishes (after a short minimum
     /// duration, so quick turns stay quiet). Default `true`.
     pub bell: bool,
+    /// Show the model's reasoning blocks in full (toggle at runtime with
+    /// `/thinking`). Default `false`. CLI `--thinking`.
+    pub thinking: bool,
     /// On TUI startup, resume the most recent session for the cwd. Default
     /// `true`.
     pub auto_resume: bool,
@@ -105,6 +108,7 @@ impl Default for UiConfig {
             statusline_command: None,
             statusline_interval_secs: 1,
             bell: true,
+            thinking: false,
             auto_resume: true,
             todo_ttl: DEFAULT_TODO_TTL_TURNS,
             todo_panel_max_items: DEFAULT_TODO_PANEL_MAX_ITEMS,
@@ -130,6 +134,7 @@ struct UiFileConfig {
     statusline_command: Option<String>,
     statusline_interval_secs: Option<u64>,
     bell: Option<bool>,
+    thinking: Option<bool>,
     auto_resume: Option<bool>,
     todo_ttl: Option<u64>,
     todo_panel_max_items: Option<u16>,
@@ -307,6 +312,9 @@ impl UiConfig {
         if let Some(v) = fc.bell {
             self.bell = v;
         }
+        if let Some(v) = fc.thinking {
+            self.thinking = v;
+        }
         if let Some(v) = fc.auto_resume {
             self.auto_resume = v;
         }
@@ -353,6 +361,11 @@ const UI_ENV_SETTERS: &[(&str, UiEnvSetter)] = &[
     ("HRDR_BELL", |c, v| {
         if let Some(b) = parse_env_bool(&v) {
             c.bell = b;
+        }
+    }),
+    ("HRDR_THINKING", |c, v| {
+        if let Some(b) = parse_env_bool(&v) {
+            c.thinking = b;
         }
     }),
     ("HRDR_AUTO_RESUME", |c, v| {
@@ -450,6 +463,7 @@ mod tests {
             color = "256"
             statusbar = "wrap"
             bell = false
+            thinking = true
             auto_resume = false
             todo_ttl = 10
             todo_panel_max_items = 8
@@ -472,6 +486,7 @@ mod tests {
         assert_eq!(cfg.statusline_command.as_deref(), Some("hudr --bar"));
         assert_eq!(cfg.statusline_interval_secs, 0);
         assert!(!cfg.bell);
+        assert!(cfg.thinking);
         assert!(!cfg.auto_resume);
         assert_eq!(cfg.todo_ttl, 10);
         assert_eq!(cfg.todo_panel_max_items, 8);
@@ -480,6 +495,7 @@ mod tests {
         d.apply_file(UiFileConfig::default());
         assert!(!d.vim_mode);
         assert!(d.bell && d.auto_resume);
+        assert!(!d.thinking);
         assert_eq!(d.glyph_mode, None);
         assert_eq!(d.color, None);
         assert_eq!(d.todo_ttl, DEFAULT_TODO_TTL_TURNS);
@@ -696,6 +712,37 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
+    #[test]
+    fn hrdr_thinking_env_var_sets_thinking_flag() {
+        const THINKING: &str = "HRDR_THINKING";
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore = RestoreEnv {
+            name: THINKING,
+            previous: std::env::var_os(THINKING),
+        };
+
+        // SAFETY: this test holds ENV_LOCK, and `_restore` puts the variable
+        // back even if an assertion below panics.
+        unsafe { std::env::remove_var(THINKING) };
+        assert!(!UiConfig::load().thinking, "thinking defaults to false");
+
+        // SAFETY: as above.
+        unsafe { std::env::set_var(THINKING, "1") };
+        assert!(
+            UiConfig::load().thinking,
+            "HRDR_THINKING=1 enables thinking"
+        );
+
+        // SAFETY: as above.
+        unsafe { std::env::set_var(THINKING, "false") };
+        assert!(
+            !UiConfig::load().thinking,
+            "HRDR_THINKING=false disables thinking"
+        );
+    }
+
     /// An explicit mode is a decision for this run: it ignores the environment
     /// (including `NO_COLOR` and `TERM=dumb`), while `auto` obeys it.
     #[test]
@@ -774,6 +821,7 @@ mod tests {
             statusline_command = "hudr"
             statusline_interval_secs = 2
             bell = true
+            thinking = true
             auto_resume = true
             todo_ttl = 10
             todo_panel_max_items = 8
@@ -798,6 +846,7 @@ mod tests {
         assert_eq!(cfg.statusline_command.as_deref(), Some("hudr"));
         assert_eq!(cfg.statusline_interval_secs, 2);
         assert_eq!(cfg.todo_panel_max_items, 8);
+        assert!(cfg.thinking);
 
         // …and the AGENT accepts the same file rather than refusing to start.
         let dir = tempfile::tempdir().expect("a temp dir");

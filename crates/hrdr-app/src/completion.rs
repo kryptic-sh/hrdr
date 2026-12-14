@@ -271,9 +271,10 @@ pub fn arg_completions(
                 ("truncate", "one line"),
                 ("wrap", "as many lines as needed"),
             ]),
-            "verbose" => set(&[
-                ("on", "expand every tool block and show thinking"),
-                ("off", "collapse them"),
+            "verbose" => set(&[("on", "expand every tool block"), ("off", "collapse them")]),
+            "thinking" => set(&[
+                ("on", "show model reasoning blocks in full"),
+                ("off", "fold reasoning behind summaries"),
             ]),
             "find" => set(&[("clear", "drop the search")]),
             "theme" => {
@@ -433,6 +434,7 @@ mod tests {
         assert_eq!(vals("/statusbar tr"), vec!["truncate"]);
         // Dispatch-level alt names and registry aliases both resolve.
         assert_eq!(vals("/verbose o").len(), 2); // on, off
+        assert_eq!(vals("/thinking o").len(), 2); // on, off
         // Theme names come from the registry (built-ins are always there).
         assert!(vals("/theme dra").contains(&"dracula".to_string()));
         assert!(vals("/theme re").contains(&"reset".to_string()));

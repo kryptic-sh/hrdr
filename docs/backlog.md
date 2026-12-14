@@ -254,17 +254,6 @@ only the list. Delete a line when its question is answered.
   2. `impl Transport for Messaging` outbound trait implementation (inbound
      `local_ipc` delivery moved onto `Mailbox`, while outbound `Messaging::send`
      remains direct).
-- **A `thinking` toggle separate from verbose mode.** `App.verbose` (set by
-  `/verbose on`) both expands every tool result and renders the model's
-  reasoning blocks in full — `thinking_open` follows it — so there is no way to
-  read thinking without also expanding tool output, and no way to keep tool
-  output tight while watching the reasoning. Add a `thinking = true|false`
-  config key plus `HRDR_THINKING`, its clap flag, and a `/thinking` command that
-  flips it and reports like `/verbose` does (mirror the verbose accessor on
-  `hrdr-app`'s command host); render reasoning from that flag instead of from
-  `verbose`, so each works with the other off. Related: `verbose`'s own doc
-  comment claims the coupling is deliberate, so it needs rewriting with the
-  change.
 - **`git branch -D` guard vs explicit user approval** — build a per-call
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session

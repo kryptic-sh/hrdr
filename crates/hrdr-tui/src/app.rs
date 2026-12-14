@@ -687,11 +687,13 @@ pub(crate) struct App {
     /// invalidate the `@file` index. `None` when no watcher could be
     /// established — completion then refreshes only on cwd changes.
     file_watcher: Option<notify::RecommendedWatcher>,
-    /// Show every tool result in full (`/verbose on`); per-entry `expanded`
-    /// overrides this for individual results. `verbose` also renders the
-    /// model's reasoning blocks in full — there is no separate thinking
-    /// toggle.
+    /// Show every tool result in full (`/verbose on`); per-entry expansion
+    /// overrides this for individual tool groups. Reasoning blocks are
+    /// controlled separately by [`Self::thinking`].
     pub(crate) verbose: bool,
+    /// Show the model's reasoning blocks in full (`/thinking on`); per-entry
+    /// [`Self::thinking_open`] overrides this for individual thoughts when off.
+    pub(crate) thinking: bool,
     /// A file `/edit` requested to open in `$EDITOR`, consumed by the run loop.
     pending_edit: Option<std::path::PathBuf>,
     /// The open `/model` selector modal; while `Some`, it captures every key.
@@ -1015,6 +1017,7 @@ impl App {
         let context_window = config.context_window;
         let auto_resume = ui.auto_resume;
         let bell = ui.bell;
+        let thinking = ui.thinking;
         let todo_ttl = ui.todo_ttl;
         let todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         let scrollback = ui.scrollback;
@@ -1159,6 +1162,7 @@ impl App {
             file_index_dirty: false,
             file_watcher: None,
             verbose: false,
+            thinking,
             pending_edit: None,
             model_selector: None,
             model_gen: 0,
@@ -3213,6 +3217,7 @@ impl App {
             a.set_unix_style_paths(unix_style_paths);
         });
         self.bell = ui.bell;
+        self.thinking = ui.thinking;
         self.todo_ttl = ui.todo_ttl;
         self.todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         self.statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());

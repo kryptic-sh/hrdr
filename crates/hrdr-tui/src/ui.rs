@@ -3584,6 +3584,7 @@ struct AssemblyKey {
     thinking_open_len: usize,
     width: u16,
     verbose: bool,
+    thinking: bool,
     queued: bool,
 }
 
@@ -3948,18 +3949,23 @@ fn assemble_transcript(
             _ => entry_content_hash(entry),
         };
         // A hidden thought the reader opened (`thinking_open`) renders its full
-        // block — the same rows `/verbose on` shows — so its lazy-height slot
+        // block — the same rows `/thinking on` shows — so its lazy-height slot
         // must not collide with the collapsed summary's. The last key element
-        // doubles as "this reasoning block renders in full": `verbose` covers
+        // doubles as "this reasoning block renders in full": `thinking` covers
         // every block at once, `reasoning_open` one at a time.
         let reasoning_open = matches!(
             &entry.kind,
-            EntryKind::Reasoning { .. } if !app.verbose && app.thinking_open.contains(&entry.id())
+            EntryKind::Reasoning { .. } if !app.thinking && app.thinking_open.contains(&entry.id())
         );
         // A hidden thought is always clickable — collapsed, clicking it opens
         // the block; open, clicking it folds it back.
-        let thinking_hidden = matches!(&entry.kind, EntryKind::Reasoning { .. } if !app.verbose);
-        let ck: BodyKey = (base_hash, width, app.verbose, app.verbose || reasoning_open);
+        let thinking_hidden = matches!(&entry.kind, EntryKind::Reasoning { .. } if !app.thinking);
+        let ck: BodyKey = (
+            base_hash,
+            width,
+            app.verbose,
+            app.thinking || reasoning_open,
+        );
         // Every arm produces (kind, header rows, cached body rows) and is then
         // funneled through the one `render_block` call below — no entry paints
         // its own chrome.
@@ -4009,7 +4015,7 @@ fn assemble_transcript(
                 });
                 (BlockKind::Assistant, BodySource::Cached(body))
             }
-            // Hidden via /verbose (the default): the thought folds behind a
+            // Hidden when `/thinking` is off (the default): the thought folds behind a
             // one-line summary — `{mark} Thinking for 12s` while it streams,
             // `{mark} Thought for 1m 32s` once it settles — with the
             // same spinner/check marks a tool group's summary uses. A click on
@@ -4017,7 +4023,7 @@ fn assemble_transcript(
             // Animated because the mark and the clock tick every frame, but
             // its height is stable at any width, so `lazy_height` still places
             // the viewport without building the block it can't see.
-            EntryKind::Reasoning { .. } if !app.verbose => (
+            EntryKind::Reasoning { .. } if !app.thinking => (
                 BlockKind::Reasoning,
                 BodySource::Dynamic(DynamicBody::Reasoning {
                     entry_idx: i,
@@ -4245,6 +4251,7 @@ fn cached_assembly(app: &mut App, width: u16, queued: bool) -> Rc<TranscriptAsse
         thinking_open_len: app.thinking_open.len(),
         width,
         verbose: app.verbose,
+        thinking: app.thinking,
         queued,
     };
     let cached = ASSEMBLY_CACHE.with(|cache| {

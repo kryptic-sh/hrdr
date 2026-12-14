@@ -372,10 +372,10 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
         }
         "verbose" => {
             // A strict on/off toggle: a bare `/verbose` flips the current
-            // state, `on`/`off` set it. On expands every tool block and shows
-            // the model's thinking; off collapses them and hands the display
-            // back to per-block clicking. The frontend owns the expansion
-            // state, so it reads it back to decide which way a bare flip goes.
+            // state, `on`/`off` set it. On expands every tool block; off
+            // collapses them and hands the display back to per-block clicking.
+            // The frontend owns the expansion state, so it reads it back to
+            // decide which way a bare flip goes.
             let on = if arg.is_empty() {
                 !host.tool_expansion_on()
             } else if let Some(b) = hrdr_agent::parse_env_bool(&arg) {
@@ -386,6 +386,22 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             };
             let status =
                 host.set_tool_expansion(if on { ExpandMode::All } else { ExpandMode::Off });
+            host.info(status);
+        }
+        "thinking" => {
+            // A strict on/off toggle: a bare `/thinking` flips the current
+            // state, `on`/`off` set it. On renders every reasoning block in
+            // full; off folds them back behind their summary lines and hands
+            // the display back to per-block clicking.
+            let on = if arg.is_empty() {
+                !host.thinking()
+            } else if let Some(b) = hrdr_agent::parse_env_bool(&arg) {
+                b
+            } else {
+                host.info("usage: /thinking [on | off]".to_string());
+                return true;
+            };
+            let status = host.set_thinking(on);
             host.info(status);
         }
 
@@ -830,6 +846,7 @@ mod tests {
         /// The goal list a bare `/goal` and `/goal clear` act on.
         goals: Vec<hrdr_agent::Goal>,
         resumed: Option<(String, Session)>,
+        thinking: bool,
     }
 
     impl TestHost {
@@ -862,6 +879,7 @@ mod tests {
                 goals: Vec::new(),
                 sub_agent: None,
                 view_only: false,
+                thinking: false,
             }
         }
     }
@@ -960,6 +978,17 @@ mod tests {
         }
         fn set_tool_expansion(&mut self, _mode: ExpandMode) -> String {
             String::new()
+        }
+        fn thinking(&self) -> bool {
+            self.thinking
+        }
+        fn set_thinking(&mut self, on: bool) -> String {
+            self.thinking = on;
+            if on {
+                crate::thinking_msg::ON.to_string()
+            } else {
+                crate::thinking_msg::OFF.to_string()
+            }
         }
         fn start_compaction(&mut self, instructions: Option<String>) {
             self.started_compactions.push(instructions);
@@ -1796,6 +1825,52 @@ mod tests {
         assert!(!dispatch(&mut host, "/no-such-command"));
         assert!(!dispatch(&mut host, "not a command"));
         assert!(!dispatch(&mut host, ""));
+    }
+
+    #[test]
+    fn thinking_command_toggles_sets_and_rejects_bad_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+        assert!(!host.thinking);
+
+        // Bare `/thinking` toggles on.
+        assert!(dispatch(&mut host, "/thinking"));
+        assert!(host.thinking);
+        assert_eq!(
+            host.info_log.last().map(String::as_str),
+            Some("thinking mode on")
+        );
+
+        // Bare `/thinking` toggles back off.
+        assert!(dispatch(&mut host, "/thinking"));
+        assert!(!host.thinking);
+        assert_eq!(
+            host.info_log.last().map(String::as_str),
+            Some("thinking mode off")
+        );
+
+        // Explicit `on` / `off`.
+        assert!(dispatch(&mut host, "/thinking on"));
+        assert!(host.thinking);
+        assert_eq!(
+            host.info_log.last().map(String::as_str),
+            Some("thinking mode on")
+        );
+
+        assert!(dispatch(&mut host, "/thinking off"));
+        assert!(!host.thinking);
+        assert_eq!(
+            host.info_log.last().map(String::as_str),
+            Some("thinking mode off")
+        );
+
+        // Invalid argument leaves state unchanged and reports usage.
+        assert!(dispatch(&mut host, "/thinking maybe"));
+        assert!(!host.thinking);
+        assert_eq!(
+            host.info_log.last().map(String::as_str),
+            Some("usage: /thinking [on | off]")
+        );
     }
 
     /// A command's NAME is case-insensitive; its ARGUMENT is left exactly as

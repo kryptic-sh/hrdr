@@ -95,6 +95,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/verbose",
         "expand every tool's output (on|off; bare toggles)",
     ),
+    (
+        "/thinking",
+        "show model reasoning blocks (on|off; bare toggles)",
+    ),
     ("/init", "analyze the project and write an AGENTS.md"),
     ("/goal", "set a goal (bare lists; pause, resume, clear)"),
     ("/statusbar", "set status bar (none|truncate|wrap)"),
@@ -148,6 +152,7 @@ pub const HELP_GROUPS: &[(&str, &[&str])] = &[
             "/tools",
             "/background",
             "/verbose",
+            "/thinking",
             "/paste",
         ],
     ),

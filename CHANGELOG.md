@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Separate `thinking` toggle for reasoning blocks.** Added the
+  `thinking = true|false` config key (default `false`), `HRDR_THINKING`
+  environment variable, `--thinking` CLI flag, and `/thinking [on|off]` slash
+  command (bare `/thinking` toggles) so model reasoning blocks can be shown in
+  full without expanding tool output. (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`, `apps/hrdr`).
 - **One messaging seam for every hop to an agent.** `crates/hrdr-agent` gains a
   `seam` module — `Address`, `AgentId`, `Origin`, `Envelope`, `Mailbox`,
   `Transport` and `InProcess`. A channel is an address plus a bounded, ordered,
@@ -17,6 +23,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`/verbose` no longer expands reasoning blocks.** Verbose mode now controls
+  tool-result expansion (and the inference loader) only; reasoning blocks are
+  controlled independently by `/thinking` and per-block click expansion
+  (`thinking_open`). (`crates/hrdr-app`, `crates/hrdr-tui`).
 - **Every message to an agent goes through its `Mailbox`.** The queue's bounds
   and its merge rule live on the mailbox once, and a send it refuses is reported
   back instead of silently dropped: `SendStatus::QueueFull`, or

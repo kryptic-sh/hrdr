@@ -295,10 +295,10 @@ impl super::App {
     }
 
     /// Apply a `/verbose` mode (shared dispatch parses the arg), returning the
-    /// status line. `verbose` is the sticky all-on flag; per-entry
-    /// expansion lives on the Tool entries. On also shows the model's thinking
-    /// (there is no separate `/thinking` toggle any more); off hides it again
-    /// and folds every per-entry expansion back behind its summary.
+    /// status line. `verbose` is the sticky all-on flag for tool results;
+    /// per-entry expansion lives on the tool groups. Off folds every per-entry
+    /// tool expansion back behind its summary (reasoning blocks are controlled
+    /// separately by `/thinking`).
     pub(super) fn apply_tool_expansion(&mut self, mode: hrdr_app::ExpandMode) -> String {
         match mode {
             hrdr_app::ExpandMode::All => {
@@ -308,9 +308,21 @@ impl super::App {
             hrdr_app::ExpandMode::Off => {
                 self.verbose = false;
                 self.tool_groups.clear();
-                self.thinking_open.clear();
                 hrdr_app::expand_msg::OFF.to_string()
             }
+        }
+    }
+    /// Apply a `/thinking` toggle (shared dispatch parses the arg), returning
+    /// the status line. `thinking` is the sticky all-on flag for reasoning
+    /// blocks; off folds every individually opened thought (`thinking_open`)
+    /// back behind its summary.
+    pub(super) fn apply_thinking(&mut self, on: bool) -> String {
+        self.thinking = on;
+        if on {
+            hrdr_app::thinking_msg::ON.to_string()
+        } else {
+            self.thinking_open.clear();
+            hrdr_app::thinking_msg::OFF.to_string()
         }
     }
     /// `/reload` — re-read config (and rediscover commands), applying the runtime bits
@@ -543,6 +555,9 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     fn tool_expansion_on(&self) -> bool {
         self.app.verbose
     }
+    fn thinking(&self) -> bool {
+        self.app.thinking
+    }
     fn clear_conversation(&mut self) {
         self.app.clear_all();
     }
@@ -640,6 +655,9 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     }
     fn set_tool_expansion(&mut self, mode: hrdr_app::ExpandMode) -> String {
         self.app.apply_tool_expansion(mode)
+    }
+    fn set_thinking(&mut self, on: bool) -> String {
+        self.app.apply_thinking(on)
     }
     fn start_compaction(&mut self, instructions: Option<String>) {
         self.app.spawn_compaction(instructions);

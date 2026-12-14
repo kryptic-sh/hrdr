@@ -92,6 +92,12 @@ pub mod expand_msg {
     pub const OFF: &str = "verbose mode off";
 }
 
+/// `/thinking` status lines.
+pub mod thinking_msg {
+    pub const ON: &str = "thinking mode on";
+    pub const OFF: &str = "thinking mode off";
+}
+
 /// `/reload` + hot-reload status lines.
 pub const RELOAD_MANUAL_MSG: &str = "reloaded config (theme, effort, toggles)";
 
