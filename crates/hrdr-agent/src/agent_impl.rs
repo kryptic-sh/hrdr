@@ -1273,8 +1273,8 @@ impl Agent {
     ///
     /// `Err` only when the provider itself does not resolve. The *model* is never
     /// refused here: an unproven absence comes back as
-    /// [`Identity::Unconfirmed`](crate::Identity::Unconfirmed), which only
-    /// [`confirm_identity`](crate::confirm_identity) — and its fresh fetch — may turn
+    /// [`Identity::Unconfirmed`], which only
+    /// [`confirm_identity`] — and its fresh fetch — may turn
     /// into a refusal.
     ///
     /// Resolves the candidate the same way `set_model_ref` will — same providers,

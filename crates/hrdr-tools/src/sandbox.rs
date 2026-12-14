@@ -177,8 +177,8 @@ impl SandboxPolicy {
     /// Writable (mode `Write` only): `cwd`, [`std::env::temp_dir`],
     /// [`session_scratch_dir`], [`tool_output_dir`], the git metadata roots a
     /// linked worktree needs for git to work in it (see
-    /// [`git_metadata_roots`]), an enclosing repository's `.git` directory when
-    /// `cwd` sits below a normal checkout root ([`enclosing_git_dir`]), the
+    /// `git_metadata_roots`), an enclosing repository's `.git` directory when
+    /// `cwd` sits below a normal checkout root (`enclosing_git_dir`), the
     /// package-manager caches ([`package_cache_roots`]), then the caller's
     /// configured `extras`. Every root is run through [`canonicalize_nearest`]
     /// and deduped (a root already under an earlier root is dropped).
@@ -266,7 +266,7 @@ impl SandboxPolicy {
             .collect()
     }
 
-    /// One clause naming the caches [`project_writable_roots`] leaves out, or
+    /// One clause naming the caches [`project_writable_roots`](Self::project_writable_roots) leaves out, or
     /// empty when none were granted. Written to be appended to a sentence.
     pub fn cache_roots_clause(&self) -> &'static str {
         if self.cache_roots.is_empty() {
@@ -670,7 +670,7 @@ fn tool_home(var: &str, fallback: &str, home: Option<&Path>) -> Option<PathBuf> 
 /// Note *where* cargo fails: the download succeeded, and it died writing the
 /// crate into the cache. A build whose dependencies happen to be cached passes,
 /// so this works on a warm machine and fails on a cold one — or the first time a
-/// dependency is added. The npm case is [`sandbox_denial`]'s founding incident
+/// dependency is added. The npm case is [`sandbox_denial_note`]'s founding incident
 /// reproduced exactly.
 ///
 /// One cross-cutting entry does most of the work — `$XDG_CACHE_HOME`, plus
@@ -692,7 +692,7 @@ fn tool_home(var: &str, fallback: &str, home: Option<&Path>) -> Option<PathBuf> 
 /// `$PNPM_HOME` itself (which is pnpm's global *bin* dir; only its `store`
 /// subdirectory is granted). A binary on `PATH` is a persistence vector: the next
 /// command the *user* runs could be the agent's. So `cargo install` and
-/// `go install` fail by default, with [`sandbox_denial`] naming the flag —
+/// `go install` fail by default, with [`sandbox_denial_note`] naming the flag —
 /// installing a tool is machine setup, not project work. Language toolchain
 /// managers (`~/.nvm`, `~/.pyenv`, `~/.rbenv`, `~/.asdf`, uv's managed pythons)
 /// are out for the same reason.
@@ -952,7 +952,7 @@ pub enum OsSandboxBackend {
     /// is exactly [`SandboxMode::Read`]'s shape and needs no filesystem change
     /// to deliver it. Granting writes back to the policy's writable roots is a
     /// second step (labelling those roots Low) and is NOT part of this variant
-    /// yet — see [`low_integrity_args`].
+    /// yet — see `low_integrity_args`.
     LowIntegrity,
     /// Nothing available: the shell runs unconfined and says so.
     None,
@@ -1341,7 +1341,7 @@ fn install_landlock_rules(writable_roots: &[PathBuf]) -> std::io::Result<()> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SEATBELT_PROGRAM: &str = "/usr/bin/sandbox-exec";
 
-/// The hidden argv[1] that puts hrdr into its own confinement wrapper.
+/// The hidden `argv[1]` that puts hrdr into its own confinement wrapper.
 ///
 /// Windows has no `pre_exec`, and a `tokio::process::Command` cannot carry a
 /// custom token, so there is nowhere in the spawn seam to hand the kernel a

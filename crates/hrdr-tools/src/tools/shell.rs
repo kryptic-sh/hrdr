@@ -36,7 +36,7 @@ pub enum Shell {
 impl Shell {
     /// Resolve the session's shell, and **only if it actually runs**. `bash`
     /// comes first on every platform (on Windows, Git Bash — never the WSL
-    /// launcher; see [`Shell::resolved`]); Windows then falls back to PowerShell,
+    /// launcher; see `Shell::resolved`); Windows then falls back to PowerShell,
     /// and every platform finally to POSIX `sh`. `None` when no supported shell
     /// can run.
     ///

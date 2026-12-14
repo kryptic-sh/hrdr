@@ -142,7 +142,7 @@ pub fn command_match_key(name: &str) -> String {
 /// Discover command files across the hrdr/Claude/opencode locations, relative to
 /// `cwd` for project scopes, plus hrdr's built-in commands. Each directory is
 /// walked recursively and a nested file is namespaced by its path
-/// ([`namespaced_name`]). One command per unique name — compared by
+/// (`namespaced_name`). One command per unique name — compared by
 /// [`command_match_key`], so `git/commit` and `git:commit` are the same command,
 /// not two — and the first source in precedence order wins: the built-ins are
 /// appended last, so any user or project file of the same name (e.g. a project's

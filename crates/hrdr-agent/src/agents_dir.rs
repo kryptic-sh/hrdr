@@ -351,7 +351,7 @@ fn agent_model_spec(raw: &str) -> Result<crate::ModelSpec, crate::ModelRefError>
 /// then treats the *original* input as the whole body.
 ///
 /// Shared by `hrdr-agent`'s agent-file frontmatter (which further parses the
-/// returned frontmatter text as YAML via [`split_frontmatter`]) and
+/// returned frontmatter text as YAML via `split_frontmatter`) and
 /// `hrdr-app`'s command files (which parse it as YAML too, via its own
 /// `serde_yaml_ng` call) — the fence-splitting itself, including two
 /// independently-fixed CRLF bugs, used to be duplicated between the two.

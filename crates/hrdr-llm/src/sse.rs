@@ -36,7 +36,7 @@ pub struct SseEvent {
 }
 
 /// Error returned by [`SseDecoder::push`] and [`SseDecoder::finish`] when the
-/// decoder has encountered data exceeding [`MAX_BUFFER_BYTES`] in a single line
+/// decoder has encountered data exceeding `MAX_BUFFER_BYTES` in a single line
 /// or event payload — a broken or hostile server that never terminates a line
 /// or event. The decoder continues to operate (excess bytes are discarded) and
 /// its internal buffers stay bounded; this error signals the caller that the
@@ -102,14 +102,14 @@ impl SseDecoder {
     /// Feed a raw byte chunk.  Call [`Self::drain`] after each push to retrieve
     /// any complete events that these bytes completed.
     ///
-    /// Bytes belonging to a single unterminated line beyond [`MAX_BUFFER_BYTES`]
+    /// Bytes belonging to a single unterminated line beyond `MAX_BUFFER_BYTES`
     /// are discarded rather than buffered — a broken or hostile server that
     /// never sends a newline must not grow memory without bound.
     ///
     /// # Errors
     ///
     /// Returns [`SseOverflow`] when this push caused the decoder to exceed
-    /// [`MAX_BUFFER_BYTES`] in a single line or event payload (or when overflow
+    /// `MAX_BUFFER_BYTES` in a single line or event payload (or when overflow
     /// was already flagged by an earlier call). The excess bytes are discarded
     /// and internal buffers stay bounded, but any [`SseEvent`]s from
     /// [`Self::drain`] since the last successful push may be truncated and must

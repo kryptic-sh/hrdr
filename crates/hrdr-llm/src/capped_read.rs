@@ -26,7 +26,7 @@ pub const MAX_STRUCTURED_JSON_BYTES: usize = 1024 * 1024;
 /// prices, limits and capabilities — and is a different order of magnitude from a
 /// single endpoint's `/v1/models`. It passed 3 MiB some time ago, and the
 /// [`MAX_STRUCTURED_JSON_BYTES`] cap had been silently rejecting it ever since:
-/// [`crate::catalog::fetch`] treats any read error as "no catalog", so the fetch
+/// `crate::catalog::fetch` treats any read error as "no catalog", so the fetch
 /// failed, nothing was cached, and every consumer fell back to whatever it could
 /// derive without one — no context windows, no prices, and a `/model` picker with
 /// nothing but the configured model in it. Nothing said a word.

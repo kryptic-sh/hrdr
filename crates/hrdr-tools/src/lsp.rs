@@ -492,7 +492,7 @@ impl LspRegistry {
     /// first edit, so indexing-heavy servers (rust-analyzer) overlap their
     /// warm-up with the session's first prompt rather than its first edit.
     /// Presence-aware and silent like the lazy path — this is just
-    /// [`Self::client_for`] called early; results land in the same cache.
+    /// `Self::client_for` called early; results land in the same cache.
     pub async fn pre_warm(&self, extensions: &[String]) {
         for ext in extensions {
             let Some(config) = self
@@ -904,7 +904,7 @@ impl LspClient {
     }
 }
 
-/// A `file://` URI back to a path (reverses [`file_uri`]'s escaping).
+/// A `file://` URI back to a path (reverses `file_uri`'s escaping).
 ///
 /// Percent-decodes into a single raw byte buffer for the *whole* string, then
 /// UTF-8-decodes that buffer once at the end — rather than decoding

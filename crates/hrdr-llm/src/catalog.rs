@@ -8,7 +8,7 @@
 //! <https://models.dev/api.json>, keyed `provider → models → model → limit.context`.
 //!
 //! Reads are served from a cache file under the XDG cache dir. The catalog is
-//! fetched only when that file is missing or older than [`CACHE_TTL`], and a
+//! fetched only when that file is missing or older than `CACHE_TTL`, and a
 //! failed fetch falls back to whatever stale copy exists — a context window that
 //! is a few days out of date beats none at all. Callers run this off the UI
 //! thread; it never blocks a frame.
@@ -44,7 +44,7 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// populates it on startup). Never fetches.
 ///
 /// The parsed catalog is memoized per path, keyed by the file's mtime (see
-/// [`cached_read`]): the Anthropic branch consults this on every round —
+/// `cached_read`): the Anthropic branch consults this on every round —
 /// `max_tokens` is `None` by default, so every request pays a full 3.5 MB
 /// read + JSON parse unless the parse is held resident.
 pub fn load_cached() -> Option<Arc<Value>> {
@@ -338,7 +338,7 @@ pub struct ModelCost {
     pub output: f64,
     pub cache_read: Option<f64>,
     /// Rate for prompt tokens **written** into the cache. See
-    /// [`CACHE_WRITE_5M_MULTIPLIER`] for what happens when it's absent.
+    /// `CACHE_WRITE_5M_MULTIPLIER` for what happens when it's absent.
     pub cache_write: Option<f64>,
 }
 

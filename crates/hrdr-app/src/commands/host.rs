@@ -115,7 +115,7 @@ pub trait CommandHost {
     fn model_ref(&self) -> hrdr_agent::ModelRef;
 
     /// Update the displayed identity (the agent itself is switched in the same step
-    /// by [`apply_reference`](crate::commands::model), under its lock).
+    /// by `apply_reference` (`crate::commands::model`), under its lock).
     fn set_model_ref(&mut self, reference: hrdr_agent::ModelRef);
 
     /// The model id alone — for the places that only render it.
@@ -292,7 +292,7 @@ pub trait CommandHost {
     }
     /// Kick off a compaction pass on a background task (runs like a turn:
     /// input queues behind it, cancel aborts it). When it lands the frontend
-    /// shows [`compaction_message`], resets stale context usage, autosaves on
+    /// shows [`crate::commands::compaction_message`], resets stale context usage, autosaves on
     /// success, and resumes queued sends — same semantics in both.
     ///
     /// No "compacting…" announcement precedes it: the frontend's own loader

@@ -636,7 +636,7 @@ fn cost_of(media_type: MediaType, bytes: &[u8]) -> Cost {
 /// after construction — validated once, then only ever read — so there is
 /// nothing for shared ownership to make harder.
 ///
-/// Base64 encoding happens at render time ([`Self::base64`]) rather than at
+/// Base64 encoding happens at render time (`Self::base64`) rather than at
 /// construction: the same attachment can be rendered for any of the three
 /// dialects, and caching the encoding would keep a second copy resident, 4/3
 /// the size of the first, for the whole session.
@@ -738,7 +738,7 @@ impl Attachment {
     ///
     /// An estimate, and per target because the two dialects genuinely differ:
     /// Anthropic charges 28×28 patches under a tier ceiling, OpenAI 32×32
-    /// patches (see [`visual_tokens`]), which is a ~3× spread on a 4K screenshot
+    /// patches (see `visual_tokens`), which is a ~3× spread on a 4K screenshot
     /// and decides when a conversation gets compacted. It is still a budget
     /// estimate rather than a bill — the server's own usage numbers replace it
     /// entirely whenever the endpoint reports any
@@ -748,7 +748,7 @@ impl Attachment {
     /// **Priced here, parsed once.** The expensive half is reading the payload —
     /// walking a JPEG's segment markers, following a 20 MB PDF's
     /// cross-reference chain — and that answer does not depend on the target, so
-    /// it is settled at construction and held as a [`Cost`]. What is left is a
+    /// it is settled at construction and held as a `Cost`. What is left is a
     /// bounded search over patch counts, which this path can afford: it runs
     /// over the whole history every round, and a stored token count could not
     /// survive a `/model` switch to another provider.
@@ -871,7 +871,7 @@ pub enum AttachmentError {
     },
     /// One attachment is over the per-attachment cap in force for its type —
     /// the configured `max_attachment_bytes`, or the provider default (see
-    /// [`per_attachment_limit`]). `limit` is the number actually applied, so the
+    /// `per_attachment_limit`). `limit` is the number actually applied, so the
     /// message names the user's value when they set one.
     TooLarge {
         filename: String,
@@ -978,7 +978,7 @@ fn per_attachment_limit(media_type: MediaType, max_attachment_bytes: Option<usiz
 ///
 /// `max_attachment_bytes` is the user's configured per-attachment ceiling
 /// (`max_attachment_bytes` in config, `$HRDR_MAX_ATTACHMENT_BYTES`), or `None`
-/// for the provider defaults — see [`per_attachment_limit`].
+/// for the provider defaults — see `per_attachment_limit`.
 ///
 /// **The unknown model is allowed through.** hrdr points at llama.cpp, vLLM,
 /// Ollama and any other OpenAI-compatible endpoint, and none of their model ids

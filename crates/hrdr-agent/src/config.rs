@@ -210,7 +210,7 @@ pub const DEFAULT_PRESERVE_RECENT_TOKENS: u32 = 8_000;
 /// Every problem found while loading config, accumulated so the user can fix
 /// them all at once instead of one boot at a time.
 ///
-/// See the [module docs](self) for the error-vs-warning policy: `errors` come
+/// See the config module docs for the error-vs-warning policy: `errors` come
 /// from config-file values (refuse to start), `warnings` from `HRDR_*` env
 /// overrides (report, then keep the current value).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -259,7 +259,7 @@ impl ConfigDiagnostics {
 /// A proactive-compaction size (`auto_compact_size`): a share of the model's
 /// context window (`"50%"`) or an absolute token count (`100000`).
 ///
-/// Not persisted in a session and not part of [`SessionState`] — it is config,
+/// Not persisted in a session and not part of [`crate::SessionState`] — it is config,
 /// re-parsed on every load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoCompactSize {
@@ -404,13 +404,13 @@ impl LaunchOverrides {
 /// The model identity — WHICH model at WHICH provider — is the single
 /// [`model`](Self::model) field. `base_url` / `api_key` / `api_version` /
 /// `headers` are **derived** from it: they are the cached output of
-/// [`resolve`] for that identity, not four independently-authoritative settings.
+/// [`crate::resolve`] for that identity, not four independently-authoritative settings.
 /// Writing one of them by hand does not change which model is in force; changing
 /// the identity re-derives all of them together.
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
     /// DERIVED from [`model`](Self::model) (see the struct docs): the endpoint
-    /// [`resolve`] produced for its provider — a built-in preset, or the
+    /// [`crate::resolve`] produced for its provider — a built-in preset, or the
     /// `[providers.<name>]` table that defines the provider. Nothing outside a
     /// provider definition can set it: there is no `--base-url`, no
     /// `$HRDR_BASE_URL`, and no free-floating `base_url` in config.toml. That is
@@ -462,7 +462,7 @@ pub struct AgentConfig {
     /// "X of Y" and the auto-compaction trigger.
     ///
     /// An override, and the top of the precedence: it wins over the window derived
-    /// from `(endpoint, model)` (see [`ResolvedModel::context_window`]) and over an
+    /// from `(endpoint, model)` (see [`crate::ResolvedModel::context_window`]) and over an
     /// endpoint probe. `None` = nothing configured; the agent derives or probes one.
     pub context_window: Option<u32>,
     /// Output-token cap (`max_tokens`). Required by the native Anthropic backend
@@ -630,7 +630,7 @@ pub struct AgentConfig {
     /// Token budget for the verbatim tail kept through compaction
     /// (`preserve_recent_tokens`). Default [`DEFAULT_PRESERVE_RECENT_TOKENS`].
     pub preserve_recent_tokens: u32,
-    /// MCP servers from `[[mcp]]` config; connected by [`Agent::connect_mcp`].
+    /// MCP servers from `[[mcp]]` config; connected by [`crate::Agent::connect_mcp`].
     pub mcp: Vec<McpServerConfig>,
     /// Prompt-caching mode: `off`, `on` (alias `ephemeral`), or `auto` (default).
     /// `auto` emits `cache_control` breakpoints for remote endpoints and skips
@@ -677,7 +677,7 @@ pub struct AgentConfig {
     /// (guardrails, pre/post-tool hooks, the cost ceiling) deliberately still
     /// applies: those constrain *tool calls*, and a sub-agent makes those too.
     ///
-    /// Set only by [`subagent_base_config`]; never configurable.
+    /// Set only by `subagent_base_config`; never configurable.
     pub delegated: bool,
     /// Override the base memory directory (default `<XDG data>/memory`) — point
     /// hrdr at another tool's memory store. The `projects/<cwd-slug>/` and
@@ -708,7 +708,7 @@ pub struct AgentConfig {
     /// default set. Takes precedence over [`read_only`](Self::read_only).
     pub allowed_tools: Option<Vec<String>>,
     /// Scope this (sub-)agent to the read-only tools (see
-    /// [`ToolRegistry::read_only_names`]). Ignored when `allowed_tools` is set.
+    /// [`hrdr_tools::ToolRegistry::read_only_names`]). Ignored when `allowed_tools` is set.
     pub read_only: bool,
     /// Filesystem confinement for this *session* (`sandbox`, `$HRDR_SANDBOX`,
     /// `--sandbox`/`--no-sandbox`). This is the session **default**, not the mode
@@ -1015,7 +1015,7 @@ pub struct LspFileConfig {
     /// How long an `auto`-mode server may sit unused before it is stopped, in
     /// seconds (default [`DEFAULT_LSP_IDLE_SECS`]); `0` never stops one.
     pub idle_secs: Option<u64>,
-    /// **Removed**, kept only to reject it — see [`HookEntry::timeout_ms`].
+    /// **Removed**, kept only to reject it — see [`HookConfig::timeout_ms`].
     pub wait_ms: Option<u64>,
     /// Custom servers (`[[lsp.servers]]`), consulted before the built-ins so
     /// they win for their extensions.
@@ -1632,7 +1632,7 @@ impl AgentConfig {
 }
 
 /// [`AgentConfig::resolve_provider`] against a bare provider table — the form
-/// [`resolve_in`] and a live [`Agent`] need (neither holds a whole config).
+/// [`crate::resolve_in`] and a live [`crate::Agent`] need (neither holds a whole config).
 ///
 /// BOTH sides of the lookup go through [`ProviderName`], the one owner of what a
 /// provider name *is*. The map is keyed canonically ([`canonical_providers`] rekeys
@@ -1746,7 +1746,7 @@ pub fn provider_alias_collision_error(text: &str, path: &std::path::Path) -> Opt
 /// injected into it. The URL alone is not enough — a `[providers.*]` entry aimed
 /// at the Codex URL resolves `Custom` and never earns the account's credentials.
 ///
-/// [`ResolvedModel::is_codex_oauth`] is the same test, asked of a resolved model.
+/// [`crate::ResolvedModel::is_codex_oauth`] is the same test, asked of a resolved model.
 pub fn is_codex_oauth(kind: ResolvedProviderKind, base_url: &str) -> bool {
     kind == ResolvedProviderKind::ChatGptOAuth && base_url == CHATGPT_CODEX_BASE_URL
 }
@@ -2811,7 +2811,7 @@ pub(crate) fn is_openrouter(base_url: &str) -> bool {
 /// existing keys, ordering, and comments. Returns the file path.
 ///
 /// Errors (and changes nothing on disk) when the existing file is not valid
-/// TOML — see [`persist_setting_at`].
+/// TOML — see `persist_setting_at`.
 pub fn persist_setting(
     key: &str,
     value: ConfigValue,
@@ -2826,7 +2826,7 @@ pub fn persist_setting(
 /// Remove `key` from the user config file (if present). Returns the file path.
 ///
 /// Errors (and changes nothing on disk) when the existing file is not valid
-/// TOML — see [`remove_setting_at`].
+/// TOML — see `remove_setting_at`.
 pub fn remove_setting(key: &str, unix_style_paths: bool) -> Result<std::path::PathBuf> {
     let path =
         config_file_path().ok_or_else(|| anyhow::anyhow!("no HOME to locate the config file"))?;

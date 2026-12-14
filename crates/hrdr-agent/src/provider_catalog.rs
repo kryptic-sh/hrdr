@@ -73,7 +73,7 @@ fn cache_path(provider: &str) -> Option<PathBuf> {
 /// `None` means **unknown** (never fetched, unreadable, or the provider has no
 /// listing endpoint), which a caller must not confuse with "serves nothing": the
 /// picker falls back to the models.dev catalog for those, rather than showing an
-/// empty provider. A cache older than [`PROVIDER_MODELS_TTL`] is still served —
+/// empty provider. A cache older than `PROVIDER_MODELS_TTL` is still served —
 /// a day-old list beats none, and [`refresh_all`] is already replacing it.
 pub fn cached_models(provider: &str) -> Option<Vec<String>> {
     let path = cache_path(provider)?;

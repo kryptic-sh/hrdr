@@ -1465,7 +1465,7 @@ pub(crate) fn apply_task_overrides(
 /// switch the identity — endpoint, auth, headers, and `api-version` follow it — so
 /// the agent can run on a **different provider**, then set the persona, tool
 /// scope, and runtime knobs. Used both for delegated sub-agents (with a
-/// [`subagent_base_config`] base) and for `--agent` primary mode (applied directly
+/// `subagent_base_config` base) and for `--agent` primary mode (applied directly
 /// onto the main config, keeping delegation + MCP).
 pub fn config_for_agent_profile(
     base: &AgentConfig,
@@ -3281,7 +3281,7 @@ impl Agent {
 
     /// Number of background sub-agent tasks currently tracked (running or
     /// recently finished but not yet reaped). Finished handles are reaped
-    /// lazily here and in [`spawn_background`], so the count reflects live
+    /// lazily here and in `spawn_background`, so the count reflects live
     /// tasks after the reap.
     pub fn bg_handle_count(&self) -> usize {
         if let Ok(mut v) = self.bg_handles.lock() {

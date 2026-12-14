@@ -482,7 +482,7 @@ pub(crate) const ELIDE_TOOL_RESULT_BYTES: usize = 400;
 /// too big for the context window.
 ///
 /// A type rather than an index because advancing the ladder and running out of
-/// it are one decision: [`next`](Self::next) returns `None` at the end, where an
+/// it are one decision: `Self::next` returns `None` at the end, where an
 /// increment sitting beside a separate `<` bound could drift from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShrinkStage {
@@ -1612,7 +1612,7 @@ impl Agent {
     ///
     /// Called by a frontend on its idle tick. A headless run has no idle period
     /// and never calls it; a turn's own compaction is
-    /// [`Self::maybe_self_compact`]. The two triggers cannot fire for the same
+    /// `Self::maybe_self_compact`. The two triggers cannot fire for the same
     /// history: `compact` replaces it and clears the readings both judge.
     pub async fn maybe_compact_expiring_cache<F: FnMut(AgentEvent)>(
         &mut self,

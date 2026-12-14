@@ -216,7 +216,7 @@ impl UiConfig {
     /// Warn about unrecognized enum-like settings, naming the valid options for
     /// each (`icons`, `glyph_mode`, `color`, `statusbar`,
     /// `statusbar_renderer`). A warning, not an error: the setting falls back to
-    /// its default (see the [module docs](self)). Checks the resolved value, so
+    /// its default (see the config module docs). Checks the resolved value, so
     /// it covers both the config file and `HRDR_*` env.
     pub fn validate(&self) -> Vec<String> {
         /// Recognized spellings for one setting, and the canonical options to

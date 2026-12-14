@@ -416,7 +416,7 @@ fn to_local_datetime(
 
 /// Spawn a scheduler task for every cron in `ctx.crons` that does not already
 /// have one — idempotent, so it is safe to call on every resume and after each
-/// `cron create` (the create path arms just its own cron via [`arm_cron`]).
+/// `cron create` (the create path arms just its own cron via `arm_cron`).
 pub fn arm_crons(ctx: &ToolContext) {
     let ids: Vec<u64> = {
         let crons = ctx

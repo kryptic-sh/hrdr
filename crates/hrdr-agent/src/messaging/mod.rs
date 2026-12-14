@@ -159,7 +159,7 @@ impl Messaging {
     }
 
     /// Only kernel-authenticated live probes are returned. At most
-    /// [`PROBE_CONCURRENCY`] probes run at once, so discovery opens a bounded
+    /// `PROBE_CONCURRENCY` probes run at once, so discovery opens a bounded
     /// number of connections rather than one per registry candidate.
     ///
     /// A candidate whose probe fails twice — unreachable, or a session speaking
@@ -259,7 +259,7 @@ impl Messaging {
         self.shared.state.lock().unwrap().stopped_by.clone()
     }
 
-    /// The last [`RECENT_CONNECTIONS`] connection events, oldest first, each
+    /// The last `RECENT_CONNECTIONS` connection events, oldest first, each
     /// stamped with the milliseconds since the runtime started: every accept
     /// with its peer's pid, and how each connection ended while the runtime
     /// served — what it was answered, or the step it failed at and why. The

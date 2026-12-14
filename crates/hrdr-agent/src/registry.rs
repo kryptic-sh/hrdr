@@ -401,7 +401,7 @@ pub struct AgentEntry {
     /// addressable for one more prompt. See [`Retention`].
     ///
     /// Kept on the entry rather than in a side map because it is a property of
-    /// *this* run: [`AgentEntry::disposable`] decides retention from it, and
+    /// *this* run: `AgentEntry::disposable` decides retention from it, and
     /// `task_cancel` stamps it for a run it aborted mid-flight.
     pub retention: Retention,
 }
@@ -528,7 +528,7 @@ impl AgentRegistry {
     /// Move the retention window away from the configured default.
     ///
     /// [`Agent::new`](crate::Agent::new) sets it from
-    /// [`AgentConfig::subagent_retention_window`], and the frontend re-resolves it
+    /// [`crate::AgentConfig::subagent_retention_window`], and the frontend re-resolves it
     /// on a config reload for what comes next: a run that settles afterwards, and
     /// which transcripts the sweep is told to keep. A wait already inside
     /// [`Self::await_steer`] keeps the window it read when it started, and a
@@ -556,7 +556,7 @@ impl AgentRegistry {
     /// Move the finished-command window away from the configured default.
     ///
     /// [`Agent::new`](crate::Agent::new) sets it from
-    /// [`AgentConfig::command_retention_window`], and the frontend re-resolves it
+    /// [`crate::AgentConfig::command_retention_window`], and the frontend re-resolves it
     /// on a config reload: the next `drain_background` prunes by the window the
     /// file now names, which is where the policy is read — the agent's
     /// `drain_background` holds no window of its own. Public for tests too, which
@@ -1057,7 +1057,7 @@ impl AgentRegistry {
 
     /// Attach a durable transcript writer to agent `key` at `path`, if it does not
     /// already have one. Opens the file in **append** mode
-    /// ([`crate::transcript_log::TranscriptLog::append`]): the main
+    /// (`crate::transcript_log::TranscriptLog::append`): the main
     /// agent's id is stable across resumes, so a resumed session continues its
     /// existing jsonl rather than starting a second one.
     ///
@@ -1097,7 +1097,7 @@ impl AgentRegistry {
     }
 
     /// A turn is starting on agent `key`: start its clock.
-    /// Returns the generation this turn owns — see [`Self::turns`]. Callers that
+    /// Returns the generation this turn owns — see `Self::turns`. Callers that
     /// only want the state change (a frontend faking a turn, a test) can drop it.
     pub fn begin_turn(&self, key: u64) -> u64 {
         let generation = {
@@ -1265,9 +1265,9 @@ impl AgentRegistry {
 
     /// After a turn ends: if another message is already queued for `key`, keep the
     /// agent running (the next `run` drains it as the opening) and return
-    /// [`TurnEnd::Continue`]; otherwise mark it idle (running = false, clock
+    /// `TurnEnd::Continue`; otherwise mark it idle (running = false, clock
     /// stopped, finished at now, owed a fresh report) and hand back the retention
-    /// marker the run's task waits on — [`TurnEnd::Retained`].
+    /// marker the run's task waits on — `TurnEnd::Retained`.
     ///
     /// It does NOT pop (a queue-driven `run` drains the opening itself), it only
     /// decides continue-vs-settle under the entry lock — so a steer arriving
@@ -1338,7 +1338,7 @@ impl AgentRegistry {
     /// Wait for a prompt to land on settled agent `key` before `window` closes.
     ///
     /// `notify` is the marker [`Self::continue_or_finish`] handed back with
-    /// [`TurnEnd::Retained`]; [`Self::send_prompt`] fires it, so a prompt arriving
+    /// `TurnEnd::Retained`; [`Self::send_prompt`] fires it, so a prompt arriving
     /// the instant before this starts waiting still wakes it. Returns `true` when a
     /// message is queued to run as the next turn, `false` when the window closed
     /// (the marker is dropped, so a later prompt is refused rather than queued into

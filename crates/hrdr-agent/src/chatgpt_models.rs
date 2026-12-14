@@ -179,7 +179,7 @@ fn is_unsupported_feature(feature: &str) -> bool {
 /// order. Tolerant: unknown fields are ignored and missing optional fields
 /// defaulted. Hidden rows remain available for explicit selection and capability
 /// lookup; picker/list callers filter `picker_visible`. Rows with an empty slug or
-/// a feature hrdr cannot serve ([`UNSUPPORTED_FEATURES`]) are dropped.
+/// a feature hrdr cannot serve (`UNSUPPORTED_FEATURES`) are dropped.
 ///
 /// Errors only on a structurally malformed payload (no models array at all), so
 /// the caller can distinguish "parsed, possibly empty" from "not a catalog".

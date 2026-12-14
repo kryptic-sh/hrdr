@@ -77,7 +77,7 @@ fn oauth_http_client() -> Result<reqwest::Client> {
 
 /// Generate a PKCE `(verifier, challenge)` pair.
 ///
-/// The verifier is [`PKCE_VERIFIER_LEN`] characters drawn from the unreserved
+/// The verifier is `PKCE_VERIFIER_LEN` characters drawn from the unreserved
 /// set `[A-Za-z0-9-._~]`. The challenge is `base64url-nopad(SHA-256(verifier))`
 /// (the S256 method).
 pub fn generate_pkce() -> (String, String) {
@@ -322,7 +322,7 @@ fn html_escape(s: &str) -> String {
 /// parameter embedded in the `callback_url` you hand it (per OpenRouter's OAuth
 /// upgrade — the flow has no separate top-level `state` param the way OpenAI's
 /// does). It appends `code` to this URL on redirect, so the callback returns as
-/// `…/auth/callback?state=<state>&code=<code>` and [`parse_callback`] verifies
+/// `…/auth/callback?state=<state>&code=<code>` and `parse_callback` verifies
 /// the round-trip. `state` is base64url ([`generate_state`]), so it is already
 /// URL-safe and needs no extra encoding here.
 pub fn openrouter_callback_url(port: u16, state: &str) -> String {
@@ -543,7 +543,7 @@ fn decode_jwt_claims(token: &str) -> Option<serde_json::Value> {
 /// Stored OAuth credentials for one provider.
 ///
 /// This is the public type callers use. In the unified store it is persisted as
-/// an [`AuthEntry::Oauth`](crate::auth_store) `oauth` entry, with a lossless
+/// an `AuthEntry::Oauth` (`crate::auth_store`) `oauth` entry, with a lossless
 /// conversion in both directions.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct OAuthCreds {
@@ -583,7 +583,7 @@ pub fn load_oauth(provider: &str) -> Option<OAuthCreds> {
 /// its credential in the same slot the merged `openai` provider reads. For every
 /// other kind it returns the exact `name` unchanged.
 ///
-/// The canonicalization is driven by the trusted [`ResolvedProviderKind`],
+/// The canonicalization is driven by the trusted [`crate::ResolvedProviderKind`],
 /// never by the provider spelling or its `base_url`. A custom-shadow call
 /// (kind `Custom`) therefore never resolves to the built-in `openai` slot,
 /// even when spelled `openai`/`chatgpt` — it reads/writes its own exact-name

@@ -229,7 +229,7 @@ pub fn capability_sections(
 /// hrdr-authored part of the prompt, with nothing project- or session-specific.
 ///
 /// Kept as one function because most callers (and every test that asserts on
-/// prompt *content*) want the whole thing; [`crate::build_system_prompt_sections`]
+/// prompt *content*) want the whole thing; `crate::build_system_prompt_sections`
 /// instead pushes the pieces separately so the volatile content can be
 /// interleaved between them.
 pub fn render_system(tools: &ToolRegistry, delegated: bool) -> Result<String> {
@@ -1249,9 +1249,9 @@ fn apply_doc(
 /// directory, one answer, one file. The global file is unaffected — it is the
 /// operator's own and arrives through its own section.
 ///
-/// Both files are cut at [`AGENTS_IGNORE_MARKER`] if they carry one, and the
+/// Both files are cut at `AGENTS_IGNORE_MARKER` if they carry one, and the
 /// cap is measured on what is left. Reading is bounded by
-/// [`MAX_AGENTS_SCAN_BYTES`]: a file that fills and overflows that window and
+/// `MAX_AGENTS_SCAN_BYTES`: a file that fills and overflows that window and
 /// its two-byte lookahead without a marker is skipped as unscanned — hrdr
 /// stopped there and says so, rather than asserting an injected amount it never
 /// measured — while one whose prefix above the marker trims to nothing is

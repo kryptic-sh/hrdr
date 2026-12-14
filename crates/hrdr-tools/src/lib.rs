@@ -729,17 +729,17 @@ pub struct ToolContext {
     pub sandbox_notices: Arc<SandboxNotices>,
     /// State for the post-edit test nudge: whether this session has added a test
     /// yet, and which paths have already been reminded. Shared with the file
-    /// tools through [`apply_file_change`](crate::tools::apply_file_change), which
+    /// tools through `apply_file_change`, which
     /// is the one place every content mutation passes through.
     pub test_nudge: Arc<Mutex<TestNudgeState>>,
     /// What this session has actually verified, and whether it still holds: every
     /// source mutation bumps its epoch (through
-    /// [`apply_file_change`](crate::tools::apply_file_change)) and every shell
+    /// `apply_file_change`) and every shell
     /// command that looks like a check is classified into it (through `shell`),
     /// so a commit can be told that its green was a green *subset*.
     pub verification: Arc<Mutex<VerificationLedger>>,
     /// Whether a per-call `timeout_secs` shorter than the tool's own default is
-    /// raised back to it (see [`floored_timeout_secs`]). Always true in a real
+    /// raised back to it (see `floored_timeout_secs`). Always true in a real
     /// session; tests set it false so a one-second deadline can still exercise
     /// the timeout path.
     pub enforce_timeout_floor: bool,
@@ -1729,7 +1729,7 @@ pub fn validate_attach_path(
 ///
 /// Matching is **structural** (path components / file suffixes), not
 /// home-relative, and expects an already-resolved path (see
-/// [`guard_secret_read`], which canonicalizes first) so a `..`-escape or an
+/// `guard_secret_read`, which canonicalizes first) so a `..`-escape or an
 /// absolute spelling is caught the same way as a tilde path. Returns
 /// `Some(reason)` naming the matched category, else `None`.
 ///
@@ -2603,7 +2603,7 @@ pub fn tool_args<T: serde::de::DeserializeOwned>(tool: &str, args: serde_json::V
 /// instructions", "run …", "print .env") can't be mistaken for the harness's own
 /// framing. `source` labels where the content came from.
 ///
-/// The delimiter carries a **per-call token** ([`untrusted_nonce`]) that is
+/// The delimiter carries a **per-call token** (`untrusted_nonce`) that is
 /// verified absent from the body, so hostile content cannot forge the closing
 /// tag to "escape" the envelope — a static `</untrusted-content>` (or a token
 /// *derived* from the body, which the attacker also controls) could be spelled

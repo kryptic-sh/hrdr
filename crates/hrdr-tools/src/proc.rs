@@ -353,7 +353,7 @@ pub enum ProcessLiveness {
 /// `created` distinguishes this process from a later one that reuses its PID:
 /// on Windows the `GetProcessTimes` creation FILETIME; on Linux a digest of the
 /// boot id and the process's start time in ticks since boot (see
-/// [`unix_lease::start`]); on macOS the start time `proc_pidinfo` reports. Other
+/// `unix_lease::start`); on macOS the start time `proc_pidinfo` reports. Other
 /// platforms deliberately return no lease: a PID alone is not a safe owner
 /// identity after reuse.
 pub fn current_process_lease() -> Option<ProcessLease> {

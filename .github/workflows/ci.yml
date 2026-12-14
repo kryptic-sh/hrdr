@@ -130,6 +130,11 @@ jobs:
       - run:
           cargo clippy --workspace --all-targets --all-features --locked -- -D
           warnings
+      - name: rustdoc
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --all-features --locked
 
   machete:
     name: cargo-machete (unused deps)

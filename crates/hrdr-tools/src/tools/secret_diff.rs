@@ -232,7 +232,7 @@ impl DiffRedactor {
 /// `pub` (re-exported from the crate root) for a caller that has a whole diff in
 /// hand. `shell` cannot use it — it ingests one line at a time as the command
 /// streams — so it runs the same state machine incrementally over
-/// [`diff_section_path`]; the two must stay in step, and
+/// `diff_section_path`; the two must stay in step, and
 /// `a_secret_diff_is_redacted_line_by_line_too` is what keeps them there.
 pub fn redact_secret_diffs(output: &str) -> String {
     let mut out = String::with_capacity(output.len());

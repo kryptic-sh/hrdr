@@ -918,7 +918,7 @@ fn project_lsp_extensions(cwd: &std::path::Path) -> Vec<String> {
 /// (`zen`, `claude`); handing it the raw name matched nothing and silently fell
 /// back to the smallest window any provider reported for the id.
 ///
-/// Thin entry point: the rule itself lives in [`resolve::derived_context_window`],
+/// Thin entry point: the rule itself lives in `resolve::derived_context_window`,
 /// which [`resolve`] also uses — one implementation, so the seam and the call
 /// sites can never disagree about a model's window.
 pub fn context_window_for(provider: Option<&str>, base_url: &str, model: &str) -> Option<u32> {
@@ -1694,11 +1694,11 @@ fn timestamped_user_message(text: impl Into<String>) -> ChatMessage {
     ChatMessage::user(format!("[{now}] {}", text.into()))
 }
 
-/// Strip the leading `[timestamp] ` prefix that [`timestamped_user_message`]
+/// Strip the leading `[timestamp] ` prefix that `timestamped_user_message`
 /// adds. The stamp is for the model; anything that shows a user turn's text to
 /// a human (deriving a session name, a picker label) should strip it first.
 ///
-/// Only strips a `[...]` group that actually parses as [`USER_TIMESTAMP_FMT`],
+/// Only strips a `[...]` group that actually parses as `USER_TIMESTAMP_FMT`,
 /// so a user message that genuinely begins with its own bracketed text is left
 /// untouched.
 pub fn strip_user_timestamp(content: &str) -> &str {

@@ -2,7 +2,7 @@
 //!
 //! Layout: a scrolling transcript (assistant text, reasoning, tool calls) above
 //! a vim-keybound input pane. The agent runs on a background task; its
-//! [`AgentEvent`]s stream over a channel and the UI selects them against
+//! [`hrdr_agent::AgentEvent`]s stream over a channel and the UI selects them against
 //! crossterm's async `EventStream`, so input stays responsive during a turn.
 //!
 //! Workflow: type in the input (Insert mode), `Esc` to Normal, `Enter` to send.

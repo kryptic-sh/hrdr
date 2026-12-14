@@ -36,7 +36,7 @@ const FIRST_BACKOFF: Duration = Duration::from_secs(5);
 /// Ceiling on the wait before the next attempt.
 ///
 /// It caps the doubling backoff *and* a server's own `Retry-After`
-/// ([`retry_after_hint`], [`crate::client::retry_after_from_headers`]) — the
+/// ([`retry_after_hint`], `crate::client::retry_after_from_headers`) — the
 /// same number on purpose, not a coincidence: it is the longest this process is
 /// willing to sit idle inside one turn, whoever proposed the delay. Raising one
 /// without the other would mean a hostile (or merely optimistic) `Retry-After`

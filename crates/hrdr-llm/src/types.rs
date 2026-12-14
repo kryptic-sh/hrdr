@@ -126,7 +126,7 @@ pub struct ChatMessage {
     pub anthropic_thinking_blocks: Vec<serde_json::Value>,
     /// OpenAI **Responses API** reasoning items (`{"type":"reasoning", "id",
     /// "summary", "encrypted_content"}`), captured verbatim off the stream in
-    /// [`crate::codex`] and replayed verbatim in the next request's `input[]`.
+    /// `crate::codex` and replayed verbatim in the next request's `input[]`.
     ///
     /// Deliberately *not* merged with `anthropic_thinking_blocks`: they are
     /// different wire objects, and one shared field would let an Anthropic
@@ -658,7 +658,7 @@ pub struct ChatChunk {
     pub anthropic_thinking_blocks: Vec<serde_json::Value>,
     /// Complete Responses API reasoning items accumulated during streaming
     /// (emitted as a single synthetic chunk after the byte loop, in stream
-    /// order). Only populated on the [`crate::codex`] path; ignored by the
+    /// order). Only populated on the `crate::codex` path; ignored by the
     /// OpenAI path via `#[serde(skip)]`. Never serialized.
     #[serde(skip)]
     pub responses_reasoning_items: Vec<serde_json::Value>,

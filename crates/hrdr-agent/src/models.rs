@@ -485,7 +485,7 @@ pub fn model_for_provider_in(
 }
 
 /// [`model_for_provider`] for a provider that is already resolved (a caller
-/// holding a [`ResolvedProvider`] rather than the config it came from). One
+/// holding a [`crate::ResolvedProvider`] rather than the config it came from). One
 /// implementation of the chain; this is it.
 pub fn model_for_resolved_provider(
     provider: &ProviderName,
@@ -567,7 +567,7 @@ pub struct AvailableModel {
 /// and `hrdr models`.
 ///
 /// Same two sources, same precedence and same anonymous narrowing as the `/model`
-/// picker ([`choices_from`]) — this and the picker must not be able to disagree
+/// picker (`choices_from`) — this and the picker must not be able to disagree
 /// about what is runnable, or `hrdr models` prints identities that `/model`
 /// refuses to offer and the agent's `models` tool proposes ones that 401.
 pub fn available_models(config: &AgentConfig, active: Option<&str>) -> Vec<AvailableModel> {

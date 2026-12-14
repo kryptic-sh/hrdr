@@ -13,7 +13,7 @@
 //! read no documentation remembers nothing. So the isolation moved to where it cannot
 //! be forgotten: a **life-before-main constructor**.
 //!
-//! [`sandbox_user_state`] is a `#[ctor]`. Any binary that links this crate runs it at
+//! `sandbox_user_state` is a `#[ctor]`. Any binary that links this crate runs it at
 //! load, before `main`, before the test harness has spawned a single thread — which is
 //! also the only moment `std::env::set_var` is sound (it is `unsafe` in edition 2024
 //! and racy once threads exist). It points `$HOME` and all four XDG roots at a
@@ -249,7 +249,7 @@ fn ipc_parent_for(root: &Path, pid: u32) -> PathBuf {
 /// A private temp dir inside this process's sandbox root rather than the system
 /// temp dir — what a test hands to [`defer_tempdir`] should come from here, so
 /// that a run whose exit dtors never ran leaves it where the next run's sweep
-/// reclaims it (see [`hold_sandbox_alive`]).
+/// reclaims it (see `hold_sandbox_alive`).
 pub fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(sandbox_root().join("tmp")).expect("a sandbox temp dir is creatable")
 }

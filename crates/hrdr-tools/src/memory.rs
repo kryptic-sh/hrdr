@@ -33,7 +33,7 @@
 //! `---` that never closes — is an **error**, never a silent empty memory: `view`
 //! and `edit` fail with the file name and the parser's own line/column, `write`
 //! still replaces the file (preserving the unparsable original as a `.bak`), and
-//! [`load_memories`] skips it while reporting the skip in the index, in
+//! `load_memories` skips it while reporting the skip in the index, in
 //! `search`, and in the scope listing. A file with **no** frontmatter (legacy
 //! Claude Code / OKF notes) is a different, supported input, not malformed YAML:
 //! it is read as `type: reference`, with `description` inferred from its first
@@ -41,7 +41,7 @@
 //!
 //! A `description` may therefore contain newlines. The stored value keeps them;
 //! every line-oriented renderer (the `MEMORY.md` index, `search`, recall
-//! headers) flattens through [`flatten_line`] at the point it prints.
+//! headers) flattens through `flatten_line` at the point it prints.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};

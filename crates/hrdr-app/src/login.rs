@@ -353,7 +353,7 @@ impl LoginWizard {
     /// Whether the wizard is currently waiting for the API key line: the
     /// frontend should mask the input pane while this is `true` (the key
     /// itself is already kept out of history/transcript/session — see
-    /// [`Self::enter_key`] — but it was still fully visible on screen as
+    /// `Self::enter_key` — but it was still fully visible on screen as
     /// typed).
     pub fn wants_secret_input(&self) -> bool {
         matches!(self.step, Step::Key { .. })
@@ -444,7 +444,7 @@ impl LoginWizard {
 /// here (`Err`) instead of capturing the browser's redirect.
 ///
 /// `Ok(None)` only when `name` is not a browser-login provider (caller should have
-/// routed via the chosen row's [`LoginRoute`] first; see [`browser_login_provider`]).
+/// routed via the chosen row's [`LoginRoute`] first; see `browser_login_provider`).
 pub fn browser_login_start(
     name: &str,
     login_id: u64,

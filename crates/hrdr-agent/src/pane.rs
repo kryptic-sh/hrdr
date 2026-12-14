@@ -318,7 +318,7 @@ impl PaneSet {
     }
 
     /// The session agent's pane. Its transcript is the session's — the one that is
-    /// saved and restored. Always present (see [`PaneSet::panes`]).
+    /// saved and restored. Always present (see `PaneSet::panes`).
     pub fn main(&self) -> &Pane {
         &self.panes[0]
     }

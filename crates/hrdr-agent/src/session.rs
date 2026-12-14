@@ -320,7 +320,7 @@ pub struct SessionState {
     pub cwd: String,
     /// The chat history the model sees (the `Agent` is its runtime owner).
     ///
-    /// Serialized through [`persisted_messages`], not `Message`'s own impl —
+    /// Serialized through `persisted_messages`, not `Message`'s own impl —
     /// that one is the OpenAI wire format and drops the model's thinking.
     #[serde(default, with = "persisted_messages")]
     pub messages: Vec<Message>,
@@ -382,13 +382,13 @@ pub struct SessionState {
     pub subagent_runs: Vec<PersistedSubagentRun>,
     /// Attachment references read out of the file, one entry per message that
     /// had any — the bytes themselves live in the blob store beside it
-    /// ([`crate::attachment_store`]).
+    /// (`crate::attachment_store`).
     ///
     /// Transient, and never serialized from here: [`Session::load_path`] takes
     /// this the moment it has a path to resolve against, turns each reference
     /// back into a real `Attachment` on `messages`, and leaves it empty. The
     /// *write* side never reads it either — a save describes the attachments
-    /// actually on the messages (see [`SessionBody`]), so a message whose
+    /// actually on the messages (see `SessionBody`), so a message whose
     /// attachment was dropped stops being described.
     #[serde(skip)]
     pub attachment_refs: Vec<crate::MessageAttachments>,
@@ -815,7 +815,7 @@ pub const MAX_SESSION_FILE_BYTES: u64 = 100 * 1024 * 1024;
 /// A saved conversation: file metadata plus the [`SessionState`] it carries.
 ///
 /// `Serialize` is hand-written rather than derived so that there is exactly ONE
-/// on-disk shape ([`SessionBody`]): serializing a `Session` directly and letting
+/// on-disk shape (`SessionBody`): serializing a `Session` directly and letting
 /// [`Session::save`] write it must not be able to produce different files, and a
 /// derived impl would have quietly omitted the attachment references (which are
 /// derived from the messages, not stored on the struct).
@@ -885,7 +885,7 @@ struct SessionBody<'a> {
     updated: u64,
     /// Where each message's attachments are stored — the message's index, plus
     /// the name, media type, length and SHA-256 that names the blob
-    /// ([`crate::attachment_store`]). The bytes are NOT here: a session file is
+    /// (`crate::attachment_store`). The bytes are NOT here: a session file is
     /// rewritten on every tool round, and inlining base64 would re-serialize
     /// them all every time.
     ///
@@ -1904,7 +1904,7 @@ pub fn resolve_session(cwd: &str, arg: &str, unix_style_paths: bool) -> Option<(
 /// crash or error leaves no permanent lock behind).
 ///
 /// A lock whose owner PID no longer exists (or that is older than
-/// [`STALE_LOCK_AGE_SECS`]) is reaped automatically, so a crashed writer
+/// `STALE_LOCK_AGE_SECS`) is reaped automatically, so a crashed writer
 /// does not block future sessions forever.
 pub fn unique_session_id(cwd: &str, name: &str) -> (String, Reservation) {
     let slug = sanitize_name(name);

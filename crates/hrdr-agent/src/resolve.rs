@@ -27,7 +27,7 @@ use crate::{
 /// The key-inheritance context a *child* agent resolves against: the caller's
 /// (parent's) own key and the endpoint that key belongs to.
 ///
-/// Both halves are needed, never just the key: [`resolve_api_key`] hands the
+/// Both halves are needed, never just the key: [`crate::resolve_api_key`] hands the
 /// parent's credential down ONLY when the child resolves to the same `base_url`.
 /// A sub-agent profile may name a different provider than its parent, and passing
 /// the key without the endpoint it was minted for is exactly the cross-provider
@@ -168,7 +168,7 @@ impl ResolvedModel {
 /// 1. [`AgentConfig::resolve_provider`] — the sole trust gate; a
 ///    `[providers.<name>]` entry shadows a built-in of the same name and resolves
 ///    `Custom`.
-/// 2. [`resolve_api_key`] — inline key → `key_env` → the `/login` store → the
+/// 2. [`crate::resolve_api_key`] — inline key → `key_env` → the `/login` store → the
 ///    parent's key, and that last one ONLY when the base URLs match.
 /// 3. base URL / API version / headers / kind, straight off the resolved preset.
 /// 4. the derived context window — [`context_window_for`](crate::context_window_for),
