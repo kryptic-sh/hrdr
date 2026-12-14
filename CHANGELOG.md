@@ -6,6 +6,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-14
+
+### Breaking
+
+- **One carrier of provenance and one mailbox for every message to an agent.**
+  `hrdr_agent::SteeringQueue` and `hrdr_agent::steering_queue` are removed in
+  favour of `Arc<Mailbox>` (`Agent::run`, `AgentEntry.mailbox`,
+  `AgentRegistry::handle`). `Steer.peer` (field) and `Steer::peer(PeerMessage)`
+  (constructor) are removed: an `Envelope`'s `Origin` is now the only provenance
+  — build one with `Envelope::user` or `Envelope::peer`.
+  `AgentRegistry::enqueue` (now returning `SendStatus`) and
+  `AgentRegistry::send_prompt` take an `Envelope`;
+  `AgentRegistry::take_pending`, `AgentRegistry::take_newest_human_pending`, and
+  `AgentRegistry::drain_pending` return `Envelope`(s) instead of `Steer`(s).
+  `Messaging::start` now takes `mailbox: Arc<Mailbox>`, and
+  `Messaging::dequeue`, `Messaging::wait`, and `AgentRegistry::has_pending_peer`
+  are removed with the IPC layer's private inbox: a frontend owns the mailbox it
+  passes to `Messaging::start` and drains that. (`crates/hrdr-agent`).
+- **`/verbose` no longer expands reasoning blocks.** Verbose mode now controls
+  tool-result expansion (and the inference loader) only; reasoning blocks are
+  controlled independently by `/thinking` (`thinking` config key,
+  `HRDR_THINKING`, `--thinking`) and per-block click expansion
+  (`thinking_open`). (`crates/hrdr-app`, `crates/hrdr-tui`).
+- **`prepare_outgoing_via` no longer marks inlined `@file` paths read.** Callers
+  now invoke `hrdr_app::mark_inlined_files_read` with `out.inlined()` only once
+  the mailbox accepts the message (`SendStatus::Accepted`), so a refused send
+  does not disarm the read-before-edit guard for files the model never received.
+  (`crates/hrdr-app`).
+
 ### Added
 
 - **`ask` tool for interactive user decisions (`AskTool`).** Added the
@@ -38,7 +67,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Hover state for every clickable row and segment.** Tracked the pointer cell
   (`App::hover`) on `MouseEventKind::Moved`, resolved the active clickable
   target with modal priority (`App::hovered_rect` covering `modal_close`,
-  `end_button`, `home_button`, `background_button`, `row_hits`, and
+  `ask_hits`, `end_button`, `home_button`, `background_button`, `row_hits`, and
   `tool_hits`), coalesced redraws in the TUI event loop so motion only repaints
   when the hovered rect changes, and painted `Modifier::UNDERLINED` across the
   hovered rect before the ASCII/colour-depth pass so it survives ASCII and
@@ -67,10 +96,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **`/verbose` no longer expands reasoning blocks.** Verbose mode now controls
-  tool-result expansion (and the inference loader) only; reasoning blocks are
-  controlled independently by `/thinking` and per-block click expansion
-  (`thinking_open`). (`crates/hrdr-app`, `crates/hrdr-tui`).
 - **Every message to an agent goes through its `Mailbox`.** The queue's bounds
   and its merge rule live on the mailbox once, and a send it refuses is reported
   back instead of silently dropped: `SendStatus::QueueFull`, or
@@ -114,18 +139,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   once is a later, deliberate change if it turns out to be wanted.
   (`crates/hrdr-agent`).
 
-### Removed
-
-- **Breaking (pre-1.0): one carrier of provenance.** `hrdr_agent::SteeringQueue`
-  and `hrdr_agent::steering_queue` are gone in favour of `Mailbox`;
-  `Steer::peer`, `Steer::peer(PeerMessage)` and `Envelope::from_steer` are
-  removed, and an envelope's `Origin` is the only provenance — build one with
-  `Envelope::user` or `Envelope::peer`. `AgentRegistry::enqueue` and
-  `AgentRegistry::send_prompt` take an `Envelope`. `Messaging::dequeue`,
-  `Messaging::wait` and `AgentRegistry::has_pending_peer` are gone with the IPC
-  layer's inbox: a frontend owns the mailbox it passes to `Messaging::start` and
-  drains that. (`crates/hrdr-agent`).
-
 ### Fixed
 
 - **Temp-dir log fallback is cleaned up on exit.** `LogFile` no longer holds its
@@ -138,8 +151,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   portably on Windows and Unix and late log events after drop do not recreate
   the temp directory. (`apps/hrdr`).
 - **`@file` read-state is marked only once a send is accepted.**
-  `prepare_outgoing_via` no longer calls `Agent::mark_files_read` during message
-  preparation; `App::queue_main` now marks `out.inlined()` read via
+  `App::queue_main` now marks `out.inlined()` read via
   `hrdr_app::mark_inlined_files_read` only on `SendStatus::Accepted`, so a
   refused send (full mailbox or over the byte budget) does not disarm the
   read-before-edit guard for files the model never received. (`crates/hrdr-app`,
@@ -9127,7 +9139,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/kryptic-sh/hrdr/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/kryptic-sh/hrdr/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/kryptic-sh/hrdr/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kryptic-sh/hrdr/compare/v0.22.0...v0.23.0
