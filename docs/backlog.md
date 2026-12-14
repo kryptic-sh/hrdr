@@ -55,39 +55,37 @@ API, not exercised, since a probe that wrongly succeeded would rewind `main` or
 move a release tag.
 
 Since 2026-11-29 every third-party action in `ci.yml` and `cron.yml` is pinned
-by commit SHA (with its exact version as a comment) and the `archlinux`
-container image by digest (the `alpine` one too, until the move below). The
+by commit SHA, with its exact version as a comment. Since 2026-12-09
+`.github/dependabot.yml` (`github-actions`, weekly on Monday) refreshes the
+`uses:` references (the SHA-pinned third-party actions and the tag-pinned
+`kryptic-sh/actions`). Since the move onto `kryptic-sh/actions` (the CI section
+below) that repository's actions are pinned by exact tag (`v0.6.0`), not by
+commit, and the Alpine and Arch image digests are the actions' own defaults. The
 packages `aur-bin` installs from Arch's mirrors at run time are not pinned;
-`pacman` checks their signatures. Since 2026-12-09 `.github/dependabot.yml`
-(`github-actions`, weekly on Monday) refreshes the `uses:` references (the
-SHA-pinned third-party actions and the tag-pinned `kryptic-sh/actions`); the job
-`container:` image digest (`archlinux` in `ci.yml`) is not covered by
-Dependabot's `github-actions` ecosystem and stays manually refreshed at release
-cuts. Since the move onto `kryptic-sh/actions` (the CI section below) that
-repository's actions are pinned by exact tag (`v0.5.0`), not by commit, and the
-Alpine image digest is the action's own default. `publish-crates` runs
-tag-pinned `kryptic-sh/actions` code with `CARGO_REGISTRY_TOKEN`, so a
-re-pointed tag there would reach that token.
+`pacman` checks their signatures. `publish-crates` runs tag-pinned
+`kryptic-sh/actions` code with `CARGO_REGISTRY_TOKEN`, and `aur-bin`, `brew-tap`
+and `scoop-bucket` run it with their SSH keys, so a re-pointed tag there would
+reach those secrets.
 
 ## CI and release pipeline
 
 - **A release moved onto the shared `kryptic-sh/actions` and has not run yet.**
   `.github/workflows/ci.yml` now releases through `github-release`,
-  `crates-publish` and `alpine-apk` (pinned `v0.5.0`), with `preflight`,
-  `rehearse-release` and `ci-verdict`. Nothing but its static checks has run:
-  the next tag is the proof, so read that run's jobs and the release's assets
-  against v0.25.0's (the archives, packages and `.sha256` files, and
-  `hrdr-<tag>-completions-man.tar.gz`, now packaged by the
-  `x86_64-unknown-linux-gnu` build leg). Not verified until then: the generated
-  APKBUILD in place of `pkg/alpine/APKBUILD.in` (compared by reading
-  `alpine-apk`'s `render_generated` at `v0.5.0` against the template: the same
+  `crates-publish`, `alpine-apk`, `aur-bin`, `brew-tap` and `scoop-bucket`
+  (pinned `v0.6.0`), with `preflight`, `rehearse-release` and `ci-verdict`.
+  Nothing but its static checks has run: the next tag is the proof, so read that
+  run's jobs and the release's assets against v0.25.0's (the archives, packages
+  and `.sha256` files, and `hrdr-<tag>-completions-man.tar.gz`, now packaged by
+  the `x86_64-unknown-linux-gnu` build leg). Not verified until then: the
+  generated APKBUILD in place of `pkg/alpine/APKBUILD.in` (compared by reading
+  `alpine-apk`'s `render_generated` at `v0.6.0` against the template: the same
   files at the same paths; the `.apk` itself was not built), the
   `rehearse-release` job, and `crates-publish` over the seven publishable crates
   in the order it derives from the dependency graph, which replaces the explicit
   `ORDER` list and its drift check (nothing in `ci.yml` lists the crates now).
   The old template began with a `# Maintainer:` line, which abuild reads into
   the `.apk`'s maintainer field (from memory, unverified); the generated package
-  has none, so that field is dropped, and `alpine-apk` v0.5.0 has no
+  has none, so that field is dropped, and `alpine-apk` v0.6.0 has no
   `maintainer` input. A `maintainer` input is requested of kryptic-sh/actions
   (not yet filed). The `clippy`, `test`, `leak-guard`, `smoke` and `build` jobs
   keep their own `setup-rust-toolchain` steps: they are macOS and Windows
@@ -105,31 +103,22 @@ re-pointed tag there would reach that token.
   in the `release` environment: they read no secret (the workflow's own token,
   with `contents: write`), so the environment's `v*` tag policy no longer stands
   behind them and only their `if:` gates them to a `v*` ref.
-- **The AUR, Homebrew and Scoop jobs are still hand-written in `ci.yml`.** They
-  wait for `kryptic-sh/actions` phase 03: `aur-bin`, `brew-tap` and
-  `scoop-bucket` exist on that repository's main, unreleased. Moving to
-  `brew-tap` also needs `pkg/homebrew/hrdr.rb.in` rewritten in the action's
-  style: no `url` or `sha256` inside `on_arm` / `on_intel` (use
-  `if Hardware::CPU.arm?`) and no `shells: [:bash, :zsh, :fish]` argument to
-  `generate_completions_from_executable` (the action's default is the same
-  three). Their steps are unchanged. They already had `environment: release` and
-  ran on tags only; what changed is `needs` (`publish-crates` and `alpine`
-  instead of `publish-github-release`), an explicit `!cancelled()` in their
-  `if:` so a skipped `alpine` does not skip them, and a prerelease skip (a
-  hyphenated tag: makepkg rejects a hyphenated pkgver, and the stable tap and
-  bucket should not get prereleases), which `tag-release-status` allows.
+- **The bump commit's `rehearse-release` run skips the `aur-bin`, `brew-tap` and
+  `scoop-bucket` dry runs** (2026-12-14): they read the `.sha256` files of the
+  release of the current version, which does not exist until the tag, so the
+  step that finds no release skips them with a notice. The first run of those
+  channels against a new version is the real one. The Homebrew formula's `desc`
+  is `BREW_DESCRIPTION`, the capitalized form of `APK_DESCRIPTION`, because
+  `brew style` refuses a description that starts in lower case.
 - **`publish-crates` against the old publish script.** The old job skipped any
   version already on crates.io, retried a `429` up to six times (the timestamp
   crates.io gives, else eleven minutes) and paused 25 s after each crate.
-  `crates-publish` at `v0.5.0` keeps the same `429` handling, but skips a
-  published version only when it is the same code and fails otherwise, which is
-  stricter: a re-run of a tag whose crates were published from a different tree
-  now fails instead of skipping. It also waits for the sparse index to list each
-  crate it published, for at most 600 s, where the old script paced a fixed 25 s
-  and let cargo wait for the index, so `v0.5.0` can fail where the old one
-  passed if the index takes longer. `kryptic-sh/actions` main adds a
-  configurable longer wait (`index-wait`) and retries on a 5xx and on a
-  dependency not indexed yet; it comes with the next tag, so bump the pin then.
+  `crates-publish` keeps the same `429` handling, but skips a published version
+  only when it is the same code and fails otherwise, which is stricter: a re-run
+  of a tag whose crates were published from a different tree now fails instead
+  of skipping. It also waits for the sparse index to list each crate it
+  published, where the old script paced a fixed 25 s and let cargo wait for the
+  index.
 - **A new workspace member is published without a decision.** The old `ORDER`
   list and its drift check made every new publishable member an explicit choice
   before a release. `crates-publish` publishes every member without

@@ -1,7 +1,7 @@
 # Dependabot's `github-actions` ecosystem refreshes the `uses:` references
 # across `.github/workflows/*.yml`: the SHA-pinned third-party actions and the
-# tag-pinned kryptic-sh/actions. The job `container:` image digest (`archlinux`
-# in `ci.yml`) is not covered and is refreshed manually at release cuts.
+# tag-pinned kryptic-sh/actions. Container image digests are the
+# kryptic-sh/actions defaults and move with the tag pin.
 version: 2
 updates:
   - package-ecosystem: 'github-actions'

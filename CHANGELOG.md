@@ -36,6 +36,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   archives, packages and `.sha256` files, the completions and man page tarball,
   and the Alpine `.apk`. A prerelease tag (one with a hyphen) skips the Alpine
   package and the AUR, Homebrew and Scoop updates.
+- **The Homebrew formula's description starts with a capital**: "Herder — fast,
+  agentic coding harness for OpenAI-compatible models", as `brew style`
+  requires. The AUR package and the Scoop manifest are unchanged.
 
 ### Removed
 
