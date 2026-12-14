@@ -314,15 +314,6 @@ only the list. Delete a line when its question is answered.
   `crates/hrdr-editor/src/plain.rs:173`, and vim may claim it, so prefer F2 or
   `/errors` unless that binding is displaced). _Session coordination and queued
   work → Queue item 12._
-- **The temp-dir log fallback leaks `$TMP/hdrr-<pid>/hrdr.log`.** When the state
-  root cannot be resolved, `hrdr_app::error_log`'s `LogLocation::Temp` puts the
-  log in a per-process directory under the system temp root, and nothing ever
-  removes it: the subscriber holds the file open for the process lifetime, so
-  neither a `Drop` nor exit cleanup can remove the directory portably — Windows
-  keeps a delete-pending file and refuses to remove its directory. The only
-  opener is `apps/hrdr/src/logging.rs`'s `open_log`. Fixing it needs the writer
-  to re-open the file per record (nothing then holds it), or a platform-specific
-  cleanup that actually works on Windows.
 - **`ask` tool (user-facing question with options)** — planned as
   `docs/plan/09-ask-user-tool.md`. Main-agent only: a full-page popup listing
   the model's 2–5 options plus a fixed last option "Chat about this"; picking

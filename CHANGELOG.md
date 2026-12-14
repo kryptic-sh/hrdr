@@ -108,6 +108,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Temp-dir log fallback is cleaned up on exit.** `LogFile` no longer holds its
+  file handle open across the process lifetime — it validates and creates the
+  log upfront, then opens for append per record under its mutex and closes the
+  handle when the write finishes. `logging::init` now returns a `LogGuard` held
+  by `main` whose `Drop` marks the sink closed and removes the per-process
+  `hrdr-<pid>` temp directory (`hrdr.log`, `hrdr.log.1`, and the directory
+  itself) on exit without touching normal state-directory logs, so cleanup works
+  portably on Windows and Unix and late log events after drop do not recreate
+  the temp directory. (`apps/hrdr`).
 - **`@file` read-state is marked only once a send is accepted.**
   `prepare_outgoing_via` no longer calls `Agent::mark_files_read` during message
   preparation; `App::queue_main` now marks `out.inlined()` read via

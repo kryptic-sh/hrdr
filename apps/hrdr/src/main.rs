@@ -933,7 +933,7 @@ async fn main() -> Result<()> {
     // to a rotated state-directory file (and the ring `/errors` reads) instead
     // of stderr. The headless commands keep the stderr sink unchanged; only the
     // ring is shared (`logging`).
-    logging::init(
+    let _log_guard = logging::init(
         cli.command.is_none() && !cli.build_info && cli.completions.is_none() && !cli.man,
     );
 
@@ -963,6 +963,7 @@ async fn main() -> Result<()> {
     // this design removes. Sessions migrate silently; config does not.
     if let Err(e) = hrdr_agent::check_config_compat() {
         eprintln!("{e}");
+        drop(_log_guard);
         std::process::exit(2);
     }
 
@@ -979,6 +980,7 @@ async fn main() -> Result<()> {
     // to `config_warnings` below and surfaced without stopping.
     if let Some(msg) = config_diags.error_message() {
         eprintln!("{msg}");
+        drop(_log_guard);
         std::process::exit(2);
     }
     let mut config_warnings: Vec<String> = config_diags
@@ -1222,6 +1224,7 @@ async fn main() -> Result<()> {
             }
             StartupPlan::Exit(e) => {
                 eprintln!("hrdr: {e:#}");
+                drop(_log_guard);
                 std::process::exit(2);
             }
         }

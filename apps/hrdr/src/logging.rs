@@ -14,6 +14,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrdr_app::error_log::{ErrorLog, Level};
@@ -28,6 +29,54 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// `notify` inotify warning out of the file and the headless stderr.
 fn env_filter() -> EnvFilter {
     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,notify=error"))
+}
+
+/// Cleans up the fallback temporary log directory on exit when this run opened
+/// a [`hrdr_app::error_log::LogLocation::Temp`] log.
+///
+/// Held by `main` for the lifetime of the process. A normal
+/// [`hrdr_app::error_log::LogLocation::State`] log is left on disk.
+#[must_use = "dropping the guard removes the temporary log directory"]
+pub(crate) struct LogGuard {
+    cleanup: Option<TempCleanup>,
+}
+
+struct TempCleanup {
+    dir: PathBuf,
+    file: LogFile,
+}
+
+impl LogGuard {
+    fn none() -> Self {
+        Self { cleanup: None }
+    }
+
+    fn temp(dir: Option<PathBuf>, file: LogFile) -> Self {
+        Self {
+            cleanup: dir.map(|dir| TempCleanup { dir, file }),
+        }
+    }
+}
+
+impl Drop for LogGuard {
+    fn drop(&mut self) {
+        let Some(TempCleanup { dir, file }) = self.cleanup.take() else {
+            return;
+        };
+        // Acquire the write lock before removing anything: `LogWriter` closes
+        // its OS handle before releasing the lock, so once we hold it no handle
+        // is open on Windows and any concurrent writer blocks until `closed`
+        // tells it to become a no-op.
+        let _guard = file
+            .inner
+            .write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        file.inner.closed.store(true, Ordering::Release);
+        let _ = std::fs::remove_file(&file.inner.path);
+        let _ = std::fs::remove_file(previous_path(&file.inner.path));
+        let _ = std::fs::remove_dir(&dir);
+    }
 }
 
 /// Install the process's subscriber: file + ring for the TUI, stderr + ring for
@@ -45,13 +94,13 @@ fn env_filter() -> EnvFilter {
 // `open_log`'s arms are tested directly; its success arm runs in a child process
 // because a run records one log outcome, and this binary's other logging tests
 // assert the failure one.
-pub(crate) fn init(tui: bool) {
+pub(crate) fn init(tui: bool) -> LogGuard {
     let ring = hrdr_app::error_log::global().clone();
     let filter = env_filter();
     if tui {
         let location = hrdr_app::error_log::default_log_location();
         match open_log(&ring, &location) {
-            Some(file) => {
+            Some((file, guard)) => {
                 let fmt = tracing_subscriber::fmt::layer()
                     .with_ansi(false)
                     .with_writer(file)
@@ -60,6 +109,7 @@ pub(crate) fn init(tui: bool) {
                     .with(fmt)
                     .with(ErrorRingLayer::new(ring))
                     .try_init();
+                guard
             }
             None => {
                 // The ring still works, and `open_log` put the reason in it; the
@@ -67,6 +117,7 @@ pub(crate) fn init(tui: bool) {
                 let _ = tracing_subscriber::registry()
                     .with(ErrorRingLayer::new(ring))
                     .try_init();
+                LogGuard::none()
             }
         }
     } else {
@@ -77,7 +128,21 @@ pub(crate) fn init(tui: bool) {
             .with(fmt)
             .with(ErrorRingLayer::new(ring))
             .try_init();
+        LogGuard::none()
     }
+}
+
+/// Open `location`'s log file and build its exit cleanup guard without touching
+/// the process-wide `OPENED_LOG` slot.
+fn open_location(location: &hrdr_app::error_log::LogLocation) -> io::Result<(LogFile, LogGuard)> {
+    let file = LogFile::open(location.path())?;
+    let guard = match location {
+        hrdr_app::error_log::LogLocation::Temp(path) => {
+            LogGuard::temp(path.parent().map(Path::to_path_buf), file.clone())
+        }
+        hrdr_app::error_log::LogLocation::State(_) => LogGuard::none(),
+    };
+    Ok((file, guard))
 }
 
 /// Open the TUI log file, reporting a failure through the ring: the file is the
@@ -89,10 +154,13 @@ pub(crate) fn init(tui: bool) {
 /// A `Temp` fallback is announced here, after the open succeeds: the ring is what
 /// a reader sees, and a notice pushed before the open would claim this run is
 /// writing to the temp file right above its own "could not open".
-fn open_log(ring: &ErrorLog, location: &hrdr_app::error_log::LogLocation) -> Option<LogFile> {
+fn open_log(
+    ring: &ErrorLog,
+    location: &hrdr_app::error_log::LogLocation,
+) -> Option<(LogFile, LogGuard)> {
     let path = location.path();
-    match LogFile::open(path) {
-        Ok(file) => {
+    match open_location(location) {
+        Ok((file, guard)) => {
             // Only the open that set the slot is this run's file. A second open
             // whose outcome is ignored (the first answer stands) must not
             // announce itself as the fallback this run is writing to.
@@ -109,7 +177,7 @@ fn open_log(ring: &ErrorLog, location: &hrdr_app::error_log::LogLocation) -> Opt
                     ),
                 );
             }
-            Some(file)
+            Some((file, guard))
         }
         Err(error) => {
             hrdr_app::error_log::record_opened_log(None);
@@ -175,11 +243,19 @@ impl Visit for MessageField {
     }
 }
 
-/// The TUI's file sink. Opening it rotates the previous run's log aside; every
-/// later write appends through the shared handle.
+/// The TUI's file sink. Opening it rotates the previous run's log aside and
+/// creates the file upfront; each record re-opens the path for append under a
+/// mutex and closes the handle on drop so no file handle is held open across
+/// the process lifetime.
 #[derive(Clone)]
 pub(crate) struct LogFile {
-    file: Arc<Mutex<std::fs::File>>,
+    inner: Arc<LogFileInner>,
+}
+
+struct LogFileInner {
+    path: PathBuf,
+    write_lock: Mutex<()>,
+    closed: AtomicBool,
 }
 
 impl LogFile {
@@ -219,10 +295,27 @@ impl LogFile {
             // here: the file inherits the directory's ACL.
             options.mode(0o600);
         }
-        let file = options.open(path)?;
+        // Validate and create the file upfront, then close the handle immediately
+        // so nothing holds it open across the process lifetime.
+        let _ = options.open(path)?;
         Ok(Self {
-            file: Arc::new(Mutex::new(file)),
+            inner: Arc::new(LogFileInner {
+                path: path.to_path_buf(),
+                write_lock: Mutex::new(()),
+                closed: AtomicBool::new(false),
+            }),
         })
+    }
+
+    fn open_append(path: &Path) -> io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
     }
 }
 
@@ -233,16 +326,27 @@ fn previous_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The locked file handle a formatted record is written through.
-pub(crate) struct LogWriter<'a>(MutexGuard<'a, std::fs::File>);
+/// The locked file handle a formatted record is written through, closed on drop.
+pub(crate) struct LogWriter<'a> {
+    // Drop order matters: close the OS file handle before releasing
+    // `write_lock`, so `LogGuard::drop` sees no open handle on Windows.
+    file: Option<std::fs::File>,
+    _guard: MutexGuard<'a, ()>,
+}
 
 impl Write for LogWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        match self.file.as_mut() {
+            Some(file) => file.write(buf),
+            None => Ok(buf.len()),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        match self.file.as_mut() {
+            Some(file) => file.flush(),
+            None => Ok(()),
+        }
     }
 }
 
@@ -250,7 +354,20 @@ impl<'a> MakeWriter<'a> for LogFile {
     type Writer = LogWriter<'a>;
 
     fn make_writer(&'a self) -> Self::Writer {
-        LogWriter(self.file.lock().unwrap_or_else(PoisonError::into_inner))
+        let guard = self
+            .inner
+            .write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let file = if self.inner.closed.load(Ordering::Acquire) {
+            None
+        } else {
+            Self::open_append(&self.inner.path).ok()
+        };
+        LogWriter {
+            file,
+            _guard: guard,
+        }
     }
 }
 
@@ -659,5 +776,98 @@ mod tests {
             records[0].message.contains("LOG-WARN-MARKER"),
             "{records:?}"
         );
+    }
+
+    #[test]
+    fn dropping_a_temp_log_guard_removes_the_log_backup_and_directory_and_blocks_late_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let temp_dir = root.path().join("hrdr-temp-pid");
+        std::fs::create_dir(&temp_dir).unwrap();
+        let path = temp_dir.join("hrdr.log");
+        // Pre-populate so opening rotates it to `hrdr.log.1`, proving both
+        // files and the directory itself are cleaned up on drop.
+        std::fs::write(&path, "previous run\n").unwrap();
+
+        let (file, guard) = open_location(&LogLocation::Temp(path.clone())).unwrap();
+        assert!(path.exists(), "the temp log is created on open");
+        assert!(
+            previous_path(&path).exists(),
+            "the rotated backup is present before drop"
+        );
+
+        tracing::subscriber::with_default(
+            subscriber(
+                Arc::new(ErrorLog::new(8)),
+                file.clone(),
+                "warn,notify=error",
+            ),
+            || tracing::warn!(target: "hrdr::test", "TEMP-BEFORE-DROP"),
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("TEMP-BEFORE-DROP"), "{written}");
+
+        drop(guard);
+
+        assert!(!path.exists(), "the temp log is removed on guard drop");
+        assert!(
+            !previous_path(&path).exists(),
+            "the rotated backup is removed on guard drop"
+        );
+        assert!(
+            !temp_dir.exists(),
+            "the per-process temp directory is removed on guard drop"
+        );
+
+        // Simulate a late log event firing from the global subscriber after
+        // `main`'s guard has dropped: it must be a silent no-op and must not
+        // recreate the temp directory or log file.
+        let mut writer = file.make_writer();
+        writer.write_all(b"late direct write\n").unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+        tracing::subscriber::with_default(
+            subscriber(Arc::new(ErrorLog::new(8)), file, "warn,notify=error"),
+            || tracing::error!(target: "hrdr::test", "TEMP-AFTER-DROP"),
+        );
+
+        assert!(
+            !temp_dir.exists(),
+            "a late write after drop must not recreate the temp directory"
+        );
+        assert!(
+            !path.exists(),
+            "a late write after drop must not recreate the temp log file"
+        );
+    }
+
+    #[test]
+    fn dropping_a_state_log_guard_leaves_the_log_and_directory_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let state_dir = root.path().join("state");
+        let path = state_dir.join("hrdr.log");
+
+        let (file, guard) = open_location(&LogLocation::State(path.clone())).unwrap();
+        tracing::subscriber::with_default(
+            subscriber(
+                Arc::new(ErrorLog::new(8)),
+                file.clone(),
+                "warn,notify=error",
+            ),
+            || tracing::warn!(target: "hrdr::test", "STATE-BEFORE-DROP"),
+        );
+
+        drop(guard);
+
+        assert!(state_dir.exists(), "the state directory is kept on drop");
+        assert!(path.exists(), "the state log file is kept on drop");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("STATE-BEFORE-DROP"), "{written}");
+
+        tracing::subscriber::with_default(
+            subscriber(Arc::new(ErrorLog::new(8)), file, "warn,notify=error"),
+            || tracing::warn!(target: "hrdr::test", "STATE-AFTER-DROP"),
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("STATE-AFTER-DROP"), "{written}");
     }
 }

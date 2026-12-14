@@ -144,10 +144,10 @@ pub enum LogLocation {
     /// under the system temp root, so a log there is never shared with another
     /// run.
     ///
-    /// Nothing removes the directory afterwards: the subscriber holds the file
-    /// open until the process ends, and a directory cannot be deleted under an
-    /// open file on every platform. `/errors` names such a log as temporary
-    /// rather than pretending it is not there.
+    /// The TUI log writer opens the file per record so no handle is held open
+    /// across the process lifetime, and its exit guard removes the per-process
+    /// temp directory when the process exits cleanly. `/errors` names such a
+    /// log as temporary rather than pretending it is not there.
     Temp(PathBuf),
 }
 
@@ -244,7 +244,8 @@ pub fn records_text(records: &[Record], opened: Option<&LogLocation>) -> String 
 ///
 /// A `Temp` log is named, not withheld: it is the file this run is writing to
 /// right now, so calling it unavailable would contradict the log the ring was
-/// filled from. It is labelled instead, because nothing deletes it afterwards.
+/// filled from. It is labelled as temporary because it lives under the temp
+/// root and is removed when this run exits cleanly.
 fn log_file_line(opened: Option<&LogLocation>) -> String {
     match opened {
         Some(LogLocation::State(path)) => format!("log file: {}", path.display()),
