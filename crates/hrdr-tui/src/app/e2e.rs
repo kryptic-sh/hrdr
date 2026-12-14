@@ -18065,3 +18065,356 @@ async fn mouse_motion_redraws_only_on_hover_target_transitions_and_respects_moda
     h.app.clear_hover_if_oob(sel_close.x, sel_close.y);
     assert_eq!(h.app.hover, None);
 }
+
+/// A restored sub-agent run whose persisted scope cannot be verified (missing
+/// `cwd`, unknown tool in `allowed_tools`) fails closed to view-only and the
+/// pane reports the exact reason when the user tries to steer it.
+#[tokio::test]
+async fn restored_subagent_with_mismatched_scope_stays_view_only_and_reports_reason() {
+    let _data_home = isolated_data_home();
+
+    let mut a = Harness::new(vec![MockReply::Text("ready".to_string())]).await;
+    a.submit("hello").await;
+    a.save_drain().await;
+    let id = a.app.state().id.clone().expect("session saved");
+    let cwd = a.app.current_cwd();
+    let path = hrdr_app::session_file_path(&cwd, &id);
+    a.app.active_lock = None;
+
+    let mut b = Harness::new(vec![]).await;
+    let b_base_url = b.app.state().base_url.clone();
+    let b_model = b.app.state().model.clone();
+    let b_cwd = b.app.current_cwd();
+
+    let sub_dir = hrdr_app::child_transcript_dir(&b_cwd, &id);
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::write(
+        sub_dir.join("000-badtool.jsonl"),
+        "{\"t\":\"start\",\"model\":\"m\",\"label\":\"badtool\",\"prompt\":\"audit\"}\n\
+         {\"t\":\"text\",\"chunk\":\"done\"}\n",
+    )
+    .unwrap();
+    let snap_path = sub_dir.join("000-badtool.json");
+    let snap_state = hrdr_agent::SessionState {
+        name: "badtool".into(),
+        read_only: true,
+        model: b_model.clone(),
+        base_url: b_base_url.clone(),
+        cwd: b_cwd.clone(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("audit"),
+            hrdr_agent::Message::assistant("done"),
+        ],
+        ..Default::default()
+    };
+    hrdr_app::Session::new(snap_state.persisted())
+        .save_to_path(&snap_path, true)
+        .unwrap();
+
+    let run = hrdr_agent::PersistedSubagentRun {
+        spawn_bg_id: 5,
+        label: "badtool".to_string(),
+        transcript_dir: sub_dir,
+        transcript_stem: "000-badtool".to_string(),
+        snapshot: Some(snap_path),
+        model: b_model,
+        base_url: b_base_url,
+        cwd: std::path::PathBuf::from(&b_cwd),
+        read_only: true,
+        allowed_tools: Some(vec!["read".to_string(), "ghost_tool_xyz".to_string()]),
+        sandbox: hrdr_tools::SandboxMode::Read,
+        unix_style_paths: true,
+        finished_at: Some(std::time::SystemTime::now()),
+    };
+    let mut session = hrdr_app::Session::load_path(&path, true).unwrap();
+    session.state.subagent_runs = vec![run];
+    session.save_to_path(&path, true).unwrap();
+
+    b.app.resume_locked_path(id, &path);
+    b.app.sync_panes();
+
+    let sub_pane = b
+        .app
+        .panes
+        .subs()
+        .first()
+        .expect("view-only restored pane should exist");
+    let key = sub_pane.id.key();
+    assert!(
+        b.app.registry.restored(key),
+        "mismatched scope must fail closed to view-only"
+    );
+    b.app.focus_pane(hrdr_app::PaneId(key));
+    b.type_str("follow up");
+    b.press(KeyCode::Enter);
+    assert_eq!(b.app.editor.content(), "follow up");
+    let toast = b.app.toasts.last_body().expect("view-only toast shown");
+    assert!(
+        toast.contains("view-only:") && toast.contains("ghost_tool_xyz"),
+        "pane steer toast should explain why the run is view-only: {toast}"
+    );
+}
+
+/// A restored sub-agent run whose persisted scope matches cleanly is rebuilt
+/// into a live steerable agent on resume: typing into its pane sends a turn to
+/// the mock server carrying the snapshot's prior messages and appends to its
+/// `.jsonl` transcript on disk.
+#[tokio::test]
+async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appends_transcript() {
+    let _data_home = isolated_data_home();
+
+    let mut a = Harness::new(vec![MockReply::Text("ready".to_string())]).await;
+    a.submit("hello").await;
+    a.save_drain().await;
+    let id = a.app.state().id.clone().expect("session saved");
+    let cwd = a.app.current_cwd();
+    let path = hrdr_app::session_file_path(&cwd, &id);
+    a.app.active_lock = None;
+
+    let mut b = Harness::new(vec![MockReply::Text(
+        "pane steer reply after restart".to_string(),
+    )])
+    .await;
+    let base_url = b.app.state().base_url.clone();
+    let model = b.app.state().model.clone();
+    let b_cwd = b.app.current_cwd();
+
+    let sub_dir = hrdr_app::child_transcript_dir(&b_cwd, &id);
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let jsonl_path = sub_dir.join("000-explore.jsonl");
+    std::fs::write(
+        &jsonl_path,
+        "{\"t\":\"start\",\"model\":\"m\",\"label\":\"explore\",\"prompt\":\"PRIOR_PANE_PROMPT\"}\n\
+         {\"t\":\"text\",\"chunk\":\"PRIOR_PANE_ANSWER\"}\n\
+         {\"t\":\"end\",\"status\":\"ok\",\"bytes\":17}\n",
+    )
+    .unwrap();
+    let snap_path = sub_dir.join("000-explore.json");
+    let snap_state = hrdr_agent::SessionState {
+        name: "explore".into(),
+        read_only: true,
+        model: model.clone(),
+        base_url: base_url.clone(),
+        cwd: b_cwd.clone(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("PRIOR_PANE_PROMPT"),
+            hrdr_agent::Message::assistant("PRIOR_PANE_ANSWER"),
+        ],
+        ..Default::default()
+    };
+    hrdr_app::Session::new(snap_state.persisted())
+        .save_to_path(&snap_path, true)
+        .unwrap();
+
+    let run = hrdr_agent::PersistedSubagentRun {
+        spawn_bg_id: 42,
+        label: "explore".to_string(),
+        transcript_dir: sub_dir,
+        transcript_stem: "000-explore".to_string(),
+        snapshot: Some(snap_path),
+        model,
+        base_url,
+        cwd: std::path::PathBuf::from(&b_cwd),
+        read_only: true,
+        allowed_tools: Some(vec!["read".to_string()]),
+        sandbox: hrdr_tools::SandboxMode::Read,
+        unix_style_paths: true,
+        finished_at: Some(std::time::SystemTime::now()),
+    };
+    let mut session = hrdr_app::Session::load_path(&path, true).unwrap();
+    session.state.subagent_runs = vec![run];
+    session.save_to_path(&path, true).unwrap();
+
+    b.app.resume_locked_path(id, &path);
+    b.app.sync_panes();
+
+    let sub_pane = b
+        .app
+        .panes
+        .subs()
+        .first()
+        .expect("rebuilt restored pane should exist");
+    let key = sub_pane.id.key();
+    assert!(
+        !b.app.registry.restored(key),
+        "valid restored run must be live, not view-only"
+    );
+    b.app.focus_pane(hrdr_app::PaneId(key));
+    b.type_str("PANE_FOLLOWUP_PROMPT");
+    b.press(KeyCode::Enter);
+    assert!(
+        b.app.editor.content().is_empty(),
+        "steered message should be accepted from the composer"
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            b.app.sync_panes();
+            let text = std::fs::read_to_string(&jsonl_path).unwrap_or_default();
+            if text.contains("pane steer reply after restart") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("steered restored sub-agent should append its reply to .jsonl");
+
+    let jsonl = std::fs::read_to_string(&jsonl_path).unwrap();
+    assert!(
+        jsonl.contains("PRIOR_PANE_ANSWER")
+            && jsonl.contains("PANE_FOLLOWUP_PROMPT")
+            && jsonl.contains("pane steer reply after restart"),
+        "transcript must preserve prior entries and append the steered turn: {jsonl}"
+    );
+}
+
+/// Switching away from a session that has a live rebuilt restored sub-agent
+/// drops its registry entry, `BackgroundTask` row, and lingering worker handle
+/// cleanly, while adopting the same session again keeps it intact.
+#[tokio::test]
+async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
+    let _data_home = isolated_data_home();
+
+    let mut a = Harness::new(vec![MockReply::Text("ready a".to_string())]).await;
+    a.submit("hello a").await;
+    a.save_drain().await;
+    let id_a = a.app.state().id.clone().expect("session A saved");
+    let cwd_a = a.app.current_cwd();
+    let path_a = hrdr_app::session_file_path(&cwd_a, &id_a);
+    a.app.active_lock = None;
+
+    let mut c = Harness::new(vec![MockReply::Text("ready c".to_string())]).await;
+    c.submit("hello c").await;
+    c.save_drain().await;
+    let id_c = c.app.state().id.clone().expect("session C saved");
+    let cwd_c = c.app.current_cwd();
+    let path_c = hrdr_app::session_file_path(&cwd_c, &id_c);
+    c.app.active_lock = None;
+
+    let mut b = Harness::new(vec![]).await;
+    let base_url = b.app.state().base_url.clone();
+    let model = b.app.state().model.clone();
+    let b_cwd = b.app.current_cwd();
+
+    let sub_dir = hrdr_app::child_transcript_dir(&b_cwd, &id_a);
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::write(
+        sub_dir.join("000-explore.jsonl"),
+        "{\"t\":\"start\",\"model\":\"m\",\"label\":\"explore\",\"prompt\":\"audit\"}\n\
+         {\"t\":\"text\",\"chunk\":\"done\"}\n\
+         {\"t\":\"end\",\"status\":\"ok\",\"bytes\":4}\n",
+    )
+    .unwrap();
+    let snap_path = sub_dir.join("000-explore.json");
+    let snap_state = hrdr_agent::SessionState {
+        name: "explore".into(),
+        read_only: true,
+        model: model.clone(),
+        base_url: base_url.clone(),
+        cwd: b_cwd.clone(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("audit"),
+            hrdr_agent::Message::assistant("done"),
+        ],
+        ..Default::default()
+    };
+    hrdr_app::Session::new(snap_state.persisted())
+        .save_to_path(&snap_path, true)
+        .unwrap();
+
+    let run = hrdr_agent::PersistedSubagentRun {
+        spawn_bg_id: 11,
+        label: "explore".to_string(),
+        transcript_dir: sub_dir,
+        transcript_stem: "000-explore".to_string(),
+        snapshot: Some(snap_path),
+        model,
+        base_url,
+        cwd: std::path::PathBuf::from(&b_cwd),
+        read_only: true,
+        allowed_tools: Some(vec!["read".to_string()]),
+        sandbox: hrdr_tools::SandboxMode::Read,
+        unix_style_paths: true,
+        finished_at: Some(std::time::SystemTime::now()),
+    };
+    let mut session_a = hrdr_app::Session::load_path(&path_a, true).unwrap();
+    session_a.state.subagent_runs = vec![run];
+    session_a.save_to_path(&path_a, true).unwrap();
+
+    // Adopt session A: restored run comes back live with a bg_id and BackgroundTask row.
+    b.app.resume_locked_path(id_a.clone(), &path_a);
+    b.app.sync_panes();
+    let (live_key, bg_id) = b
+        .app
+        .registry
+        .with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.restored.is_some() && e.agent.is_some())
+                .and_then(|e| Some((e.key, e.bg_id?)))
+        })
+        .expect("session A restored run should be live");
+    assert!(
+        b.app
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.id == bg_id),
+        "live rebuilt restored run should have a BackgroundTask row"
+    );
+    assert_eq!(
+        b.app.agent.lock().await.bg_handle_count(),
+        1,
+        "live rebuilt restored run should register its worker handle"
+    );
+
+    // Re-restoring session A is idempotent: same key and bg_id, no duplicates.
+    b.app.restore_subagent_rows();
+    b.app.sync_panes();
+    let still_same = b.app.registry.with(|entries| {
+        entries
+            .iter()
+            .filter(|e| e.restored.is_some() && e.agent.is_some())
+            .map(|e| (e.key, e.bg_id))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        still_same,
+        vec![(live_key, Some(bg_id))],
+        "re-adopting the same session must keep the live rebuilt run without duplicating"
+    );
+
+    // Switch to session C (which does not carry session A's run):
+    // entry, BackgroundTask row, pane, and worker handle must all be dropped.
+    b.app.resume_locked_path(id_c, &path_c);
+    b.app.sync_panes();
+    assert!(
+        b.app.panes.subs().is_empty(),
+        "stale restored sub-agent pane must be removed after switching sessions"
+    );
+    assert!(
+        b.app
+            .registry
+            .with(|entries| entries.iter().all(|e| e.key != live_key)),
+        "stale live rebuilt restored entry must be removed from registry"
+    );
+    assert!(
+        b.app
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|t| t.id != bg_id),
+        "stale BackgroundTask row must be removed after switching sessions"
+    );
+    assert_eq!(
+        b.app.agent.lock().await.bg_handle_count(),
+        0,
+        "stale worker handle must be aborted and removed from bg_handles"
+    );
+}

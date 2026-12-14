@@ -2799,7 +2799,7 @@ impl App {
                     entries
                         .iter()
                         .find(|e| {
-                            e.restored.is_some()
+                            e.is_view_only_restored()
                                 && e.transcript_dir.as_deref() == Some(dir.as_path())
                                 && e.transcript_stem.as_deref() == Some(stem.as_str())
                         })
@@ -2848,7 +2848,7 @@ impl App {
                     .iter()
                     .find(|e| e.key == active.key())
                     .and_then(|e| {
-                        if e.restored.is_some() {
+                        if e.is_view_only_restored() {
                             return None;
                         }
                         Some((e.key, e.transcript_dir.clone()?, e.transcript_stem.clone()?))
@@ -2881,7 +2881,11 @@ impl App {
         if self.registry.restored(key) {
             let attachments = std::mem::take(&mut self.pending_attachments);
             self.restore_composer(&input, attachments);
-            self.system(hrdr_app::VIEW_ONLY_PANE_MSG.to_string());
+            let msg = match self.registry.restored_rebuild_error(key) {
+                Some(reason) => format!("this is a restored transcript — view-only: {reason}"),
+                None => hrdr_app::VIEW_ONLY_PANE_MSG.to_string(),
+            };
+            self.system(msg);
             return;
         }
         // Expanded with the main agent's cwd/names, but delivered to the
@@ -3078,7 +3082,10 @@ impl App {
     /// delivered, and the prune got there before the next sync dropped the pane).
     pub(crate) fn no_agent_notice_for(&self, id: hrdr_app::PaneId) -> String {
         if self.registry.restored(id.key()) {
-            hrdr_app::VIEW_ONLY_PANE_MSG.to_string()
+            match self.registry.restored_rebuild_error(id.key()) {
+                Some(reason) => format!("this is a restored transcript — view-only: {reason}"),
+                None => hrdr_app::VIEW_ONLY_PANE_MSG.to_string(),
+            }
         } else {
             "that agent has finished and been released, so there is nothing to act on".to_string()
         }

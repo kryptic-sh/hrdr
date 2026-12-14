@@ -775,17 +775,80 @@ async fn spawn_background(
             ..Default::default()
         },
     );
-    let ts_inner = transcript.clone();
-    let ts_outer = transcript;
-    let reg = registry.clone();
-    let reg_done = reg.clone();
-    // One handle for the inner task (which registers the sub-agent once it
-    // exists) and one for the outer guard (which marks it idle on every exit
-    // path, including panic and cancellation).
+    let ts_outer = transcript.clone();
+    let reg_done = registry.clone();
     let live_done = live.clone();
+    let handle = spawn_retained_worker(
+        &tokio::runtime::Handle::current(),
+        id,
+        live_key,
+        sub,
+        mailbox,
+        snapshot,
+        transcript,
+        ts_outer,
+        cfg_read_only,
+        write_capable,
+        slots,
+        cap,
+        registry.clone(),
+        reg_done,
+        live,
+        live_done,
+        WorkerStart::Fresh { slot, opening },
+    );
+    publication.publish(id, handle);
+    let isolation = if cfg_read_only {
+        ""
+    } else {
+        " It is write-capable and works in YOUR working directory — its edits land in your \
+         tree directly, so there is nothing to merge; review them with `git diff` when it \
+         reports back."
+    };
+    Ok(format!(
+        "Started background task #{id} ({label}) — it runs concurrently in the background. \
+         You will be woken automatically when it finishes; do not continue working until its \
+         result is reviewed. End your turn once you have spawned everything you mean to run \
+         in parallel.{isolation}"
+    ))
+}
+
+enum WorkerStart {
+    /// A freshly spawned run: already holds a concurrency slot and runs its
+    /// opening brief first.
+    Fresh {
+        slot: SubagentSlot,
+        opening: crate::Steer,
+    },
+    /// A restored run: already settled, starts lingering on `notify` until a
+    /// steer arrives (at which point it acquires a slot and reopens).
+    Restored { notify: Arc<tokio::sync::Notify> },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_retained_worker(
+    rt_handle: &tokio::runtime::Handle,
+    id: u64,
+    live_key: u64,
+    sub: Arc<tokio::sync::Mutex<Agent>>,
+    mailbox: Arc<Mailbox>,
+    snapshot: RunSnapshot,
+    ts_inner: Option<Arc<Mutex<transcript_log::TranscriptLog>>>,
+    ts_outer: Option<Arc<Mutex<transcript_log::TranscriptLog>>>,
+    cfg_read_only: bool,
+    write_capable: bool,
+    slots: Arc<SubagentSlots>,
+    cap: usize,
+    reg: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    reg_done: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    live: AgentRegistry,
+    live_done: AgentRegistry,
+    start: WorkerStart,
+) -> tokio::task::JoinHandle<()> {
+    let is_fresh = matches!(start, WorkerStart::Fresh { .. });
     // The inner task does the actual work; the outer task is the panic guard:
     // it always sets `done = true` + a result, even on panic.
-    let handle = tokio::spawn(async move {
+    rt_handle.spawn(async move {
         // The cap slot is released at the first settle, not when this task ends:
         // a retained run is idle (its agent waiting for a prompt), so holding the
         // slot would keep a finished sub-agent counted as concurrent work for the
@@ -793,7 +856,7 @@ async fn spawn_background(
         // continuation re-takes one before its turn starts — it is a live run
         // again, and it must not run beside a newly spawned one. On abort the
         // future is dropped and the slot with it.
-        let mut slot = Some(slot);
+        let mut slot: Option<SubagentSlot> = None;
         // Single task with catch_unwind so a panic sets done=true and writes a
         // terminal End event rather than crashing and leaving the registry entry
         // live forever. On abort the whole future is dropped — the slot and
@@ -816,23 +879,53 @@ async fn spawn_background(
             // is the case) is.
             let mut published = false;
             let result: anyhow::Result<()> = async {
-                // Hand the task to the agent as the turn's opening: enqueue it onto
-                // the very queue `run` drains. `run` pops it, emits `Steered`, and
-                // pushes it into history — so its record opens with the question and
-                // not just the answer, exactly as a steered follow-up turn does.
-                let generation = live.begin_turn(live_key);
-                // Refused only when the brief's own text is past the mailbox's
-                // byte bound (attachments are not counted) or when there is no
-                // live entry to send to. Failing the run says so; an opener-less
-                // turn would answer a question nobody received.
-                if live.enqueue(live_key, crate::Envelope::user(opening))
-                    != crate::messaging::SendStatus::Accepted
-                {
-                    return Err(anyhow::anyhow!(
-                        "the task brief is too large for the sub-agent's message queue"
-                    ));
-                }
-                let mut run_guard = RunGuard::new(live.clone(), live_key, generation);
+                let mut run_guard = match start {
+                    WorkerStart::Fresh {
+                        slot: initial_slot,
+                        opening,
+                    } => {
+                        slot = Some(initial_slot);
+                        // Hand the task to the agent as the turn's opening: enqueue it onto
+                        // the very queue `run` drains. `run` pops it, emits `Steered`, and
+                        // pushes it into history — so its record opens with the question and
+                        // not just the answer, exactly as a steered follow-up turn does.
+                        let generation = live.begin_turn(live_key);
+                        // Refused only when the brief's own text is past the mailbox's
+                        // byte bound (attachments are not counted) or when there is no
+                        // live entry to send to. Failing the run says so; an opener-less
+                        // turn would answer a question nobody received.
+                        if live.enqueue(live_key, crate::Envelope::user(opening))
+                            != crate::messaging::SendStatus::Accepted
+                        {
+                            return Err(anyhow::anyhow!(
+                                "the task brief is too large for the sub-agent's message queue"
+                            ));
+                        }
+                        RunGuard::new(live.clone(), live_key, generation)
+                    }
+                    WorkerStart::Restored { notify } => {
+                        let window = live.retention_window();
+                        if !live.await_steer(live_key, &notify, window).await {
+                            return Ok(());
+                        }
+                        let Some(fresh) = acquire_waiting(&slots, write_capable, cap).await else {
+                            return Ok(());
+                        };
+                        slot = Some(fresh);
+                        if !live.reopen_retained(live_key) {
+                            drop(slot.take());
+                            return Ok(());
+                        }
+                        if let Ok(mut v) = reg.lock()
+                            && let Some(t) = v.iter_mut().find(|t| t.id == id)
+                        {
+                            t.done = false;
+                            t.finished_at = None;
+                        }
+                        let generation = live.begin_turn(live_key);
+                        RunGuard::new(live.clone(), live_key, generation)
+                    }
+                };
                 let usage_live = live.clone();
                 loop {
                     // Locked for the turn, released between turns — so a retained
@@ -1073,22 +1166,408 @@ async fn spawn_background(
         // The pointer this run was recorded under: stamp the settlement time so
         // the persisted record says when, and a retention window has a reference
         // even after the entry above is pruned.
-        live_done.finish_subagent_run(id, ended);
-    });
-    publication.publish(id, handle);
-    let isolation = if cfg_read_only {
-        ""
+        if is_fresh {
+            live_done.finish_subagent_run(id, ended);
+        }
+    })
+}
+
+fn sandbox_confinement_rank(mode: hrdr_tools::SandboxMode) -> u8 {
+    match mode {
+        hrdr_tools::SandboxMode::None => 0,
+        hrdr_tools::SandboxMode::Write => 1,
+        hrdr_tools::SandboxMode::Read => 2,
+        hrdr_tools::SandboxMode::Jail => 3,
+    }
+}
+
+/// Reconstruct a live [`Agent`] from a persisted sub-agent run record and its
+/// settled snapshot, failing closed (`Err(reason)`) whenever any scope
+/// invariant cannot be verified and reconstructed verbatim.
+pub fn rebuild_restored_agent(
+    parent_cfg: &AgentConfig,
+    record: &crate::PersistedSubagentRun,
+    saved: &crate::Session,
+) -> std::result::Result<Agent, String> {
+    if record.transcript_stem.trim().is_empty() {
+        return Err("missing transcript stem".to_string());
+    }
+    if record.resolve_transcript().is_none() {
+        return Err("no settled state snapshot (.json) on disk".to_string());
+    }
+    if saved.state.messages.is_empty() {
+        return Err("saved state snapshot has no message history".to_string());
+    }
+    if !record.cwd.is_dir() {
+        return Err(format!(
+            "working directory '{}' does not exist or is not a directory",
+            record.cwd.display()
+        ));
+    }
+    if record.base_url.trim().is_empty() {
+        return Err("recorded endpoint base_url is empty".to_string());
+    }
+    if parent_cfg.read_only && !record.read_only {
+        return Err(
+            "cannot rebuild a write-capable sub-agent under a read-only parent".to_string(),
+        );
+    }
+
+    let parent_effective =
+        crate::config::effective_sandbox(parent_cfg.sandbox, parent_cfg.read_only);
+    let parent_rank = sandbox_confinement_rank(parent_cfg.sandbox)
+        .max(sandbox_confinement_rank(parent_effective));
+    if sandbox_confinement_rank(record.sandbox) < parent_rank {
+        return Err(format!(
+            "recorded sandbox {:?} is weaker than parent sandbox {:?}",
+            record.sandbox, parent_cfg.sandbox
+        ));
+    }
+    let effective = crate::config::effective_sandbox(record.sandbox, record.read_only);
+    if effective != record.sandbox {
+        return Err(format!(
+            "recorded sandbox {:?} cannot be reconstructed with read_only={}",
+            record.sandbox, record.read_only
+        ));
+    }
+
+    let mut cfg = parent_cfg.clone();
+    cfg.subagents = false;
+    cfg.delegated = true;
+    cfg.mcp = Vec::new();
+    cfg.lsp = LspMode::Off;
+    cfg.child_transcript_dir = None;
+    cfg.agent_prompt = None;
+
+    let pname = record.model.provider().as_str();
+    if record.base_url == parent_cfg.base_url {
+        cfg.api_key = parent_cfg.api_key.clone();
+        cfg.api_version = parent_cfg.api_version.clone();
+        cfg.headers = parent_cfg.headers.clone();
+        cfg.context_window = child_context_window(
+            parent_cfg.context_window,
+            Some(pname),
+            &record.base_url,
+            record.model.model(),
+        );
     } else {
-        " It is write-capable and works in YOUR working directory — its edits land in your \
-         tree directly, so there is nothing to merge; review them with `git diff` when it \
-         reports back."
-    };
-    Ok(format!(
-        "Started background task #{id} ({label}) — it runs concurrently in the background. \
-         You will be woken automatically when it finishes; do not continue working until its \
-         result is reviewed. End your turn once you have spawned everything you mean to run \
-         in parallel.{isolation}"
-    ))
+        let Some(provider) = parent_cfg.resolve_provider(pname) else {
+            return Err(format!(
+                "provider '{pname}' is not configured for endpoint '{}'",
+                record.base_url
+            ));
+        };
+        let auth_state = provider_auth_state(
+            pname,
+            &provider,
+            parent_cfg.api_key.as_deref(),
+            Some(parent_cfg.base_url.as_str()),
+        );
+        if auth_state == ProviderAuthState::Missing {
+            return Err(format!(
+                "no credentials available for provider '{pname}' ({})",
+                record.base_url
+            ));
+        }
+        let parent_ctx = AuthContext {
+            api_key: parent_cfg.api_key.as_deref(),
+            base_url: parent_cfg.base_url.as_str(),
+        };
+        let resolved = oauth_derived(
+            resolve(&record.model, parent_cfg, Some(&parent_ctx))
+                .map_err(|e| format!("failed to resolve provider '{pname}': {e:#}"))?,
+        );
+        if resolved.base_url() != record.base_url {
+            return Err(format!(
+                "recorded endpoint '{}' does not match provider '{pname}' endpoint '{}'",
+                record.base_url,
+                resolved.base_url()
+            ));
+        }
+        cfg.api_key = resolved.api_key().map(str::to_string);
+        cfg.api_version = resolved.api_version().map(str::to_string);
+        cfg.headers = resolved.headers().to_vec();
+        cfg.context_window = provider.context_window.or_else(|| {
+            child_context_window(None, Some(pname), &record.base_url, record.model.model())
+        });
+    }
+
+    cfg.model = record.model.clone();
+    cfg.base_url = record.base_url.clone();
+    cfg.cwd = record.cwd.clone();
+    cfg.unix_style_paths = record.unix_style_paths;
+    cfg.read_only = record.read_only;
+    cfg.allowed_tools = record.allowed_tools.clone();
+    cfg.sandbox = record.sandbox;
+    cfg.session_sandbox = parent_cfg.sandbox;
+    cfg.declared_sandbox = Some(record.sandbox);
+
+    let mut agent =
+        Agent::new(cfg).map_err(|e| format!("failed to construct restored sub-agent: {e:#}"))?;
+
+    if agent.sandbox_mode != record.sandbox {
+        return Err(format!(
+            "rebuilt sandbox {:?} does not match recorded sandbox {:?}",
+            agent.sandbox_mode, record.sandbox
+        ));
+    }
+    if let Some(allow) = &record.allowed_tools {
+        for name in allow {
+            if agent.tools.get(name).is_none() {
+                return Err(format!(
+                    "recorded allowed tool '{name}' is not available in the rebuilt tool set"
+                ));
+            }
+        }
+    }
+
+    agent.set_messages(saved.state.messages.clone());
+    agent.last_prompt_tokens = saved.state.usage.last_prompt_tokens;
+    if agent.context_window.is_none() {
+        agent.context_window = saved.state.usage.context_window;
+    }
+    Ok(agent)
+}
+
+impl Agent {
+    /// Abort and remove any live rebuilt restored sub-agents whose durable
+    /// `(transcript_dir, transcript_stem)` is not in `incoming`.
+    ///
+    /// Called when adopting another session so restored runs from the session
+    /// just left do not leak worker tasks, `BackgroundTask` rows, or registry
+    /// entries into the newly adopted session, while preserving runs that
+    /// belong to `incoming` (idempotent adopt).
+    pub fn prune_stale_restored_runs(&self, incoming: &[crate::PersistedSubagentRun]) {
+        let removed_bg_ids = self.registry.retain_live_restored(incoming);
+        if removed_bg_ids.is_empty() {
+            return;
+        }
+        // Keep the `bg_handles` -> `background_tasks` lock order used everywhere else.
+        {
+            let mut handles = self
+                .bg_handles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut i = 0;
+            while i < handles.len() {
+                if removed_bg_ids.contains(&handles[i].0) {
+                    let (_, handle) = handles.remove(i);
+                    handle.abort();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if let Ok(mut tasks) = self.ctx.background_tasks.lock() {
+            tasks.retain(|t| !removed_bg_ids.contains(&t.id));
+        }
+    }
+
+    /// Attempt to restore a persisted sub-agent run into a live, retained,
+    /// steerable background sub-agent.
+    ///
+    /// Fails closed (`Err(reason)`) whenever the recorded scope cannot be
+    /// reconstructed verbatim, the snapshot is missing/empty, the transcript is
+    /// compressed (`.jsonl.zst`), the retention window has already expired, or
+    /// no async runtime is available to host the lingering worker task.
+    ///
+    /// Returns `Ok(None)` when a live entry for `(record.transcript_dir,
+    /// record.transcript_stem)` already exists in this agent's registry
+    /// (idempotent adopt). Returns `Ok(Some((live_key, bg_id)))` when newly
+    /// registered.
+    pub fn restore_subagent_run(
+        &self,
+        parent_cfg: &AgentConfig,
+        record: &crate::PersistedSubagentRun,
+        saved: &crate::Session,
+        target_transcript_dir: Option<&std::path::Path>,
+    ) -> std::result::Result<Option<(u64, u64)>, String> {
+        let already_live = self.registry.with(|v| {
+            v.iter().any(|e| {
+                e.agent.is_some()
+                    && e.transcript_dir.as_deref() == Some(record.transcript_dir.as_path())
+                    && e.transcript_stem.as_deref() == Some(record.transcript_stem.as_str())
+            })
+        });
+        if already_live {
+            return Ok(None);
+        }
+
+        let window = self.registry.retention_window();
+        if record.finished_at.is_some()
+            && crate::turn_state::retention_expired(
+                record.finished_at,
+                std::time::SystemTime::now(),
+                window,
+            )
+        {
+            return Err(format!(
+                "retention window ({}) expired",
+                crate::turn_loop::format_duration(window)
+            ));
+        }
+
+        let Ok(rt_handle) = tokio::runtime::Handle::try_current() else {
+            return Err("no async runtime available to host retained sub-agent".to_string());
+        };
+
+        // Overlay the parent agent's live resolved endpoint/credentials and
+        // stricter sandbox onto `parent_cfg` so a `/model` switch before adopt
+        // is reflected accurately.
+        let mut effective_parent = parent_cfg.clone();
+        effective_parent.base_url = self.resolved.base_url().to_string();
+        effective_parent.api_key = self.resolved.api_key().map(str::to_string);
+        effective_parent.api_version = self.resolved.api_version().map(str::to_string);
+        effective_parent.headers = self.resolved.headers().to_vec();
+        effective_parent.providers = self.providers.clone();
+        effective_parent.read_only = effective_parent.read_only || self.read_only;
+        if sandbox_confinement_rank(self.sandbox_mode)
+            > sandbox_confinement_rank(effective_parent.sandbox)
+        {
+            effective_parent.sandbox = self.sandbox_mode;
+        }
+
+        let mut sub = rebuild_restored_agent(&effective_parent, record, saved)?;
+        sub.cost_total = Arc::clone(&self.cost_total);
+        sub.cost_partial = Arc::clone(&self.cost_partial);
+        sub.ctx.lsp = self.ctx.lsp.clone();
+
+        let write_dir = target_transcript_dir
+            .map(PathBuf::from)
+            .or_else(|| {
+                (!record.transcript_dir.as_os_str().is_empty())
+                    .then(|| record.transcript_dir.clone())
+            })
+            .ok_or_else(|| "no sub-agent transcript directory available".to_string())?;
+        let jsonl_path = write_dir.join(format!("{}.jsonl", record.transcript_stem));
+        let record_jsonl_path = record
+            .transcript_dir
+            .join(format!("{}.jsonl", record.transcript_stem));
+        if transcript_log::compressed_transcript_path(&jsonl_path).exists()
+            || transcript_log::compressed_transcript_path(&record_jsonl_path).exists()
+        {
+            return Err("transcript is compressed (.jsonl.zst)".to_string());
+        }
+        let transcript = transcript_log::TranscriptLog::append(&jsonl_path)
+            .map_err(|e| format!("could not open transcript for append: {e}"))?;
+        let transcript = Arc::new(Mutex::new(transcript));
+
+        // Mint a fresh bg_id that can never alias `record.spawn_bg_id` or any
+        // newly spawned task.
+        let mut id = bg_seq();
+        if id == record.spawn_bg_id {
+            id = bg_seq();
+        }
+        let live_key = AgentRegistry::next_key();
+        let mailbox = Mailbox::new();
+        let sub = Arc::new(tokio::sync::Mutex::new(sub));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let settled_at = record
+            .finished_at
+            .unwrap_or_else(std::time::SystemTime::now);
+
+        self.registry.register(AgentEntry {
+            key: live_key,
+            bg_id: Some(id),
+            tool_id: None,
+            label: record.label.clone(),
+            model: record.model.model().to_string(),
+            provider: Some(record.model.provider().to_string()),
+            base_url: record.base_url.clone(),
+            effort: None,
+            auto_compact: true,
+            compaction_reserved: 0,
+            auto_compact_at: None,
+            sandbox: record.sandbox,
+            todos: Default::default(),
+            goals: Default::default(),
+            usage: saved.state.usage,
+            events: registry::event_log(),
+            reasoning_open: false,
+            pending_notices: Vec::new(),
+            turn: TurnStats::default(),
+            agent: Some(Arc::clone(&sub)),
+            mailbox: Arc::clone(&mailbox),
+            running: false,
+            compacting: false,
+            done: true,
+            delivered: true,
+            pinned: false,
+            transcript: Some(Arc::clone(&transcript)),
+            transcript_dir: Some(record.transcript_dir.clone()),
+            transcript_stem: Some(record.transcript_stem.clone()),
+            restored: Some(Arc::new(RestoredRun {
+                record: record.clone(),
+                history: saved.state.transcript.clone(),
+                rebuild_error: None,
+            })),
+            retention: Retention {
+                finished_at: Some(settled_at),
+                cancelled: false,
+                linger: Some(Arc::clone(&notify)),
+                armed_window: None,
+            },
+        });
+        if let Ok(mut g) = sub.try_lock() {
+            g.attach_live(self.registry.clone(), live_key);
+        }
+
+        let header = format!("↳ task#{id} ({}): {}", record.model.model(), record.label);
+        let publication = register_background_task(
+            &self.ctx.background_tasks,
+            &self.bg_handles,
+            hrdr_tools::BackgroundTask {
+                id,
+                kind: hrdr_tools::BackgroundKind::Task,
+                tool_id: None,
+                label: record.label.clone(),
+                log: header,
+                done: true,
+                result: None,
+                delivered: true,
+                cancelled: false,
+                finished_at: Some(settled_at),
+                ..Default::default()
+            },
+        );
+        let snapshot = RunSnapshot {
+            path: Some(write_dir.join(format!("{}.json", record.transcript_stem))),
+            name: record.label.clone(),
+            read_only: record.read_only,
+            model: record.model.clone(),
+            base_url: record.base_url.clone(),
+            cwd: record.cwd.display().to_string(),
+            unix_style_paths: record.unix_style_paths,
+        };
+        let write_capable = !record.read_only;
+        let cap = if write_capable {
+            parent_cfg.max_write_subagents
+        } else {
+            parent_cfg.max_readonly_subagents
+        };
+        let slots = Arc::clone(&self.subagent_slots);
+        let handle = spawn_retained_worker(
+            &rt_handle,
+            id,
+            live_key,
+            sub,
+            mailbox,
+            snapshot,
+            Some(Arc::clone(&transcript)),
+            Some(transcript),
+            record.read_only,
+            write_capable,
+            slots,
+            cap,
+            Arc::clone(&self.ctx.background_tasks),
+            Arc::clone(&self.ctx.background_tasks),
+            self.registry.clone(),
+            self.registry.clone(),
+            WorkerStart::Restored { notify },
+        );
+        publication.publish(id, handle);
+        Ok(Some((live_key, id)))
+    }
 }
 
 /// The shared, lazily-resolved sub-agent transcript directory cell (see
@@ -1612,12 +2091,40 @@ pub(crate) struct SubagentTool {
 }
 
 impl SubagentTool {
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         base: AgentConfig,
         runtime: SharedDelegationRuntime,
         profiles: Vec<SubagentProfile>,
         bg_handles: BgHandles,
+        cost_total: Arc<std::sync::Mutex<f64>>,
+        cost_partial: Arc<std::sync::atomic::AtomicBool>,
+        lsp: Option<Arc<hrdr_tools::LspRegistry>>,
+        transcript_dir: ChildDirCell,
+        live: AgentRegistry,
+    ) -> Self {
+        Self::new_with_slots(
+            base,
+            runtime,
+            profiles,
+            bg_handles,
+            Arc::new(SubagentSlots::default()),
+            cost_total,
+            cost_partial,
+            lsp,
+            transcript_dir,
+            live,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_slots(
+        base: AgentConfig,
+        runtime: SharedDelegationRuntime,
+        profiles: Vec<SubagentProfile>,
+        bg_handles: BgHandles,
+        slots: Arc<SubagentSlots>,
         cost_total: Arc<std::sync::Mutex<f64>>,
         cost_partial: Arc<std::sync::atomic::AtomicBool>,
         lsp: Option<Arc<hrdr_tools::LspRegistry>>,
@@ -1685,7 +2192,7 @@ impl SubagentTool {
             description: Box::leak(desc.into_boxed_str()),
             bg_handles,
             caps,
-            slots: Arc::new(SubagentSlots::default()),
+            slots,
             cost_total,
             cost_partial,
             lsp,
@@ -2249,6 +2756,23 @@ impl hrdr_tools::Tool for SteerTool {
                 .map(|e| (e.key, e.model.clone()))
         });
         let Some((key, model)) = target else {
+            let view_only_reason = self.live.with(|entries| {
+                entries.iter().find_map(|e| {
+                    let restored = e.restored.as_ref()?;
+                    (e.is_view_only_restored() && restored.record.spawn_bg_id == id).then(|| {
+                        (
+                            restored.record.label.clone(),
+                            restored.rebuild_error.clone(),
+                        )
+                    })
+                })
+            });
+            if let Some((label, Some(reason))) = view_only_reason {
+                anyhow::bail!(
+                    "background task #{id} ({label}) is view-only: {reason}. {}",
+                    running_tasks_hint(&self.live)
+                );
+            }
             anyhow::bail!(
                 "no background task #{id}. Ids come from `task`'s own return value. \
                  {RESTORED_RUNS_ARE_VIEW_ONLY} {}",
@@ -2361,11 +2885,10 @@ impl hrdr_tools::Tool for SteerTool {
     }
 }
 
-/// What `task_steer` says about the rows a resumed session shows: they are the
-/// saved session's history, they carry no `task#N` in this process, and there is
-/// nothing behind them to steer — the same view-only rule the frontend applies.
-const RESTORED_RUNS_ARE_VIEW_ONLY: &str =
-    "Runs restored from a saved session are view-only and have no task id.";
+/// What `task_steer` says about restored rows when an unknown id is passed:
+/// runs that rebuilt live carry a newly minted `task#N`, while runs that stayed
+/// view-only have no task id and cannot be steered.
+const RESTORED_RUNS_ARE_VIEW_ONLY: &str = "Restored runs that rebuilt live receive a fresh task id; any run that stayed view-only has no task id.";
 
 /// What is still running or still steerable, for an error path that has to answer
 /// "then which id?".
@@ -6223,6 +6746,468 @@ mod recorded_default_tests {
         assert!(
             both.to_string().contains("`id`") && both.to_string().contains("`all: true`"),
             "conflict error names id and all: {both}"
+        );
+    }
+
+    fn write_settled_subagent_fixture(
+        dir: &std::path::Path,
+        stem: &str,
+        cwd: &std::path::Path,
+        base_url: &str,
+        spawn_bg_id: u64,
+        prior_user: &str,
+        prior_assistant: &str,
+    ) -> (crate::PersistedSubagentRun, crate::Session) {
+        std::fs::create_dir_all(dir).unwrap();
+        let jsonl = dir.join(format!("{stem}.jsonl"));
+        std::fs::write(
+            &jsonl,
+            format!(
+                "{}\n{}\n{}\n",
+                serde_json::to_string(&transcript_log::Record::Start {
+                    model: "m".into(),
+                    label: "explore".into(),
+                    prompt: prior_user.into(),
+                    ts: 1,
+                })
+                .unwrap(),
+                serde_json::to_string(&transcript_log::Record::Text {
+                    chunk: prior_assistant.into(),
+                })
+                .unwrap(),
+                serde_json::to_string(&transcript_log::Record::End {
+                    status: transcript_log::EndStatus::Ok,
+                    bytes: prior_assistant.len(),
+                    ts: 2,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap();
+        let model: crate::ModelRef = "local://m".parse().unwrap();
+        let snapshot_path = dir.join(format!("{stem}.json"));
+        let state = crate::SessionState {
+            name: "explore".into(),
+            read_only: true,
+            model: model.clone(),
+            base_url: base_url.to_string(),
+            cwd: cwd.display().to_string(),
+            messages: vec![
+                ChatMessage::system("sys"),
+                ChatMessage::user(prior_user),
+                ChatMessage::assistant(prior_assistant),
+            ],
+            ..Default::default()
+        };
+        crate::Session::new(state.persisted())
+            .save_to_path(&snapshot_path, true)
+            .unwrap();
+        let record = crate::PersistedSubagentRun {
+            spawn_bg_id,
+            label: "explore".into(),
+            transcript_dir: dir.to_path_buf(),
+            transcript_stem: stem.to_string(),
+            snapshot: Some(snapshot_path),
+            model,
+            base_url: base_url.to_string(),
+            cwd: cwd.to_path_buf(),
+            read_only: true,
+            allowed_tools: Some(vec!["read".to_string()]),
+            sandbox: hrdr_tools::SandboxMode::Read,
+            unix_style_paths: true,
+            finished_at: Some(std::time::SystemTime::now()),
+        };
+        let saved = record.load(true).unwrap().expect("fixture snapshot loads");
+        (record, saved)
+    }
+
+    #[tokio::test]
+    async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_reason() {
+        let work = tempfile::tempdir().unwrap();
+        let sub_dir = work.path().join("subagents");
+        let base_url = "http://127.0.0.1:9/v1";
+        let mut parent_cfg = AgentConfig {
+            base_url: base_url.to_string(),
+            model: "local://m".parse().unwrap(),
+            cwd: work.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::Write,
+            ..Default::default()
+        };
+        let (record, saved) = write_settled_subagent_fixture(
+            &sub_dir,
+            "000-explore",
+            work.path(),
+            base_url,
+            7,
+            "inspect auth",
+            "found bug in auth.rs",
+        );
+
+        // 1. Missing cwd fails closed.
+        let mut bad_cwd = record.clone();
+        bad_cwd.cwd = work.path().join("does-not-exist");
+        let err = rebuild_restored_agent(&parent_cfg, &bad_cwd, &saved)
+            .err()
+            .expect("missing cwd must fail closed");
+        assert!(
+            err.contains("working directory"),
+            "missing cwd reason should be explicit: {err}"
+        );
+
+        // 2. Unknown tool in allowed_tools fails closed.
+        let mut bad_tool = record.clone();
+        bad_tool.allowed_tools = Some(vec!["read".to_string(), "nonexistent_tool".to_string()]);
+        let err = rebuild_restored_agent(&parent_cfg, &bad_tool, &saved)
+            .err()
+            .expect("unknown allowed tool must fail closed");
+        assert!(
+            err.contains("nonexistent_tool"),
+            "unknown tool reason should name the tool: {err}"
+        );
+
+        // 3. Wider sandbox than a jailed parent fails closed.
+        parent_cfg.sandbox = hrdr_tools::SandboxMode::Jail;
+        let mut weak_none = record.clone();
+        weak_none.sandbox = hrdr_tools::SandboxMode::None;
+        let err = rebuild_restored_agent(&parent_cfg, &weak_none, &saved)
+            .err()
+            .expect("SandboxMode::None under jailed parent must fail closed");
+        assert!(
+            err.contains("sandbox"),
+            "sandbox weakening reason should name sandbox: {err}"
+        );
+        let mut weak_write = record.clone();
+        weak_write.read_only = false;
+        weak_write.sandbox = hrdr_tools::SandboxMode::Write;
+        let err = rebuild_restored_agent(&parent_cfg, &weak_write, &saved)
+            .err()
+            .expect("SandboxMode::Write under jailed parent must fail closed");
+        assert!(
+            err.contains("sandbox"),
+            "sandbox weakening reason should name sandbox: {err}"
+        );
+
+        // 3b. Read-only parent with SandboxMode::None refuses a write-capable restored run.
+        let mut ro_parent_cfg = parent_cfg.clone();
+        ro_parent_cfg.sandbox = hrdr_tools::SandboxMode::None;
+        ro_parent_cfg.read_only = true;
+        let mut write_record = record.clone();
+        write_record.read_only = false;
+        write_record.sandbox = hrdr_tools::SandboxMode::None;
+        let err = rebuild_restored_agent(&ro_parent_cfg, &write_record, &saved)
+            .err()
+            .expect("write-capable run under read-only parent must fail closed");
+        assert!(
+            err.contains("read-only"),
+            "read-only parent rejection should say read-only: {err}"
+        );
+
+        // 4. Crash-only .jsonl with no .json snapshot fails closed.
+        parent_cfg.sandbox = hrdr_tools::SandboxMode::Write;
+        let crash_dir = work.path().join("crash-subagents");
+        std::fs::create_dir_all(&crash_dir).unwrap();
+        std::fs::write(
+            crash_dir.join("001-crash.jsonl"),
+            r#"{"t":"start","model":"m","label":"crash","prompt":"hi"}"#,
+        )
+        .unwrap();
+        let mut crash_record = record.clone();
+        crash_record.transcript_dir = crash_dir;
+        crash_record.transcript_stem = "001-crash".to_string();
+        crash_record.snapshot = None;
+        let crash_saved = crash_record.load(true).unwrap().expect("jsonl loads");
+        let err = rebuild_restored_agent(&parent_cfg, &crash_record, &crash_saved)
+            .err()
+            .expect("crash-only jsonl without .json snapshot must fail closed");
+        assert!(
+            err.contains(".json"),
+            "missing snapshot reason should mention .json: {err}"
+        );
+
+        // 5. SteerTool reports the exact view-only reason for the failed run.
+        let live = AgentRegistry::new();
+        live.register_restored_run_with_reason(
+            bad_tool.clone(),
+            saved.state.transcript.clone(),
+            saved.state.usage,
+            Some("recorded allowed tool 'nonexistent_tool' is not available".to_string()),
+        );
+        let steer = SteerTool {
+            live,
+            max_attachment_bytes: None,
+        };
+        let ctx = hrdr_tools::ToolContext::new(work.path().to_path_buf());
+        let steer_err = hrdr_tools::Tool::execute(
+            &steer,
+            serde_json::json!({ "id": 7, "prompt": "keep going" }),
+            &ctx,
+        )
+        .await
+        .expect_err("steering a view-only restored run must fail");
+        assert!(
+            steer_err.to_string().contains("view-only:")
+                && steer_err.to_string().contains("nonexistent_tool"),
+            "task_steer should surface view-only reason: {steer_err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_subagent_fails_closed_when_transcript_is_compressed() {
+        let work = tempfile::tempdir().unwrap();
+        let sub_dir = work.path().join("subagents");
+        let base_url = "http://127.0.0.1:9/v1";
+        let parent_cfg = AgentConfig {
+            base_url: base_url.to_string(),
+            model: "local://m".parse().unwrap(),
+            cwd: work.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::Write,
+            ..Default::default()
+        };
+        let (record, saved) = write_settled_subagent_fixture(
+            &sub_dir,
+            "000-compressed",
+            work.path(),
+            base_url,
+            3,
+            "check logs",
+            "done",
+        );
+        // Replace plaintext .jsonl with a .jsonl.zst file.
+        let jsonl = sub_dir.join("000-compressed.jsonl");
+        let raw = std::fs::read(&jsonl).unwrap();
+        std::fs::remove_file(&jsonl).unwrap();
+        let zst = sub_dir.join("000-compressed.jsonl.zst");
+        let compressed = zstd::stream::encode_all(raw.as_slice(), 1).unwrap();
+        std::fs::write(&zst, compressed).unwrap();
+
+        let parent = Agent::new(parent_cfg.clone()).unwrap();
+        let err = parent
+            .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+            .expect_err("compressed transcript must fail closed to view-only");
+        assert!(
+            err.contains(".jsonl.zst"),
+            "reason should explain compressed transcript: {err}"
+        );
+        assert!(
+            !jsonl.exists(),
+            "failing closed must not create a conflicting plaintext .jsonl"
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_subagent_mints_fresh_bg_id_and_cannot_alias_spawn_bg_id() {
+        let work = tempfile::tempdir().unwrap();
+        let sub_dir = work.path().join("subagents");
+        let base_url = "http://127.0.0.1:9/v1";
+        let parent_cfg = AgentConfig {
+            base_url: base_url.to_string(),
+            model: "local://m".parse().unwrap(),
+            cwd: work.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::Write,
+            ..Default::default()
+        };
+        let parent = Agent::new(parent_cfg.clone()).unwrap();
+
+        // Simulate a newly spawned run that happens to hold bg_id == collided_id.
+        let collided_id = bg_seq();
+        let (record, saved) = write_settled_subagent_fixture(
+            &sub_dir,
+            "000-explore",
+            work.path(),
+            base_url,
+            collided_id,
+            "prior question",
+            "prior answer",
+        );
+
+        let (live_key, fresh_bg_id) = parent
+            .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+            .expect("valid scope restores live")
+            .expect("first restore registers");
+        assert_ne!(
+            fresh_bg_id, collided_id,
+            "restored run must mint a fresh bg_id rather than reusing spawn_bg_id"
+        );
+        assert_eq!(parent.registry.key_for_bg(fresh_bg_id), Some(live_key));
+        assert_eq!(
+            parent.registry.key_for_bg(collided_id),
+            None,
+            "old spawn_bg_id must not address the restored run"
+        );
+
+        // Adopting the same run a second time is a no-op (no duplicate entry).
+        let second = parent
+            .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+            .expect("second restore succeeds");
+        assert!(
+            second.is_none(),
+            "second restore must not duplicate the run"
+        );
+
+        // Steering by the old spawn_bg_id fails rather than reaching the restored run.
+        let steer = SteerTool {
+            live: parent.registry.clone(),
+            max_attachment_bytes: None,
+        };
+        let ctx = hrdr_tools::ToolContext::new(work.path().to_path_buf());
+        let err = hrdr_tools::Tool::execute(
+            &steer,
+            serde_json::json!({ "id": collided_id, "prompt": "wrong target" }),
+            &ctx,
+        )
+        .await
+        .expect_err("old spawn_bg_id must not reach the restored run");
+        assert!(
+            err.to_string().contains(&format!("#{fresh_bg_id}")),
+            "error hint should advertise the fresh steerable id: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_subagent_steered_after_restart_carries_history_and_appends_transcript() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Minimal local mock server that records the raw HTTP request body and
+        // returns one OpenAI-compatible SSE assistant reply.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured_srv = Arc::clone(&captured);
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let header_end = loop {
+                let n = sock.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break buf.len();
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+            let content_len = headers
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while buf.len() < header_end + content_len {
+                let n = sock.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
+            captured_srv.lock().unwrap().push(body);
+
+            let sse = concat!(
+                "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"follow-up confirmed after restart\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let work = tempfile::tempdir().unwrap();
+        let sub_dir = work.path().join("subagents");
+        let base_url = format!("http://{addr}/v1");
+        let parent_cfg = AgentConfig {
+            base_url: base_url.clone(),
+            model: "local://m".parse().unwrap(),
+            cwd: work.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::Write,
+            ..Default::default()
+        };
+        let (record, saved) = write_settled_subagent_fixture(
+            &sub_dir,
+            "000-explore",
+            work.path(),
+            &base_url,
+            99,
+            "SENTINEL_PRIOR_PROMPT_XYZ",
+            "SENTINEL_PRIOR_ANSWER_XYZ",
+        );
+
+        let parent = Agent::new(parent_cfg.clone()).unwrap();
+        let (_live_key, fresh_bg_id) = parent
+            .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+            .expect("valid scope restores live")
+            .expect("restored run registers");
+
+        let steer = SteerTool {
+            live: parent.registry.clone(),
+            max_attachment_bytes: None,
+        };
+        let ctx = hrdr_tools::ToolContext::new(work.path().to_path_buf());
+        let reply = hrdr_tools::Tool::execute(
+            &steer,
+            serde_json::json!({
+                "id": fresh_bg_id,
+                "prompt": "SENTINEL_STEER_FOLLOWUP_XYZ"
+            }),
+            &ctx,
+        )
+        .await
+        .expect("steering restored run succeeds");
+        assert!(reply.contains(&format!("#{fresh_bg_id}")));
+
+        // Wait for the steered turn to settle and publish its report.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let settled = parent.ctx.background_tasks.lock().unwrap().iter().any(|t| {
+                    t.id == fresh_bg_id
+                        && t.done
+                        && t.result
+                            .as_deref()
+                            .is_some_and(|r| r.contains("follow-up confirmed after restart"))
+                });
+                if settled {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("restored run should settle its steered turn");
+
+        server.await.unwrap();
+
+        // 1. Verify the LLM request carried the snapshot's prior messages AND the new steer.
+        let bodies = captured.lock().unwrap();
+        assert_eq!(bodies.len(), 1, "exactly one LLM request sent");
+        assert!(
+            bodies[0].contains("SENTINEL_PRIOR_PROMPT_XYZ")
+                && bodies[0].contains("SENTINEL_PRIOR_ANSWER_XYZ"),
+            "steered request must carry prior snapshot messages: {}",
+            bodies[0]
+        );
+        assert!(
+            bodies[0].contains("SENTINEL_STEER_FOLLOWUP_XYZ"),
+            "steered request must carry the new prompt: {}",
+            bodies[0]
+        );
+
+        // 2. Verify the .jsonl transcript on disk preserved prior lines AND appended new ones.
+        let jsonl = std::fs::read_to_string(sub_dir.join("000-explore.jsonl")).unwrap();
+        assert!(
+            jsonl.contains("SENTINEL_PRIOR_ANSWER_XYZ"),
+            "prior transcript content preserved: {jsonl}"
+        );
+        assert!(
+            jsonl.contains("SENTINEL_STEER_FOLLOWUP_XYZ")
+                && jsonl.contains("follow-up confirmed after restart"),
+            "new steered turn events appended to .jsonl: {jsonl}"
         );
     }
 }

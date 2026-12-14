@@ -266,16 +266,6 @@ only the list. Delete a line when its question is answered.
   of a snapshot, and whether the panel reads the session-wide registry or the
   viewed agent's (sub-agent commands are invisible either way). _Session
   coordination and queued work → Queue item 9._
-- **Sub-agent transcript restart — what plan 06 still owes** — slices 1 (persist
-  each run's pointer, restore it as a view-only history row) and 2 (retain a
-  finished live agent for its configured sub-agent retention window
-  `retention_subagent_purge_after` so `task_steer`/a pane message runs another
-  turn on the same agent) shipped 2026-12-12. Open: rebuild a **restored** run
-  into a live agent from its recorded scope, failing closed to view-only when
-  the scope cannot be reconstructed, and headless parity (`apps/hrdr run` still
-  sets no `child_transcript_dir`, so its sub-agents persist nothing). Plan:
-  [06-subagent-lifecycle.md](plan/06-subagent-lifecycle.md). _Session
-  coordination and queued work → Queue item 10._
 - **Sub-agent retention backstop and opt-in release-on-delivery.** Open owner
   questions left after plan 11 (`task_release`) shipped: (1) whether to shrink
   the default `retention_subagent_purge_after` window (currently seven days) to

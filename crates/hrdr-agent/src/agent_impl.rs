@@ -92,6 +92,7 @@ impl Agent {
         // config) is resolved by [`resolve_agent_profiles`].
         let mut agent_names: Vec<String> = Vec::new();
         let bg_handles: BgHandles = bg_handles();
+        let subagent_slots: Arc<SubagentSlots> = Arc::new(SubagentSlots::default());
         let cost_total: Arc<std::sync::Mutex<f64>> = Arc::new(std::sync::Mutex::new(0.0));
         let cost_partial: Arc<std::sync::atomic::AtomicBool> =
             Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -157,11 +158,12 @@ impl Agent {
         if config.subagents {
             let profiles = resolve_agent_profiles(&config)?;
             agent_names = profiles.iter().map(|p| p.name.clone()).collect();
-            let subagent_tool = SubagentTool::new(
+            let subagent_tool = SubagentTool::new_with_slots(
                 subagent_base_config(&config),
                 Arc::clone(&delegation_runtime),
                 profiles,
                 Arc::clone(&bg_handles),
+                Arc::clone(&subagent_slots),
                 Arc::clone(&cost_total),
                 Arc::clone(&cost_partial),
                 lsp.clone(),
@@ -651,6 +653,7 @@ impl Agent {
             commands,
             skills,
             bg_handles,
+            subagent_slots,
             cost_total,
             cost_partial,
             cost_rates: None,

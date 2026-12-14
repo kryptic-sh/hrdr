@@ -16,11 +16,12 @@ phase file says what is intended, in what order, and what is still open; the
 - [05 — Custom status line, usage and hudr](05-statusline-usage.md) — shipped
   2026-12-12 — the custom command, and hudr's in-process bar as the default
   status row with `native` as the opt-out
-- [06 — Sub-agent lifecycle](06-subagent-lifecycle.md) — in progress (priority,
-  requested 2026-12-12) — slices 1 and 2 shipped: every run is persisted and
-  restored as a view-only row, and a finished live run stays steerable for its
-  retention window; rebuilding a restored run into a live agent, and headless
-  parity, are open
+- 06 — Sub-agent lifecycle — shipped 2026-12-14 — persisted
+  `PersistedSubagentRun` pointers and view-only history fallback (Slice 1), live
+  sub-agent retention window steering (`retention_subagent_purge_after`, Slice
+  2), fail-closed live rebuild of restored runs with fresh `task#N` ids and
+  transcript append (`rebuild_restored_agent` / `Agent::restore_subagent_run`,
+  Slice 3), and headless `hrdr run` sub-agent transcript persistence (Slice 4)
 - 07 — ASCII mode for the whole TUI — shipped 2026-12-12 — the `glyph_mode` /
   `color` knobs and their detection, the buffer glyph pass and colour-depth
   mapping, the `icons`/hudr integration, and the trust prompt's own pass; a

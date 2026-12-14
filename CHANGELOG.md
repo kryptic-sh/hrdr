@@ -8,6 +8,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Live, fail-closed rebuild of restored sub-agent runs.** Resuming a session
+  now reconstructs each settled `PersistedSubagentRun` into a live, retained,
+  steerable sub-agent (`rebuild_restored_agent` / `Agent::restore_subagent_run`)
+  with a freshly minted `task#N` id (never aliasing `spawn_bg_id`), its
+  snapshot's prior message history, and its transcript writer appending to the
+  current session's sub-agent directory. Whenever the recorded scope cannot be
+  verified verbatim (missing `cwd`, unknown or stripped `allowed_tools`, weaker
+  sandbox than a confined parent, missing/empty `.json` snapshot, missing
+  provider credentials, compressed `.jsonl.zst` transcript, or expired retention
+  window), the run fails closed to view-only and surfaces the exact reason in
+  `task_steer` and the TUI pane. (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **Headless sub-agent transcript persistence.** `hrdr run` now populates
   `AgentConfig::child_transcript_dir` from its `run-<pid>` session id (shared
   with `HeadlessMessaging` and set even when `session_messaging` is disabled),

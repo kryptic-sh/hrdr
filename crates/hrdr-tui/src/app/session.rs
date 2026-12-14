@@ -169,9 +169,10 @@ impl super::App {
         }
     }
 
-    /// Register the delegated runs a resumed session carried as **view-only** rows,
-    /// so a run that finished before this process started is still openable with the
-    /// transcript it left ([`hrdr_agent::RestoredRun`]).
+    /// Restore the delegated runs a resumed session carried: rebuild each run
+    /// into a live, retained, steerable sub-agent when its recorded scope can be
+    /// verified verbatim, and fail closed to a **view-only** row with the exact
+    /// reason otherwise ([`hrdr_agent::RestoredRun`]).
     ///
     /// Runs after the adopted session's run list and sub-agent dir are in place: a
     /// row names a transcript in *this* session's sub-agent dir, and one registered
@@ -183,37 +184,69 @@ impl super::App {
     /// which is a different story — and a false one, since its pointer is right
     /// there in the session file.
     ///
-    /// Idempotent: it clears the previous rows first and the registry refuses a
-    /// pointer for a run it still has live, so adopting the same session twice
-    /// shows the same rows rather than two of each.
+    /// Idempotent: it clears the previous view-only rows first and the registry
+    /// refuses a pointer for a run it still has live, so adopting the same session
+    /// twice shows the same rows rather than two of each.
     pub(super) fn restore_subagent_rows(&self) {
-        // The rows of the session just left are not this one's.
-        self.registry.clear_restored();
         let runs = self.state().subagent_runs.clone();
+        // The view-only rows and any live rebuilt restored runs from the
+        // session just left are not this one's.
+        self.registry.clear_restored();
+        if let Ok(parent) = self.agent.try_lock() {
+            parent.prune_stale_restored_runs(&runs);
+        }
         if runs.is_empty() {
             return;
         }
         let unix_style_paths = self.unix_style_paths();
+        let current_subagent_dir = self.subagent_dir.lock().ok().and_then(|g| g.clone());
         for run in runs {
-            let (history, usage) = match run.load(unix_style_paths) {
-                Ok(Some(saved)) => (saved.state.transcript, saved.state.usage),
+            match run.load(unix_style_paths) {
+                Ok(Some(saved)) => {
+                    let rebuild_error = match self.agent.try_lock() {
+                        Ok(parent) => match parent.restore_subagent_run(
+                            &self.cfg,
+                            &run,
+                            &saved,
+                            current_subagent_dir.as_deref(),
+                        ) {
+                            Ok(_) => continue,
+                            Err(reason) => Some(reason),
+                        },
+                        Err(_) => Some("main agent is busy during restore".to_string()),
+                    };
+                    self.registry.register_restored_run_with_reason(
+                        run,
+                        saved.state.transcript,
+                        saved.state.usage,
+                        rebuild_error,
+                    );
+                }
                 // Gone and unreadable open the same way; the reason is kept because
                 // a purged file and a corrupt one are different problems.
-                Ok(None) => (
-                    vec![hrdr_agent::Entry::system(
-                        "transcript gone — this run's saved state is no longer on disk, so its \
-                         history cannot be shown",
-                    )],
-                    hrdr_agent::AgentUsage::default(),
-                ),
-                Err(e) => (
-                    vec![hrdr_agent::Entry::system(format!(
-                        "transcript gone — this run's saved state could not be read: {e:#}"
-                    ))],
-                    hrdr_agent::AgentUsage::default(),
-                ),
-            };
-            self.registry.register_restored_run(run, history, usage);
+                Ok(None) => {
+                    self.registry.register_restored_run_with_reason(
+                        run,
+                        vec![hrdr_agent::Entry::system(
+                            "transcript gone — this run's saved state is no longer on disk, so its \
+                             history cannot be shown",
+                        )],
+                        hrdr_agent::AgentUsage::default(),
+                        Some("saved state is no longer on disk".to_string()),
+                    );
+                }
+                Err(e) => {
+                    let reason = format!("saved state could not be read: {e:#}");
+                    self.registry.register_restored_run_with_reason(
+                        run,
+                        vec![hrdr_agent::Entry::system(format!(
+                            "transcript gone — this run's {reason}"
+                        ))],
+                        hrdr_agent::AgentUsage::default(),
+                        Some(reason),
+                    );
+                }
+            }
         }
     }
 
@@ -964,9 +997,6 @@ impl super::App {
         // just left.
         self.registry.detach_transcript(hrdr_agent::MAIN_KEY);
         self.refresh_subagent_dir();
-        // …and the runs it carried come back as rows, now that the dir and the run
-        // list both name *this* session.
-        self.restore_subagent_rows();
         // The pane is rebuilt from the registry every frame, main agent included —
         // so a resumed session's model/endpoint/counters have to land there too, or
         // the next draw quietly restores the ones we just replaced.
@@ -1042,6 +1072,11 @@ impl super::App {
                 }
             }
         }
+
+        // Restore the adopted session's delegated runs AFTER the provider
+        // switch above so `effective_parent` reflects the resumed session's
+        // active endpoint and credentials.
+        self.restore_subagent_rows();
 
         if let Ok(mut t) = self.todos.lock() {
             *t = todos;

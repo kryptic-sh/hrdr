@@ -245,12 +245,15 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// the pane's per-frame diff is a pointer comparison and the history is installed
 /// once rather than rebuilt (or re-cloned) every frame.
 pub struct RestoredRun {
-    /// The persisted pointer and scope, exactly as recorded at spawn. Slice 2
-    /// rebuilds the run's `Agent` from this — never from defaults.
+    /// The persisted pointer and scope, exactly as recorded at spawn.
     pub record: crate::PersistedSubagentRun,
     /// What the run's saved state folded to: its messages' display transcript, or
     /// the one line that says the transcript is gone.
     pub history: Vec<crate::Entry>,
+    /// Why rebuilding this run into a live steerable `Agent` failed closed, when
+    /// it stayed view-only. `None` for a run that rebuilt cleanly or was
+    /// registered directly as view-only history without attempting a rebuild.
+    pub rebuild_error: Option<String>,
 }
 
 /// What a finished delegated run keeps so it stays addressable: when it settled,
@@ -435,16 +438,25 @@ impl AgentEntry {
         self.key == MAIN_KEY
     }
 
+    /// Whether this entry is a **view-only** restored run — history from a
+    /// previous session with no live [`Agent`] behind it. A restored run that
+    /// rebuilt into a live steerable agent still keeps its [`Self::restored`]
+    /// history for initial pane seeding, so `agent.is_none()` is what
+    /// distinguishes view-only history from a live rebuilt run.
+    pub fn is_view_only_restored(&self) -> bool {
+        self.restored.is_some() && self.agent.is_none()
+    }
+
     /// Whether this entry may be dropped: its work is done, its caller has its
     /// result, nobody is looking at it, and — for a delegated run — its retention
     /// window has passed.
     fn disposable(&self, window: std::time::Duration) -> bool {
-        // A restored row is not work — it is the session's own durable history of a
-        // run that finished before this process started, and pruning it would
-        // delete the only view of a transcript that still exists on disk (nothing
-        // re-registers it until the next adopt).
+        // A view-only restored row is not work — it is the session's own durable
+        // history of a run that finished before this process started, and pruning
+        // it would delete the only view of a transcript that still exists on disk
+        // (nothing re-registers it until the next adopt).
         !self.owns_session()
-            && self.restored.is_none()
+            && !self.is_view_only_restored()
             && !self.running
             && self.done
             && self.delivered
@@ -808,9 +820,22 @@ impl AgentRegistry {
         history: Vec<crate::Entry>,
         usage: crate::AgentUsage,
     ) -> Option<u64> {
+        self.register_restored_run_with_reason(record, history, usage, None)
+    }
+
+    /// Like [`Self::register_restored_run`], recording `rebuild_error` when a
+    /// live rebuild failed closed so `task_steer` and the TUI pane can explain
+    /// why the run stayed view-only.
+    pub fn register_restored_run_with_reason(
+        &self,
+        record: crate::PersistedSubagentRun,
+        history: Vec<crate::Entry>,
+        usage: crate::AgentUsage,
+        rebuild_error: Option<String>,
+    ) -> Option<u64> {
         let already_live = self.with(|v| {
             v.iter().any(|e| {
-                e.restored.is_none()
+                e.agent.is_some()
                     && e.transcript_dir.as_deref() == Some(record.transcript_dir.as_path())
                     && e.transcript_stem.as_deref() == Some(record.transcript_stem.as_str())
             })
@@ -828,8 +853,7 @@ impl AgentRegistry {
             provider: Some(record.model.provider().to_string()),
             base_url: record.base_url.clone(),
             // Reasoning effort is a limit, not scope, and is deliberately not part
-            // of the persisted record: it re-derives in slice 2, or the run goes
-            // without.
+            // of the persisted record.
             effort: None,
             // Auto-compaction is the live agent's own policy, published by the
             // agent itself once it attaches — there is none here to publish it.
@@ -855,11 +879,14 @@ impl AgentRegistry {
             // Nothing more will be appended to this run's transcript from here:
             // the row is a view of what was already written.
             transcript: None,
-            // The durable identity, kept for the same dedup on a later adopt and
-            // for slice 2's rebuild. A restored row never writes a transcript.
+            // The durable identity, kept for the same dedup on a later adopt.
             transcript_dir: Some(record.transcript_dir.clone()),
             transcript_stem: Some(record.transcript_stem.clone()),
-            restored: Some(Arc::new(RestoredRun { record, history })),
+            restored: Some(Arc::new(RestoredRun {
+                record,
+                history,
+                rebuild_error,
+            })),
             // History, not a finished run: nothing here waits for a prompt, and
             // the row is never pruned until the next adopt.
             retention: Default::default(),
@@ -867,8 +894,8 @@ impl AgentRegistry {
         Some(key)
     }
 
-    /// Whether `key` names a run **restored** from a saved session — a row a
-    /// frontend can read and cannot drive.
+    /// Whether `key` names a **view-only** run restored from a saved session — a
+    /// row a frontend can read and cannot drive.
     ///
     /// Callers use this to refuse a conversation-scoped action rather than run it
     /// against an agent that is not the one on screen: [`Self::handle`] already
@@ -878,17 +905,67 @@ impl AgentRegistry {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .is_some_and(|e| e.restored.is_some())
+                .is_some_and(AgentEntry::is_view_only_restored)
         })
     }
 
-    /// Drop every row restored from a session other than the current one.
+    /// Why view-only restored entry `key` could not be rebuilt into a live agent,
+    /// if a rebuild failed closed.
+    pub fn restored_rebuild_error(&self, key: u64) -> Option<String> {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key && e.is_view_only_restored())
+                .and_then(|e| e.restored.as_ref()?.rebuild_error.clone())
+        })
+    }
+
+    /// Drop every view-only row restored from a session other than the current one.
     ///
     /// Run pointers are per-session, so the rows of the session just left are not
     /// the adopted one's — and a row that outlived its session would show one
     /// conversation's runs beside another's.
     pub fn clear_restored(&self) {
-        self.with(|v| v.retain(|e| e.restored.is_none()));
+        self.with(|v| v.retain(|e| !e.is_view_only_restored()));
+    }
+
+    /// Drop every **live rebuilt** restored entry (`restored.is_some() &&
+    /// agent.is_some()`) whose durable `(transcript_dir, transcript_stem)` is
+    /// not in `keep`, returning their `bg_id`s so the caller can abort their
+    /// worker handles and remove their `BackgroundTask` rows.
+    ///
+    /// Preserves entries that belong to `keep` (idempotent adopt of the same
+    /// session) and never touches freshly spawned runs (`restored.is_none()`).
+    pub fn retain_live_restored(&self, keep: &[crate::PersistedSubagentRun]) -> Vec<u64> {
+        let mut removed = Vec::new();
+        self.with(|v| {
+            let mut i = 0;
+            while i < v.len() {
+                let stale = v[i].restored.is_some()
+                    && v[i].agent.is_some()
+                    && !keep.iter().any(|r| {
+                        v[i].transcript_dir.as_deref() == Some(r.transcript_dir.as_path())
+                            && v[i].transcript_stem.as_deref() == Some(r.transcript_stem.as_str())
+                    });
+                if stale {
+                    removed.push(v.remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+        });
+        let mut bg_ids = Vec::new();
+        let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        for mut entry in removed {
+            if let Some(id) = entry.bg_id {
+                bg_ids.push(id);
+            }
+            if let Some(linger) = entry.retention.linger.take() {
+                linger.notify_one();
+            }
+            turns.remove(&entry.key);
+            drop(entry);
+        }
+        bg_ids
     }
 
     /// Record a spawned run's durable pointer.
@@ -1722,7 +1799,7 @@ impl AgentRegistry {
                 return Err(ReleaseOutcome::NotFound);
             };
             let e = &v[pos];
-            if e.owns_session() || e.bg_id.is_none() || e.restored.is_some() {
+            if e.owns_session() || e.bg_id.is_none() || e.is_view_only_restored() {
                 return Err(ReleaseOutcome::NotFound);
             }
             if e.running || !e.done || (e.retention.linger.is_some() && !e.mailbox.is_empty()) {

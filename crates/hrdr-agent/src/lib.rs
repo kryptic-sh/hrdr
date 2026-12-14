@@ -115,17 +115,17 @@ pub(crate) use compaction::{
 mod delegation;
 #[cfg(test)]
 pub(crate) use delegation::{
-    BACKGROUND_REPORT_MAX_BYTES, ChildDirCell, REVIEW_PROMPT, SubagentSlots, apply_model_ref,
+    BACKGROUND_REPORT_MAX_BYTES, ChildDirCell, REVIEW_PROMPT, apply_model_ref,
     apply_task_overrides, child_context_window, child_transcript_id, named_spec_ref,
     resolve_child_dir,
 };
 pub(crate) use delegation::{
-    BgHandles, SteerTool, SubagentTool, TaskCancelTool, TaskReleaseTool, bg_handles,
+    BgHandles, SteerTool, SubagentSlots, SubagentTool, TaskCancelTool, TaskReleaseTool, bg_handles,
     subagent_base_config,
 };
 pub use delegation::{
     builtin_subagent_profiles, config_for_agent_profile, in_git_repo, list_provider_models,
-    resolve_agent_profiles,
+    rebuild_restored_agent, resolve_agent_profiles,
 };
 mod usage;
 pub use config::{
@@ -1182,6 +1182,11 @@ pub struct Agent {
     /// `background: true`), keyed by task id. Stored so [`Self::clear`] can
     /// abort them and so callers can query the live count.
     bg_handles: BgHandles,
+    /// Shared concurrency slot tracker for delegated sub-agents, handed to both
+    /// `SubagentTool` and restored sub-agent workers so `max_readonly_subagents`
+    /// and `max_write_subagents` caps apply across newly spawned and restored
+    /// runs alike.
+    subagent_slots: Arc<SubagentSlots>,
     /// Estimated USD spent this session: every model call of this agent plus
     /// every delegated sub-agent's (the `task` tool hands each sub-agent this
     /// same counter). Std mutex — held only long enough to add.
