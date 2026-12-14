@@ -174,7 +174,7 @@ pub(crate) enum Action {
 
 /// A render-agnostic clickable rectangle (screen cells), for mouse hit-testing
 /// without depending on the renderer's geometry types.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HitRect {
     pub x: u16,
     pub y: u16,
@@ -933,6 +933,10 @@ pub(crate) struct App {
     pub(crate) status_rect: HitRect,
     /// The live mouse selection, if any.
     pub(crate) selection: Option<MouseSelection>,
+    /// Last pointer cell reported by the terminal, for painting a hover state
+    /// over whichever clickable rect it rests on. `None` until the terminal
+    /// reports a mouse move, so terminals with no mouse never show hover.
+    pub(crate) hover: Option<(u16, u16)>,
     /// Set when the button comes up on a real drag: the next frame — the one
     /// that has the rendered cells — harvests the selected text and copies it.
     pub(crate) pending_copy: bool,
@@ -1242,6 +1246,7 @@ impl App {
                 h: 0,
             },
             selection: None,
+            hover: None,
             pending_copy: false,
             toasts: HollerBus::new(),
             background_tasks,
@@ -2097,13 +2102,93 @@ impl App {
         self.prune_scrollback();
     }
 
-    /// Mouse: wheel scrolls the transcript; a left click on the follow button
-    /// resumes following the newest output.
-    pub(crate) fn on_mouse(&mut self, m: MouseEvent) {
-        // Motion alone is the pointer passing over, not the user attending.
-        if m.kind != crossterm::event::MouseEventKind::Moved {
-            self.note_user_input();
+    /// Whether an active selector modal intercepts all mouse events beyond `[X]`.
+    fn selector_owns_mouse(&self) -> bool {
+        self.model_selector.is_some()
+            || self.session_selector.is_some()
+            || self.theme_selector.is_some()
+            || self.effort_selector.is_some()
+            || self.command_selector.is_some()
+            || matches!(self.login_modal, Some(LoginModal::Providers(_)))
+    }
+
+    /// The clickable rectangle currently under the pointer, if any.
+    ///
+    /// Mirrors [`Self::on_mouse`] priority: when a full-page modal owns the
+    /// transcript, its `[X]` close button wins and widgets behind the modal are
+    /// never hovered, while the status bar's background count stays live under
+    /// a notice popup (selectors intercept all mouse events beyond `[X]`).
+    /// Otherwise checks the floating jump buttons, the status bar's background
+    /// count, live-panel rows, and tool/thought blocks in that order.
+    pub(crate) fn hovered_rect(&self) -> Option<HitRect> {
+        let (col, row) = self.hover?;
+        if self.modal_owns_page() {
+            if let Some(rect) = self.modal_close
+                && rect.contains(col, row)
+            {
+                return Some(rect);
+            }
+            if !self.selector_owns_mouse()
+                && let Some(rect) = self.background_button
+                && rect.contains(col, row)
+            {
+                return Some(rect);
+            }
+            return None;
         }
+        if let Some(rect) = self.end_button
+            && rect.contains(col, row)
+        {
+            return Some(rect);
+        }
+        if let Some(rect) = self.home_button
+            && rect.contains(col, row)
+        {
+            return Some(rect);
+        }
+        if let Some(rect) = self.background_button
+            && rect.contains(col, row)
+        {
+            return Some(rect);
+        }
+        if let Some((rect, _)) = self.row_hits.iter().find(|(r, _)| r.contains(col, row)) {
+            return Some(*rect);
+        }
+        if let Some((rect, _)) = self.tool_hits.iter().find(|(r, _)| r.contains(col, row)) {
+            return Some(*rect);
+        }
+        None
+    }
+
+    /// Record the pointer's cell and report whether the hovered clickable
+    /// rectangle changed. Pointer motion across non-clickable cells or within
+    /// the same target returns `false` so the driver skips redrawing.
+    pub(crate) fn on_mouse_moved(&mut self, col: u16, row: u16) -> bool {
+        let before = self.hovered_rect();
+        self.hover = Some((col, row));
+        self.hovered_rect() != before
+    }
+
+    /// Clear the tracked pointer cell when a terminal resize leaves it out of
+    /// bounds.
+    pub(crate) fn clear_hover_if_oob(&mut self, cols: u16, rows: u16) {
+        if let Some((col, row)) = self.hover
+            && (col >= cols || row >= rows)
+        {
+            self.hover = None;
+        }
+    }
+
+    /// Mouse: wheel scrolls the transcript; a left click on the follow button
+    /// resumes following the newest output. Returns `true` when the event
+    /// should trigger a redraw (pointer motion only redraws when the hovered
+    /// clickable rect changes).
+    pub(crate) fn on_mouse(&mut self, m: MouseEvent) -> bool {
+        // Motion alone is the pointer passing over, not the user attending.
+        if m.kind == MouseEventKind::Moved {
+            return self.on_mouse_moved(m.column, m.row);
+        }
+        self.note_user_input();
         self.disarm();
         // A modal page's `[X]` is the mouse's Esc: dismiss the modal before any
         // other click handling, so the surface underneath it never takes the
@@ -2120,32 +2205,32 @@ impl App {
                 crossterm::event::KeyCode::Esc,
                 crossterm::event::KeyModifiers::empty(),
             ));
-            return;
+            return true;
         }
         if let Some(sel) = &mut self.model_selector {
             selector_wheel(sel, m.kind);
-            return;
+            return true;
         }
         if let Some(sel) = &mut self.session_selector {
             selector_wheel(sel, m.kind);
-            return;
+            return true;
         }
         if let Some(sel) = &mut self.theme_selector {
             selector_wheel(sel, m.kind);
             self.preview_selected_theme();
-            return;
+            return true;
         }
         if let Some(sel) = &mut self.effort_selector {
             selector_wheel(sel, m.kind);
-            return;
+            return true;
         }
         if let Some(sel) = &mut self.command_selector {
             selector_wheel(sel, m.kind);
-            return;
+            return true;
         }
         if let Some(LoginModal::Providers(sel)) = &mut self.login_modal {
             selector_wheel(sel, m.kind);
-            return;
+            return true;
         }
         match m.kind {
             MouseEventKind::ScrollUp => {
@@ -2166,13 +2251,13 @@ impl App {
                         && rect.contains(m.column, m.row)
                     {
                         self.scroll_offset = 0; // jump to the newest output
-                        return;
+                        return true;
                     }
                     if let Some(rect) = self.home_button
                         && rect.contains(m.column, m.row)
                     {
                         self.scroll_offset = self.max_scroll; // jump to the top
-                        return;
+                        return true;
                     }
                 }
                 // The status bar's running-command count opens the command list.
@@ -2182,7 +2267,7 @@ impl App {
                     && rect.contains(m.column, m.row)
                 {
                     self.background_cmd("");
-                    return;
+                    return true;
                 }
                 // A button going down is the start of a drag, not yet a click:
                 // what it turns out to be is settled on the way up, once we know
@@ -2196,7 +2281,7 @@ impl App {
                 } else if self.status_rect.contains(m.column, m.row) {
                     SelectionArea::Status
                 } else {
-                    return;
+                    return true;
                 };
                 self.selection = Some(MouseSelection {
                     anchor: (m.column, m.row),
@@ -2211,10 +2296,10 @@ impl App {
                 // back — `area_rect` borrows `self` while the selection's own
                 // borrow is live, so the two cannot overlap.
                 let Some(mut sel) = self.selection else {
-                    return;
+                    return true;
                 };
                 if !sel.dragging {
-                    return;
+                    return true;
                 }
                 let head = self.area_rect(sel.area).clamp(m.column, m.row);
                 sel.moved |= head != sel.anchor;
@@ -2223,7 +2308,7 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 let Some(sel) = &mut self.selection else {
-                    return;
+                    return true;
                 };
                 let (moved, area) = (sel.moved, sel.area);
                 sel.dragging = false;
@@ -2243,6 +2328,7 @@ impl App {
             }
             _ => {}
         }
+        true
     }
 
     /// Whether a full-page modal owns the transcript area. The popup and the
@@ -4323,14 +4409,15 @@ impl App {
     /// Show the only on-screen hint a captured diagnostic gets: one warning
     /// toast per batch of unseen records, at most once per
     /// [`ERROR_TOAST_COOLDOWN`]. The TUI never prints a `tracing` record itself;
-    /// `/errors` is where the detail lives.
-    pub(crate) fn poll_error_log(&mut self) {
-        self.poll_error_log_from(hrdr_app::error_log::global());
+    /// `/errors` is where the detail lives. Returns `true` when a toast was
+    /// pushed so the driver knows to redraw.
+    pub(crate) fn poll_error_log(&mut self) -> bool {
+        self.poll_error_log_from(hrdr_app::error_log::global())
     }
 
-    fn poll_error_log_from(&mut self, log: &hrdr_app::error_log::ErrorLog) {
+    fn poll_error_log_from(&mut self, log: &hrdr_app::error_log::ErrorLog) -> bool {
         if log.latest_id() <= self.errors_seen {
-            return;
+            return false;
         }
         // Records stay unacknowledged while cooling down, so the toast that does
         // fire counts the whole batch rather than only the newest record.
@@ -4339,15 +4426,16 @@ impl App {
             .errors_toast_at
             .is_some_and(|at| now.duration_since(at) < ERROR_TOAST_COOLDOWN)
         {
-            return;
+            return false;
         }
         let fresh = log.newer_than(self.errors_seen);
         let Some(last) = fresh.last() else {
-            return;
+            return false;
         };
         self.errors_seen = last.id;
         self.errors_toast_at = Some(now);
         self.toasts.warn(hrdr_app::error_log::unseen_notice(&fresh));
+        true
     }
 
     /// Stand in for a flush being between its abort and its relaunch.

@@ -347,20 +347,6 @@ only the list. Delete a line when its question is answered.
   `App::arm_file_watcher` (`crates/hrdr-tui/src/app/completion.rs`), sends a
   bare `FileIndexDirty` with no path and filters nothing, and it exists only in
   the TUI: it has to emit per-path events before it can drive a diff.
-- **Every clickable row/segment needs a hover state.** The TUI publishes click
-  rects (`App::row_hits: Vec<(HitRect, RowHit)>` for the rows,
-  `App::modal_close` for the modal's `[X]`, the TODO "finished" row, the
-  agent-switcher rows, the status bar's `bg N` segment, and whatever the `ask`
-  popup adds) but nothing tells the user a thing is clickable. Plan: track the
-  mouse position (`crossterm`'s `MouseEventKind::Moved`, with mouse capture
-  already enabled), keep `hover: Option<(u16, u16)>` in `App`, hit-test it
-  against the same rects clicks use each frame, and paint a theme hover style
-  (underline, a slightly raised background or brighter fg) on the hovered rect.
-  Cost: react to a move that lands on a different rect only, coalesced through
-  the existing dirty/frame machinery, and no hover where the terminal reports no
-  mouse. Cover every hit rect, with an e2e test that a move over a clickable row
-  changes its style and a move elsewhere does not. The `?` layout must keep it:
-  hover is a modifier, not a glyph, so it has to survive the ASCII pass.
 - **Forked session `named_by_user` pin** — whether `Session::fork` inherits
   `named_by_user` or starts auto-named so `rename_session` can rename it. _Known
   behaviour to revisit._

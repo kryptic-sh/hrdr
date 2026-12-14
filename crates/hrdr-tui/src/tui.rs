@@ -238,6 +238,10 @@ pub(crate) async fn run_loop(
     // Frame pacing for message-only wakes — see `defer_message_frame`.
     let mut last_draw: Option<Instant> = None;
     let mut woken_by_messages = false;
+    // Whether the next loop iteration needs to paint a frame. Starts true for
+    // the initial draw; pointer motion that leaves the hovered rect unchanged
+    // leaves this false so idle mouse sweeps cost zero redraws.
+    let mut dirty = true;
     // The prompt cache has a minutes-long lifetime, so a several-second poll is
     // ample and keeps the idle path cheap.
     let mut next_cache_expiry_check = Instant::now() + Duration::from_secs(5);
@@ -288,7 +292,7 @@ pub(crate) async fn run_loop(
         app.maybe_deliver_peer();
         // A warning or error the subscriber captured since the last frame is
         // never drawn over the alt screen; toast it and let `/errors` show it.
-        app.poll_error_log();
+        dirty |= app.poll_error_log();
         // Compact an idle session while its prompt cache is still warm, so the
         // next turn sends a summary instead of re-reading the whole history.
         if Instant::now() >= next_cache_expiry_check {
@@ -303,18 +307,23 @@ pub(crate) async fn run_loop(
             resume_terminal(terminal)?;
             terminal.clear()?;
             terminal_title_sent = None;
+            dirty = true;
         }
-        // A glyph or colour-depth change substitutes cells the last frame already
-        // painted, and ratatui's diff only follows what the widgets changed: a
-        // wide rune's trailing cell would survive the switch. Paint from a blank
-        // screen instead.
-        begin_frame(app, terminal)?;
         let now = Instant::now();
-        let deferred_frame =
-            defer_message_frame(woken_by_messages && !app.should_quit, last_draw, now);
-        if deferred_frame.is_none() {
+        let deferred_frame = if dirty {
+            defer_message_frame(woken_by_messages && !app.should_quit, last_draw, now)
+        } else {
+            None
+        };
+        if dirty && deferred_frame.is_none() {
+            // A glyph or colour-depth change substitutes cells the last frame already
+            // painted, and ratatui's diff only follows what the widgets changed: a
+            // wide rune's trailing cell would survive the switch. Paint from a blank
+            // screen instead.
+            begin_frame(app, terminal)?;
             crate::cursor_backend::draw_frame(terminal, |f| ui::draw(f, app))?;
             last_draw = Some(now);
+            dirty = false;
             sync_title(
                 terminal.backend_mut(),
                 app.terminal_title(),
@@ -393,6 +402,7 @@ pub(crate) async fn run_loop(
                 }
                 match maybe_ev {
                     Some(Ok(Event::Key(key))) => {
+                        dirty = true;
                         retention_activity.note_user_input();
                         match app.on_key(key) {
                             // Leaving the alt screen for `$EDITOR` resets the cursor
@@ -424,17 +434,27 @@ pub(crate) async fn run_loop(
                         if m.kind != crossterm::event::MouseEventKind::Moved {
                             retention_activity.note_user_input();
                         }
-                        app.on_mouse(m);
+                        if app.on_mouse(m) {
+                            dirty = true;
+                        }
                     }
                     Some(Ok(Event::Paste(text))) => {
+                        dirty = true;
                         retention_activity.note_user_input();
                         app.on_paste(&text);
                     }
-                    Some(Ok(_)) => {}
+                    Some(Ok(Event::Resize(cols, rows))) => {
+                        app.clear_hover_if_oob(cols, rows);
+                        dirty = true;
+                    }
+                    Some(Ok(_)) => {
+                        dirty = true;
+                    }
                     Some(Err(_)) | None => break,
                 }
             }
             Wake::Message(msg) => {
+                dirty = true;
                 let mut saw_messaging = trace_messaging && app.trace_messaging_turn_msg(&msg);
                 app.on_turn_msg(msg);
                 // Drain any further messages that arrived in the same burst so
@@ -455,6 +475,7 @@ pub(crate) async fn run_loop(
                 }
             }
             Wake::Animation => {
+                dirty = true;
                 if traced_wait {
                     App::trace_messaging_wake("run_loop exit wait_for_event_until wake=Animation");
                 }

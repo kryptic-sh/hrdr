@@ -206,8 +206,10 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         None
     };
 
-    // Last, over everything: the mouse selection (which reads the cells the rest
-    // of the frame just painted) and the toast stack.
+    // Last, over everything: the hover modifier on the clickable target under
+    // the pointer, the mouse selection (which reads the cells the rest of the
+    // frame just painted), and the toast stack.
+    draw_hover(f, app);
     draw_selection(f, app);
     hjkl_holler_tui::render_active(
         f,
@@ -221,6 +223,32 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     // the toasts are on the page: what reaches the terminal is the resolved
     // glyph set and colour depth, never the rich frame the widgets painted.
     crate::glyphs::sanitize(f.buffer_mut(), app.glyphs, app.color_depth);
+}
+
+/// Paint the hover state onto whichever clickable rectangle the pointer
+/// currently rests on, if any. Runs after every widget has published its hit
+/// rects for this frame and before [`crate::glyphs::sanitize`] so the modifier
+/// survives ASCII and monochrome fallbacks.
+fn draw_hover(f: &mut Frame, app: &App) {
+    let Some(rect) = app.hovered_rect() else {
+        return;
+    };
+    paint_hover(f.buffer_mut(), rect);
+}
+
+/// Apply the hover modifier (`UNDERLINED`) to every cell in `rect`, preserving
+/// each cell's existing theme colours and other modifiers so contrast and
+/// monochrome/ASCII fallbacks stay intact.
+pub(crate) fn paint_hover(buf: &mut Buffer, rect: HitRect) {
+    let style = Style::default().add_modifier(Modifier::UNDERLINED);
+    for row in rect.y..rect.y.saturating_add(rect.h) {
+        for col in rect.x..rect.x.saturating_add(rect.w) {
+            let Some(cell) = buf.cell_mut(Position::new(col, row)) else {
+                continue;
+            };
+            cell.set_style(style);
+        }
+    }
 }
 
 /// Highlight the cells under the mouse selection and, once the drag has ended,

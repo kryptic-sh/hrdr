@@ -17838,3 +17838,230 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
     assert_eq!(h.app.panes.active(), hrdr_app::PaneId::MAIN);
     let _ = h.render_h(40);
 }
+
+fn mouse_move(column: u16, row: u16) -> crossterm::event::MouseEvent {
+    crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Moved,
+        column,
+        row,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    }
+}
+
+/// Moving the pointer over a clickable row or status-bar segment paints
+/// `Modifier::UNDERLINED` across its cells; with no pointer input or when the
+/// pointer moves elsewhere, the cells stay un-underlined.
+#[tokio::test]
+async fn hovering_a_clickable_row_or_segment_underlines_its_cells_and_clears_elsewhere() {
+    use ratatui::style::Modifier;
+
+    let mut h = Harness::native().await;
+    push_background_command(&mut h, 41, "shell: sleep 30", "");
+
+    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+
+    let bg_btn = h
+        .app
+        .background_button
+        .expect("running command publishes the bg count segment");
+    let bg_row = h
+        .app
+        .row_hits
+        .iter()
+        .find_map(|(r, hit)| matches!(hit, ui::RowHit::Background(41)).then_some(*r))
+        .expect("running command publishes a clickable panel row");
+
+    let rect_all_underlined = |term: &Terminal<TestBackend>, rect: crate::app::HitRect| -> bool {
+        let buf = term.backend().buffer();
+        (rect.y..rect.y + rect.h).all(|y| {
+            (rect.x..rect.x + rect.w).all(|x| {
+                buf.cell(Position::new(x, y))
+                    .is_some_and(|c| c.modifier.contains(Modifier::UNDERLINED))
+            })
+        })
+    };
+    let rect_any_underlined = |term: &Terminal<TestBackend>, rect: crate::app::HitRect| -> bool {
+        let buf = term.backend().buffer();
+        (rect.y..rect.y + rect.h).any(|y| {
+            (rect.x..rect.x + rect.w).any(|x| {
+                buf.cell(Position::new(x, y))
+                    .is_some_and(|c| c.modifier.contains(Modifier::UNDERLINED))
+            })
+        })
+    };
+
+    assert!(
+        !rect_any_underlined(&term, bg_row) && !rect_any_underlined(&term, bg_btn),
+        "no hover modifier is painted before the terminal reports pointer motion"
+    );
+
+    assert!(h.app.on_mouse(mouse_move(bg_row.x + 1, bg_row.y)));
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        rect_all_underlined(&term, bg_row),
+        "hovering a clickable row underlines every cell in its hit rect"
+    );
+    assert!(
+        !rect_any_underlined(&term, bg_btn),
+        "other clickable rects stay un-underlined"
+    );
+
+    assert!(h.app.on_mouse(mouse_move(bg_btn.x + 1, bg_btn.y)));
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        rect_all_underlined(&term, bg_btn),
+        "hovering the status bar's bg count segment underlines its cells"
+    );
+    assert!(
+        !rect_any_underlined(&term, bg_row),
+        "moving away from the row clears its hover underline"
+    );
+
+    assert!(h.app.on_mouse(mouse_move(0, 0)));
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        !rect_any_underlined(&term, bg_row) && !rect_any_underlined(&term, bg_btn),
+        "moving onto a non-clickable cell clears hover everywhere"
+    );
+}
+
+/// Hover is a cell modifier (`UNDERLINED`), not a glyph, so it survives both
+/// the ASCII glyph pass and monochrome (`ColorDepth::None`) sanitization on a
+/// modal's `[X]` close button (such as the `?` / `/help` layout).
+#[tokio::test]
+async fn hover_modifier_survives_ascii_and_monochrome_sanitization_on_modal_close() {
+    use ratatui::style::Modifier;
+
+    let mut h = Harness::native().await;
+    h.app.glyphs = hrdr_app::Glyphs::Ascii;
+    h.app.color_depth = hrdr_app::ColorDepth::None;
+    h.type_str("/help");
+    h.press(KeyCode::Enter);
+
+    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let close = h.app.modal_close.expect("the help modal publishes its [X]");
+
+    assert!(h.app.on_mouse(mouse_move(close.x + 1, close.y)));
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+
+    let buf = term.backend().buffer();
+    let label: String = (close.x..close.x + close.w)
+        .filter_map(|x| buf.cell(Position::new(x, close.y)).map(|c| c.symbol()))
+        .collect();
+    assert_eq!(label, "[X]", "the close rect covers the [X] button");
+    for x in close.x..close.x + close.w {
+        let cell = buf.cell(Position::new(x, close.y)).unwrap();
+        assert!(
+            cell.modifier.contains(Modifier::UNDERLINED),
+            "cell at ({x}, {}) must keep UNDERLINED after ASCII/monochrome sanitize",
+            close.y
+        );
+    }
+}
+
+/// `MouseEventKind::Moved` reports a redraw only when the hovered hit rect
+/// changes (not across non-clickable cells or within the same rect); under a
+/// notice popup `[X]` and `background_button` stay hoverable while underlying
+/// rows do not, and under a selector only `[X]` is hoverable.
+#[tokio::test]
+async fn mouse_motion_redraws_only_on_hover_target_transitions_and_respects_modals() {
+    let mut h = Harness::native().await;
+    push_background_command(&mut h, 42, "shell: sleep 30", "");
+
+    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+
+    let bg_btn = h
+        .app
+        .background_button
+        .expect("running command publishes background_button");
+    let bg_row = h
+        .app
+        .row_hits
+        .iter()
+        .find_map(|(r, hit)| matches!(hit, ui::RowHit::Background(42)).then_some(*r))
+        .expect("running command publishes a clickable row");
+
+    assert!(
+        !h.app.on_mouse(mouse_move(0, 0)),
+        "moving onto a non-clickable cell from None triggers no redraw"
+    );
+    assert!(
+        !h.app.on_mouse(mouse_move(1, 0)),
+        "moving between non-clickable cells triggers no redraw"
+    );
+    assert!(
+        h.app.on_mouse(mouse_move(bg_row.x, bg_row.y)),
+        "entering a clickable row triggers a redraw"
+    );
+    assert_eq!(h.app.hovered_rect(), Some(bg_row));
+    assert!(
+        !h.app.on_mouse(mouse_move(bg_row.x + 1, bg_row.y)),
+        "moving within the same clickable row triggers no redraw"
+    );
+    assert!(
+        h.app.on_mouse(mouse_move(bg_btn.x, bg_btn.y)),
+        "jumping directly to another clickable rect triggers a redraw"
+    );
+    assert_eq!(h.app.hovered_rect(), Some(bg_btn));
+    assert!(
+        h.app.on_mouse(mouse_move(0, 0)),
+        "leaving a clickable rect triggers a redraw"
+    );
+    assert_eq!(h.app.hovered_rect(), None);
+    assert!(
+        !h.app.on_mouse(mouse_move(2, 0)),
+        "moving to another non-clickable cell triggers no redraw"
+    );
+
+    // Open a notice popup: underlying transcript rows must not hover, while the
+    // status bar's background count stays live below it and `[X]` hovers.
+    h.type_str("/help");
+    h.press(KeyCode::Enter);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let close = h.app.modal_close.expect("the modal publishes its [X]");
+
+    assert!(
+        !h.app.on_mouse(mouse_move(bg_row.x, bg_row.y)),
+        "moving over an underlying row behind a notice popup does not hover it"
+    );
+    assert_eq!(h.app.hovered_rect(), None);
+    assert!(
+        h.app.on_mouse(mouse_move(bg_btn.x, bg_btn.y)),
+        "the status bar's bg count stays hoverable under a notice popup"
+    );
+    assert_eq!(h.app.hovered_rect(), Some(bg_btn));
+    assert!(
+        h.app.on_mouse(mouse_move(close.x, close.y)),
+        "entering the modal's [X] triggers a redraw"
+    );
+    assert_eq!(h.app.hovered_rect(), Some(close));
+
+    // Open a selector modal: selectors intercept all mouse events beyond `[X]`,
+    // so neither underlying rows nor `background_button` can be hovered.
+    h.press(KeyCode::Esc);
+    h.type_str("/theme");
+    h.press(KeyCode::Enter);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let sel_close = h
+        .app
+        .modal_close
+        .expect("the theme selector publishes its [X]");
+    let _ = h.app.on_mouse(mouse_move(0, 0));
+    assert!(
+        !h.app.on_mouse(mouse_move(bg_btn.x, bg_btn.y)),
+        "a selector modal blocks hovering background_button"
+    );
+    assert_eq!(h.app.hovered_rect(), None);
+    assert!(
+        h.app.on_mouse(mouse_move(sel_close.x, sel_close.y)),
+        "a selector modal's [X] still hovers"
+    );
+    assert_eq!(h.app.hovered_rect(), Some(sel_close));
+
+    // A terminal resize smaller than the pointer cell clears `hover`.
+    h.app.clear_hover_if_oob(sel_close.x, sel_close.y);
+    assert_eq!(h.app.hover, None);
+}

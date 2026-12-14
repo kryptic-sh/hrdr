@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Hover state for every clickable row and segment.** Tracked the pointer cell
+  (`App::hover`) on `MouseEventKind::Moved`, resolved the active clickable
+  target with modal priority (`App::hovered_rect` covering `modal_close`,
+  `end_button`, `home_button`, `background_button`, `row_hits`, and
+  `tool_hits`), coalesced redraws in the TUI event loop so motion only repaints
+  when the hovered rect changes, and painted `Modifier::UNDERLINED` across the
+  hovered rect before the ASCII/colour-depth pass so it survives ASCII and
+  monochrome fallbacks. (`crates/hrdr-tui`).
 - **Releasing finished sub-agents on demand (`task_release`) and retention
   reminder.** Added the `task_release` tool (`{ id?, all? }`, backed by
   `AgentRegistry::release`) to drop a settled, delivered sub-agent's live
