@@ -188,7 +188,9 @@ jobs:
       - name: Pin the ConPTY host
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace', '--all-features', '--locked'
+        run:
+          ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace',
+          '--all-features', '--locked'
       - run:
           cargo nextest run --workspace --all-features --locked --no-fail-fast
       - run: cargo test --workspace --doc --all-features --locked
@@ -223,7 +225,9 @@ jobs:
       - name: Pin the ConPTY host
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace', '--all-features', '--locked'
+        run:
+          ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace',
+          '--all-features', '--locked'
       - run:
           cargo test --locked -p hrdr-test-support --test leak_guard --
           --nocapture

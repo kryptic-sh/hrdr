@@ -135,11 +135,6 @@ reach those secrets.
   `tag-release-status` still requires `github.event_name == 'push'`, so nothing
   checks that dispatched run's release jobs. Fix: gate the publish jobs on the
   event too, or let `tag-release-status` run for `workflow_dispatch` as well.
-- **Files not passing `prettier --check`** (neither was clean before the
-  migration). In `ci.yml`, the `run:` of "Pin the ConPTY host" in `test` and in
-  `leak-guard`; in `cron.yml`, the double-quoted `cron:` schedule. Formatting
-  only; run `prettier --write` on them in a change of their own. The migration's
-  own lines are clean.
 
 ---
 
