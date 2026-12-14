@@ -254,15 +254,6 @@ only the list. Delete a line when its question is answered.
   2. `impl Transport for Messaging` outbound trait implementation (inbound
      `local_ipc` delivery moved onto `Mailbox`, while outbound `Messaging::send`
      remains direct).
-- **`@file` read-state is marked before a send that can be refused.**
-  `prepare_outgoing_via` (`crates/hrdr-app/src/commands/helpers.rs`) calls
-  `mark_files_read` on the message's inlined `@file`s before `App::queue_main`
-  decides whether the message is queued, so a refused message (full mailbox, or
-  one message over the byte bound) leaves those files marked read although the
-  model never received them. The composer and the attachment bytes are already
-  restored on refusal; this is the last side effect one leaves. Moving the
-  marking to the accepted path changes `prepare_outgoing_via`'s contract for
-  every caller, so it wants its own change.
 - **A `thinking` toggle separate from verbose mode.** `App.verbose` (set by
   `/verbose on`) both expands every tool result and renders the model's
   reasoning blocks in full — `thinking_open` follows it — so there is no way to

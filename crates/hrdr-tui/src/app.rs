@@ -1800,8 +1800,8 @@ impl App {
                 // model reads them together. If the model ends the turn instead,
                 // nothing drains it and `Done` re-sends it as a turn of its own.
                 // (While compacting, nothing is in `run()` to drain it at all.)
-                let steer = self.steer_for_main(input);
-                self.queue_main(steer);
+                let (steer, inlined) = self.steer_for_main(input);
+                self.queue_main(steer, &inlined);
             } else {
                 self.spawn_turn(input);
             }
@@ -2036,7 +2036,8 @@ impl App {
     }
 
     /// The message `input` becomes on the wire, carrying both what its own
-    /// `@mentions` attached and whatever the composer was holding.
+    /// `@mentions` attached and whatever the composer was holding, alongside
+    /// the paths whose whole content was inlined by `@file` expansion.
     ///
     /// Taking the pending attachments is what hands them over: they belong to the
     /// message from here on, so a second Enter does not send the same image
@@ -2044,10 +2045,12 @@ impl App {
     /// the mid-turn steer and the fresh turn alike — so neither can quietly drop
     /// what the other carries.
     ///
-    /// Nothing is noted in the transcript here: the notice belongs to delivery
-    /// ([`Self::queue_main`]), so a message the mailbox refuses can go back whole
-    /// instead of leaving a row claiming an image the model never received.
-    fn steer_for_main(&mut self, input: String) -> hrdr_agent::Steer {
+    /// Nothing is noted in the transcript and no file is marked read here: both
+    /// belong to delivery ([`Self::queue_main`]), so a message the mailbox
+    /// refuses can go back whole instead of leaving a row claiming an image the
+    /// model never received or disarming the read-before-edit guard for a file
+    /// the model never saw.
+    fn steer_for_main(&mut self, input: String) -> (hrdr_agent::Steer, Vec<std::path::PathBuf>) {
         let mut out = hrdr_app::prepare_outgoing_via(
             &self.agent,
             &input,
@@ -2055,7 +2058,8 @@ impl App {
             self.unix_style_paths(),
         );
         out.attach(std::mem::take(&mut self.pending_attachments));
-        out.into_steer(input)
+        let inlined = out.inlined().to_vec();
+        (out.into_steer(input), inlined)
     }
 
     /// Put a line in the transcript naming what a message is carrying beside its
@@ -3533,12 +3537,12 @@ impl App {
     fn spawn_turn(&mut self, input: String) {
         // Prepare the outgoing message: expand `@file` mentions and route any
         // `@agent` mention to the matching sub-agent via a delegation directive.
-        let steer = self.steer_for_main(input);
+        let (steer, inlined) = self.steer_for_main(input);
         // Queue the opener first. The mailbox is bounded, and a refusal must leave
         // nothing behind: reserving the id first would mint a session, mark a turn
         // in progress and seed its mirror with a message the agent never gets.
         let sent = steer.sent.clone();
-        if !self.queue_main(steer) {
+        if !self.queue_main(steer, &inlined) {
             return;
         }
         // Reserve the session id from what the user actually sent (seeds the saved
@@ -3558,9 +3562,9 @@ impl App {
     /// to show: a message dropped in silence reads back as one that was sent. The
     /// attachments ride back with the text when it is refused — an
     /// [`hrdr_tools::Attachment`]'s bytes live behind an `Arc`, so holding a copy
-    /// costs a pointer — and are only noted in the transcript once the agent has
-    /// taken the message.
-    fn queue_main(&mut self, steer: hrdr_agent::Steer) -> bool {
+    /// costs a pointer — and are only noted in the transcript (and inlined
+    /// `@file` paths only marked read) once the agent has taken the message.
+    fn queue_main(&mut self, steer: hrdr_agent::Steer, inlined: &[std::path::PathBuf]) -> bool {
         let display = steer.display.clone();
         let attachments = steer.attachments.clone();
         let envelope = hrdr_agent::Envelope::user(steer);
@@ -3579,6 +3583,7 @@ impl App {
         match self.registry.enqueue(hrdr_agent::MAIN_KEY, envelope) {
             hrdr_agent::messaging::SendStatus::Accepted => {
                 self.note_attachments(&attachments);
+                hrdr_app::mark_inlined_files_read(&self.agent, inlined);
                 true
             }
             status => {

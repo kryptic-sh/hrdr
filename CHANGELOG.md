@@ -74,6 +74,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`@file` read-state is marked only once a send is accepted.**
+  `prepare_outgoing_via` no longer calls `Agent::mark_files_read` during message
+  preparation; `App::queue_main` now marks `out.inlined()` read via
+  `hrdr_app::mark_inlined_files_read` only on `SendStatus::Accepted`, so a
+  refused send (full mailbox or over the byte budget) does not disarm the
+  read-before-edit guard for files the model never received. (`crates/hrdr-app`,
+  `crates/hrdr-tui`).
 - **Background command deliveries keep their overflow spool pointer.**
   `run_background_command` now clamps `bg_ctx.max_output` to
   `COMMAND_REPORT_MAX_BYTES` before calling `run_streamed_command` and drops the

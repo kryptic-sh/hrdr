@@ -517,15 +517,20 @@ pub fn agent_todos(agent: &Arc<Mutex<Agent>>) -> Vec<hrdr_tools::TodoItem> {
 }
 
 /// [`crate::prepare_outgoing`] for frontends holding the shared agent handle:
-/// fetches the sub-agent names ([`agent_names`]) and cwd ([`agent_cwd`]) itself.
+/// fetches the sub-agent names ([`agent_names`]), cwd ([`agent_cwd`]) and todo
+/// list ([`agent_todos`]) itself.
 ///
-/// This is also where `@file` expansion meets the read-before-edit guard: every
-/// file whose *whole* content the expansion inlined is marked read on `agent`
-/// (via [`Agent::mark_files_read`]), so the model isn't sent back to re-read a
-/// file already sitting verbatim in its context. Use it for messages delivered
-/// **to** `agent`; for one merely prepared with its cwd/names and delivered
-/// elsewhere, use [`prepare_outgoing_relayed`] so a file the agent never sees
-/// doesn't disarm its guard.
+/// This function does **not** mark the inlined `@file` paths read on `agent`:
+/// preparing a message happens before the mailbox decides whether to accept it,
+/// and a refused send (full mailbox, or over the byte budget) must not disarm
+/// the read-before-edit guard for files the model never received. Callers mark
+/// `out.inlined()` read via [`mark_inlined_files_read`] only once the message
+/// has been accepted for delivery.
+///
+/// Use this for messages delivered **to** `agent` (so `todo#N` mentions resolve
+/// against `agent`'s own list); for one merely prepared with its cwd/names and
+/// delivered elsewhere, use [`prepare_outgoing_relayed`] so `todo#N` is not
+/// expanded from the wrong agent's list.
 ///
 /// `project` is [`Agent::project_instructions`], which the caller has to supply
 /// rather than have this read: the path that needs it most is the *steer*, and
@@ -538,37 +543,44 @@ pub fn prepare_outgoing_via(
     project: hrdr_agent::ProjectInstructions,
     unix_style_paths: bool,
 ) -> crate::Outgoing {
-    let out = crate::prepare_outgoing_tracked(
-        input,
-        &agent_names(agent),
-        &agent_cwd(agent),
-        project,
-        &agent_todos(agent),
-        unix_style_paths,
-    );
-    // Best-effort, and deliberately not blocking: a turn in flight holds the
-    // lock, and the same `try_lock` gate already decides whether `@agent`
-    // routing resolves at all (see `agent_names`). Missing the mark costs one
-    // redundant read; waiting here would stall the frontend.
-    if !out.inlined().is_empty()
-        && let Ok(a) = agent.try_lock()
-    {
-        a.mark_files_read(out.inlined());
-    }
     // Whole, attachments included: the caller turns it into one message with
     // `Outgoing::into_steer`, which carries the images *and* the label lines
     // naming them. A caller that genuinely cannot carry them takes
     // `Outgoing::into_text`, which drops both together — so an image mention
     // reads to the model as nothing at all rather than as a label for a picture
     // it never got.
-    out
+    crate::prepare_outgoing_tracked(
+        input,
+        &agent_names(agent),
+        &agent_cwd(agent),
+        project,
+        &agent_todos(agent),
+        unix_style_paths,
+    )
+}
+
+/// Record that `agent`'s context carries the whole current content of `paths`
+/// (from [`crate::Outgoing::inlined`]), satisfying the read-before-edit guard
+/// once the message has been accepted for delivery.
+///
+/// Best-effort, and deliberately not blocking: a turn in flight holds the lock,
+/// and the same `try_lock` gate already decides whether `@agent` routing
+/// resolves at all (see [`agent_names`]). Missing the mark costs one redundant
+/// read; waiting here would stall the frontend.
+pub fn mark_inlined_files_read(agent: &Arc<Mutex<Agent>>, paths: &[PathBuf]) {
+    if !paths.is_empty()
+        && let Ok(a) = agent.try_lock()
+    {
+        a.mark_files_read(paths);
+    }
 }
 
 /// [`prepare_outgoing_via`] for a message expanded with `agent`'s cwd and
 /// sub-agent names but delivered to a *different* agent (a sub-agent pane).
-/// Identical expansion, no read-state change: the inlined content lands in the
-/// recipient's context, not this one's, and marking it here would tell `agent` it
-/// had seen a file it never received.
+/// Identical `@file` / `@agent` expansion, but without expanding `todo#N`
+/// against `agent`'s list (and callers do not call [`mark_inlined_files_read`]
+/// on `agent`, since the inlined content lands in the recipient's context, not
+/// this one's).
 pub fn prepare_outgoing_relayed(
     agent: &Arc<Mutex<Agent>>,
     input: &str,
@@ -576,8 +588,7 @@ pub fn prepare_outgoing_relayed(
     unix_style_paths: bool,
 ) -> crate::Outgoing {
     // `&[]`: `todo#N` expansion resolves against the *receiving* agent's list, and
-    // this message is not going to the one whose list is in reach here — the same
-    // reason the read-state marking above is skipped.
+    // this message is not going to the one whose list is in reach here.
     crate::prepare_outgoing_tracked(
         input,
         &agent_names(agent),
