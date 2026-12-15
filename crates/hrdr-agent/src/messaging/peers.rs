@@ -155,6 +155,36 @@ impl PeerConfig {
             machine: Some(self.name.clone()),
         })
     }
+
+    /// Resolve a paired peer entry (IP literal, `"localhost"`, or DNS hostname)
+    /// into a [`RemotePeer`] within `deadline`.
+    pub async fn resolve_remote_peer(
+        &self,
+        deadline: std::time::Duration,
+    ) -> std::io::Result<RemotePeer> {
+        if self.port == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("peer {:?} has invalid port 0", self.name),
+            ));
+        }
+        if !self.is_paired() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("peer {:?} is not paired", self.name),
+            ));
+        }
+        if let Some(remote) = self.to_remote_peer() {
+            return Ok(remote);
+        }
+        let addr = super::discovery::resolve_socket_addr(&self.host, self.port, deadline).await?;
+        self.to_remote_peer_with_addr(addr).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("peer {:?} has invalid key configuration", self.name),
+            )
+        })
+    }
 }
 
 fn parse_literal_host(host: &str) -> Option<IpAddr> {

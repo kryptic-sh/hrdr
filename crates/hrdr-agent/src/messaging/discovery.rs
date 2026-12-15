@@ -749,7 +749,11 @@ async fn probe_configured_peer(
     }
 }
 
-async fn resolve_socket_addr(host: &str, port: u16, deadline: Duration) -> io::Result<SocketAddr> {
+pub(crate) async fn resolve_socket_addr(
+    host: &str,
+    port: u16,
+    deadline: Duration,
+) -> io::Result<SocketAddr> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(SocketAddr::new(ip, port));
     }

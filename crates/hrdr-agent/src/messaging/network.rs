@@ -1091,6 +1091,34 @@ impl NetworkTransport {
         Ok(reply.status)
     }
 
+    /// Sign a [`SignedEnvelope`] as `"main"` using an explicit `request_id`
+    /// and `content_type`, recertifying the session key if its certificate is
+    /// nearing expiry.
+    pub fn sign_envelope_with_id(
+        &self,
+        request_id: &str,
+        recipient_session_id: &str,
+        content_type: &str,
+        body: String,
+    ) -> io::Result<SignedEnvelope> {
+        let mut session_key = self.session_key.lock().unwrap();
+        let now = unix_now_secs();
+        if session_key.certificate().expires_at_secs <= now.saturating_add(60) {
+            let session_id = session_key.certificate().session_id.clone();
+            let machine = session_key.certificate().machine.clone();
+            session_key.recertify(
+                &self.install_key,
+                session_id,
+                machine,
+                now,
+                DEFAULT_SESSION_CERT_TTL_SECS,
+            );
+        }
+        session_key
+            .sign_envelope_with_id(request_id, recipient_session_id, "main", content_type, body)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))
+    }
+
     fn sign_text(&self, recipient_session_id: &str, text: String) -> io::Result<SignedEnvelope> {
         let mut session_key = self.session_key.lock().unwrap();
         let now = unix_now_secs();

@@ -3,7 +3,7 @@
 //! in the same process, registered in the suite's private discovery directory
 //! (`HRDR_IPC_DIR`, set by `hrdr-test-support`).
 
-use super::super::messaging_tools::{MessageSessionTool, SessionsTool};
+use super::super::messaging_tools::{MessageSessionTool, RemoteMessaging, SessionsTool};
 use super::*;
 use hrdr_agent::messaging::{Messaging, SendStatus};
 use hrdr_tools::Tool;
@@ -446,6 +446,7 @@ async fn the_model_lists_other_sessions_and_messages_one_as_this_session() {
     };
     let send = MessageSessionTool {
         view: h.app.messaging.view(),
+        remote: None,
     };
     let recipient = peer("recipient").await;
     let recipient_id = recipient.descriptor().session_id;
@@ -566,6 +567,7 @@ async fn two_sessions_with_one_id_and_cwd_are_not_guessed_between() {
     }
     let send = MessageSessionTool {
         view: h.app.messaging.view(),
+        remote: None,
     };
     let error = call(
         &send,
@@ -843,6 +845,191 @@ async fn sessions_tool_lists_remote_peers_with_online_flag_and_no_rows_when_offl
     assert_eq!(offline_row["online"], false);
     assert_eq!(offline_row["paired"], true);
     assert!(offline_row["sessions"].as_array().unwrap().is_empty());
+
+    listener.close().await;
+}
+
+#[tokio::test]
+async fn message_session_tool_delivers_queues_offline_and_refuses_unpaired_remote_peers() {
+    use hrdr_agent::messaging::{
+        InstallKey, NetworkListener, NetworkTransport, Outbox, PeerConfig, PeerTransport, PeerTrust,
+    };
+    use hrdr_agent::seam::Mailbox;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let _id = started(&mut h, "remote message sender").await;
+
+    let client_key = Arc::new(InstallKey::generate());
+    let online_key = Arc::new(InstallKey::generate());
+    let mut trust = PeerTrust::new();
+    trust.insert_install_key(&client_key, Some("local".into()));
+
+    let remote_mailbox = Mailbox::new();
+    let listener = NetworkListener::bind(
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        "remote-target-1".into(),
+        "remote-alpha".into(),
+        "/remote/work".into(),
+        Some("box-online".into()),
+        Arc::clone(&online_key),
+        Arc::new(Mutex::new(trust)),
+        Arc::clone(&remote_mailbox),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let closed_listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+
+    let outbox_dir = tempfile::tempdir().unwrap();
+    let outbox = Arc::new(
+        Outbox::open(outbox_dir.path().join("outbox"))
+            .unwrap()
+            .with_wait_duration(Duration::from_millis(120))
+            .with_send_retry_delay(Duration::from_millis(25)),
+    );
+    let transport = Arc::new(NetworkTransport::new(
+        Arc::clone(&client_key),
+        "local-sess".into(),
+        "local".into(),
+        "/local".into(),
+        None,
+    ));
+    let peers = Arc::new(vec![
+        PeerConfig {
+            name: "box-online".into(),
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().port(),
+            public_key: Some(online_key.public_key_b64()),
+            noise_public_key: Some(online_key.noise_keypair().public_key_b64()),
+            transport: PeerTransport::Tcp,
+        },
+        PeerConfig {
+            name: "box-offline".into(),
+            host: "127.0.0.1".into(),
+            port: closed_port,
+            public_key: Some(online_key.public_key_b64()),
+            noise_public_key: Some(online_key.noise_keypair().public_key_b64()),
+            transport: PeerTransport::Tcp,
+        },
+        PeerConfig {
+            name: "box-unpaired".into(),
+            host: "127.0.0.1".into(),
+            port: closed_port,
+            public_key: None,
+            noise_public_key: None,
+            transport: PeerTransport::Tcp,
+        },
+    ]);
+
+    let tool = MessageSessionTool {
+        view: h.app.messaging.view(),
+        remote: Some(RemoteMessaging {
+            transport,
+            peers,
+            outbox: Arc::clone(&outbox),
+        }),
+    };
+
+    // 1. Unknown peer is refused.
+    let err = call(
+        &tool,
+        serde_json::json!({
+            "session_id": "remote-target-1",
+            "cwd": "/remote/work",
+            "message": "hello?",
+            "peer": "nonexistent",
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("unknown remote peer"), "{err}");
+
+    // 2. Unpaired peer is refused.
+    let err = call(
+        &tool,
+        serde_json::json!({
+            "session_id": "remote-target-1",
+            "cwd": "/remote/work",
+            "message": "hello?",
+            "peer": "box-unpaired",
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("not paired"), "{err}");
+
+    // 3. Online paired peer delivers immediately and empties outbox.
+    let delivered_json: serde_json::Value = serde_json::from_str(
+        &call(
+            &tool,
+            serde_json::json!({
+                "session_id": "remote-target-1",
+                "cwd": "/remote/work",
+                "message": "remote ping",
+                "peer": "box-online",
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(delivered_json["status"], "accepted");
+    assert_eq!(delivered_json["peer"], "box-online");
+    assert!(outbox.is_empty().unwrap());
+    let received = remote_mailbox.try_recv().expect("remote mailbox received");
+    assert_eq!(received.body.sent, "remote ping");
+
+    // 4. Offline paired peer queues in durable outbox for retry.
+    let offline_json: serde_json::Value = serde_json::from_str(
+        &call(
+            &tool,
+            serde_json::json!({
+                "session_id": "remote-target-offline",
+                "cwd": "/remote/work",
+                "message": "queue me",
+                "peer": "box-offline",
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(offline_json["status"], "queued_offline");
+    assert_eq!(offline_json["peer"], "box-offline");
+    assert!(
+        offline_json["meaning"]
+            .as_str()
+            .unwrap()
+            .contains("peer offline — message queued in outbox for retry")
+    );
+    assert_eq!(outbox.len().unwrap(), 1);
+
+    // 5. Wrong remote session id returns unauthorized and does not remain in outbox.
+    let refused_json: serde_json::Value = serde_json::from_str(
+        &call(
+            &tool,
+            serde_json::json!({
+                "session_id": "wrong-session-id",
+                "cwd": "/remote/work",
+                "message": "nope",
+                "peer": "box-online",
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(refused_json["status"], "unauthorized");
+    assert_eq!(outbox.len().unwrap(), 1);
 
     listener.close().await;
 }

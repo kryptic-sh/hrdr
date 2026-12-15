@@ -13,7 +13,10 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-use hrdr_agent::messaging::{Discovery, MAX_MESSAGE_BYTES, Messaging, PeerDiscovery, SendStatus};
+use hrdr_agent::messaging::{
+    Discovery, MAX_MESSAGE_BYTES, Messaging, NetworkTransport, Outbox, OutboxDeliveryOutcome,
+    PeerConfig, PeerDiscovery, SendStatus,
+};
 use hrdr_tools::local_ipc::{EndpointId, SessionDescriptor};
 use hrdr_tools::{Tool, ToolContext};
 use serde_json::{Value, json};
@@ -182,8 +185,20 @@ impl Tool for SessionsTool {
     }
 }
 
+/// Remote peer delivery state shared by [`MessageSessionTool`].
+#[derive(Clone)]
+pub(crate) struct RemoteMessaging {
+    pub(crate) transport: Arc<NetworkTransport>,
+    pub(crate) peers: Arc<Vec<PeerConfig>>,
+    pub(crate) outbox: Arc<Outbox>,
+}
+
+/// DNS resolution budget when resolving a remote peer hostname before sending.
+const REMOTE_RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
+
 pub(crate) struct MessageSessionTool {
     pub(crate) view: MessagingView,
+    pub(crate) remote: Option<RemoteMessaging>,
 }
 
 #[async_trait]
@@ -193,10 +208,13 @@ impl Tool for MessageSessionTool {
     }
     fn description(&self) -> &'static str {
         "Send a message to the agent of another running hrdr session, named by the \
-         session_id and cwd that `sessions` listed. The recipient's agent receives it \
-         marked as a message from this session, not from its user. `accepted` means \
-         queued for that agent, not yet read; it may be busy. If the outcome is \
-         reported unknown, do not resend automatically: it may have arrived."
+         session_id and cwd that `sessions` listed (and optional `peer` name for a \
+         paired remote machine). The recipient's agent receives it marked as a \
+         message from this session, not from its user. `accepted` means queued for \
+         that agent, not yet read; it may be busy. For a remote peer, `queued_offline` \
+         means the peer was offline and the message was saved in the durable outbox \
+         for automatic retry. If the outcome is reported unknown, do not resend \
+         automatically: it may have arrived."
     }
     fn parameters(&self) -> Value {
         json!({
@@ -204,7 +222,8 @@ impl Tool for MessageSessionTool {
             "properties": {
                 "session_id": {"type": "string", "description": "The recipient's session_id, from `sessions`."},
                 "cwd": {"type": "string", "description": "The recipient's cwd, from `sessions`."},
-                "message": {"type": "string", "description": "The message for the recipient's agent."}
+                "message": {"type": "string", "description": "The message for the recipient's agent."},
+                "peer": {"type": "string", "description": "Optional paired remote peer name, from `sessions` `peers`. Omit for local sessions on this machine."}
             },
             "required": ["session_id", "cwd", "message"],
             "additionalProperties": false
@@ -218,12 +237,102 @@ impl Tool for MessageSessionTool {
                 .ok_or_else(|| anyhow!("message_session needs a string `{name}`"))
         };
         let (session_id, cwd, message) = (field("session_id")?, field("cwd")?, field("message")?);
+        let peer = match args.get("peer") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    bail!("message_session `peer` must be a non-empty string when provided");
+                }
+                Some(trimmed.to_owned())
+            }
+            Some(_) => bail!("message_session `peer` must be a string"),
+        };
         if message.trim().is_empty() {
             bail!("message_session needs a non-empty `message`");
         }
         if message.len() > MAX_MESSAGE_BYTES {
             bail!("the message is over the {MAX_MESSAGE_BYTES}-byte limit");
         }
+
+        if let Some(peer_name) = peer {
+            let Some(remote_ctx) = &self.remote else {
+                bail!("remote peer messaging is not configured (`[[peers]]` is empty)");
+            };
+            let Some(peer_cfg) = remote_ctx.peers.iter().find(|p| p.name == peer_name) else {
+                bail!(
+                    "unknown remote peer {peer_name:?}; call `sessions` for the configured peers"
+                );
+            };
+            if !peer_cfg.is_paired() {
+                bail!("remote peer {peer_name:?} is not paired; pair it before sending messages");
+            }
+            let outcome = match peer_cfg.resolve_remote_peer(REMOTE_RESOLVE_DEADLINE).await {
+                Ok(remote_peer) => remote_ctx
+                    .outbox
+                    .send_and_wait(
+                        &remote_ctx.transport,
+                        &remote_peer,
+                        &peer_cfg.name,
+                        &session_id,
+                        message,
+                        None,
+                    )
+                    .await
+                    .map_err(|err| anyhow!("remote outbox delivery failed: {err}"))?,
+                Err(_) => {
+                    let entry = remote_ctx
+                        .outbox
+                        .enqueue_offline(&peer_cfg.name, &session_id, message, None)
+                        .map_err(|err| anyhow!("queuing message in remote outbox failed: {err}"))?;
+                    OutboxDeliveryOutcome::QueuedOffline {
+                        request_id: entry.request_id,
+                        peer_name: entry.peer_name,
+                    }
+                }
+            };
+            return Ok(match outcome {
+                OutboxDeliveryOutcome::Delivered => json!({
+                    "status": "accepted",
+                    "peer": peer_name,
+                    "meaning": "delivered to remote peer and queued for the recipient's agent",
+                })
+                .to_string(),
+                OutboxDeliveryOutcome::QueuedOffline {
+                    request_id,
+                    peer_name,
+                } => json!({
+                    "status": "queued_offline",
+                    "peer": peer_name,
+                    "request_id": request_id,
+                    "meaning": "peer offline — message queued in outbox for retry",
+                })
+                .to_string(),
+                OutboxDeliveryOutcome::Rejected { status } => {
+                    let (status_str, meaning) = match status {
+                        SendStatus::Unauthorized => (
+                            "unauthorized",
+                            "the remote peer refused the message; nothing was delivered and it will not be retried",
+                        ),
+                        SendStatus::SessionChanged => (
+                            "session_changed",
+                            "that remote session was replaced before delivery; nothing was delivered and it will not be retried",
+                        ),
+                        _ => (
+                            "rejected",
+                            "the remote peer refused the message; nothing was delivered",
+                        ),
+                    };
+                    json!({
+                        "status": status_str,
+                        "peer": peer_name,
+                        "meaning": meaning,
+                    })
+                    .to_string()
+                }
+            });
+        }
+
         let runtime = running(&self.view).await?;
         let target = resolve_target(
             runtime.discover_detailed().await?,

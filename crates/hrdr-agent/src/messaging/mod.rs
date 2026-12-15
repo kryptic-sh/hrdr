@@ -2,6 +2,7 @@
 pub mod discovery;
 pub mod identity;
 pub mod network;
+pub mod outbox;
 pub mod peers;
 mod protocol;
 #[cfg(test)]
@@ -29,6 +30,10 @@ pub use network::{
     NETWORK_FRAME_MAX_BYTES, NETWORK_PROTOCOL_VERSION, NOISE_CHUNK_MAX_BYTES,
     NOISE_MESSAGE_MAX_BYTES, NOISE_PATTERN, NetworkListener, NetworkSessionInfo, NetworkTransport,
     PeerTrust, RemotePeer, TrustedPeer,
+};
+pub use outbox::{
+    DEFAULT_OUTBOX_RETRY_DELAY, DEFAULT_OUTBOX_WAIT, OUTBOX_CAPACITY, OUTBOX_TTL_SECS, Outbox,
+    OutboxDeliveryOutcome, OutboxEntry, OutboxFlushReport, OutboxRetryHandle, is_valid_request_id,
 };
 pub use peers::{
     PairingCandidate, PairingError, PairingOutcome, PeerConfig, PeerTransport, pair_peer_in_config,

@@ -6,7 +6,7 @@
 //! is answered. An idle agent is woken by one; a busy agent's run loop drains
 //! the mailbox before each request, the way it does every other message.
 
-use super::messaging_tools::{MessageSessionTool, SessionsTool};
+use super::messaging_tools::{MessageSessionTool, RemoteMessaging, SessionsTool};
 use super::*;
 
 fn trace_origin() -> std::time::Instant {
@@ -94,6 +94,10 @@ pub(crate) struct MessagingState {
     slot: tokio::sync::watch::Sender<Option<Arc<hrdr_agent::messaging::Messaging>>>,
     /// Optional remote peer discovery service when `[[peers]]` is configured.
     peer_discovery: Option<Arc<hrdr_agent::messaging::PeerDiscovery>>,
+    /// Optional remote peer delivery state (transport + paired peers + outbox).
+    remote_messaging: Option<RemoteMessaging>,
+    /// Background outbox retry loop handle, stopped cleanly on shutdown.
+    outbox_retry: Option<hrdr_agent::messaging::OutboxRetryHandle>,
     /// The session id a start is in flight for.
     starting: Option<String>,
     /// The last start that failed. A session that is not published cannot be
@@ -120,6 +124,8 @@ impl MessagingState {
             active: None,
             slot: tokio::sync::watch::Sender::new(None),
             peer_discovery: None,
+            remote_messaging: None,
+            outbox_retry: None,
             starting: None,
             failed: None,
             first_retry_delay: START_RETRY_DELAY,
@@ -153,9 +159,23 @@ impl MessagingState {
             cwd.display().to_string(),
             None,
         ));
+        let peers_arc = Arc::new(peers);
         self.peer_discovery = Some(Arc::new(hrdr_agent::messaging::PeerDiscovery::new(
-            transport, peers,
+            Arc::clone(&transport),
+            peers_arc.as_ref().clone(),
         )));
+        if let Ok(outbox) = hrdr_agent::messaging::Outbox::open_default() {
+            let outbox = Arc::new(outbox);
+            if tokio::runtime::Handle::try_current().is_ok() {
+                self.outbox_retry =
+                    Some(outbox.spawn_retry_loop(Arc::clone(&transport), Arc::clone(&peers_arc)));
+            }
+            self.remote_messaging = Some(RemoteMessaging {
+                transport,
+                peers: peers_arc,
+                outbox,
+            });
+        }
         self
     }
 
@@ -171,6 +191,7 @@ impl MessagingState {
         }));
         agent.register_tool(Arc::new(MessageSessionTool {
             view: self.slot.subscribe(),
+            remote: self.remote_messaging.clone(),
         }));
     }
 
@@ -290,6 +311,16 @@ impl App {
     pub(crate) fn sync_messaging(&mut self) {
         if !self.messaging.enabled {
             return;
+        }
+        if self.messaging.outbox_retry.is_none()
+            && let Some(remote) = &self.messaging.remote_messaging
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            self.messaging.outbox_retry = Some(
+                remote
+                    .outbox
+                    .spawn_retry_loop(Arc::clone(&remote.transport), Arc::clone(&remote.peers)),
+            );
         }
         let (wanted, provisional) = self.wanted_registration();
         if self
@@ -566,6 +597,9 @@ impl App {
     /// undelivered. The count is the mailbox's — one queue holds them all now, so
     /// nothing is added for a message already standing behind the cancelled turn.
     pub(crate) async fn shutdown_messaging(&mut self) {
+        if let Some(retry) = self.messaging.outbox_retry.take() {
+            retry.stop().await;
+        }
         if let Some(active) = self.messaging.take_active() {
             self.messaging.undelivered_on_exit += active.runtime.close().await;
         }
