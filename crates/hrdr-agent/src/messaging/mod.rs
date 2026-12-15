@@ -3,7 +3,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-use crate::seam::{Envelope, Mailbox};
+use crate::seam::{Address, AgentId, Envelope, Mailbox, Transport};
 use crate::{PeerIdentity, PeerMessage};
 use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
 use protocol::{DEADLINE, Hello, Payload, Reply, Request, SessionRef, VERSION};
@@ -308,6 +308,51 @@ impl Messaging {
             let _ = task.await;
         }
         pending
+    }
+}
+
+/// Cross-session local IPC transport over [`Messaging`].
+///
+/// Only [`AgentId::Main`] is addressable across sessions over local IPC; a
+/// [`AgentId::Task`] address returns [`SendStatus::Unavailable`] without
+/// touching the directory or wire.
+///
+/// The wire payload is `envelope.body.sent` — attachments are not carried over
+/// local IPC. `envelope.from` is not sent on the wire: the receiver derives
+/// [`crate::seam::Origin::Peer`] from the sender's kernel-authenticated
+/// registration.
+impl Transport for Messaging {
+    async fn deliver(&self, to: &Address, envelope: Envelope) -> io::Result<SendStatus> {
+        if to.agent != AgentId::Main {
+            return Ok(SendStatus::Unavailable);
+        }
+        if envelope.body.sent.len() > MAX_MESSAGE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "peer message exceeds byte limit",
+            ));
+        }
+        if !self.is_open() {
+            return Ok(SendStatus::Unavailable);
+        }
+        let candidates = retry(|| self.directory.list_candidates()).await?;
+        let mut matches = candidates
+            .into_iter()
+            .filter(|candidate| candidate.session_id == to.session);
+        let target = match (matches.next(), matches.next()) {
+            (Some(target), None) => target,
+            (None, _) => return Ok(SendStatus::Unavailable),
+            (Some(_), Some(_)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "more than one registered session has session_id {:?}",
+                        to.session
+                    ),
+                ));
+            }
+        };
+        self.send(&target, envelope.body.sent).await
     }
 }
 

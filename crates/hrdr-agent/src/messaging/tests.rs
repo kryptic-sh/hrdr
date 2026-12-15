@@ -1018,3 +1018,196 @@ async fn local_ipc_peer_and_in_process_subagent_share_the_same_mailbox_path() {
     assert_eq!(main_runtime.close().await, 0);
     assert_eq!(external_peer.close().await, 0);
 }
+
+async fn deliver_via<T: Transport>(
+    transport: &T,
+    to: &Address,
+    envelope: Envelope,
+) -> io::Result<SendStatus> {
+    transport.deliver(to, envelope).await
+}
+
+#[tokio::test]
+async fn messaging_transport_delivers_to_main_agent_with_authenticated_peer_provenance() {
+    use crate::Steer;
+
+    let root = root();
+    let a = runtime(root.path(), "a", "/one").await;
+    let b = runtime(root.path(), "b", "/two").await;
+
+    // Passing a User-origin envelope proves the receiver stamps Origin::Peer
+    // from the authenticated wire sender rather than trusting envelope.from.
+    assert_eq!(
+        deliver_via(
+            &*a,
+            &Address::main("b"),
+            Envelope::user(Steer::plain("hello via transport")),
+        )
+        .await
+        .unwrap(),
+        SendStatus::Accepted
+    );
+
+    let delivered = b.next().expect("peer message must land in target mailbox");
+    assert_eq!(delivered.body.sent, "hello via transport");
+    assert_eq!(
+        sender(&delivered),
+        PeerIdentity {
+            session_id: "a".into(),
+            session_name: "duplicate".into(),
+            cwd: "/one".into(),
+            agent: "main".into(),
+        }
+    );
+    assert!(b.next().is_none());
+    assert_eq!(a.close().await, 0);
+    assert_eq!(b.close().await, 0);
+}
+
+#[tokio::test]
+async fn messaging_transport_rejects_task_addresses_without_hitting_the_wire() {
+    use crate::Steer;
+
+    let root = root();
+    let a = runtime(root.path(), "a", "/one").await;
+    let b = runtime(root.path(), "b", "/two").await;
+
+    let task_addr = Address {
+        session: "b".into(),
+        agent: AgentId::Task(1),
+    };
+    assert_eq!(
+        deliver_via(&*a, &task_addr, Envelope::user(Steer::plain("for a task")))
+            .await
+            .unwrap(),
+        SendStatus::Unavailable
+    );
+    assert!(b.next().is_none());
+    assert!(
+        b.connections().is_empty(),
+        "delivering to a task address must not open a connection: {:?}",
+        b.connections()
+    );
+    assert_eq!(a.close().await, 0);
+    assert_eq!(b.close().await, 0);
+}
+
+#[tokio::test]
+async fn messaging_transport_returns_unavailable_for_unknown_session() {
+    use crate::Steer;
+
+    let root = root();
+    let a = runtime(root.path(), "a", "/one").await;
+
+    assert_eq!(
+        deliver_via(
+            &*a,
+            &Address::main("no-such-session"),
+            Envelope::user(Steer::plain("anyone home?")),
+        )
+        .await
+        .unwrap(),
+        SendStatus::Unavailable
+    );
+    assert_eq!(a.close().await, 0);
+}
+
+#[tokio::test]
+async fn messaging_transport_returns_queue_full_when_peer_mailbox_is_full() {
+    use crate::Steer;
+
+    let root = root();
+    let a = runtime(root.path(), "a", "/one").await;
+    let b = runtime(root.path(), "b", "/two").await;
+
+    let filler = PeerIdentity {
+        session_id: "filler".into(),
+        session_name: "filler".into(),
+        cwd: "/filler".into(),
+        agent: "main".into(),
+    };
+    for i in 0..MAX_INBOX_MESSAGES {
+        assert_eq!(
+            b.mailbox.send(Envelope::peer(PeerMessage {
+                sender: filler.clone(),
+                body: format!("fill {i}"),
+            })),
+            SendStatus::Accepted
+        );
+    }
+
+    assert_eq!(
+        deliver_via(
+            &*a,
+            &Address::main("b"),
+            Envelope::user(Steer::plain("overflow")),
+        )
+        .await
+        .unwrap(),
+        SendStatus::QueueFull
+    );
+    assert_eq!(b.mailbox.len(), MAX_INBOX_MESSAGES);
+    assert_eq!(a.close().await, 0);
+    assert_eq!(b.close().await, MAX_INBOX_MESSAGES);
+}
+
+#[tokio::test]
+async fn messaging_transport_refuses_oversized_body_and_closed_sender() {
+    use crate::Steer;
+
+    let root = root();
+    let a = runtime(root.path(), "a", "/one").await;
+    let b = runtime(root.path(), "b", "/two").await;
+
+    let oversized = "x".repeat(MAX_MESSAGE_BYTES + 1);
+    let err = deliver_via(
+        &*a,
+        &Address::main("b"),
+        Envelope::user(Steer::plain(oversized)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert!(b.connections().is_empty());
+
+    assert_eq!(a.close().await, 0);
+    assert_eq!(
+        deliver_via(
+            &*a,
+            &Address::main("b"),
+            Envelope::user(Steer::plain("after close")),
+        )
+        .await
+        .unwrap(),
+        SendStatus::Unavailable
+    );
+    assert!(b.connections().is_empty());
+    assert_eq!(b.close().await, 0);
+}
+
+#[tokio::test]
+async fn messaging_transport_rejects_ambiguous_duplicate_session_id() {
+    use crate::Steer;
+
+    let root = root();
+    let sender = runtime(root.path(), "sender", "/sender").await;
+    let first = runtime(root.path(), "dup", "/first").await;
+    let second = runtime(root.path(), "dup", "/second").await;
+
+    let err = deliver_via(
+        &*sender,
+        &Address::main("dup"),
+        Envelope::user(Steer::plain("ambiguous target")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert!(first.next().is_none());
+    assert!(second.next().is_none());
+    assert!(first.connections().is_empty());
+    assert!(second.connections().is_empty());
+
+    assert_eq!(sender.close().await, 0);
+    assert_eq!(first.close().await, 0);
+    assert_eq!(second.close().await, 0);
+}
