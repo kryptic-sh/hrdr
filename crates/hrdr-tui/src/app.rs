@@ -1066,7 +1066,8 @@ impl App {
         // ageing itself is the agent's — hand the preference over.
         config.todo_ttl = todo_ttl;
         let cfg = config.clone();
-        let messaging = messaging::MessagingState::new(cfg.session_messaging);
+        let messaging = messaging::MessagingState::new(cfg.session_messaging)
+            .with_peers(cfg.peers.clone(), &cfg.cwd);
         let session_name = session_name::shared();
         let mut agent = Agent::new(config)?;
         messaging.register_tools(&mut agent);

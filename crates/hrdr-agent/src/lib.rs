@@ -171,6 +171,8 @@ pub use config::{
     LspMode,
     LspServerEntry,
     McpServerConfig,
+    PeerConfig,
+    PeerTransport,
     ProviderAuthState,
     ProviderConfig,
     ResolvedProvider,

@@ -49,6 +49,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 
 use crate::auth::auth_token;
+pub use crate::messaging::{PeerConfig, PeerTransport};
 use crate::model_ref::{ModelRef, ModelSpec, ProviderName};
 use crate::models::model_for_provider;
 use crate::oauth::has_oauth_credentials;
@@ -602,6 +603,8 @@ pub struct AgentConfig {
     pub guardrails: Vec<GuardrailConfig>,
     /// Post-edit hooks from `[[hooks]]` in config (formatters, mostly).
     pub hooks: Vec<HookConfig>,
+    /// Configured remote peers (`[[peers]]` in `config.toml`; off by default).
+    pub peers: Vec<PeerConfig>,
     /// Post-edit LSP diagnostics (`[lsp] mode`, `$HRDR_LSP_MODE`; default
     /// [`LspMode::Off`]): after a mutating tool writes a file, its language
     /// server (only if installed) checks it and any errors ride back with the
@@ -1208,6 +1211,8 @@ pub(crate) struct FileConfig {
     pub(crate) preserve_recent_tokens: Option<u32>,
     #[serde(default)]
     pub(crate) mcp: Vec<McpServerConfig>,
+    #[serde(default)]
+    pub(crate) peers: Vec<PeerConfig>,
     pub(crate) prompt_cache: Option<String>,
     pub(crate) lsp: Option<LspFileConfig>,
 
@@ -1404,6 +1409,7 @@ impl FileConfig {
                 ));
             }
         }
+        errors.extend(crate::messaging::validate_peers(&self.peers));
         errors
     }
 }
@@ -1500,6 +1506,7 @@ impl Default for AgentConfig {
             providers: HashMap::new(),
             guardrails: Vec::new(),
             hooks: Vec::new(),
+            peers: Vec::new(),
             tool_max_bytes: DEFAULT_MAX_OUTPUT,
             tool_max_lines: DEFAULT_MAX_OUTPUT_LINES,
             compaction_tail_turns: DEFAULT_TAIL_TURNS,
@@ -2388,6 +2395,9 @@ impl AgentConfig {
         }
         if !fc.mcp.is_empty() {
             self.mcp = fc.mcp;
+        }
+        if !fc.peers.is_empty() {
+            self.peers = fc.peers;
         }
         if let Some(v) = fc.prompt_cache {
             self.prompt_cache = Some(v);

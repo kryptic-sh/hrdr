@@ -92,6 +92,8 @@ pub(crate) struct MessagingState {
     active: Option<ActiveMessaging>,
     /// Publishes the active runtime to the model's messaging tools.
     slot: tokio::sync::watch::Sender<Option<Arc<hrdr_agent::messaging::Messaging>>>,
+    /// Optional remote peer discovery service when `[[peers]]` is configured.
+    peer_discovery: Option<Arc<hrdr_agent::messaging::PeerDiscovery>>,
     /// The session id a start is in flight for.
     starting: Option<String>,
     /// The last start that failed. A session that is not published cannot be
@@ -117,6 +119,7 @@ impl MessagingState {
             enabled,
             active: None,
             slot: tokio::sync::watch::Sender::new(None),
+            peer_discovery: None,
             starting: None,
             failed: None,
             first_retry_delay: START_RETRY_DELAY,
@@ -127,6 +130,35 @@ impl MessagingState {
         }
     }
 
+    /// Attach a remote [`hrdr_agent::messaging::PeerDiscovery`] service for
+    /// `sessions` tool listings when `[[peers]]` entries are configured.
+    pub(crate) fn with_peers(
+        mut self,
+        peers: Vec<hrdr_agent::PeerConfig>,
+        cwd: &std::path::Path,
+    ) -> Self {
+        if !self.enabled || peers.is_empty() {
+            return self;
+        }
+        let Ok(key_path) = hrdr_agent::messaging::InstallKey::default_path() else {
+            return self;
+        };
+        let Ok(install_key) = hrdr_agent::messaging::InstallKey::load_or_create(&key_path) else {
+            return self;
+        };
+        let transport = Arc::new(hrdr_agent::messaging::NetworkTransport::new(
+            Arc::new(install_key),
+            provisional_session_id(),
+            String::new(),
+            cwd.display().to_string(),
+            None,
+        ));
+        self.peer_discovery = Some(Arc::new(hrdr_agent::messaging::PeerDiscovery::new(
+            transport, peers,
+        )));
+        self
+    }
+
     /// Give the agent the tools that list and message other sessions. Only the
     /// interactive main agent gets them (see `Agent::register_tool`).
     pub(crate) fn register_tools(&self, agent: &mut Agent) {
@@ -135,6 +167,7 @@ impl MessagingState {
         }
         agent.register_tool(Arc::new(SessionsTool {
             view: self.slot.subscribe(),
+            peer_discovery: self.peer_discovery.clone(),
         }));
         agent.register_tool(Arc::new(MessageSessionTool {
             view: self.slot.subscribe(),

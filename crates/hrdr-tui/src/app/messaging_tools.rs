@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-use hrdr_agent::messaging::{Discovery, MAX_MESSAGE_BYTES, Messaging, SendStatus};
+use hrdr_agent::messaging::{Discovery, MAX_MESSAGE_BYTES, Messaging, PeerDiscovery, SendStatus};
 use hrdr_tools::local_ipc::{EndpointId, SessionDescriptor};
 use hrdr_tools::{Tool, ToolContext};
 use serde_json::{Value, json};
@@ -73,6 +73,7 @@ pub(crate) fn resolve_target(
 
 pub(crate) struct SessionsTool {
     pub(crate) view: MessagingView,
+    pub(crate) peer_discovery: Option<Arc<PeerDiscovery>>,
 }
 
 #[async_trait]
@@ -136,6 +137,45 @@ impl Tool for SessionsTool {
         let mut listing = json!({ "sessions": sessions });
         if !unreachable.is_empty() {
             listing["unreachable"] = Value::Array(unreachable);
+        }
+        if let Some(peer_discovery) = &self.peer_discovery {
+            let remote_peers = peer_discovery.discover().await;
+            if !remote_peers.is_empty() {
+                let peers: Vec<Value> = remote_peers
+                    .into_iter()
+                    .map(|peer| {
+                        let peer_sessions: Vec<Value> = if peer.online && peer.paired {
+                            peer.sessions
+                                .into_iter()
+                                .map(|session| {
+                                    json!({
+                                        "session_id": session.session_id,
+                                        "name": session.session_name,
+                                        "cwd": session.working_directory,
+                                        "fingerprint": session.fingerprint,
+                                    })
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let mut entry = json!({
+                            "name": peer.name,
+                            "online": peer.online,
+                            "paired": peer.paired,
+                            "sessions": peer_sessions,
+                        });
+                        if let Some(fingerprint) = peer.fingerprint {
+                            entry["fingerprint"] = Value::String(fingerprint);
+                        }
+                        if let Some(error) = peer.error {
+                            entry["error"] = Value::String(error);
+                        }
+                        entry
+                    })
+                    .collect();
+                listing["peers"] = Value::Array(peers);
+            }
         }
         let body = serde_json::to_string_pretty(&listing)?;
         Ok(hrdr_tools::wrap_untrusted("peer sessions", &body))

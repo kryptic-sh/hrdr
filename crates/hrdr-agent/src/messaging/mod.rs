@@ -1,12 +1,20 @@
 //! Authenticated local session messaging, independent of the agent and frontend.
+pub mod discovery;
 pub mod identity;
 pub mod network;
+pub mod peers;
 mod protocol;
 #[cfg(test)]
 mod tests;
 
 use crate::seam::{Address, AgentId, Envelope, Mailbox, Transport};
 use crate::{PeerIdentity, PeerMessage};
+pub use discovery::{
+    CandidateList, DEFAULT_PRESENCE_INTERVAL, DEFAULT_PRESENCE_PORT, DEFAULT_PRESENCE_TTL,
+    DISCOVERY_CANDIDATE_CAPACITY, DISCOVERY_PROBE_CONCURRENCY, DISCOVERY_PROBE_DEADLINE,
+    DiscoveredCandidate, PRESENCE_BEACON_MAX_BYTES, PRESENCE_PROTOCOL_VERSION, PeerDiscovery,
+    PeerStatus, PresenceBeacon, PresenceBroadcaster, PresenceHandle, PresenceListener, probe_peers,
+};
 use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
 use identity::unix_now_secs;
 pub use identity::{
@@ -21,6 +29,10 @@ pub use network::{
     NETWORK_FRAME_MAX_BYTES, NETWORK_PROTOCOL_VERSION, NOISE_CHUNK_MAX_BYTES,
     NOISE_MESSAGE_MAX_BYTES, NOISE_PATTERN, NetworkListener, NetworkSessionInfo, NetworkTransport,
     PeerTrust, RemotePeer, TrustedPeer,
+};
+pub use peers::{
+    PairingCandidate, PairingError, PairingOutcome, PeerConfig, PeerTransport, pair_peer_in_config,
+    validate_peers,
 };
 use protocol::{DEADLINE, Hello, Payload, Reply, Request, SessionRef, VERSION};
 pub use protocol::{MAX_MESSAGE_BYTES, SendStatus};

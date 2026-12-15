@@ -442,6 +442,7 @@ async fn the_model_lists_other_sessions_and_messages_one_as_this_session() {
     let id = started(&mut h, "tool sender").await;
     let sessions = SessionsTool {
         view: h.app.messaging.view(),
+        peer_discovery: None,
     };
     let send = MessageSessionTool {
         view: h.app.messaging.view(),
@@ -607,9 +608,15 @@ async fn messaging_tools_follow_the_flag_and_need_a_running_session() {
     );
 
     let idle = super::super::messaging::MessagingState::new(true);
-    let error = call(&SessionsTool { view: idle.view() }, serde_json::json!({}))
-        .await
-        .unwrap_err();
+    let error = call(
+        &SessionsTool {
+            view: idle.view(),
+            peer_discovery: None,
+        },
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap_err();
     assert!(error.to_string().contains("not running"), "{error}");
 }
 
@@ -624,6 +631,7 @@ async fn a_tool_called_while_messaging_starts_waits_for_it() {
     h.app.sync_messaging();
     let sessions = SessionsTool {
         view: h.app.messaging.view(),
+        peer_discovery: None,
     };
     let listing = tokio::spawn(async move { call(&sessions, serde_json::json!({})).await });
     h.wait_for("messaging start", |msg| {
@@ -731,4 +739,110 @@ async fn a_stale_start_with_an_active_runtime_preserves_queued_peer_messages() {
     );
     stale.close().await;
     sender.close().await;
+}
+
+#[tokio::test]
+async fn sessions_tool_lists_remote_peers_with_online_flag_and_no_rows_when_offline() {
+    use hrdr_agent::messaging::{
+        InstallKey, NetworkListener, NetworkTransport, PeerConfig, PeerDiscovery, PeerTransport,
+        PeerTrust,
+    };
+    use hrdr_agent::seam::Mailbox;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::{Arc, Mutex};
+
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let _id = started(&mut h, "remote sessions listing").await;
+
+    // Without remote peers, output stays backwards-compatible (no `peers` key).
+    let local_only = SessionsTool {
+        view: h.app.messaging.view(),
+        peer_discovery: None,
+    };
+    let raw_local = call(&local_only, serde_json::json!({})).await.unwrap();
+    assert!(!raw_local.contains("\"peers\""), "{raw_local}");
+
+    let client_key = Arc::new(InstallKey::generate());
+    let online_key = Arc::new(InstallKey::generate());
+    let mut trust = PeerTrust::new();
+    trust.insert_install_key(&client_key, Some("local".into()));
+
+    let listener = NetworkListener::bind(
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        "remote-sess-1".into(),
+        "remote-alpha".into(),
+        "/remote/work".into(),
+        Some("box-online".into()),
+        Arc::clone(&online_key),
+        Arc::new(Mutex::new(trust)),
+        Mailbox::new(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let closed_listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+
+    let transport = Arc::new(NetworkTransport::new(
+        Arc::clone(&client_key),
+        "local-sess".into(),
+        "local".into(),
+        "/local".into(),
+        None,
+    ));
+    let peers = vec![
+        PeerConfig {
+            name: "box-online".into(),
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().port(),
+            public_key: Some(online_key.public_key_b64()),
+            noise_public_key: Some(online_key.noise_keypair().public_key_b64()),
+            transport: PeerTransport::Tcp,
+        },
+        PeerConfig {
+            name: "box-offline".into(),
+            host: "127.0.0.1".into(),
+            port: closed_port,
+            public_key: Some(online_key.public_key_b64()),
+            noise_public_key: Some(online_key.noise_keypair().public_key_b64()),
+            transport: PeerTransport::Tcp,
+        },
+    ];
+    let tool = SessionsTool {
+        view: h.app.messaging.view(),
+        peer_discovery: Some(Arc::new(PeerDiscovery::new(transport, peers))),
+    };
+
+    let wrapped = call(&tool, serde_json::json!({})).await.unwrap();
+    let start = wrapped.find('{').expect("json start");
+    let end = wrapped.rfind('}').expect("json end");
+    let parsed: serde_json::Value = serde_json::from_str(&wrapped[start..=end]).unwrap();
+    let peer_rows = parsed["peers"].as_array().expect("peers array");
+    assert_eq!(peer_rows.len(), 2);
+
+    let online_row = peer_rows
+        .iter()
+        .find(|p| p["name"] == "box-online")
+        .unwrap();
+    assert_eq!(online_row["online"], true);
+    assert_eq!(online_row["paired"], true);
+    assert_eq!(online_row["fingerprint"], online_key.fingerprint());
+    let online_sessions = online_row["sessions"].as_array().unwrap();
+    assert_eq!(online_sessions.len(), 1);
+    assert_eq!(online_sessions[0]["session_id"], "remote-sess-1");
+
+    let offline_row = peer_rows
+        .iter()
+        .find(|p| p["name"] == "box-offline")
+        .unwrap();
+    assert_eq!(offline_row["online"], false);
+    assert_eq!(offline_row["paired"], true);
+    assert!(offline_row["sessions"].as_array().unwrap().is_empty());
+
+    listener.close().await;
 }
