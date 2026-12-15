@@ -69,32 +69,16 @@ reach those secrets.
 
 ## CI and release pipeline
 
-- **A release moved onto the shared `kryptic-sh/actions` and has not run yet.**
-  `.github/workflows/ci.yml` now releases through `github-release`,
-  `crates-publish`, `alpine-apk`, `aur-bin`, `brew-tap` and `scoop-bucket`
-  (pinned `v0.6.0`), with `preflight`, `rehearse-release` and `ci-verdict`.
-  Nothing but its static checks has run: the next tag is the proof, so read that
-  run's jobs and the release's assets against v0.25.0's (the archives, packages
-  and `.sha256` files, and `hrdr-<tag>-completions-man.tar.gz`, now packaged by
-  the `x86_64-unknown-linux-gnu` build leg). Not verified until then: the
-  generated APKBUILD in place of `pkg/alpine/APKBUILD.in` (compared by reading
-  `alpine-apk`'s `render_generated` at `v0.6.0` against the template: the same
-  files at the same paths; the `.apk` itself was not built), the
-  `rehearse-release` job, and `crates-publish` over the seven publishable crates
-  in the order it derives from the dependency graph, which replaces the explicit
-  `ORDER` list and its drift check (nothing in `ci.yml` lists the crates now).
-  The old template began with a `# Maintainer:` line, which abuild reads into
-  the `.apk`'s maintainer field (from memory, unverified); the generated package
-  has none, so that field is dropped, and `alpine-apk` v0.6.0 has no
-  `maintainer` input. A `maintainer` input is requested of kryptic-sh/actions
-  (not yet filed). The `clippy`, `test`, `leak-guard`, `smoke` and `build` jobs
-  keep their own `setup-rust-toolchain` steps: they are macOS and Windows
-  matrices. `rust-setup` now runs on both (macOS in capr's checks; Windows with
-  a toolchain file from `v0.6.2`, which fixed its "directory name is invalid"
-  failure), so they can move to it. `changes` still picks two job groups
-  (`rust`, `deps`) in `scripts/ci-changes.sh`, so there is no per-job list for
-  `ci-result` to be checked against; a job added with the wrong group name would
-  read as skipped. Left as it is until the groups need splitting.
+- **`kryptic-sh/actions` follow-ups.** Three items remain after moving
+  `.github/workflows/ci.yml` onto `kryptic-sh/actions@v0.6.0`: `alpine-apk`
+  `v0.6.0` has no `maintainer` input (requested of `kryptic-sh/actions`, not yet
+  filed), so the generated `.apk` has no maintainer field; the macOS and Windows
+  matrix jobs (`clippy`, `test`, `leak-guard`, `smoke`, `build`) still use
+  `setup-rust-toolchain` and can move to `kryptic-sh/actions/rust-setup` once
+  bumped to `v0.6.2+`; and `scripts/ci-changes.sh` still picks two job groups
+  (`rust`, `deps`) with no per-job list checked against `ci-result` (a job added
+  with the wrong group name would read as skipped; left as is until the groups
+  need splitting).
 - **The release environment and its secrets.** The `release` environment exists,
   with a `v*` tag policy and no secrets yet. Until the owner sets them, the jobs
   that use it (`publish-crates`, `aur-bin`, `brew-tap`, `scoop-bucket`) read the
@@ -137,11 +121,6 @@ reach those secrets.
   `tag-release-status` still requires `github.event_name == 'push'`, so nothing
   checks that dispatched run's release jobs. Fix: gate the publish jobs on the
   event too, or let `tag-release-status` run for `workflow_dispatch` as well.
-- **Windows flake: `graceful_exit_writes_the_clean_shutdown_marker_to_disk`.**
-  Failed once on `windows-latest` in run 49172591823 (attempt 1) with "the
-  graceful save never became readable … os error 3" (path not found), and passed
-  on re-run. Not investigated: whether the test reads the marker before the
-  graceful exit's write lands, or the temp directory is gone by then.
 
 ---
 
