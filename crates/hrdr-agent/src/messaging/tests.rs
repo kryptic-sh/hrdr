@@ -216,7 +216,9 @@ async fn native_sessions_preserve_attribution_and_idle_wakeup() {
             session_id: "a".into(),
             session_name: "duplicate".into(),
             cwd: "/one".into(),
-            agent: "main".into()
+            agent: "main".into(),
+            machine: None,
+            fingerprint: Some(a.fingerprint()),
         }
     );
     assert!(b.next().is_none());
@@ -449,12 +451,25 @@ async fn native_rejects_forged_malformed_and_changed_receiver() {
     let root = root();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
+    let envelope = a
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .session_key
+        .sign_envelope(
+            b.descriptor().session_id,
+            "main",
+            DEFAULT_CONTENT_TYPE,
+            "forged",
+        )
+        .unwrap();
     let request = Request {
         version: VERSION,
         receiver: SessionRef::from(&b.descriptor()),
         payload: Payload::Message {
             sender: SessionRef::from(&a.descriptor()),
-            text: "forged".into(),
+            envelope: Box::new(envelope),
         },
     };
     let good = serde_json::to_value(request).unwrap();
@@ -466,9 +481,12 @@ async fn native_rejects_forged_malformed_and_changed_receiver() {
     assert!(raw(&b, wrong_version).await.is_err());
     let mut forged = good.clone();
     forged["payload"]["sender"]["session_id"] = "not registered".into();
-    assert!(raw(&b, forged).await.is_err());
+    assert_eq!(
+        raw(&b, forged).await.unwrap().status,
+        SendStatus::Unauthorized
+    );
     let mut oversized = good.clone();
-    oversized["payload"]["text"] = "x".repeat(MAX_MESSAGE_BYTES + 1).into();
+    oversized["payload"]["envelope"]["body"] = "x".repeat(MAX_MESSAGE_BYTES + 1).into();
     assert!(raw(&b, oversized).await.is_err());
     let mut changed = good;
     changed["receiver"]["session_id"] = "replaced".into();
@@ -512,7 +530,33 @@ async fn runtime_child() {
             .unwrap(),
         SendStatus::Accepted
     );
-    let forged = serde_json::json!({"version": VERSION, "receiver": SessionRef::from(&target), "payload": {"kind": "message", "sender": SessionRef::from(&target), "text": "forged parent"}});
+    // Sign a cryptographically valid envelope claiming the parent's own
+    // `session_id` so it passes `verify_envelope` and genuinely exercises the
+    // kernel `peer_pid()` mismatch rejection.
+    let forged_install = InstallKey::generate();
+    let forged_session = SessionKey::generate(
+        &forged_install,
+        target.session_id.clone(),
+        None,
+        unix_now_secs(),
+        DEFAULT_SESSION_CERT_TTL_SECS,
+    );
+    let forged_envelope = forged_session
+        .sign_envelope(
+            target.session_id.clone(),
+            "main",
+            DEFAULT_CONTENT_TYPE,
+            "forged parent",
+        )
+        .unwrap();
+    let forged = Request {
+        version: VERSION,
+        receiver: SessionRef::from(&target),
+        payload: Payload::Message {
+            sender: SessionRef::from(&target),
+            envelope: Box::new(forged_envelope),
+        },
+    };
     let mut connection = Connection::connect(&child.directory, &target.endpoint, DEADLINE)
         .await
         .unwrap();
@@ -545,15 +589,18 @@ async fn native_cross_process_runtime_delivery_and_pid_rejection() {
     );
     let message = parent.next().unwrap();
     assert_eq!(message.body.sent, "from child process");
-    assert_eq!(
-        sender(&message),
-        PeerIdentity {
-            session_id: "child".into(),
-            session_name: "duplicate".into(),
-            cwd: "/child".into(),
-            agent: "main".into()
-        }
-    );
+    let peer = sender(&message);
+    assert_eq!(peer.session_id, "child");
+    assert_eq!(peer.session_name, "duplicate");
+    assert_eq!(peer.cwd, "/child");
+    assert_eq!(peer.agent, "main");
+    assert_eq!(peer.machine, None);
+    let fp = peer
+        .fingerprint
+        .as_deref()
+        .expect("verified cross-process envelope must stamp fingerprint");
+    assert!(fp.starts_with("sha256:"), "{fp}");
+    assert_eq!(fp.len(), "sha256:".len() + 64);
     assert!(parent.next().is_none());
 }
 
@@ -784,6 +831,8 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
         session_name: "work".into(),
         cwd: cwd.path().display().to_string(),
         agent: "task-1".into(),
+        machine: None,
+        fingerprint: None,
     };
     assert_eq!(
         transport
@@ -1057,6 +1106,8 @@ async fn messaging_transport_delivers_to_main_agent_with_authenticated_peer_prov
             session_name: "duplicate".into(),
             cwd: "/one".into(),
             agent: "main".into(),
+            machine: None,
+            fingerprint: Some(a.fingerprint()),
         }
     );
     assert!(b.next().is_none());
@@ -1125,6 +1176,8 @@ async fn messaging_transport_returns_queue_full_when_peer_mailbox_is_full() {
         session_name: "filler".into(),
         cwd: "/filler".into(),
         agent: "main".into(),
+        machine: None,
+        fingerprint: None,
     };
     for i in 0..MAX_INBOX_MESSAGES {
         assert_eq!(
@@ -1210,4 +1263,215 @@ async fn messaging_transport_rejects_ambiguous_duplicate_session_id() {
     assert_eq!(sender.close().await, 0);
     assert_eq!(first.close().await, 0);
     assert_eq!(second.close().await, 0);
+}
+
+#[tokio::test]
+async fn local_ipc_dedupes_replayed_request_id_without_double_delivery() {
+    let root = root();
+    let a = runtime(root.path(), "a", "/one").await;
+    let b = runtime(root.path(), "b", "/two").await;
+
+    let envelope = a
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .session_key
+        .sign_envelope_with_id(
+            "fixed-request-id-1",
+            b.descriptor().session_id,
+            "main",
+            DEFAULT_CONTENT_TYPE,
+            "deliver once",
+        )
+        .unwrap();
+    let request = serde_json::to_value(Request {
+        version: VERSION,
+        receiver: SessionRef::from(&b.descriptor()),
+        payload: Payload::Message {
+            sender: SessionRef::from(&a.descriptor()),
+            envelope: Box::new(envelope),
+        },
+    })
+    .unwrap();
+
+    assert_eq!(
+        raw(&b, request.clone()).await.unwrap().status,
+        SendStatus::Accepted
+    );
+    assert_eq!(raw(&b, request).await.unwrap().status, SendStatus::Accepted);
+
+    let first = b.next().expect("first delivery must land");
+    assert_eq!(first.body.sent, "deliver once");
+    assert!(
+        b.next().is_none(),
+        "replayed request_id must not queue a second message"
+    );
+    assert_eq!(a.close().await, 0);
+    assert_eq!(b.close().await, 0);
+}
+
+#[tokio::test]
+async fn local_ipc_refuses_tampered_envelopes_before_dedupe_or_queueing() {
+    let root = root();
+    let a = runtime(root.path(), "a", "/one").await;
+    let b = runtime(root.path(), "b", "/two").await;
+
+    let valid_env = a
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .session_key
+        .sign_envelope_with_id(
+            "shared-req-id",
+            b.descriptor().session_id,
+            "main",
+            DEFAULT_CONTENT_TYPE,
+            "legitimate message",
+        )
+        .unwrap();
+
+    // Tampered body must be refused with Unauthorized and must NOT pollute dedupe.
+    let mut tampered = valid_env.clone();
+    tampered.body = "tampered message".into();
+    let tampered_req = serde_json::to_value(Request {
+        version: VERSION,
+        receiver: SessionRef::from(&b.descriptor()),
+        payload: Payload::Message {
+            sender: SessionRef::from(&a.descriptor()),
+            envelope: Box::new(tampered),
+        },
+    })
+    .unwrap();
+    assert_eq!(
+        raw(&b, tampered_req).await.unwrap().status,
+        SendStatus::Unauthorized
+    );
+    assert!(b.next().is_none());
+
+    // Wrong recipient_session_id in signed envelope must be refused.
+    let wrong_recipient_env = a
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .session_key
+        .sign_envelope(
+            "other-session",
+            "main",
+            DEFAULT_CONTENT_TYPE,
+            "wrong target",
+        )
+        .unwrap();
+    let wrong_recipient_req = serde_json::to_value(Request {
+        version: VERSION,
+        receiver: SessionRef::from(&b.descriptor()),
+        payload: Payload::Message {
+            sender: SessionRef::from(&a.descriptor()),
+            envelope: Box::new(wrong_recipient_env),
+        },
+    })
+    .unwrap();
+    assert_eq!(
+        raw(&b, wrong_recipient_req).await.unwrap().status,
+        SendStatus::Unauthorized
+    );
+    assert!(b.next().is_none());
+
+    // Now sending the valid envelope with the same `request_id` still succeeds,
+    // proving verification runs before dedupe.
+    let valid_req = serde_json::to_value(Request {
+        version: VERSION,
+        receiver: SessionRef::from(&b.descriptor()),
+        payload: Payload::Message {
+            sender: SessionRef::from(&a.descriptor()),
+            envelope: Box::new(valid_env),
+        },
+    })
+    .unwrap();
+    assert_eq!(
+        raw(&b, valid_req).await.unwrap().status,
+        SendStatus::Accepted
+    );
+    let delivered = b.next().expect("valid envelope must be delivered");
+    assert_eq!(delivered.body.sent, "legitimate message");
+    assert!(b.next().is_none());
+    assert_eq!(a.close().await, 0);
+    assert_eq!(b.close().await, 0);
+}
+
+#[tokio::test]
+async fn local_ipc_stamps_machine_and_fingerprint_provenance_from_verified_envelope() {
+    let root = root();
+    let custom_install = Arc::new(InstallKey::generate());
+    let sender_mailbox = Mailbox::new();
+    let sender_rt = Messaging::start_with_install_key(
+        UserDirectory::open_in(root.path()).unwrap(),
+        "remote-ish".into(),
+        "worker".into(),
+        "/work".into(),
+        sender_mailbox,
+        Arc::clone(&custom_install),
+    )
+    .await
+    .unwrap();
+    let target = runtime(root.path(), "target", "/target").await;
+
+    let now = unix_now_secs();
+    let session_key = SessionKey::generate(
+        &custom_install,
+        "remote-ish",
+        Some("box-2".into()),
+        now,
+        DEFAULT_SESSION_CERT_TTL_SECS,
+    );
+    let child_key = ChildKey::generate(&session_key, "task-9", now, DEFAULT_CHILD_CERT_TTL_SECS);
+    let envelope = child_key
+        .sign_envelope(
+            target.descriptor().session_id,
+            "main",
+            "text/plain",
+            "hello from child on box-2",
+        )
+        .unwrap();
+    let req = serde_json::to_value(Request {
+        version: VERSION,
+        receiver: SessionRef::from(&target.descriptor()),
+        payload: Payload::Message {
+            sender: SessionRef::from(&sender_rt.descriptor()),
+            envelope: Box::new(envelope),
+        },
+    })
+    .unwrap();
+    assert_eq!(
+        raw(&target, req).await.unwrap().status,
+        SendStatus::Accepted
+    );
+
+    let delivered = target.next().expect("verified child envelope must land");
+    let peer = sender(&delivered);
+    assert_eq!(peer.session_id, "remote-ish");
+    assert_eq!(peer.agent, "task-9");
+    assert_eq!(peer.machine.as_deref(), Some("box-2"));
+    assert_eq!(
+        peer.fingerprint.as_deref(),
+        Some(custom_install.fingerprint().as_str())
+    );
+    let framed = PeerMessage {
+        sender: peer,
+        body: delivered.body.sent,
+    }
+    .framed();
+    assert!(framed.contains("\"machine\":\"box-2\""), "{framed}");
+    assert!(
+        framed.contains(&format!(
+            "\"fingerprint\":\"{}\"",
+            custom_install.fingerprint()
+        )),
+        "{framed}"
+    );
+
+    assert_eq!(sender_rt.close().await, 0);
+    assert_eq!(target.close().await, 0);
 }

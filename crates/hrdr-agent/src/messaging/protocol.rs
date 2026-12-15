@@ -1,9 +1,10 @@
 use std::{io, time::Duration};
 
+use super::identity::SignedEnvelope;
 use hrdr_tools::local_ipc::{Connection, EndpointId, SessionDescriptor};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub(super) const VERSION: u32 = 1;
+pub(super) const VERSION: u32 = 2;
 pub(super) const DEADLINE: Duration = Duration::from_secs(2);
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
@@ -40,7 +41,10 @@ impl From<&SessionDescriptor> for SessionRef {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Payload {
     Probe,
-    Message { sender: SessionRef, text: String },
+    Message {
+        sender: SessionRef,
+        envelope: Box<SignedEnvelope>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -60,6 +64,7 @@ pub enum SendStatus {
     QueueFull,
     SessionChanged,
     Unavailable,
+    Unauthorized,
 }
 
 #[derive(Serialize, Deserialize)]

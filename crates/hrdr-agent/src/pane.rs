@@ -1444,6 +1444,8 @@ mod tests {
                     session_name: "audit\u{1b}[2J\u{202e}".into(),
                     cwd: "repo\u{2066}".into(),
                     agent: "reviewer\u{7}".into(),
+                    machine: None,
+                    fingerprint: None,
                 },
                 body: "hello\r\u{1b}[2J\u{202e}\u{2069}".into(),
             }));
@@ -1482,6 +1484,8 @@ mod tests {
                     session_name: "audit".into(),
                     cwd: "repo".into(),
                     agent: "reviewer".into(),
+                    machine: None,
+                    fingerprint: None,
                 },
                 body: body.into(),
             })

@@ -1928,6 +1928,8 @@ impl AgentRegistry {
                     session_name: from.label.clone(),
                     cwd: String::new(),
                     agent: from_desc.clone(),
+                    machine: None,
+                    fingerprint: None,
                 };
 
                 let target = v
@@ -2253,6 +2255,8 @@ mod tests {
                     session_name: "n".to_string(),
                     cwd: "/".to_string(),
                     agent: "main".to_string(),
+                    machine: None,
+                    fingerprint: None,
                 },
                 body: "from another session".to_string(),
             }),
@@ -3717,6 +3721,8 @@ mod tests {
                 session_name: sender.into(),
                 cwd: "repo".into(),
                 agent: "reviewer".into(),
+                machine: None,
+                fingerprint: None,
             },
             body: body.into(),
         })

@@ -1,4 +1,5 @@
 //! Authenticated local session messaging, independent of the agent and frontend.
+pub mod identity;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -6,6 +7,13 @@ mod tests;
 use crate::seam::{Address, AgentId, Envelope, Mailbox, Transport};
 use crate::{PeerIdentity, PeerMessage};
 use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
+use identity::unix_now_secs;
+pub use identity::{
+    ChildCertificate, ChildKey, DEDUPE_CAPACITY, DEDUPE_TTL, DEFAULT_CHILD_CERT_TTL_SECS,
+    DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS, EnvelopeError, INSTALL_KEY_FILENAME,
+    InstallKey, RequestDedupe, SessionCertificate, SessionKey, SignedEnvelope, VerifiedSender,
+    fingerprint_from_bytes, is_valid_text_content_type, verify_envelope,
+};
 use protocol::{DEADLINE, Hello, Payload, Reply, Request, SessionRef, VERSION};
 pub use protocol::{MAX_MESSAGE_BYTES, SendStatus};
 use std::{
@@ -43,6 +51,9 @@ const RECENT_CONNECTIONS: usize = 16;
 
 struct State {
     descriptor: SessionDescriptor,
+    install_key: Arc<InstallKey>,
+    session_key: SessionKey,
+    dedupe: RequestDedupe,
     open: bool,
     /// The accept error that stopped the server, when one did rather than a close.
     stopped_by: Option<String>,
@@ -95,7 +106,29 @@ impl Messaging {
         cwd: String,
         mailbox: Arc<Mailbox>,
     ) -> io::Result<Self> {
+        let key_path = InstallKey::default_path()?;
+        let install_key = Arc::new(InstallKey::load_or_create(&key_path)?);
+        Self::start_with_install_key(directory, session_id, name, cwd, mailbox, install_key).await
+    }
+
+    /// Start serving with an explicit [`InstallKey`] (for tests or callers that
+    /// manage their own key path).
+    pub async fn start_with_install_key(
+        directory: UserDirectory,
+        session_id: String,
+        name: String,
+        cwd: String,
+        mailbox: Arc<Mailbox>,
+        install_key: Arc<InstallKey>,
+    ) -> io::Result<Self> {
         let listener = retry(|| Listener::bind(&directory)).await?;
+        let session_key = SessionKey::generate(
+            &install_key,
+            session_id.clone(),
+            None,
+            unix_now_secs(),
+            DEFAULT_SESSION_CERT_TTL_SECS,
+        );
         let descriptor = SessionDescriptor {
             endpoint: listener.endpoint().clone(),
             session_id,
@@ -106,6 +139,9 @@ impl Messaging {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 descriptor,
+                install_key,
+                session_key,
+                dedupe: RequestDedupe::default(),
                 open: true,
                 stopped_by: None,
                 connections: VecDeque::new(),
@@ -133,6 +169,22 @@ impl Messaging {
             shutdown: Mutex::new(Some(shutdown)),
             task: Mutex::new(Some(task)),
         })
+    }
+
+    /// The SHA-256 fingerprint of this runtime's [`InstallKey`].
+    pub fn fingerprint(&self) -> String {
+        self.shared.state.lock().unwrap().install_key.fingerprint()
+    }
+
+    /// This session's current [`SessionCertificate`].
+    pub fn session_certificate(&self) -> SessionCertificate {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .session_key
+            .certificate()
+            .clone()
     }
 
     /// Internal endpoint-bearing selection; do not serialize this into model tools.
@@ -221,18 +273,48 @@ impl Messaging {
                 "peer message exceeds byte limit",
             ));
         }
-        let sender = {
-            let state = self.shared.state.lock().unwrap();
+        let (sender, envelope) = {
+            let mut state = self.shared.state.lock().unwrap();
             if !state.open {
                 return Ok(SendStatus::Unavailable);
             }
-            SessionRef::from(&state.descriptor)
+            let now = unix_now_secs();
+            if state.session_key.certificate().expires_at_secs <= now.saturating_add(60) {
+                let install_key = Arc::clone(&state.install_key);
+                let session_id = state.descriptor.session_id.clone();
+                let machine = state.session_key.certificate().machine.clone();
+                state.session_key.recertify(
+                    &install_key,
+                    session_id,
+                    machine,
+                    now,
+                    DEFAULT_SESSION_CERT_TTL_SECS,
+                );
+            }
+            let sender = SessionRef::from(&state.descriptor);
+            let envelope = state
+                .session_key
+                .sign_envelope(
+                    target.session_id.clone(),
+                    "main",
+                    DEFAULT_CONTENT_TYPE,
+                    text,
+                )
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+            (sender, envelope)
         };
         // Once payload IO starts, even a disconnect can mean the receiver accepted
         // it. Preserve that error rather than claiming delivery failed safely.
-        exchange(&self.directory, target, Payload::Message { sender, text })
-            .await
-            .map(|(status, _)| status)
+        exchange(
+            &self.directory,
+            target,
+            Payload::Message {
+                sender,
+                envelope: Box::new(envelope),
+            },
+        )
+        .await
+        .map(|(status, _)| status)
     }
 
     /// The peer messages accepted onto the mailbox and not yet delivered to the
@@ -396,7 +478,19 @@ async fn serve(
                 descriptor.session_name = command.name;
                 descriptor.working_directory = command.cwd;
                 let result = retry(|| registration.refresh(&listener, descriptor.clone())).await;
-                if result.is_ok() { shared.state.lock().unwrap().descriptor = descriptor; }
+                if result.is_ok() {
+                    let mut state = shared.state.lock().unwrap();
+                    let install_key = Arc::clone(&state.install_key);
+                    let machine = state.session_key.certificate().machine.clone();
+                    state.session_key.recertify(
+                        &install_key,
+                        descriptor.session_id.clone(),
+                        machine,
+                        unix_now_secs(),
+                        DEFAULT_SESSION_CERT_TTL_SECS,
+                    );
+                    state.descriptor = descriptor;
+                }
                 let _ = command.reply.send(result);
             }
             Some(joined) = workers.join_next_with_id(), if !workers.is_empty() => {
@@ -494,15 +588,30 @@ async fn answer(
                     SendStatus::Unavailable
                 }
             }
-            Payload::Message { sender, text } => {
-                if text.len() > MAX_MESSAGE_BYTES {
+            Payload::Message { sender, envelope } => {
+                if envelope.body.len() > MAX_MESSAGE_BYTES {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "peer message exceeds byte limit",
                     ));
                 }
+                // Verify the cryptographic envelope BEFORE deduplication or
+                // mailbox admission so an unverified message is always refused
+                // and can never pollute the dedupe cache or queue.
+                let verified = match verify_envelope(&envelope, unix_now_secs(), None) {
+                    Ok(verified)
+                        if verified.session_id == sender.session_id
+                            && envelope.recipient_session_id == descriptor.session_id
+                            && envelope.recipient_agent == "main" =>
+                    {
+                        verified
+                    }
+                    Ok(_) | Err(_) => {
+                        return write_reply(connection, SendStatus::Unauthorized).await;
+                    }
+                };
                 let candidates = retry(|| directory.list_candidates()).await?;
-                let sender = candidates
+                let registered_sender = candidates
                     .into_iter()
                     .find(|candidate| {
                         sender.matches(candidate)
@@ -511,23 +620,34 @@ async fn answer(
                     .ok_or_else(|| {
                         io::Error::new(io::ErrorKind::PermissionDenied, "unregistered peer sender")
                     })?;
+                let request_id = envelope.request_id;
                 let message = PeerMessage {
                     sender: PeerIdentity {
-                        session_id: sender.session_id,
-                        session_name: sender.session_name,
-                        cwd: sender.working_directory,
-                        agent: "main".into(),
+                        session_id: verified.session_id,
+                        session_name: registered_sender.session_name,
+                        cwd: registered_sender.working_directory,
+                        agent: verified.agent,
+                        machine: verified.machine,
+                        fingerprint: Some(verified.fingerprint),
                     },
-                    body: text,
+                    body: envelope.body,
                 };
-                // Admission and the delivery are decided under the same lock, so
-                // a close either sees this message queued or refuses it here.
-                let state = shared.state.lock().unwrap();
+                // Admission, deduplication and delivery are decided under the
+                // same lock, so a close either sees this message queued or
+                // refuses it here, and concurrent resends of the same
+                // `request_id` cannot double-deliver.
+                let mut state = shared.state.lock().unwrap();
                 if !state.open {
                     SendStatus::Unavailable
+                } else if state
+                    .dedupe
+                    .contains(&request_id, std::time::Instant::now())
+                {
+                    SendStatus::Accepted
                 } else {
                     let status = shared.mailbox.send(Envelope::peer(message));
                     if status == SendStatus::Accepted {
+                        state.dedupe.record(request_id, std::time::Instant::now());
                         // The frontend's idle loop wakes on `arrival`; the
                         // mailbox's own notify is for a waiter on `recv`.
                         shared.notify.notify_one();
@@ -537,6 +657,10 @@ async fn answer(
             }
         }
     };
+    write_reply(connection, status).await
+}
+
+async fn write_reply(connection: &mut Connection, status: SendStatus) -> io::Result<SendStatus> {
     protocol::write(
         connection,
         &Reply {

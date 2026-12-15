@@ -32,6 +32,7 @@ toml.workspace = true
 toml_edit.workspace = true
 chrono.workspace = true
 zstd.workspace = true
+ed25519-dalek = "3.0.0"
 
 [dev-dependencies]
 # Sandboxes $HOME + the XDG roots before ANY test in this crate runs (ctor, no opt-in).

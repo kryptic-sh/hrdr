@@ -211,6 +211,10 @@ impl Tool for MessageSessionTool {
                 "unavailable",
                 "that session is no longer accepting messages; nothing was delivered",
             ),
+            SendStatus::Unauthorized => (
+                "unauthorized",
+                "the recipient refused the message signature; nothing was delivered",
+            ),
         };
         Ok(json!({ "status": status, "meaning": meaning }).to_string())
     }

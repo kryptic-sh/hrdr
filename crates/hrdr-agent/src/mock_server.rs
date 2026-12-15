@@ -3687,6 +3687,8 @@ async fn two_peer_messages_queued_while_tools_run_both_reach_the_next_request() 
                             session_name: "sender".into(),
                             cwd: "/sender".into(),
                             agent: "main".into(),
+                            machine: None,
+                            fingerprint: None,
                         },
                         body: text.into(),
                     }));

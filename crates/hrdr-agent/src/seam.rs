@@ -378,6 +378,8 @@ mod tests {
             session_name: "session one".into(),
             cwd: "/tmp".into(),
             agent: "main".into(),
+            machine: None,
+            fingerprint: None,
         }
     }
 

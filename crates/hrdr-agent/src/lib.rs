@@ -7183,6 +7183,8 @@ mod tests {
             session_name: "audit".into(),
             cwd: "/repo".into(),
             agent: "reviewer".into(),
+            machine: None,
+            fingerprint: None,
         };
         for envelope in [
             crate::Envelope::user(crate::Steer::plain("human one")),

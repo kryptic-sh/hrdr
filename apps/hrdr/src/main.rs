@@ -1661,6 +1661,8 @@ fn peer_event_json_preserves_sender_and_distinguishes_human_input() {
         session_name: "review\n\u{1b}".into(),
         cwd: "repo".into(),
         agent: "reviewer".into(),
+        machine: None,
+        fingerprint: None,
     };
     let encoded = event_json(&AgentEvent::PeerDelivered {
         sender: sender.clone(),

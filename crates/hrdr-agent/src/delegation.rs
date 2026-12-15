@@ -3941,7 +3941,8 @@ impl hrdr_tools::Tool for SubagentMessageSessionTool {
                 "the sibling sub-agent's mailbox is full; nothing was delivered",
             ),
             crate::messaging::SendStatus::SessionChanged
-            | crate::messaging::SendStatus::Unavailable => (
+            | crate::messaging::SendStatus::Unavailable
+            | crate::messaging::SendStatus::Unauthorized => (
                 "unavailable",
                 "the sibling sub-agent is no longer accepting messages; nothing was delivered",
             ),
