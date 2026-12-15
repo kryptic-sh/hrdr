@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-15
+
+### Added
+
+- **Cross-session local IPC `Transport` implementation for `Messaging`.**
+  Implemented `seam::Transport` for `Messaging`, routing `AgentId::Main`
+  envelopes over authenticated local IPC (`Messaging::send`), returning
+  `SendStatus::Unavailable` for sub-agent addresses (`AgentId::Task(_)`),
+  unknown sessions, or closed senders, and returning
+  `io::ErrorKind::InvalidInput` for oversized bodies or ambiguous duplicate
+  session IDs. (`crates/hrdr-agent`).
+
 ### Fixed
 
 - **Peer retention sweeps no longer compress or purge sub-agent transcripts of
@@ -9149,7 +9161,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.26.1...HEAD
+[0.26.1]: https://github.com/kryptic-sh/hrdr/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/kryptic-sh/hrdr/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/kryptic-sh/hrdr/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/kryptic-sh/hrdr/compare/v0.23.0...v0.24.0
