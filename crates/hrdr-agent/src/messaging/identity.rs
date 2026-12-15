@@ -27,6 +27,9 @@ use ed25519_dalek::{
 };
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use snow::params::DHChoice;
+use snow::resolvers::{CryptoResolver, DefaultResolver};
 
 use crate::store_lock::{StoreKind, StoreLock};
 
@@ -47,6 +50,16 @@ pub const DEDUPE_CAPACITY: usize = 1024;
 
 /// How long an accepted `request_id` is remembered by [`RequestDedupe`].
 pub const DEDUPE_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// Default clock-skew allowance (in seconds) when verifying remote certificates.
+pub const DEFAULT_CLOCK_SKEW_SECS: u64 = 60;
+
+/// Length in bytes of a Noise X25519 static key.
+pub const NOISE_KEY_LENGTH: usize = 32;
+
+/// Domain separation prefix for deriving a deterministic X25519 Noise static
+/// key from an [`InstallKey`]'s 32-byte Ed25519 seed.
+const NOISE_KEY_DOMAIN: &[u8] = b"hrdr-noise-x25519-v1\0";
 
 /// Domain separation prefix for [`SessionCertificate`] signatures.
 const SESSION_CERT_DOMAIN: &[u8] = b"hrdr-session-cert-v1\0";
@@ -267,6 +280,24 @@ impl InstallKey {
         fingerprint_from_bytes(&self.public_key_bytes())
     }
 
+    /// Derive a deterministic X25519 static keypair for Noise IK from this
+    /// install key's 32-byte Ed25519 seed using domain-separated SHA-256.
+    pub fn noise_keypair(&self) -> NoiseKeypair {
+        let mut hasher = Sha256::new();
+        hasher.update(NOISE_KEY_DOMAIN);
+        hasher.update(self.signing.to_bytes());
+        let private: [u8; NOISE_KEY_LENGTH] = hasher.finalize().into();
+
+        let mut dh = DefaultResolver
+            .resolve_dh(&DHChoice::Curve25519)
+            .expect("Curve25519 DH is enabled in snow's default resolver");
+        dh.set(&private);
+        let mut public = [0u8; NOISE_KEY_LENGTH];
+        public.copy_from_slice(dh.pubkey());
+
+        NoiseKeypair { private, public }
+    }
+
     /// Issue a [`SessionCertificate`] binding `session_public_key` to
     /// `session_id`, optional `machine`, and validity window.
     pub fn certify_session(
@@ -289,6 +320,45 @@ impl InstallKey {
         let sig = self.signing.sign(&session_cert_signing_bytes(&cert));
         cert.signature = STANDARD.encode(sig.to_bytes());
         cert
+    }
+}
+
+/// Deterministic X25519 static keypair derived from an [`InstallKey`] for
+/// Noise IK transport authentication.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NoiseKeypair {
+    pub private: [u8; NOISE_KEY_LENGTH],
+    pub public: [u8; NOISE_KEY_LENGTH],
+}
+
+impl NoiseKeypair {
+    /// Standard base64 encoding of the 32-byte X25519 public key.
+    pub fn public_key_b64(&self) -> String {
+        STANDARD.encode(self.public)
+    }
+
+    /// Deterministic SHA-256 fingerprint (`sha256:<hex>`) of the X25519 public key.
+    pub fn fingerprint(&self) -> String {
+        fingerprint_from_bytes(&self.public)
+    }
+}
+
+impl fmt::Debug for NoiseKeypair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print `private` key material in Debug output.
+        f.debug_struct("NoiseKeypair")
+            .field("public", &self.public_key_b64())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for NoiseKeypair {
+    fn drop(&mut self) {
+        for byte in &mut self.private {
+            // Best-effort zeroization without pulling an extra dependency.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -710,13 +780,28 @@ impl fmt::Display for EnvelopeError {
 impl std::error::Error for EnvelopeError {}
 
 /// Verify the full trust chain (`InstallKey` -> `SessionKey`, and optionally
-/// `ChildKey`) and signature of `envelope` at `now_secs`.
+/// `ChildKey`) and signature of `envelope` at `now_secs` with zero clock-skew
+/// tolerance.
 ///
 /// When `pinned_install_key` is `Some`, the certificate's `install_public_key`
 /// must match it byte-for-byte.
 pub fn verify_envelope(
     envelope: &SignedEnvelope,
     now_secs: u64,
+    pinned_install_key: Option<&[u8; PUBLIC_KEY_LENGTH]>,
+) -> Result<VerifiedSender, EnvelopeError> {
+    verify_envelope_with_skew(envelope, now_secs, 0, pinned_install_key)
+}
+
+/// Verify the full trust chain and signature of `envelope` at `now_secs`,
+/// allowing up to `clock_skew_secs` of NTP drift on certificate validity bounds.
+///
+/// When `pinned_install_key` is `Some`, the certificate's `install_public_key`
+/// must match it byte-for-byte.
+pub fn verify_envelope_with_skew(
+    envelope: &SignedEnvelope,
+    now_secs: u64,
+    clock_skew_secs: u64,
     pinned_install_key: Option<&[u8; PUBLIC_KEY_LENGTH]>,
 ) -> Result<VerifiedSender, EnvelopeError> {
     if envelope.request_id.trim().is_empty() {
@@ -760,11 +845,15 @@ pub fn verify_envelope(
         .map_err(|_| EnvelopeError::SessionCertInvalidSignature)?;
 
     if envelope.session_cert.expires_at_secs <= envelope.session_cert.issued_at_secs
-        || now_secs >= envelope.session_cert.expires_at_secs
+        || now_secs
+            >= envelope
+                .session_cert
+                .expires_at_secs
+                .saturating_add(clock_skew_secs)
     {
         return Err(EnvelopeError::SessionCertExpired);
     }
-    if now_secs < envelope.session_cert.issued_at_secs {
+    if now_secs.saturating_add(clock_skew_secs) < envelope.session_cert.issued_at_secs {
         return Err(EnvelopeError::SessionCertNotYetValid);
     }
     if envelope.session_cert.session_id != envelope.sender_session_id {
@@ -793,11 +882,11 @@ pub fn verify_envelope(
             .map_err(|_| EnvelopeError::ChildCertInvalidSignature)?;
 
         if child_cert.expires_at_secs <= child_cert.issued_at_secs
-            || now_secs >= child_cert.expires_at_secs
+            || now_secs >= child_cert.expires_at_secs.saturating_add(clock_skew_secs)
         {
             return Err(EnvelopeError::ChildCertExpired);
         }
-        if now_secs < child_cert.issued_at_secs {
+        if now_secs.saturating_add(clock_skew_secs) < child_cert.issued_at_secs {
             return Err(EnvelopeError::ChildCertNotYetValid);
         }
         if child_cert.session_id != envelope.sender_session_id {
@@ -1251,5 +1340,88 @@ mod tests {
         let debug = format!("{env:?}");
         assert!(!debug.contains("TOP_SECRET_PAYLOAD"));
         assert!(debug.contains("body_bytes"));
+    }
+
+    #[test]
+    fn install_key_derives_deterministic_noise_x25519_keypair_matching_snow() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INSTALL_KEY_FILENAME);
+        let first = InstallKey::load_or_create(&path).unwrap();
+        let reloaded = InstallKey::load_or_create(&path).unwrap();
+        let other = InstallKey::generate();
+
+        let kp1 = first.noise_keypair();
+        let kp2 = reloaded.noise_keypair();
+        let kp_other = other.noise_keypair();
+
+        assert_eq!(kp1, kp2);
+        assert_ne!(kp1.public, kp_other.public);
+        assert_ne!(kp1.private, kp_other.private);
+
+        // Verify Debug never leaks the private key bytes or base64 encoding.
+        let debug = format!("{kp1:?}");
+        assert!(debug.contains(&kp1.public_key_b64()));
+        assert!(!debug.contains(&STANDARD.encode(kp1.private)));
+        assert!(!debug.contains("private"));
+
+        // Verify `snow::Builder` accepts the derived keypair and derives the exact same public key.
+        let params: snow::params::NoiseParams =
+            "Noise_IK_25519_ChaChaPoly_BLAKE2s".parse().unwrap();
+        let mut initiator = snow::Builder::new(params.clone())
+            .local_private_key(&kp1.private)
+            .unwrap()
+            .remote_public_key(&kp_other.public)
+            .unwrap()
+            .build_initiator()
+            .unwrap();
+        let mut responder = snow::Builder::new(params)
+            .local_private_key(&kp_other.private)
+            .unwrap()
+            .build_responder()
+            .unwrap();
+
+        let mut msg1 = vec![0u8; 256];
+        let mut out = vec![0u8; 256];
+        let n1 = initiator.write_message(&[], &mut msg1).unwrap();
+        responder.read_message(&msg1[..n1], &mut out).unwrap();
+        assert_eq!(
+            responder.get_remote_static(),
+            Some(kp1.public.as_slice()),
+            "snow must compute the exact same static public key from the derived private key"
+        );
+    }
+
+    #[test]
+    fn verify_envelope_with_skew_allows_bounded_ntp_drift_and_rejects_excess() {
+        let now = 1_700_000_000;
+        let install = InstallKey::generate();
+        let session = SessionKey::generate(&install, "s1", None, now, 300);
+        let env = session
+            .sign_envelope("s2", "main", DEFAULT_CONTENT_TYPE, "hello")
+            .unwrap();
+
+        // Within 60s before issued_at and after expires_at succeeds with DEFAULT_CLOCK_SKEW_SECS.
+        assert!(verify_envelope_with_skew(&env, now - 60, DEFAULT_CLOCK_SKEW_SECS, None).is_ok());
+        assert!(verify_envelope_with_skew(&env, now + 359, DEFAULT_CLOCK_SKEW_SECS, None).is_ok());
+
+        // Beyond 60s skew is refused.
+        assert_eq!(
+            verify_envelope_with_skew(&env, now - 61, DEFAULT_CLOCK_SKEW_SECS, None),
+            Err(EnvelopeError::SessionCertNotYetValid)
+        );
+        assert_eq!(
+            verify_envelope_with_skew(&env, now + 360, DEFAULT_CLOCK_SKEW_SECS, None),
+            Err(EnvelopeError::SessionCertExpired)
+        );
+
+        // Strict `verify_envelope` remains zero-skew.
+        assert_eq!(
+            verify_envelope(&env, now - 1, None),
+            Err(EnvelopeError::SessionCertNotYetValid)
+        );
+        assert_eq!(
+            verify_envelope(&env, now + 300, None),
+            Err(EnvelopeError::SessionCertExpired)
+        );
     }
 }

@@ -45,6 +45,7 @@ pub(super) enum Payload {
         sender: SessionRef,
         envelope: Box<SignedEnvelope>,
     },
+    LoopbackToken,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,6 +73,10 @@ pub enum SendStatus {
 pub(super) struct Reply {
     pub version: u32,
     pub status: SendStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loopback_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loopback_token: Option<String>,
 }
 
 pub(super) async fn read<T: DeserializeOwned>(connection: &mut Connection) -> io::Result<T> {

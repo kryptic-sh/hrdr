@@ -1,5 +1,6 @@
 //! Authenticated local session messaging, independent of the agent and frontend.
 pub mod identity;
+pub mod network;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -10,15 +11,23 @@ use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescripto
 use identity::unix_now_secs;
 pub use identity::{
     ChildCertificate, ChildKey, DEDUPE_CAPACITY, DEDUPE_TTL, DEFAULT_CHILD_CERT_TTL_SECS,
-    DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS, EnvelopeError, INSTALL_KEY_FILENAME,
-    InstallKey, RequestDedupe, SessionCertificate, SessionKey, SignedEnvelope, VerifiedSender,
-    fingerprint_from_bytes, is_valid_text_content_type, verify_envelope,
+    DEFAULT_CLOCK_SKEW_SECS, DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS, EnvelopeError,
+    INSTALL_KEY_FILENAME, InstallKey, NOISE_KEY_LENGTH, NoiseKeypair, RequestDedupe,
+    SessionCertificate, SessionKey, SignedEnvelope, VerifiedSender, fingerprint_from_bytes,
+    is_valid_text_content_type, verify_envelope, verify_envelope_with_skew,
+};
+pub use network::{
+    LOOPBACK_TOKEN_CAPACITY, LOOPBACK_TOKEN_TTL, LoopbackTokenGrant, LoopbackTokenStore,
+    NETWORK_FRAME_MAX_BYTES, NETWORK_PROTOCOL_VERSION, NOISE_CHUNK_MAX_BYTES,
+    NOISE_MESSAGE_MAX_BYTES, NOISE_PATTERN, NetworkListener, NetworkSessionInfo, NetworkTransport,
+    PeerTrust, RemotePeer, TrustedPeer,
 };
 use protocol::{DEADLINE, Hello, Payload, Reply, Request, SessionRef, VERSION};
 pub use protocol::{MAX_MESSAGE_BYTES, SendStatus};
 use std::{
     collections::{HashMap, VecDeque},
     io,
+    net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -49,11 +58,17 @@ const MESSAGE_DEADLINE: Duration = DEADLINE.saturating_add(DIRECTORY_DEADLINE);
 /// How many connection events [`Messaging::connections`] keeps, newest last.
 const RECENT_CONNECTIONS: usize = 16;
 
+struct LoopbackAttachment {
+    port: u16,
+    tokens: Arc<LoopbackTokenStore>,
+}
+
 struct State {
     descriptor: SessionDescriptor,
     install_key: Arc<InstallKey>,
     session_key: SessionKey,
     dedupe: RequestDedupe,
+    loopback: Option<LoopbackAttachment>,
     open: bool,
     /// The accept error that stopped the server, when one did rather than a close.
     stopped_by: Option<String>,
@@ -142,6 +157,7 @@ impl Messaging {
                 install_key,
                 session_key,
                 dedupe: RequestDedupe::default(),
+                loopback: None,
                 open: true,
                 stopped_by: None,
                 connections: VecDeque::new(),
@@ -190,6 +206,34 @@ impl Messaging {
     /// Internal endpoint-bearing selection; do not serialize this into model tools.
     pub fn descriptor(&self) -> SessionDescriptor {
         self.shared.state.lock().unwrap().descriptor.clone()
+    }
+
+    /// Attach a loopback TCP listener's port and [`LoopbackTokenStore`] so
+    /// kernel-authenticated `local_ipc` peers can request single-use loopback
+    /// tokens without the token ever appearing in [`SessionDescriptor`].
+    pub fn attach_loopback_listener(&self, port: u16, tokens: Arc<LoopbackTokenStore>) {
+        self.shared.state.lock().unwrap().loopback = Some(LoopbackAttachment { port, tokens });
+    }
+
+    /// Detach any previously attached loopback TCP listener.
+    pub fn detach_loopback_listener(&self) {
+        self.shared.state.lock().unwrap().loopback = None;
+    }
+
+    /// Request a single-use loopback authentication token from `target` over
+    /// kernel-authenticated `local_ipc`. Returns `Ok(None)` if `target` has no
+    /// loopback listener attached or is unavailable.
+    pub async fn request_loopback_token(
+        &self,
+        target: &SessionDescriptor,
+    ) -> io::Result<Option<LoopbackTokenGrant>> {
+        let (reply, _) = exchange_reply(&self.directory, target, Payload::LoopbackToken).await?;
+        match (reply.status, reply.loopback_port, reply.loopback_token) {
+            (SendStatus::Accepted, Some(port), Some(token)) => {
+                Ok(Some(LoopbackTokenGrant { port, token }))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Republish this session under a new id, name and working directory. The
@@ -562,6 +606,7 @@ async fn receive(
     let kind = match request.payload {
         Payload::Probe => "probe",
         Payload::Message { .. } => "message",
+        Payload::LoopbackToken => "loopback_token",
     };
     answer(&mut connection, request, &descriptor, directory, shared)
         .await
@@ -587,6 +632,36 @@ async fn answer(
                 } else {
                     SendStatus::Unavailable
                 }
+            }
+            Payload::LoopbackToken => {
+                let grant = {
+                    let state = shared.state.lock().unwrap();
+                    if !state.open {
+                        None
+                    } else {
+                        state.loopback.as_ref().map(|loopback| {
+                            let token = loopback
+                                .tokens
+                                .issue(loopback.port, IpAddr::V4(Ipv4Addr::LOCALHOST));
+                            (loopback.port, token)
+                        })
+                    }
+                };
+                return match grant {
+                    Some((port, token)) => {
+                        write_reply_full(
+                            connection,
+                            Reply {
+                                version: VERSION,
+                                status: SendStatus::Accepted,
+                                loopback_port: Some(port),
+                                loopback_token: Some(token),
+                            },
+                        )
+                        .await
+                    }
+                    None => write_reply(connection, SendStatus::Unavailable).await,
+                };
             }
             Payload::Message { sender, envelope } => {
                 if envelope.body.len() > MAX_MESSAGE_BYTES {
@@ -661,14 +736,21 @@ async fn answer(
 }
 
 async fn write_reply(connection: &mut Connection, status: SendStatus) -> io::Result<SendStatus> {
-    protocol::write(
+    write_reply_full(
         connection,
-        &Reply {
+        Reply {
             version: VERSION,
             status,
+            loopback_port: None,
+            loopback_token: None,
         },
     )
-    .await?;
+    .await
+}
+
+async fn write_reply_full(connection: &mut Connection, reply: Reply) -> io::Result<SendStatus> {
+    let status = reply.status;
+    protocol::write(connection, &reply).await?;
     Ok(status)
 }
 
@@ -677,10 +759,19 @@ async fn exchange(
     target: &SessionDescriptor,
     payload: Payload,
 ) -> io::Result<(SendStatus, SessionDescriptor)> {
-    // A probe's reply is immediate; a message's waits on the receiver checking
-    // the sender against the directory.
+    let (reply, descriptor) = exchange_reply(directory, target, payload).await?;
+    Ok((reply.status, descriptor))
+}
+
+async fn exchange_reply(
+    directory: &UserDirectory,
+    target: &SessionDescriptor,
+    payload: Payload,
+) -> io::Result<(Reply, SessionDescriptor)> {
+    // A probe's or loopback token's reply is immediate; a message's waits on
+    // the receiver checking the sender against the directory.
     let reply_deadline = match payload {
-        Payload::Probe => DEADLINE,
+        Payload::Probe | Payload::LoopbackToken => DEADLINE,
         Payload::Message { .. } => MESSAGE_DEADLINE,
     };
     timeout(DEADLINE.saturating_add(reply_deadline), async {
@@ -688,7 +779,15 @@ async fn exchange(
         {
             Ok(connection) => connection,
             Err(error) if unavailable(&error) => {
-                return Ok((SendStatus::Unavailable, target.clone()));
+                return Ok((
+                    Reply {
+                        version: VERSION,
+                        status: SendStatus::Unavailable,
+                        loopback_port: None,
+                        loopback_token: None,
+                    },
+                    target.clone(),
+                ));
             }
             Err(error) => return Err(at_step("connecting", error)),
         };
@@ -697,7 +796,15 @@ async fn exchange(
             .map_err(|error| at_step("reading the greeting", error))?;
         protocol::version(hello.version)?;
         if !SessionRef::from(target).matches(&hello.descriptor) {
-            return Ok((SendStatus::SessionChanged, hello.descriptor));
+            return Ok((
+                Reply {
+                    version: VERSION,
+                    status: SendStatus::SessionChanged,
+                    loopback_port: None,
+                    loopback_token: None,
+                },
+                hello.descriptor,
+            ));
         }
         protocol::write(
             &mut connection,
@@ -713,7 +820,7 @@ async fn exchange(
             .await
             .map_err(|error| at_step("reading the reply", error))?;
         protocol::version(reply.version)?;
-        Ok((reply.status, hello.descriptor))
+        Ok((reply, hello.descriptor))
     })
     .await?
 }
