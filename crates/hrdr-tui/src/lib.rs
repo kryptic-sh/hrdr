@@ -1062,6 +1062,7 @@ mod retention_tests {
             transcript_stem: None,
             restored: None,
             retention: Default::default(),
+            peer_access: false,
         });
         assert!(app.is_retention_busy());
         app.registry.update(sub_key, |e| e.done = true);
@@ -1128,6 +1129,7 @@ mod retention_tests {
             transcript_stem: Some("000-held".to_string()),
             restored: None,
             retention: Default::default(),
+            peer_access: false,
         });
 
         let policy = hrdr_agent::RetentionPolicy::default();

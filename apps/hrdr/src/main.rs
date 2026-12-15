@@ -1568,6 +1568,11 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
             AgentEvent::Notice(text) if !quiet => {
                 chrome_line(crossterm::style::Color::DarkGrey, &format!("[{text}]"), "")
             }
+            AgentEvent::PeerRelayed { from, to, text } if !quiet => chrome_line(
+                crossterm::style::Color::DarkGrey,
+                &sanitize_terminal_text(&format!("[peer DM {from} → {to}] {text}")),
+                "",
+            ),
             AgentEvent::ToolEnd { name, ok, .. } if !quiet => {
                 let (mark, colour) = if ok {
                     ("✓", crossterm::style::Color::DarkGreen)
@@ -1671,6 +1676,25 @@ fn peer_event_json_preserves_sender_and_distinguishes_human_input() {
     assert_eq!(human, serde_json::json!({"type": "steer", "text": "human"}));
 }
 
+#[test]
+fn peer_relayed_event_json_preserves_from_to_and_text() {
+    let encoded = event_json(&AgentEvent::PeerRelayed {
+        from: "task#1".into(),
+        to: "task#2".into(),
+        text: "found it".into(),
+    });
+    let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "type": "peer_relayed",
+            "from": "task#1",
+            "to": "task#2",
+            "text": "found it"
+        })
+    );
+}
+
 /// One [`AgentEvent`] as a single-line JSON object (`hrdr run --json`).
 fn event_json(ev: &AgentEvent) -> String {
     use serde_json::json;
@@ -1696,6 +1720,9 @@ fn event_json(ev: &AgentEvent) -> String {
         AgentEvent::Steered(text) => json!({"type": "steer", "text": text}),
         AgentEvent::PeerDelivered { sender, text } => {
             json!({"type": "peer", "sender": sender, "text": text})
+        }
+        AgentEvent::PeerRelayed { from, to, text } => {
+            json!({"type": "peer_relayed", "from": from, "to": to, "text": text})
         }
         AgentEvent::TodoUpdated(todos) => json!({"type": "todo", "todos": todos}),
         AgentEvent::Usage {

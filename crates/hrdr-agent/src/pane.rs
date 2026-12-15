@@ -1265,6 +1265,7 @@ mod tests {
             transcript_stem: None,
             restored: None,
             retention: Default::default(),
+            peer_access: false,
         });
 
         let mut panes = PaneSet::new();
@@ -1324,6 +1325,7 @@ mod tests {
                 transcript_stem: None,
                 restored: None,
                 retention: Default::default(),
+                peer_access: false,
             });
         }
         live

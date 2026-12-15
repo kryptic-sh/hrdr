@@ -287,6 +287,20 @@ pub struct Retention {
     pub armed_window: Option<std::time::Duration>,
 }
 
+/// A live sibling sub-agent in the same session, as returned by
+/// [`AgentRegistry::sibling_peers`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiblingPeer {
+    /// Frontend registry key for this sibling.
+    pub key: u64,
+    /// Model-facing background task id (`task#<bg_id>`).
+    pub bg_id: u64,
+    /// Human-readable task label.
+    pub label: String,
+    /// Whether a turn is currently in flight on this sibling.
+    pub running: bool,
+}
+
 /// One agent the frontend can address — the session's own, or a delegated one.
 ///
 /// Deliberately not `Debug`: it holds an `Agent`, whose config carries an API
@@ -427,6 +441,10 @@ pub struct AgentEntry {
     /// *this* run: `AgentEntry::disposable` decides retention from it, and
     /// `task_cancel` stamps it for a run it aborted mid-flight.
     pub retention: Retention,
+    /// Whether this background sub-agent is currently granted same-session peer
+    /// DM access to its live siblings. Always `false` by default and dropped
+    /// automatically when the task ends, is cancelled, or is released.
+    pub peer_access: bool,
 }
 
 impl AgentEntry {
@@ -776,6 +794,7 @@ impl AgentRegistry {
                 // It is the live conversation.
                 restored: None,
                 retention: Default::default(),
+                peer_access: false,
             });
         });
     }
@@ -890,6 +909,7 @@ impl AgentRegistry {
             // History, not a finished run: nothing here waits for a prompt, and
             // the row is never pruned until the next adopt.
             retention: Default::default(),
+            peer_access: false,
         });
         Some(key)
     }
@@ -1064,7 +1084,9 @@ impl AgentRegistry {
                     // before whatever closes it, so the record reads
                     // `[reasoning][notice][closing]` and the fold shows one
                     // complete thought with the notice below it.
-                    crate::AgentEvent::Notice(_) if e.reasoning_open => {
+                    crate::AgentEvent::Notice(_) | crate::AgentEvent::PeerRelayed { .. }
+                        if e.reasoning_open =>
+                    {
                         e.pending_notices.push(ev.clone());
                     }
                     _ => {
@@ -1390,6 +1412,7 @@ impl AgentRegistry {
             e.running = false;
             e.turn.end();
             e.done = true;
+            e.peer_access = false;
             // A settle always means a report for this row is about to be
             // published, so the entry is owed again. Without this a delivery from
             // an earlier stretch (the parent draining while the steered turn ran)
@@ -1513,6 +1536,7 @@ impl AgentRegistry {
             let queued = !e.mailbox.is_empty();
             if !queued {
                 e.retention.linger = None;
+                e.peer_access = false;
             }
             queued
         })
@@ -1778,6 +1802,193 @@ impl AgentRegistry {
         })
     }
 
+    /// Grant or revoke same-session sibling peer DM access for live background
+    /// sub-agent `key`.
+    ///
+    /// Returns `false` if `key` is not found, names [`MAIN_KEY`], is not a
+    /// background sub-agent (`bg_id.is_none()`), is a view-only restored row,
+    /// or (when granting) is confined to [`hrdr_tools::SandboxMode::Jail`] or
+    /// is no longer live (neither running nor retained).
+    pub fn set_peer_access(&self, key: u64, enabled: bool) -> bool {
+        if key == MAIN_KEY {
+            return false;
+        }
+        self.with(|v| {
+            let Some(e) = v.iter_mut().find(|e| e.key == key) else {
+                return false;
+            };
+            if e.owns_session()
+                || e.bg_id.is_none()
+                || e.is_view_only_restored()
+                || e.agent.is_none()
+            {
+                return false;
+            }
+            if enabled
+                && (e.sandbox == hrdr_tools::SandboxMode::Jail
+                    || (!e.running && e.retention.linger.is_none()))
+            {
+                return false;
+            }
+            e.peer_access = enabled;
+            true
+        })
+    }
+
+    /// Whether background sub-agent `key` currently holds same-session sibling
+    /// peer DM access.
+    pub fn has_peer_access(&self, key: u64) -> bool {
+        if key == MAIN_KEY {
+            return false;
+        }
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .is_some_and(|e| !e.owns_session() && !e.is_view_only_restored() && e.peer_access)
+        })
+    }
+
+    /// Live sibling background sub-agents in the same session, excluding
+    /// [`MAIN_KEY`], `caller_key`, view-only restored rows, and finished runs
+    /// that are no longer retained.
+    pub fn sibling_peers(&self, caller_key: u64) -> Vec<SiblingPeer> {
+        self.with(|v| {
+            v.iter()
+                .filter_map(|e| {
+                    if e.owns_session()
+                        || e.key == caller_key
+                        || e.is_view_only_restored()
+                        || e.agent.is_none()
+                        || (!e.running && e.retention.linger.is_none())
+                    {
+                        return None;
+                    }
+                    let bg_id = e.bg_id?;
+                    Some(SiblingPeer {
+                        key: e.key,
+                        bg_id,
+                        label: e.label.clone(),
+                        running: e.running,
+                    })
+                })
+                .collect()
+        })
+    }
+
+    /// Relay a direct peer message from granted sub-agent `from_key` to live
+    /// sibling sub-agent `task#<to_bg_id>`.
+    ///
+    /// Checks `from_key` holds `peer_access == true`, delivers an
+    /// [`Envelope::peer`] onto the addressed sibling's [`Mailbox`] (waking its
+    /// retention `linger` under the entry lock, matching [`Self::send_prompt`]),
+    /// and — on [`SendStatus::Accepted`] — records one
+    /// [`crate::AgentEvent::PeerRelayed`] notice on [`MAIN_KEY`] without
+    /// pushing anything into [`MAIN_KEY`]'s mailbox.
+    pub fn relay_sibling_dm(
+        &self,
+        from_key: u64,
+        to_bg_id: u64,
+        body: String,
+    ) -> Result<SendStatus, String> {
+        if body.trim().is_empty() {
+            return Err("message must not be empty".to_string());
+        }
+        if body.len() > crate::messaging::MAX_MESSAGE_BYTES {
+            return Err(format!(
+                "the message is over the {}-byte limit",
+                crate::messaging::MAX_MESSAGE_BYTES
+            ));
+        }
+        let delivery = self.with(
+            |v| -> Result<(SendStatus, Option<(String, String)>), String> {
+                let from = v
+                    .iter()
+                    .find(|e| e.key == from_key)
+                    .ok_or_else(|| "calling sub-agent is no longer registered".to_string())?;
+                if from.owns_session() || from.is_view_only_restored() {
+                    return Err(
+                        "only live background sub-agents can send sibling peer DMs".to_string()
+                    );
+                }
+                let Some(from_bg_id) = from.bg_id else {
+                    return Err(
+                        "only live background sub-agents can send sibling peer DMs".to_string()
+                    );
+                };
+                if !from.peer_access {
+                    return Err(
+                    "peer access is not granted for this sub-agent; ask the main agent to grant \
+                     it with `task_peer_access`"
+                        .to_string(),
+                );
+                }
+                let from_desc = format!("task#{from_bg_id}");
+                let sender = crate::PeerIdentity {
+                    session_id: "same-session".to_string(),
+                    session_name: from.label.clone(),
+                    cwd: String::new(),
+                    agent: from_desc.clone(),
+                };
+
+                let target = v
+                    .iter()
+                    .find(|e| {
+                        e.bg_id == Some(to_bg_id) && !e.owns_session() && !e.is_view_only_restored()
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "no live sibling sub-agent task#{to_bg_id}; call `sessions` for the \
+                         current list"
+                        )
+                    })?;
+                if target.key == from_key {
+                    return Err("cannot send a peer DM to yourself".to_string());
+                }
+                let linger = if target.running {
+                    None
+                } else {
+                    match (&target.retention.linger, &target.agent) {
+                        (Some(linger), Some(_)) => Some(Arc::clone(linger)),
+                        _ => {
+                            return Err(format!(
+                                "sibling sub-agent task#{to_bg_id} is no longer accepting messages"
+                            ));
+                        }
+                    }
+                };
+                let envelope = Envelope::peer(crate::PeerMessage {
+                    sender,
+                    body: body.clone(),
+                });
+                if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
+                    return Ok((SendStatus::QueueFull, None));
+                }
+                let status = target.mailbox.send(envelope);
+                if status == SendStatus::Accepted {
+                    if let Some(linger) = linger {
+                        linger.notify_one();
+                    }
+                    let to_desc = format!("task#{to_bg_id}");
+                    Ok((status, Some((from_desc, to_desc))))
+                } else {
+                    Ok((status, None))
+                }
+            },
+        )?;
+        let (status, relayed) = delivery;
+        if let Some((from_desc, to_desc)) = relayed {
+            self.record(
+                MAIN_KEY,
+                &crate::AgentEvent::PeerRelayed {
+                    from: from_desc,
+                    to: to_desc,
+                    text: body,
+                },
+            );
+        }
+        Ok(status)
+    }
+
     /// Drop a settled, delivered background sub-agent from the registry on
     /// demand, ending its retention window immediately.
     ///
@@ -1812,6 +2023,7 @@ impl AgentRegistry {
         });
         match removed {
             Ok(mut entry) => {
+                entry.peer_access = false;
                 if let Some(linger) = entry.retention.linger.take() {
                     linger.notify_one();
                 }
@@ -1926,6 +2138,7 @@ impl Drop for RunGuard {
         self.live.update(self.key, |e| {
             e.running = false;
             e.done = true;
+            e.peer_access = false;
             // Stop its clock too, or a cancelled agent's loader spins forever.
             e.turn.end();
         });
@@ -1983,6 +2196,7 @@ mod tests {
             transcript_stem: None,
             restored: None,
             retention: Default::default(),
+            peer_access: false,
         }
     }
 
@@ -3834,5 +4048,279 @@ mod tests {
         live.update(1, |e| e.delivered = true);
         assert_eq!(live.release(1, true), ReleaseOutcome::ReportOwed);
         assert_eq!(live.key_for_bg(11), Some(1), "owed-report entry is kept");
+    }
+
+    #[test]
+    fn peer_access_is_off_by_default_and_refuses_sibling_dm() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(1);
+            e.label = "alpha".into();
+        });
+        live.register(entry(2));
+        live.update(2, |e| {
+            e.bg_id = Some(2);
+            e.label = "beta".into();
+        });
+
+        assert!(!live.has_peer_access(1));
+        assert!(!live.has_peer_access(2));
+        assert!(!live.has_peer_access(MAIN_KEY));
+
+        let err = live
+            .relay_sibling_dm(1, 2, "hello beta".into())
+            .expect_err("peer DM must be refused while peer_access is false");
+        assert!(err.contains("peer access is not granted"), "got {err}");
+        assert!(
+            live.drain_pending(2).is_empty(),
+            "refused DM must not enqueue anything on target"
+        );
+    }
+
+    #[test]
+    fn granting_peer_access_relays_sibling_dm_only_to_target_and_records_main_notice() {
+        let live = AgentRegistry::new();
+        let main_agent = Arc::new(tokio::sync::Mutex::new(
+            Agent::new(AgentConfig::default()).unwrap(),
+        ));
+        let main_mailbox = Mailbox::new();
+        live.register_session(
+            main_agent,
+            Arc::clone(&main_mailbox),
+            "m".into(),
+            None,
+            String::new(),
+            crate::AgentUsage::default(),
+        );
+
+        for (key, bg_id, label) in [(1, 10, "alpha"), (2, 20, "beta"), (3, 30, "gamma")] {
+            live.register(entry(key));
+            live.update(key, |e| {
+                e.bg_id = Some(bg_id);
+                e.label = label.into();
+            });
+        }
+
+        // Cannot grant peer access to MAIN_KEY or an unknown key.
+        assert!(!live.set_peer_access(MAIN_KEY, true));
+        assert!(!live.set_peer_access(999, true));
+
+        assert!(live.set_peer_access(1, true));
+        assert!(live.has_peer_access(1));
+
+        let status = live
+            .relay_sibling_dm(1, 20, "check src/auth.rs".into())
+            .expect("granted sibling DM succeeds");
+        assert_eq!(status, SendStatus::Accepted);
+
+        // Target sibling B receives Origin::Peer with sibling A's identity.
+        let b_msgs = live.drain_pending(2);
+        assert_eq!(b_msgs.len(), 1);
+        match &b_msgs[0].from {
+            Origin::Peer(sender) => {
+                assert_eq!(sender.agent, "task#10");
+                assert_eq!(sender.session_name, "alpha");
+            }
+            other => panic!("expected Origin::Peer, got {other:?}"),
+        }
+        assert_eq!(b_msgs[0].body.sent, "check src/auth.rs");
+
+        // Unaddressed sibling C receives NOTHING.
+        assert!(
+            live.drain_pending(3).is_empty(),
+            "unaddressed sibling must receive nothing"
+        );
+
+        // MAIN_KEY records AgentEvent::PeerRelayed as a transcript notice and
+        // its mailbox remains completely empty (does not steer main).
+        assert!(
+            main_mailbox.is_empty(),
+            "relaying a sibling DM must never push to MAIN_KEY's mailbox"
+        );
+        let (main_events, _) = live.events_since(MAIN_KEY, 0).expect("main events");
+        assert_eq!(main_events.len(), 1);
+        match &main_events[0] {
+            crate::AgentEvent::PeerRelayed { from, to, text } => {
+                assert_eq!(from, "task#10");
+                assert_eq!(to, "task#20");
+                assert_eq!(text, "check src/auth.rs");
+            }
+            other => panic!("expected PeerRelayed, got {other:?}"),
+        }
+        let mut transcript = Vec::new();
+        crate::apply_event(&mut transcript, &main_events[0]);
+        assert!(matches!(
+            &transcript[0].kind,
+            crate::EntryKind::Notice(s) if s == "[peer DM task#10 → task#20] check src/auth.rs"
+        ));
+    }
+
+    #[test]
+    fn settling_cancelling_or_releasing_a_subagent_drops_peer_access() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(1);
+            e.label = "alpha".into();
+        });
+        live.register(entry(2));
+        live.update(2, |e| {
+            e.bg_id = Some(2);
+            e.label = "beta".into();
+        });
+
+        assert!(live.set_peer_access(1, true));
+        assert!(live.has_peer_access(1));
+
+        // Settling via continue_or_finish drops peer_access automatically.
+        assert!(matches!(live.continue_or_finish(1), TurnEnd::Retained(_)));
+        assert!(
+            !live.has_peer_access(1),
+            "peer_access must be dropped when the task settles"
+        );
+        assert!(live.relay_sibling_dm(1, 2, "after settle".into()).is_err());
+
+        // Re-granting while retained, then releasing drops the entry and access.
+        assert!(live.set_peer_access(1, true));
+        assert!(live.has_peer_access(1));
+        live.update(1, |e| e.delivered = true);
+        assert_eq!(live.release(1, false), ReleaseOutcome::Released);
+        assert!(!live.has_peer_access(1));
+
+        // RunGuard drop also clears peer_access.
+        let generation = live.begin_turn(2);
+        assert!(live.set_peer_access(2, true));
+        assert!(live.has_peer_access(2));
+        drop(RunGuard::new(live.clone(), 2, generation));
+        assert!(
+            !live.has_peer_access(2),
+            "RunGuard drop must clear peer_access"
+        );
+
+        // Retention expiry (`stop_retaining`) clears peer_access on an idle retained entry.
+        live.register(entry(3));
+        live.update(3, |e| {
+            e.bg_id = Some(3);
+            e.label = "gamma".into();
+        });
+        assert!(matches!(live.continue_or_finish(3), TurnEnd::Retained(_)));
+        assert!(live.set_peer_access(3, true));
+        assert!(live.has_peer_access(3));
+        assert!(!live.stop_retaining(3));
+        assert!(
+            !live.has_peer_access(3),
+            "stop_retaining must clear peer_access when retention ends"
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_sibling_dm_wakes_retained_target_and_rejects_empty_and_self_dm() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(10);
+            e.label = "sender".into();
+        });
+        live.register(entry(2));
+        live.update(2, |e| {
+            e.bg_id = Some(20);
+            e.label = "retained".into();
+        });
+        assert!(live.set_peer_access(1, true));
+
+        // Empty / whitespace-only body is rejected.
+        let err = live
+            .relay_sibling_dm(1, 20, "   \n\t ".into())
+            .expect_err("empty body must be rejected");
+        assert!(err.contains("must not be empty"), "got {err}");
+
+        // Self-DM is rejected.
+        let err = live
+            .relay_sibling_dm(1, 10, "talking to myself".into())
+            .expect_err("self-DM must be rejected");
+        assert!(err.contains("yourself"), "got {err}");
+
+        // Retained idle target's `linger` is woken when a sibling DM arrives.
+        let TurnEnd::Retained(notify) = live.continue_or_finish(2) else {
+            panic!("expected TurnEnd::Retained");
+        };
+        let woken = notify.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
+
+        let status = live
+            .relay_sibling_dm(1, 20, "wake up beta".into())
+            .expect("DM to retained sibling succeeds");
+        assert_eq!(status, SendStatus::Accepted);
+
+        tokio::time::timeout(std::time::Duration::from_secs(1), woken)
+            .await
+            .expect("relay_sibling_dm must notify the retained sibling's linger");
+        let inbox = live.drain_pending(2);
+        assert_eq!(inbox.len(), 1);
+        assert!(matches!(
+            &inbox[0].from,
+            Origin::Peer(id) if id.agent == "task#10"
+        ));
+        assert_eq!(inbox[0].body.sent, "wake up beta");
+    }
+
+    #[test]
+    fn sibling_peers_excludes_main_caller_and_view_only_restored_rows() {
+        let live = AgentRegistry::new();
+        let main_agent = Arc::new(tokio::sync::Mutex::new(
+            Agent::new(AgentConfig::default()).unwrap(),
+        ));
+        live.register_session(
+            main_agent,
+            Mailbox::new(),
+            "m".into(),
+            None,
+            String::new(),
+            crate::AgentUsage::default(),
+        );
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(1);
+            e.label = "caller".into();
+        });
+        live.register(entry(2));
+        live.update(2, |e| {
+            e.bg_id = Some(2);
+            e.label = "sibling".into();
+        });
+        // Finished, non-retained sub-agent is excluded.
+        live.register(entry(3));
+        live.update(3, |e| {
+            e.bg_id = Some(3);
+            e.label = "ended".into();
+            e.running = false;
+            e.done = true;
+            e.retention.linger = None;
+        });
+        // View-only restored row is excluded.
+        live.register_restored_run(
+            crate::PersistedSubagentRun {
+                spawn_bg_id: 9,
+                label: "restored".into(),
+                transcript_dir: "/tmp/sub".into(),
+                transcript_stem: "000-restored".into(),
+                ..Default::default()
+            },
+            Vec::new(),
+            crate::AgentUsage::default(),
+        );
+
+        let peers = live.sibling_peers(1);
+        assert_eq!(
+            peers,
+            vec![SiblingPeer {
+                key: 2,
+                bg_id: 2,
+                label: "sibling".into(),
+                running: true,
+            }]
+        );
     }
 }

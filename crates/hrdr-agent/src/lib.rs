@@ -64,7 +64,7 @@ mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{
     AgentEntry, AgentRegistry, DeclineReason, EventLog, MAIN_KEY, PromptDelivery, ReleaseOutcome,
-    RestoredRun, Retention, RunGuard, age_completed_todos, event_log,
+    RestoredRun, Retention, RunGuard, SiblingPeer, age_completed_todos, event_log,
 };
 mod transcript;
 mod transcript_log;
@@ -120,8 +120,8 @@ pub(crate) use delegation::{
     resolve_child_dir,
 };
 pub(crate) use delegation::{
-    BgHandles, SteerTool, SubagentSlots, SubagentTool, TaskCancelTool, TaskReleaseTool, bg_handles,
-    subagent_base_config,
+    BgHandles, SteerTool, SubagentSlots, SubagentTool, TaskCancelTool, TaskPeerAccessTool,
+    TaskReleaseTool, bg_handles, subagent_base_config,
 };
 pub use delegation::{
     builtin_subagent_profiles, config_for_agent_profile, in_git_repo, list_provider_models,
@@ -6865,6 +6865,7 @@ mod tests {
                     linger: Some(Arc::new(tokio::sync::Notify::new())),
                     ..Default::default()
                 },
+                peer_access: false,
             });
         });
 
@@ -7399,6 +7400,7 @@ mod tests {
                     transcript_stem: None,
                     restored: None,
                     retention: Default::default(),
+                    peer_access: false,
                 });
             });
             // Also register the main entry so we can verify it survives.
@@ -7523,6 +7525,7 @@ mod tests {
                     transcript_stem: None,
                     restored: None,
                     retention: Default::default(),
+                    peer_access: false,
                 });
             };
             agent.registry.with(|v| {

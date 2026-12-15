@@ -637,6 +637,7 @@ async fn spawn_background(
     sub.cost_total = cost_total;
     sub.cost_partial = cost_partial;
     sub.ctx.lsp = lsp;
+    register_subagent_peer_tools(&mut sub, live.clone(), live_key);
     let mailbox = Mailbox::new();
     let sub = Arc::new(tokio::sync::Mutex::new(sub));
     // Open the durable transcript first, so a clone can ride on the live-registry
@@ -701,6 +702,7 @@ async fn spawn_background(
         // A spawned run is live, not restored.
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
     // Now that its entry exists, let the agent publish into it: the model,
     // provider, endpoint, effort and context window it is *actually* on, from the
@@ -1160,6 +1162,7 @@ fn spawn_retained_worker(
         live_done.update(live_key, |e| {
             e.running = false;
             e.done = true;
+            e.peer_access = false;
             e.retention.linger = None;
             e.retention.finished_at.get_or_insert(ended);
         });
@@ -1459,6 +1462,7 @@ impl Agent {
             id = bg_seq();
         }
         let live_key = AgentRegistry::next_key();
+        register_subagent_peer_tools(&mut sub, self.registry.clone(), live_key);
         let mailbox = Mailbox::new();
         let sub = Arc::new(tokio::sync::Mutex::new(sub));
         let notify = Arc::new(tokio::sync::Notify::new());
@@ -1507,6 +1511,7 @@ impl Agent {
                 linger: Some(Arc::clone(&notify)),
                 armed_window: None,
             },
+            peer_access: false,
         });
         if let Ok(mut g) = sub.try_lock() {
             g.attach_live(self.registry.clone(), live_key);
@@ -3266,6 +3271,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
             for e in v.iter_mut().filter(|e| e.bg_id == Some(id)) {
                 e.running = false;
                 e.done = true;
+                e.peer_access = false;
                 if !owed {
                     e.delivered = true;
                     // Read off the abort, not off "nothing was owed": a run that
@@ -3636,6 +3642,316 @@ impl hrdr_tools::Tool for TaskReleaseTool {
                 ids.join(", ")
             ))
         }
+    }
+}
+
+/// `task_peer_access`: grant or revoke same-session sibling peer DM access for
+/// a background sub-agent.
+pub(crate) struct TaskPeerAccessTool {
+    pub(crate) live: AgentRegistry,
+}
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for TaskPeerAccessTool {
+    fn name(&self) -> &'static str {
+        "task_peer_access"
+    }
+    fn description(&self) -> &'static str {
+        "Grant or revoke same-session sibling peer DM access for a live background sub-agent \
+         by its `id` (as returned by `task`). Peer access is off by default: when granted, \
+         the sub-agent may list live siblings via `sessions` and send direct peer messages to \
+         them via `message_session`. Access is revoked automatically when the task ends, is \
+         cancelled, or is released. Every relayed sibling DM is recorded on your transcript \
+         as an observational notice without steering your turn."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer",
+                    "description": "The background sub-agent task id, as returned by `task`."
+                },
+                "grant": {
+                    "type": "boolean",
+                    "description": "Set true to grant same-session sibling peer DM access, or false to revoke it."
+                }
+            },
+            "required": ["id", "grant"],
+            "additionalProperties": false
+        })
+    }
+    fn read_only(&self) -> bool {
+        false
+    }
+    async fn execute(
+        &self,
+        args: serde_json::Value,
+        ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        let id = args.get("id").and_then(|v| v.as_u64()).ok_or_else(|| {
+            anyhow::anyhow!(
+                "task_peer_access needs an integer `id` — the one `task` returned when it started \
+                 the run. {}",
+                running_tasks_hint(&self.live)
+            )
+        })?;
+        let grant = args.get("grant").and_then(|v| v.as_bool()).ok_or_else(|| {
+            anyhow::anyhow!("task_peer_access needs a boolean `grant` (true or false)")
+        })?;
+
+        let non_subagent = {
+            let tasks = ctx
+                .background_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tasks
+                .iter()
+                .find(|t| t.id == id && t.kind != hrdr_tools::BackgroundKind::Task)
+                .map(|t| t.kind)
+        };
+        if let Some(kind) = non_subagent {
+            let noun = match kind {
+                hrdr_tools::BackgroundKind::Command => "background shell command",
+                hrdr_tools::BackgroundKind::Tool => "background tool call",
+                hrdr_tools::BackgroundKind::Cron => "scheduled cron run",
+                hrdr_tools::BackgroundKind::Task => "sub-agent",
+            };
+            anyhow::bail!(
+                "#{id} is a {noun}, not a sub-agent — `task_peer_access` only applies to \
+                 background sub-agents."
+            );
+        }
+
+        let Some(key) = self.live.key_for_bg(id) else {
+            anyhow::bail!(
+                "no live background sub-agent task#{id}. {}",
+                running_tasks_hint(&self.live)
+            );
+        };
+
+        let info = self.live.with(|entries| {
+            entries.iter().find(|e| e.key == key).map(|e| {
+                (
+                    e.label.clone(),
+                    e.sandbox == hrdr_tools::SandboxMode::Jail,
+                    e.running || e.retention.linger.is_some(),
+                )
+            })
+        });
+        let Some((label, is_jailed, is_live)) = info else {
+            anyhow::bail!(
+                "no live background sub-agent task#{id}. {}",
+                running_tasks_hint(&self.live)
+            );
+        };
+
+        if !self.live.set_peer_access(key, grant) {
+            if is_jailed {
+                anyhow::bail!("task#{id} ({label}) is jailed and cannot be granted peer access.");
+            }
+            if !is_live {
+                anyhow::bail!(
+                    "task#{id} ({label}) has ended and is no longer accepting peer access."
+                );
+            }
+            anyhow::bail!("could not update peer access for task#{id} ({label}).");
+        }
+
+        if grant {
+            Ok(format!(
+                "Granted same-session peer DM access to task#{id} ({label}). It can now list live \
+                 siblings via `sessions` and DM them via `message_session`; access is revoked \
+                 automatically when the task ends."
+            ))
+        } else {
+            Ok(format!(
+                "Revoked same-session peer DM access from task#{id} ({label})."
+            ))
+        }
+    }
+}
+
+/// Register the sibling peer-chat tools (`sessions` and `message_session`) on a
+/// delegated sub-agent so it can use them immediately if the main agent grants
+/// `peer_access` via `task_peer_access`, without needing a restart.
+///
+/// Jailed sub-agents never receive peer tools: jail containment forbids
+/// cross-agent messaging.
+fn register_subagent_peer_tools(sub: &mut Agent, live: AgentRegistry, caller_key: u64) {
+    if sub.sandbox_mode == hrdr_tools::SandboxMode::Jail {
+        return;
+    }
+    sub.tools.register(Arc::new(SubagentSessionsTool {
+        live: live.clone(),
+        caller_key,
+    }));
+    sub.tools
+        .register(Arc::new(SubagentMessageSessionTool { live, caller_key }));
+    sub.refresh_system_prompt_in_place();
+}
+
+/// Parse a sibling target identifier: accepts an integer (`2`) or a string
+/// (`"task#2"`, `"#2"`, or `"2"`).
+fn parse_sibling_target(value: &serde_json::Value) -> anyhow::Result<u64> {
+    if let Some(id) = value.as_u64() {
+        return Ok(id);
+    }
+    if let Some(raw) = value.as_str() {
+        let trimmed = raw.trim();
+        let digits = trimmed
+            .strip_prefix("task#")
+            .or_else(|| trimmed.strip_prefix('#'))
+            .unwrap_or(trimmed);
+        if let Ok(id) = digits.parse::<u64>() {
+            return Ok(id);
+        }
+    }
+    anyhow::bail!("message_session needs a sibling `target` such as \"task#2\" (from `sessions`)")
+}
+
+/// Sub-agent `sessions`: lists live sibling sub-agents in the same session when
+/// `peer_access` has been granted by the main agent.
+pub(crate) struct SubagentSessionsTool {
+    pub(crate) live: AgentRegistry,
+    pub(crate) caller_key: u64,
+}
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for SubagentSessionsTool {
+    fn name(&self) -> &'static str {
+        "sessions"
+    }
+    fn description(&self) -> &'static str {
+        "List live sibling sub-agents in this session you can DM with `message_session` \
+         (each one's `task#<id>` and label). Requires peer access granted by the main agent \
+         via `task_peer_access`; returns a notice when peer access is not granted."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false})
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn repeatable(&self) -> bool {
+        true
+    }
+    fn wraps_own_output(&self) -> bool {
+        true
+    }
+    async fn execute(
+        &self,
+        args: serde_json::Value,
+        _ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        if args != serde_json::json!({}) {
+            anyhow::bail!("sessions accepts no arguments");
+        }
+        if !self.live.has_peer_access(self.caller_key) {
+            return Ok(
+                "Peer access is not granted for this sub-agent. Ask the main agent to grant \
+                 peer access via `task_peer_access` before listing or messaging siblings."
+                    .to_string(),
+            );
+        }
+        let peers: Vec<serde_json::Value> = self
+            .live
+            .sibling_peers(self.caller_key)
+            .into_iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": format!("task#{}", p.bg_id),
+                    "task_id": p.bg_id,
+                    "label": p.label,
+                    "running": p.running,
+                })
+            })
+            .collect();
+        let body = serde_json::to_string_pretty(&serde_json::json!({ "peers": peers }))?;
+        Ok(hrdr_tools::wrap_untrusted("peer sessions", &body))
+    }
+}
+
+/// Sub-agent `message_session`: sends a direct peer message to a live sibling
+/// sub-agent in the same session when `peer_access` has been granted.
+pub(crate) struct SubagentMessageSessionTool {
+    pub(crate) live: AgentRegistry,
+    pub(crate) caller_key: u64,
+}
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for SubagentMessageSessionTool {
+    fn name(&self) -> &'static str {
+        "message_session"
+    }
+    fn description(&self) -> &'static str {
+        "Send a direct peer message to a live sibling sub-agent in this session, named by \
+         its `target` (`task#<id>`, from `sessions`). Requires peer access granted by the \
+         main agent via `task_peer_access`. The recipient receives it with verified peer \
+         provenance, and the main agent sees a transcript notice of the relay."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "The recipient sibling sub-agent id, e.g. `task#2` (from `sessions`)."
+                },
+                "message": {
+                    "type": "string",
+                    "description": "The direct peer message body for the sibling sub-agent."
+                }
+            },
+            "required": ["target", "message"],
+            "additionalProperties": false
+        })
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    async fn execute(
+        &self,
+        args: serde_json::Value,
+        _ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        let target_val = args.get("target").ok_or_else(|| {
+            anyhow::anyhow!(
+                "message_session needs a sibling `target` such as \"task#2\" (from `sessions`)"
+            )
+        })?;
+        let to_bg_id = parse_sibling_target(target_val)?;
+        let message = args
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("message_session needs a string `message`"))?;
+
+        let status = self
+            .live
+            .relay_sibling_dm(self.caller_key, to_bg_id, message)
+            .map_err(|reason| anyhow::anyhow!("{reason}"))?;
+
+        let (status_str, meaning) = match status {
+            crate::messaging::SendStatus::Accepted => {
+                ("accepted", "queued for the sibling sub-agent")
+            }
+            crate::messaging::SendStatus::QueueFull => (
+                "queue_full",
+                "the sibling sub-agent's mailbox is full; nothing was delivered",
+            ),
+            crate::messaging::SendStatus::SessionChanged
+            | crate::messaging::SendStatus::Unavailable => (
+                "unavailable",
+                "the sibling sub-agent is no longer accepting messages; nothing was delivered",
+            ),
+        };
+        Ok(serde_json::json!({
+            "status": status_str,
+            "target": format!("task#{to_bg_id}"),
+            "meaning": meaning,
+        })
+        .to_string())
     }
 }
 
@@ -5100,6 +5416,7 @@ mod attachment_tests {
             transcript_stem: None,
             restored: None,
             retention: Default::default(),
+            peer_access: false,
         });
         key
     }
@@ -6485,6 +6802,7 @@ mod recorded_default_tests {
                 linger,
                 armed_window: (!running).then(|| live.retention_window()),
             },
+            peer_access: false,
         });
         ctx.background_tasks
             .lock()
@@ -7209,5 +7527,271 @@ mod recorded_default_tests {
                 && jsonl.contains("follow-up confirmed after restart"),
             "new steered turn events appended to .jsonl: {jsonl}"
         );
+    }
+
+    fn register_peer_test_entry(live: &AgentRegistry, bg_id: u64, label: &str) -> u64 {
+        let key = AgentRegistry::next_key();
+        live.register(crate::AgentEntry {
+            key,
+            bg_id: Some(bg_id),
+            tool_id: None,
+            label: label.to_string(),
+            model: "m".to_string(),
+            provider: None,
+            base_url: String::new(),
+            effort: None,
+            auto_compact: true,
+            compaction_reserved: 0,
+            auto_compact_at: None,
+            sandbox: hrdr_tools::SandboxMode::None,
+            todos: Default::default(),
+            goals: Default::default(),
+            usage: AgentUsage::default(),
+            events: crate::event_log(),
+            reasoning_open: false,
+            pending_notices: Vec::new(),
+            turn: TurnStats::default(),
+            agent: Some(Arc::new(tokio::sync::Mutex::new(
+                Agent::new(AgentConfig::default()).unwrap(),
+            ))),
+            mailbox: Mailbox::new(),
+            running: true,
+            compacting: false,
+            done: false,
+            delivered: false,
+            pinned: false,
+            transcript: None,
+            transcript_dir: None,
+            transcript_stem: None,
+            restored: None,
+            retention: Default::default(),
+            peer_access: false,
+        });
+        key
+    }
+
+    #[tokio::test]
+    async fn task_peer_access_grants_and_revokes_sibling_sessions_and_message_session_tools() {
+        use hrdr_tools::Tool;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let live = AgentRegistry::new();
+        let main_agent = Arc::new(tokio::sync::Mutex::new(
+            Agent::new(AgentConfig::default()).unwrap(),
+        ));
+        let main_mailbox = Mailbox::new();
+        live.register_session(
+            main_agent,
+            Arc::clone(&main_mailbox),
+            "m".into(),
+            None,
+            String::new(),
+            AgentUsage::default(),
+        );
+
+        let key_a = register_peer_test_entry(&live, 11, "researcher");
+        let key_b = register_peer_test_entry(&live, 12, "coder");
+        let key_c = register_peer_test_entry(&live, 13, "reviewer");
+
+        let grant_tool = TaskPeerAccessTool { live: live.clone() };
+        let sessions_a = SubagentSessionsTool {
+            live: live.clone(),
+            caller_key: key_a,
+        };
+        let dm_a = SubagentMessageSessionTool {
+            live: live.clone(),
+            caller_key: key_a,
+        };
+
+        // Default off: sessions explains peer access is not granted; message_session refuses.
+        let before = sessions_a
+            .execute(serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            before.contains("Peer access is not granted"),
+            "got {before}"
+        );
+        let refused = dm_a
+            .execute(
+                serde_json::json!({"target": "task#12", "message": "hi coder"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("peer access is not granted"),
+            "got {refused}"
+        );
+
+        // Grant via task_peer_access.
+        let granted = grant_tool
+            .execute(serde_json::json!({"id": 11, "grant": true}), &ctx)
+            .await
+            .unwrap();
+        assert!(granted.contains("Granted"), "got {granted}");
+        assert!(live.has_peer_access(key_a));
+
+        // Now sibling A lists sibling B and C via `sessions` (not itself, not main).
+        let listed = sessions_a
+            .execute(serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            listed.contains("task#12") && listed.contains("coder"),
+            "{listed}"
+        );
+        assert!(
+            listed.contains("task#13") && listed.contains("reviewer"),
+            "{listed}"
+        );
+        assert!(
+            !listed.contains("task#11"),
+            "caller must not list itself: {listed}"
+        );
+
+        // Sibling A DMs sibling B via `message_session`.
+        let sent = dm_a
+            .execute(
+                serde_json::json!({"target": "task#12", "message": "found the root cause"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let sent_json: serde_json::Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(sent_json["status"], "accepted");
+        assert_eq!(sent_json["target"], "task#12");
+
+        // B received Origin::Peer with A's identity; C received nothing; MAIN_KEY
+        // recorded PeerRelayed notice and kept its mailbox empty.
+        let b_inbox = live.drain_pending(key_b);
+        assert_eq!(b_inbox.len(), 1);
+        assert!(matches!(
+            &b_inbox[0].from,
+            crate::Origin::Peer(id) if id.agent == "task#11" && id.session_name == "researcher"
+        ));
+        assert_eq!(b_inbox[0].body.sent, "found the root cause");
+        assert!(live.drain_pending(key_c).is_empty());
+        assert!(main_mailbox.is_empty());
+        let (main_events, _) = live.events_since(crate::MAIN_KEY, 0).unwrap();
+        assert!(matches!(
+            main_events.as_slice(),
+            [AgentEvent::PeerRelayed { from, to, text }]
+                if from == "task#11" && to == "task#12" && text == "found the root cause"
+        ));
+
+        // Revoke via task_peer_access -> subsequent DMs are refused.
+        let revoked = grant_tool
+            .execute(serde_json::json!({"id": 11, "grant": false}), &ctx)
+            .await
+            .unwrap();
+        assert!(revoked.contains("Revoked"), "got {revoked}");
+        assert!(!live.has_peer_access(key_a));
+        assert!(
+            dm_a.execute(
+                serde_json::json!({"target": "task#12", "message": "after revoke"}),
+                &ctx,
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn task_peer_access_refuses_unknown_non_subagent_and_jailed_ids() {
+        use hrdr_tools::Tool;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let live = AgentRegistry::new();
+        let grant_tool = TaskPeerAccessTool { live: live.clone() };
+
+        // Unknown id.
+        let err = grant_tool
+            .execute(serde_json::json!({"id": 999, "grant": true}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("no live background sub-agent"),
+            "got {err}"
+        );
+
+        // Non-subagent background command row.
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 50,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: "cargo test".into(),
+                ..Default::default()
+            });
+        let err = grant_tool
+            .execute(serde_json::json!({"id": 50, "grant": true}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not a sub-agent"), "got {err}");
+
+        // Jailed sub-agent cannot be granted peer access.
+        let jailed_key = register_peer_test_entry(&live, 60, "prisoner");
+        live.update(jailed_key, |e| {
+            e.sandbox = hrdr_tools::SandboxMode::Jail;
+        });
+        let err = grant_tool
+            .execute(serde_json::json!({"id": 60, "grant": true}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("jailed"), "got {err}");
+        assert!(!live.has_peer_access(jailed_key));
+
+        // Ended (non-retained) sub-agent cannot be granted peer access.
+        let ended_key = register_peer_test_entry(&live, 61, "finished");
+        live.update(ended_key, |e| {
+            e.running = false;
+            e.done = true;
+            e.retention.linger = None;
+        });
+        let err = grant_tool
+            .execute(serde_json::json!({"id": 61, "grant": true}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("has ended"), "got {err}");
+        assert!(!live.has_peer_access(ended_key));
+    }
+
+    #[test]
+    fn subagent_peer_tools_are_registered_for_non_jailed_and_omitted_for_jailed_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+
+        // Read-only non-jailed sub-agent receives `sessions` and `message_session`.
+        let mut ro_sub = Agent::new(AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            delegated: true,
+            read_only: true,
+            subagents: false,
+            ..Default::default()
+        })
+        .unwrap();
+        register_subagent_peer_tools(&mut ro_sub, live.clone(), 1);
+        let ro_names: Vec<String> = ro_sub.tools().into_iter().map(|(n, _)| n).collect();
+        assert!(ro_names.iter().any(|n| n == "sessions"));
+        assert!(ro_names.iter().any(|n| n == "message_session"));
+
+        // Jailed sub-agent does NOT receive peer tools.
+        let mut jailed_sub = Agent::new(AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            delegated: true,
+            read_only: true,
+            sandbox: hrdr_tools::SandboxMode::Jail,
+            subagents: false,
+            ..Default::default()
+        })
+        .unwrap();
+        register_subagent_peer_tools(&mut jailed_sub, live, 2);
+        let jailed_names: Vec<String> = jailed_sub.tools().into_iter().map(|(n, _)| n).collect();
+        assert!(!jailed_names.iter().any(|n| n == "sessions"));
+        assert!(!jailed_names.iter().any(|n| n == "message_session"));
     }
 }

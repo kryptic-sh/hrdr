@@ -231,11 +231,6 @@ only the list. Delete a line when its question is answered.
   a parked call's transcript block is still settled as interrupted by the abort
   while its panel row says running — decide how the block should read ("moved to
   background #N").
-- **One messaging seam — follow-up left open after plan 01 shipped.** One piece
-  from plan 01's design was left out of the migration
-  (`crates/hrdr-agent/src/seam.rs`) and remains open: `AgentEntry.peer_access`
-  grant/revoke tool and `AgentEvent::PeerRelayed` transcript notice for
-  child-to-child DMs.
 - **`git branch -D` guard vs explicit user approval** — build a per-call
   approval channel (and whether `git push origin --delete` gets the same gate)
   or keep the current refusal telling the user to run `-D`. _Session
@@ -485,9 +480,10 @@ push each verified slice to `main` before proceeding to the next slice.
    arrives as just another message (no read receipt, no blocking ask). That
    makes each sub-agent an addressable endpoint (`PeerIdentity.agent` is always
    `"main"` today); this seam and the authenticated envelope (item 7) carry the
-   identity. Still open from plan 01: `AgentEntry.peer_access` grant/revoke tool
-   and `AgentEvent::PeerRelayed` transcript notice for child-to-child DMs. Item
-   1's sub-agent peer parity belongs to this work.
+   identity. Same-session sibling DM access (`AgentEntry.peer_access`,
+   `task_peer_access`, sub-agent `sessions`/`message_session`, and
+   `AgentEvent::PeerRelayed` notices) shipped; only item 1's cross-session
+   sub-agent peer parity remains for item 7.
 7. **Authenticated agent-to-agent messaging.** Decisions recorded:
    install→session→child Ed25519 chain, `0600` install key in the config
    directory, signed envelope on every transport, TCP+Noise IK first, configured

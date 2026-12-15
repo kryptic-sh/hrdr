@@ -704,6 +704,11 @@ pub fn apply_event(transcript: &mut Vec<Entry>, ev: &AgentEvent) -> TranscriptMu
             transcript.push(Entry::system(text.clone()));
             mutation.include(Some(index));
         }
+        AgentEvent::PeerRelayed { from, to, text } => {
+            let index = transcript.len();
+            transcript.push(Entry::notice(format!("[peer DM {from} → {to}] {text}")));
+            mutation.include(Some(index));
+        }
         AgentEvent::Steered(sent) => {
             let index = transcript.len();
             transcript.push(Entry::user(sent.clone()));

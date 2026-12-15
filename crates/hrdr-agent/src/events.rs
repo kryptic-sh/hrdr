@@ -83,6 +83,14 @@ pub enum AgentEvent {
     Steered(String),
     /// An attributed message from another session, not human input.
     PeerDelivered { sender: PeerIdentity, text: String },
+    /// A same-session peer DM relayed between two sibling sub-agents, recorded
+    /// on the main agent's transcript as an observational notice (never pushed
+    /// to the main agent's mailbox).
+    PeerRelayed {
+        from: String,
+        to: String,
+        text: String,
+    },
     /// The agent's TODO list was updated by the `todo` tool. Carries the full
     /// new list so a frontend or event log reader can see the state without
     /// reaching into the shared Arc.

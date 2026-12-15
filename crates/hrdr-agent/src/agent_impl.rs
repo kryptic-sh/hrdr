@@ -201,6 +201,9 @@ impl Agent {
                 bg_handles: Arc::clone(&bg_handles),
                 live: registry.clone(),
             }));
+            tools.register(Arc::new(TaskPeerAccessTool {
+                live: registry.clone(),
+            }));
         }
         // Memory: expose the `memory` tool (registered before scoping so a
         // read-only sub-agent drops the writer) and resolve its storage roots

@@ -101,6 +101,11 @@ pub enum Record {
         sender: crate::PeerIdentity,
         text: String,
     },
+    PeerRelayed {
+        from: String,
+        to: String,
+        text: String,
+    },
     Steered {
         text: String,
     },
@@ -162,6 +167,11 @@ impl Record {
                 sender: sender.clone(),
                 text: text.clone(),
             }),
+            AgentEvent::PeerRelayed { from, to, text } => Some(Record::PeerRelayed {
+                from: from.clone(),
+                to: to.clone(),
+                text: text.clone(),
+            }),
             AgentEvent::Steered(s) => Some(Record::Steered { text: s.clone() }),
             AgentEvent::Usage { .. }
             | AgentEvent::History(_)
@@ -206,6 +216,11 @@ impl Record {
             Record::Notice { msg } => Some(AgentEvent::Notice(msg.clone())),
             Record::PeerDelivered { sender, text } => Some(AgentEvent::PeerDelivered {
                 sender: sender.clone(),
+                text: text.clone(),
+            }),
+            Record::PeerRelayed { from, to, text } => Some(AgentEvent::PeerRelayed {
+                from: from.clone(),
+                to: to.clone(),
                 text: text.clone(),
             }),
             Record::Steered { text } => Some(AgentEvent::Steered(text.clone())),
@@ -1970,5 +1985,34 @@ mod tests {
             let _ = read_transcript(&zst_path);
             let _ = inspect_transcript_retention(&zst_path);
         }
+    }
+
+    #[test]
+    fn peer_relayed_round_trips_through_record_and_folds_to_notice() {
+        let ev = crate::AgentEvent::PeerRelayed {
+            from: "task#1".into(),
+            to: "task#2".into(),
+            text: "check line 42".into(),
+        };
+        let rec = Record::from_event(&ev).expect("PeerRelayed projects to a Record");
+        let json = serde_json::to_string(&rec).unwrap();
+        assert!(json.contains(r#""t":"peer_relayed""#), "got {json}");
+        let back: Record = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, rec);
+
+        let replayed = back.as_event().expect("Record maps back to AgentEvent");
+        assert!(matches!(
+            &replayed,
+            crate::AgentEvent::PeerRelayed { from, to, text }
+                if from == "task#1" && to == "task#2" && text == "check line 42"
+        ));
+
+        let mut transcript = Vec::new();
+        crate::apply_event(&mut transcript, &replayed);
+        assert_eq!(transcript.len(), 1);
+        assert!(matches!(
+            &transcript[0].kind,
+            crate::EntryKind::Notice(s) if s == "[peer DM task#1 → task#2] check line 42"
+        ));
     }
 }

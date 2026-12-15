@@ -4770,6 +4770,7 @@ mod tests {
             transcript_stem: None,
             restored: None,
             retention: Default::default(),
+            peer_access: false,
         });
         // The pane only exists once the registry has been folded in.
         app.sync_panes();

@@ -7272,6 +7272,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
     h.app.registry.record(
         1,
@@ -7413,6 +7414,7 @@ fn register_subagent_with_tool(app: &mut App, key: u64, call_id: &str, result: &
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
     app.registry.record(
         key,
@@ -7965,6 +7967,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
     h.app.sync_panes();
 
@@ -8044,6 +8047,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(1));
@@ -8148,6 +8152,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
 
     // Its output arrives as ToolOutput on the `task` call that spawned it.
@@ -8304,6 +8309,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
 
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -9752,6 +9758,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
 
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -14626,6 +14633,7 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
     h.app.sync_panes();
 
@@ -14714,6 +14722,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
     h.app.sync_panes();
 
@@ -15164,6 +15173,7 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
 
     // The finished sub-agent's `✓` row is the switcher panel's last body row;
@@ -15357,6 +15367,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         transcript_stem: None,
         restored: None,
         retention: Default::default(),
+        peer_access: false,
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
@@ -15425,6 +15436,7 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
         transcript_stem: None,
         restored: None,
         retention,
+        peer_access: false,
     }
 }
 

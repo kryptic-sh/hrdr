@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Same-session sibling sub-agent peer DMs (`task_peer_access`,
+  `AgentEvent::PeerRelayed`).** Added `AgentEntry.peer_access` (off by default
+  and cleared automatically when a sub-agent settles, is cancelled, or is
+  released),
+  `AgentRegistry::{set_peer_access, has_peer_access, sibling_peers, relay_sibling_dm}`,
+  the main-agent `task_peer_access` tool to grant/revoke peer DM access for live
+  background sub-agents, and the non-jailed sub-agent `sessions` and
+  `message_session` tools. Granted sibling DMs deliver verified `Origin::Peer`
+  envelopes directly to the addressed sibling's `Mailbox` without broadcasting
+  to other siblings, and record `AgentEvent::PeerRelayed` as an observational
+  `Notice` on the main agent's transcript (persisted via `Record::PeerRelayed`
+  and emitted as `peer_relayed` in `hrdr run --json`) without pushing into the
+  main agent's mailbox. (`crates/hrdr-agent`, `apps/hrdr`).
+
 ## [0.26.1] - 2026-12-15
 
 ### Added
