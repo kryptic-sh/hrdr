@@ -255,16 +255,6 @@ only the list. Delete a line when its question is answered.
   trading off follow-up context reuse; and (2) whether to add an opt-in config
   flag that releases a sub-agent automatically on report delivery if the model
   proves unreliable about calling `task_release`.
-- **Another instance's sweep can still compress a live process's retained
-  transcript.** The guard that leaves a retained run's transcript alone
-  (`AgentRegistry::retained_transcript_stems` →
-  `sweep_sessions_with_policy_keeping` → `sweep_subagents_dir`) is same-process:
-  only the process that owns the run has the registry saying which runs are
-  still steerable. A second hrdr instance sweeping the shared `sessions/` tree
-  sees just `has_end` and compresses or purges the file, taking no open-lock for
-  an ended transcript. Closing it means the ended-transcript path consulting (or
-  taking) the parent session's open-lock, which it deliberately skips today, or
-  publishing per-run liveness where a peer can read it.
 - **Steer-then-cancel in one tool batch can lose a prompt it reported
   delivered.** `AgentRegistry::send_prompt` answers `Steered` as soon as it sees
   the linger marker, having pushed the prompt onto that run's steering queue;

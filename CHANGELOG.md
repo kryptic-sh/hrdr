@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Peer retention sweeps no longer compress or purge sub-agent transcripts of
+  an open session.** `sweep_subagents_dir` now acquires the parent session's
+  open-lock (`acquire_open_lock`) and re-inspects the transcript under it before
+  compressing or purging any sub-agent transcript — even one with a terminal
+  `Record::End`, since a live parent session can still retain and steer it — so
+  a second `hrdr` instance sweeping the shared `sessions/` tree skips open
+  sessions' sub-agent transcripts until they close. (`crates/hrdr-agent`).
+
 ## [0.26.0] - 2026-12-14
 
 ### Breaking

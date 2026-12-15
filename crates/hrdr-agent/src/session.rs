@@ -2200,11 +2200,12 @@ impl Default for RetentionPolicy {
 /// - Sub-agent transcripts under `subagents/<session-id>/` are compressed past
 ///   `policy.subagent_compress_after` and purged past
 ///   `policy.subagent_purge_after` based on their latest stored interaction
-///   timestamp. Completed transcripts (with `Record::End`) can be swept even
-///   while the parent session is open; interrupted transcripts without `End`
-///   require acquiring the parent session's open-lock first. Transcripts named
-///   by `keep` are left alone entirely — see
-///   [`sweep_sessions_with_policy_keeping`].
+///   timestamp. Because a live parent session can still retain and steer a
+///   settled sub-agent after `Record::End`, every compression or purge acquires
+///   the parent session's open-lock and re-inspects the transcript under it
+///   first; if the parent session is open in any process, its sub-agent
+///   transcripts are skipped. Transcripts named by `keep` are also left alone
+///   entirely — see [`sweep_sessions_with_policy_keeping`].
 /// - Files that cannot be parsed or carry no stored timestamp (`0` / absent)
 ///   are skipped rather than judged from filesystem mtime.
 ///
@@ -2454,10 +2455,12 @@ fn sweep_dir(
 /// `Record::Error`, `Record::End`). Legacy transcripts with no stored timestamp
 /// are skipped.
 ///
-/// Live-writer safety: a transcript with a terminal `Record::End` is finished
-/// and will never be appended to again, so it can be swept even while the parent
-/// session is open. An interrupted transcript without `End` requires acquiring
-/// the parent session's open-lock and re-inspecting under it before acting.
+/// Live-writer safety: a transcript's `Record::End` is not final while its
+/// parent session is open — a retained run can still be steered and append
+/// after `End`. Every compression or purge therefore acquires the parent
+/// session's open-lock and re-inspects the transcript under it before acting;
+/// if any live process holds the open-lock, that session's sub-agent
+/// transcripts are skipped until it closes.
 ///
 /// `keep` names the transcript file stems (`<dir>/<stem>`, no suffix) this
 /// process still holds a run for. Their `End` frame is not final — a steered
@@ -2491,6 +2494,7 @@ fn sweep_subagents_dir(
         let Ok(files) = std::fs::read_dir(&session_sub_dir) else {
             continue;
         };
+        let mut parent_busy = false;
         for file_entry in files.flatten() {
             let file_path = file_entry.path();
             let Some(name) = file_path.file_name().and_then(|s| s.to_str()) else {
@@ -2521,36 +2525,26 @@ fn sweep_subagents_dir(
             if !want_purge && !want_compress {
                 continue;
             }
-            let _lock = if !info.has_end {
-                let Ok(lock) = acquire_open_lock(dir, sid) else {
-                    continue;
-                };
-                Some(lock)
-            } else {
-                None
+            // Acquire the parent session's open-lock before compressing or
+            // purging any sub-agent transcript — even one with `Record::End`,
+            // since a live parent may still retain and steer it.
+            let Ok(_lock) = acquire_open_lock(dir, sid) else {
+                parent_busy = true;
+                break;
             };
-            let (want_purge, want_compress) = if _lock.is_some() {
-                let Some(fresh) = crate::transcript_log::inspect_transcript_retention(&file_path)
-                else {
-                    continue;
-                };
-                let Some(fresh_ts) = fresh.last_ts else {
-                    continue;
-                };
-                let fresh_age = hrdr_tools::unix_now().saturating_sub(fresh_ts);
-                (
-                    purge_after.is_some_and(|t| fresh_age > t),
-                    is_jsonl && compress_after.is_some_and(|t| fresh_age > t),
-                )
-            } else {
-                (want_purge, want_compress)
+            let Some(fresh) = crate::transcript_log::inspect_transcript_retention(&file_path)
+            else {
+                continue;
             };
+            let Some(fresh_ts) = fresh.last_ts else {
+                continue;
+            };
+            let fresh_age = hrdr_tools::unix_now().saturating_sub(fresh_ts);
+            let want_purge = purge_after.is_some_and(|t| fresh_age > t);
+            let want_compress = is_jsonl && compress_after.is_some_and(|t| fresh_age > t);
             if want_purge {
                 let _ = std::fs::remove_file(&file_path);
-                if let Some(stem) = name
-                    .strip_suffix(".jsonl.zst")
-                    .or_else(|| name.strip_suffix(".jsonl"))
-                {
+                if let Some(stem) = stem {
                     let _ = std::fs::remove_file(session_sub_dir.join(format!("{stem}.json")));
                     let _ = std::fs::remove_file(session_sub_dir.join(format!("{stem}.json.zst")));
                 }
@@ -2558,8 +2552,11 @@ fn sweep_subagents_dir(
                 let _ = compress_file_zst(&file_path);
             }
         }
-        // Clean up the session's sub-agent directory once empty.
-        let _ = std::fs::remove_dir(&session_sub_dir);
+        // Clean up the session's sub-agent directory once empty (skip when the
+        // parent session is open).
+        if !parent_busy {
+            let _ = std::fs::remove_dir(&session_sub_dir);
+        }
     }
 }
 
@@ -4503,7 +4500,7 @@ mod tests {
     }
 
     #[test]
-    fn sweep_subagents_compresses_and_purges_ended_even_when_parent_locked() {
+    fn ended_subagent_transcripts_wait_for_parent_open_lock_before_sweep() {
         use crate::transcript_log::{EndStatus, Record, TranscriptLog};
 
         with_test_env(|_tmp| {
@@ -4513,7 +4510,7 @@ mod tests {
                 .to_string();
             let dir = session_dir(&cwd);
             let _ = save_aged_session(state("parent-live", &cwd), "parent-live", 60);
-            let _parent_lock = acquire_open_lock(&dir, "parent-live").unwrap();
+            let parent_lock = acquire_open_lock(&dir, "parent-live").unwrap();
 
             let sub_dir = dir.join("subagents").join("parent-live");
             let now = hrdr_tools::unix_now();
@@ -4576,7 +4573,7 @@ mod tests {
             std::fs::write(&zst_snap, "{}").unwrap();
             assert!(old_zst.exists());
 
-            sweep_sessions_with_policy(&RetentionPolicy {
+            let policy = RetentionPolicy {
                 session_compress_after: None,
                 session_purge_after: None,
                 subagent_compress_after: Some(day),
@@ -4584,13 +4581,36 @@ mod tests {
                 purge_named_sessions: false,
                 keep_recent: 0,
                 command_purge_after: None,
-            });
+            };
+
+            // While the parent session's open-lock is held, ended sub-agent
+            // transcripts are left untouched (a live parent may still retain
+            // and steer them after Record::End).
+            sweep_sessions_with_policy(&policy);
 
             let comp_plain = sub_dir.join("000-compress-me.jsonl");
             let comp_zst = sub_dir.join("000-compress-me.jsonl.zst");
             assert!(
+                comp_plain.exists() && !comp_zst.exists() && comp_snap.exists(),
+                "ended sub-agent transcript spared while parent lock is held"
+            );
+            assert!(
+                sub_dir.join("001-purge-plain.jsonl").exists() && plain_snap.exists(),
+                "ended plaintext sub-agent spared while parent lock is held"
+            );
+            assert!(
+                old_zst.exists() && zst_snap.exists(),
+                "ended .jsonl.zst sub-agent spared while parent lock is held"
+            );
+
+            // Once the parent session closes and releases its open-lock, the
+            // next sweep compresses and purges expired transcripts as usual.
+            drop(parent_lock);
+            sweep_sessions_with_policy(&policy);
+
+            assert!(
                 !comp_plain.exists() && comp_zst.exists(),
-                "ended sub-agent transcript compressed even while parent lock is held"
+                "ended sub-agent transcript compressed once parent lock is free"
             );
             assert!(
                 comp_snap.exists(),
@@ -4622,6 +4642,105 @@ mod tests {
                 "remaining sub-agent transcript and sibling .json snapshot purged"
             );
             assert!(!sub_dir.exists(), "empty sub-agent dir cleaned up");
+        });
+    }
+
+    /// A second hrdr process sweeping with an empty `keep` set cannot see the
+    /// live parent's in-memory retained stems, so the parent's open-lock must
+    /// protect ended, past-threshold sub-agent transcripts until the parent
+    /// session closes.
+    #[test]
+    fn a_peer_sweep_with_empty_keep_set_spares_ended_transcripts_of_an_open_session() {
+        use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let dir = session_dir(&cwd);
+            let sid = "parent-peer-open";
+            let _ = save_aged_session(state(sid, &cwd), sid, 60);
+            let parent_lock = acquire_open_lock(&dir, sid).unwrap();
+
+            let sub_dir = dir.join("subagents").join(sid);
+            let now = hrdr_tools::unix_now();
+            let day = 24 * 60 * 60;
+            let week = 7 * day;
+
+            // Ended 2 days ago: past compress threshold, under purge threshold.
+            {
+                let mut t = TranscriptLog::create(&sub_dir, "000-retained-compress").unwrap();
+                t.write(&Record::Start {
+                    model: "m".into(),
+                    label: "c".into(),
+                    prompt: "p".into(),
+                    ts: now.saturating_sub(2 * day + 100),
+                });
+                t.write(&Record::End {
+                    status: EndStatus::Ok,
+                    bytes: 0,
+                    ts: now.saturating_sub(2 * day),
+                });
+            }
+            let comp_plain = sub_dir.join("000-retained-compress.jsonl");
+            let comp_zst = sub_dir.join("000-retained-compress.jsonl.zst");
+            let comp_snap = sub_dir.join("000-retained-compress.json");
+            std::fs::write(&comp_snap, "{}").unwrap();
+
+            // Ended 10 days ago: past purge threshold.
+            {
+                let mut t = TranscriptLog::create(&sub_dir, "001-retained-purge").unwrap();
+                t.write(&Record::Start {
+                    model: "m".into(),
+                    label: "p".into(),
+                    prompt: "p".into(),
+                    ts: now.saturating_sub(10 * day + 100),
+                });
+                t.write(&Record::End {
+                    status: EndStatus::Ok,
+                    bytes: 0,
+                    ts: now.saturating_sub(10 * day),
+                });
+            }
+            let purge_plain = sub_dir.join("001-retained-purge.jsonl");
+            let purge_snap = sub_dir.join("001-retained-purge.json");
+            std::fs::write(&purge_snap, "{}").unwrap();
+
+            let policy = RetentionPolicy {
+                session_compress_after: None,
+                session_purge_after: None,
+                subagent_compress_after: Some(day),
+                subagent_purge_after: Some(week),
+                purge_named_sessions: false,
+                keep_recent: 0,
+                command_purge_after: None,
+            };
+            let empty_keep = HashSet::new();
+
+            // Peer sweep with empty `keep` while parent open-lock is held:
+            // both ended transcripts and their snapshots must remain untouched.
+            sweep_sessions_with_policy_keeping(&policy, &empty_keep);
+            assert!(
+                comp_plain.exists() && !comp_zst.exists() && comp_snap.exists(),
+                "peer sweep leaves ended compress-eligible transcript and snapshot untouched while parent open-lock is held"
+            );
+            assert!(
+                purge_plain.exists() && purge_snap.exists(),
+                "peer sweep leaves ended purge-eligible transcript and snapshot untouched while parent open-lock is held"
+            );
+
+            // Drop the parent open-lock: the next sweep compresses/purges them.
+            drop(parent_lock);
+            sweep_sessions_with_policy_keeping(&policy, &empty_keep);
+            assert!(
+                !comp_plain.exists() && comp_zst.exists() && comp_snap.exists(),
+                "compress-eligible transcript compressed once parent open-lock is released"
+            );
+            assert!(
+                !purge_plain.exists() && !purge_snap.exists(),
+                "purge-eligible transcript and sibling snapshot purged once parent open-lock is released"
+            );
         });
     }
 
