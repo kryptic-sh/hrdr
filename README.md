@@ -1045,34 +1045,27 @@ instructions.
 
 ### Session messaging
 
-Every interactive session registers itself, by session id, name and working
-directory, in a private per-user discovery directory, so the other hrdr sessions
-you run can find it and message its agent. Nothing else can: discovery is scoped
-to your OS user, and each sender is authenticated by the operating system. A
-message from another session reaches the agent marked as a peer message, never
-as something you typed. It wakes an idle agent, and a busy agent takes the next
-one after it has read the last. Messages wait in a bounded inbox, and a session
-that exits before delivering some reports how many were dropped. A session
-registers as it opens, under `new-<pid>` until its first message gives it an id,
-so a session nobody has typed into yet can already be found and messaged. The
-registration follows the session: it takes the session's id and name as they
-arrive, keeping anything waiting in its inbox, and moves when you switch
-sessions.
+`hrdr` sessions can discover and exchange cryptographically signed messages with
+each other — on the same machine over kernel-authenticated `local_ipc` (enabled
+by default), between delegated sub-agents via explicit `task_peer_access` grants
+(with observational `PeerRelayed` notices on the main transcript), across
+machines over TCP + mutual Noise IK (`peer_listen_addr` / `[[peers]]`, with
+automatic single-port leader election, two-source discovery, durable 30-day
+offline outbox, and SHA-256-verified chunked binary attachments up to 10 MiB per
+file / 20 MiB total), and across harnesses (`hrdr`, Claude Code, Codex, and
+antigravity `agy`) via `hrdr __peer mcp` / `list` / `send` / `drain`.
 
-The agent reaches other sessions through two tools. `sessions` lists them by
-session id, name and working directory, and `message_session` sends one a
-message, naming it by id and working directory. The model never sees how a
-session is reached, and the recipient learns who sent a message from this
-session's own registration, not from anything the model writes.
+Agents list peers with `sessions` and send messages (and optional `attachments`)
+with `message_session`. Headless `hrdr run` sessions register while their turn
+runs so peers can steer them mid-task. Every inbound peer message is verified
+and framed as untrusted peer input — never treated as human input or allowed to
+approve guardrails.
 
-A headless `hrdr run` registers too, named after its prompt, while its prompt's
-turn runs: peers can steer it mid-task. When that turn ends it stops accepting
-messages, runs the ones it already accepted, and exits.
-
-Turn it off with `session_messaging = false` in config or
-`$HRDR_SESSION_MESSAGING=0`. `$HRDR_IPC_DIR` replaces the parent of the
-discovery directory (`/tmp` on Unix, the local AppData folder on Windows), which
-gives a group of sessions a private scope of their own.
+Turn local messaging off with `session_messaging = false` in config or
+`$HRDR_SESSION_MESSAGING=0`, or scope local discovery with `$HRDR_IPC_DIR`. See
+[docs/messaging.md](docs/messaging.md) for the full configuration reference,
+cross-machine pairing, attachment bounds, cross-harness adapters, and security
+model.
 
 ### Asking the user
 
