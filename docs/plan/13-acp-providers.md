@@ -26,16 +26,22 @@ built-in LLM provider session.
 - **ToS-compliant Gemini path:** driving unmodified `agy acp` / `gemini --acp`
   directly satisfies Path B in [backlog.md](../backlog.md) for Gemini.
 
-## Supported ACP agents
+## Supported ACP agents & provider auth policy
 
-| Agent               | ACP command                                                  | Packaging            |
-| ------------------- | ------------------------------------------------------------ | -------------------- |
-| Antigravity (`agy`) | `agy acp`                                                    | Native               |
-| OpenCode            | `opencode acp`                                               | Native               |
-| Gemini CLI          | `gemini --acp`                                               | Native               |
-| Claude Code         | `claude-agent-acp` (`@agentclientprotocol/claude-agent-acp`) | Official ACP adapter |
-| Codex               | `codex-acp` (`@agentclientprotocol/codex-acp`)               | Official ACP adapter |
-| Custom              | Any configured stdio ACP binary + args                       | User-configured      |
+Providers that restrict consumer OAuth tokens in third-party harnesses (Claude
+Code, Antigravity/`agy`, Gemini) use **ACP + direct API keys only** — never
+direct third-party OAuth. Only providers whose ToS permits direct OAuth (such as
+ChatGPT/Codex) use direct OAuth in `hrdr`.
+
+| Agent / Provider    | ACP command (preset)                                    | Direct API / OAuth in `hrdr`                                                                       |
+| ------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Antigravity (`agy`) | `agy acp` (`agy`)                                       | ACP only (no third-party OAuth)                                                                    |
+| Gemini CLI          | `gemini --acp` (`gemini-acp`)                           | ACP (or direct API key; no third-party OAuth)                                                      |
+| Claude Code         | `claude-agent-acp` (`claude-acp`)                       | Direct `ANTHROPIC_API_KEY` + ACP (no third-party OAuth)                                            |
+| Codex / ChatGPT     | `codex-acp` (`codex-acp`)                               | Direct OAuth (`chatgpt://`/`codex://`) + `OPENAI_API_KEY` + ACP                                    |
+| OpenCode (Zen & Go) | `opencode acp` (`opencode-acp`)                         | Direct `OPENCODE_API_KEY` (`zen://`, `go://`) + ACP                                                |
+| Command Code        | `cmd acp` / `cmdc acp` (`command-code-acp`)             | Direct `COMMAND_CODE_API_KEY` (`https://api.commandcode.ai/provider/v1`) + ACP (`cmd login` OAuth) |
+| Custom              | Any configured `[providers.<name>]` with `kind = "acp"` | User-configured                                                                                    |
 
 ## Architecture
 
