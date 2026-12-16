@@ -6,32 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-16
+
 ### Breaking
 
-- **Signed peer messaging wire and registration formats (`SessionDescriptor` v2,
-  local IPC messaging protocol v5, network protocol v3).** `SessionDescriptor`
-  (local IPC registry) bumped from v1 to v2 with a `harness: Harness` field,
-  local IPC messaging protocol bumped from v1 to v5 (adding forwarded remote
-  envelopes and attachment chunks), and the TCP + Noise IK network protocol
-  bumped to v3 to require Ed25519-signed envelopes (`SignedEnvelope`) binding
-  `Harness` and chunked binary attachment manifests (`AttachmentManifest`,
-  `SignedAttachmentChunk`, `SendStatus::AwaitingAttachments`).
-  (`crates/hrdr-tools`, `crates/hrdr-agent`).
+- **Signed local IPC wire and registration formats (`SessionDescriptor` v2,
+  local IPC messaging protocol v5).** `SessionDescriptor` (local IPC registry)
+  bumped from v1 to v2 with a `harness: Harness` field, and local IPC messaging
+  protocol (`protocol::VERSION`) bumped from v1 to v5 to require Ed25519-signed
+  envelopes (`SignedEnvelope`) binding `Harness`, forwarded remote envelopes,
+  and chunked binary attachments (`AttachmentManifest`, `SignedAttachmentChunk`,
+  `SendStatus::AwaitingAttachments`). (`crates/hrdr-tools`,
+  `crates/hrdr-agent`).
 
 ### Added
 
 - **Ed25519 install/session/child trust chain and signed peer envelopes.** Added
   `InstallKey`, `SessionKey`, `ChildKey`, and `SignedEnvelope` (with
-  `request_id` and `content_type` defaulting to `text/markdown`), receiver-side
-  signature-chain verification and bounded `RequestDedupe` on local IPC, and
-  verified `PeerIdentity.{machine, fingerprint}` provenance.
-  (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
+  `request_id`, `content_type` defaulting to `text/markdown`, and optional
+  cryptographically bound `AttachmentManifest`s), receiver-side signature-chain
+  verification and bounded `RequestDedupe` on local IPC, and verified
+  `PeerIdentity.{machine, fingerprint}` provenance. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`, `apps/hrdr`).
 - **TCP + Noise IK peer transport and OS-user loopback tokens.** Implemented a
-  length-prefixed, multi-chunk TCP + Noise IK (`snow`) transport implementing
-  `seam::Transport` (`NetworkListener`, `NetworkTransport`) with deterministic
-  X25519 key derivation from `InstallKey`, mutual static-key pinning, and
-  single-use OS-user loopback tokens issued over `local_ipc`.
-  (`crates/hrdr-agent`).
+  length-prefixed, multi-chunk TCP + Noise IK (`snow`) transport
+  (`NETWORK_PROTOCOL_VERSION = 3`) implementing `seam::Transport`
+  (`NetworkListener`, `NetworkTransport`) with deterministic X25519 key
+  derivation from `InstallKey`, mutual static-key pinning, and single-use
+  OS-user loopback tokens issued over `local_ipc`. (`crates/hrdr-agent`).
 - **Opportunistic TCP leader election and `local_ipc` fan-out
   (`peer_listen_addr`, `HRDR_PEER_LISTEN_ADDR`, `--peer-listen-addr`,
   `NetworkLeader`).** Multiple `hrdr` instances on the same machine can now
@@ -85,6 +87,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   provenance on `PeerMessage` and `PeerMessage::framed()`; and exposed
   `--attach <PATH>` on `hrdr __peer send` and optional `attachments` on
   `message_session`. (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
+- **Peer messaging user guide (`docs/messaging.md`).** Documented local IPC,
+  delegated sub-agent peer access, cross-machine `[[peers]]` and opportunistic
+  TCP leader fan-out, durable outbox retry, chunked binary attachments,
+  cross-harness `hrdr __peer` adapters, and the security model, and linked the
+  guide from `README.md`. (`docs/messaging.md`, `README.md`).
 
 ## [0.26.1] - 2026-12-15
 
@@ -9241,7 +9248,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.26.1...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/kryptic-sh/hrdr/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/kryptic-sh/hrdr/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/kryptic-sh/hrdr/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/kryptic-sh/hrdr/compare/v0.24.0...v0.25.0
