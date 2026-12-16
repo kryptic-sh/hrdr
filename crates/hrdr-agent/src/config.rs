@@ -193,6 +193,7 @@ pub const BUILTIN_PROVIDERS: &[&str] = &[
     "openrouter",
     "claude",
     "deepseek",
+    "command-code",
     "local",
 ];
 
@@ -2172,6 +2173,11 @@ pub fn builtin_provider(name: &str) -> Option<ResolvedProvider> {
         // which unlocks prompt caching (the OpenAI-compat endpoint can't cache).
         "claude" | "anthropic" => ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", true),
         "deepseek" => ("https://api.deepseek.com", "DEEPSEEK_API_KEY", true),
+        "command-code" => (
+            "https://api.commandcode.ai/provider/v1",
+            "COMMAND_CODE_API_KEY",
+            true,
+        ),
         "local" | "infr" => ("http://localhost:8080/v1", "HRDR_API_KEY", false),
         _ => {
             let spec = crate::acp::builtin_acp_presets()

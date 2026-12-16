@@ -666,6 +666,8 @@ impl Agent {
             max_cost: config.max_cost,
             allow_unpriced: config.allow_unpriced,
             event_hooks,
+            acp_session: None,
+            acp_client_override: None,
         })
     }
 
@@ -831,6 +833,7 @@ impl Agent {
         // unrelated conversations together.
         self.session_id = new_prompt_cache_key();
         self.client.set_session_id(Some(self.session_id.clone()));
+        self.acp_session = None;
     }
 
     /// Forget which files the model has "seen": once the transcript no longer
@@ -1049,6 +1052,7 @@ impl Agent {
     /// signed Anthropic thinking blocks a pending `tool_use` needs — is installed
     /// verbatim.
     pub fn set_messages(&mut self, messages: Vec<ChatMessage>) {
+        self.acp_session = None;
         self.messages = Arc::new(messages);
         self.reset_read_files();
         // `refresh_system` re-gathers `AGENTS.md` and so recomputes
@@ -1334,6 +1338,13 @@ impl Agent {
         self.client
             .set_api_version(resolved.api_version().map(str::to_string));
         self.client.model = resolved.reference().model().to_string();
+        if self
+            .acp_session
+            .as_ref()
+            .is_some_and(|s| Some(&s.spec) != resolved.acp())
+        {
+            self.acp_session = None;
+        }
         self.resolved = resolved;
         self.cost_rates = None;
         // A different model has a different window; the old figure is not ours.
@@ -1490,6 +1501,9 @@ impl Agent {
     /// Change the tools' working directory. Reloads `AGENTS.md` for the new
     /// directory and refreshes the system prompt in place.
     pub fn set_cwd(&mut self, cwd: std::path::PathBuf) {
+        if self.acp_session.as_ref().is_some_and(|s| s.cwd != cwd) {
+            self.acp_session = None;
+        }
         self.ctx.cwd = cwd;
         self.refresh_system(true);
     }
@@ -1675,6 +1689,14 @@ impl Agent {
     /// user" error.
     pub fn set_ask_queue(&mut self, queue: Option<hrdr_tools::AskQueue>) {
         self.ctx.ask = queue;
+    }
+
+    /// Inject a pre-connected [`acp::AcpClient`] (for example over an in-memory
+    /// `tokio::io::duplex` transport) to be used when initializing the next ACP
+    /// session instead of spawning an external binary.
+    pub fn set_acp_client(&mut self, client: Arc<acp::AcpClient>) {
+        self.acp_session = None;
+        self.acp_client_override = Some(client);
     }
 
     /// Set how long a completed TODO lingers before ageing out (a frontend may

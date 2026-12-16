@@ -55,10 +55,13 @@ phase file says what is intended, in what order, and what is still open; the
   (2026-12-16) — central `hrdr hub` on an always-on machine with outbound Noise
   IK/WSS links from `hrdr` sessions, HTTP/WebSocket API, and embedded web/mobile
   PWA for unified `/remote-control` across all machines
-- [13 — ACP providers & models in `hrdr`](13-acp-providers.md) — planned
-  (2026-12-16) — first-class ACP client backend inside normal `hrdr` so
-  `agy acp`, `opencode acp`, `gemini --acp`, `claude-agent-acp`, and `codex-acp`
-  are selectable as regular providers/models in `--model` / `/model`
+- 13 — ACP providers & models in `hrdr` — shipped 2026-12-16 — ACP v1 stdio
+  JSON-RPC 2.0 client (`AcpClient`), built-in presets (`agy`, `opencode-acp`,
+  `gemini-acp`, `claude-acp`, `codex-acp`, `command-code-acp`) and custom
+  `kind = "acp"` providers, `--model` / `/model` probing and switching,
+  `Agent::run` turn execution with `AgentEvent` streaming, `AskQueue` permission
+  forwarding (auto-approved under `--yolo`), mid-turn `session/cancel`, and the
+  `command-code` direct API preset
 - [14 — Unified `/usage` panel & per-agent provider usage](14-usage-panel.md) —
   planned (2026-12-16) — provider-agnostic usage/quota/balance snapshot,
   per-focused-agent status bar metrics, and `/usage` TUI page (keeping `/cost`

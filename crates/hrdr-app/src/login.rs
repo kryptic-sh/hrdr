@@ -59,6 +59,7 @@ fn provider_label(name: &str) -> &'static str {
         "openrouter" => "OpenRouter",
         "claude" => "Anthropic (Claude)",
         "deepseek" => "DeepSeek",
+        "command-code" => "Command Code",
         "chatgpt" | "codex" | "openai-oauth" => "ChatGPT subscription",
         "local" => "self-hosted, no key",
         _ => "",

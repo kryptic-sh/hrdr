@@ -846,10 +846,14 @@ impl Agent {
         // agent something already in its history (a `!command`'s output, a
         // landed background result), so it skips delivery and proceeds straight
         // to the loop.
+        let prompt_start = self.messages.len();
         let opening = mailbox.try_recv();
         if let Some(opening) = opening {
             self.deliver_user_message(opening, /*opening*/ true, &mut on_event)
                 .await?;
+        }
+        if let Some(spec) = self.resolved.acp().cloned() {
+            return self.run_acp_turn(&spec, prompt_start, &mut on_event).await;
         }
         let defs = self.tools.defs();
         // The tool surface is part of the prompt on every round, so the no-usage
@@ -1350,6 +1354,371 @@ impl Agent {
         ensure_assistant_has_content(&mut wrap_up_reply);
         Arc::make_mut(&mut self.messages).push(wrap_up_reply);
         self.fire_turn_end_hooks(&mut on_event).await;
+        self.release_finished_subagents();
+        self.age_todos();
+        self.reset_park_intent();
+        on_event(AgentEvent::TurnDone);
+        Ok(())
+    }
+
+    /// Lazily spawn (or reuse) the live ACP session for `spec` and `self.ctx.cwd`.
+    /// When only the requested model ID changed on the same ACP provider, calls
+    /// `session/set_model` on the existing session instead of recreating it.
+    async fn ensure_acp_session(
+        &mut self,
+        spec: &acp::AcpServerSpec,
+    ) -> Result<(Arc<acp::AcpClient>, String)> {
+        let requested_model = self.resolved.reference().model().to_string();
+        if let Some(session) = self.acp_session.as_mut()
+            && session.spec == *spec
+            && session.cwd == self.ctx.cwd
+        {
+            if requested_model != DEFAULT_MODEL
+                && session.model_id.as_deref() != Some(requested_model.as_str())
+            {
+                if let Err(err) = session
+                    .client
+                    .session_set_model(&session.session_id, &requested_model)
+                    .await
+                {
+                    self.acp_session = None;
+                    return Err(err.into());
+                }
+                session.model_id = Some(requested_model);
+            }
+            return Ok((Arc::clone(&session.client), session.session_id.clone()));
+        }
+
+        // Different provider spec or cwd: tear down any prior session before
+        // starting a new one.
+        self.acp_session = None;
+        let client = match self.acp_client_override.take() {
+            Some(injected) => injected,
+            None => Arc::new(acp::AcpClient::spawn(spec, &self.ctx.cwd)?),
+        };
+        client.initialize().await?;
+        let created = client.session_new(&self.ctx.cwd).await?;
+        let mut model_id = created
+            .models
+            .as_ref()
+            .and_then(|models| models.current_model_id.clone());
+        if requested_model != DEFAULT_MODEL && model_id.as_deref() != Some(requested_model.as_str())
+        {
+            client
+                .session_set_model(&created.session_id, &requested_model)
+                .await?;
+            model_id = Some(requested_model);
+        }
+        let session_id = created.session_id.clone();
+        self.acp_session = Some(acp::session::AcpSession {
+            spec: spec.clone(),
+            cwd: self.ctx.cwd.clone(),
+            client: Arc::clone(&client),
+            session_id: created.session_id,
+            model_id,
+        });
+        Ok((client, session_id))
+    }
+
+    /// Execute one turn against an ACP-backed provider, mapping streaming
+    /// `session/update` notifications and `session/request_permission` callbacks
+    /// onto `hrdr`'s standard [`AgentEvent`] and [`hrdr_tools::AskQueue`] seams.
+    async fn run_acp_turn<F>(
+        &mut self,
+        spec: &acp::AcpServerSpec,
+        prompt_start: usize,
+        on_event: &mut F,
+    ) -> Result<()>
+    where
+        F: FnMut(AgentEvent),
+    {
+        struct AcpToolState {
+            id: String,
+            name: String,
+            started: bool,
+            ended: bool,
+        }
+
+        let prompt_blocks = if prompt_start < self.messages.len() {
+            acp::session::messages_to_acp_blocks(&self.messages[prompt_start..])
+        } else if let Some(last) = self.messages.last().filter(|m| m.role == Role::User) {
+            acp::session::messages_to_acp_blocks(std::slice::from_ref(last))
+        } else {
+            Vec::new()
+        };
+        if prompt_blocks.is_empty() {
+            self.fire_turn_end_hooks(on_event).await;
+            self.release_finished_subagents();
+            self.age_todos();
+            self.reset_park_intent();
+            on_event(AgentEvent::TurnDone);
+            return Ok(());
+        }
+
+        let (client, session_id) = self.ensure_acp_session(spec).await?;
+        let auto_approve = self.sandbox_mode == hrdr_tools::SandboxMode::None;
+        let ask_queue = self.ctx.ask.clone();
+
+        let mut cancel_guard = acp::session::AcpCancelGuard {
+            client: Arc::clone(&client),
+            session_id: session_id.clone(),
+            completed: false,
+        };
+
+        let mut assistant_text = String::new();
+        let mut assistant_reasoning = String::new();
+        let mut tool_states: Vec<AcpToolState> = Vec::new();
+        let mut first_payload: Option<std::time::Instant> = None;
+        let mut latest_context_window: Option<u32> = None;
+        let mut latest_used_tokens: Option<u32> = None;
+        let mut latest_turn_usage: Option<acp::AcpUsage> = None;
+
+        let prompt_result = client
+            .session_prompt(
+                &session_id,
+                prompt_blocks,
+                |notification| match notification.update {
+                    acp::SessionUpdate::AgentMessageChunk {
+                        content: acp::ContentBlock::Text { text },
+                    } => {
+                        if !text.is_empty() {
+                            first_payload.get_or_insert_with(std::time::Instant::now);
+                            assistant_text.push_str(&text);
+                            on_event(AgentEvent::Text(text));
+                        }
+                    }
+                    acp::SessionUpdate::AgentThoughtChunk {
+                        content: acp::ContentBlock::Text { text },
+                    } => {
+                        if !text.is_empty() {
+                            first_payload.get_or_insert_with(std::time::Instant::now);
+                            assistant_reasoning.push_str(&text);
+                            on_event(AgentEvent::Reasoning(text));
+                        }
+                    }
+                    acp::SessionUpdate::ToolCall {
+                        tool_call_id,
+                        title,
+                        kind,
+                        status,
+                        raw_input,
+                    } => {
+                        first_payload.get_or_insert_with(std::time::Instant::now);
+                        let name = title
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| kind.filter(|s| !s.trim().is_empty()))
+                            .unwrap_or_else(|| "tool".to_string());
+                        let args = raw_input
+                            .filter(|v| !v.is_null())
+                            .map(|v| match v {
+                                serde_json::Value::String(s) => s,
+                                other => other.to_string(),
+                            })
+                            .unwrap_or_default();
+
+                        let state = if let Some(existing) =
+                            tool_states.iter_mut().find(|t| t.id == tool_call_id)
+                        {
+                            existing.name = name.clone();
+                            existing
+                        } else {
+                            tool_states.push(AcpToolState {
+                                id: tool_call_id.clone(),
+                                name: name.clone(),
+                                started: false,
+                                ended: false,
+                            });
+                            tool_states.last_mut().expect("just pushed")
+                        };
+
+                        if !state.started {
+                            state.started = true;
+                            on_event(AgentEvent::ToolStart {
+                                id: tool_call_id.clone(),
+                                name: state.name.clone(),
+                                args,
+                            });
+                        }
+                        if matches!(
+                            status.as_deref(),
+                            Some("completed" | "failed" | "error" | "cancelled")
+                        ) && !state.ended
+                        {
+                            state.ended = true;
+                            on_event(AgentEvent::ToolEnd {
+                                id: tool_call_id,
+                                name: state.name.clone(),
+                                result: String::new(),
+                                ok: matches!(status.as_deref(), Some("completed")),
+                            });
+                        }
+                    }
+                    acp::SessionUpdate::ToolCallUpdate {
+                        tool_call_id,
+                        title,
+                        status,
+                        raw_output,
+                        content,
+                    } => {
+                        first_payload.get_or_insert_with(std::time::Instant::now);
+                        let state = if let Some(existing) =
+                            tool_states.iter_mut().find(|t| t.id == tool_call_id)
+                        {
+                            if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+                                existing.name = t;
+                            }
+                            existing
+                        } else {
+                            let name = title
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| "tool".to_string());
+                            tool_states.push(AcpToolState {
+                                id: tool_call_id.clone(),
+                                name,
+                                started: false,
+                                ended: false,
+                            });
+                            tool_states.last_mut().expect("just pushed")
+                        };
+
+                        if !state.started {
+                            state.started = true;
+                            on_event(AgentEvent::ToolStart {
+                                id: tool_call_id.clone(),
+                                name: state.name.clone(),
+                                args: String::new(),
+                            });
+                        }
+
+                        let output = acp::session::format_acp_tool_output(
+                            raw_output.as_ref(),
+                            content.as_ref(),
+                        );
+                        if matches!(
+                            status.as_deref(),
+                            Some("completed" | "failed" | "error" | "cancelled")
+                        ) {
+                            if !state.ended {
+                                state.ended = true;
+                                on_event(AgentEvent::ToolEnd {
+                                    id: tool_call_id,
+                                    name: state.name.clone(),
+                                    result: output,
+                                    ok: matches!(status.as_deref(), Some("completed")),
+                                });
+                            }
+                        } else if !output.is_empty() && !state.ended {
+                            on_event(AgentEvent::ToolOutput {
+                                id: tool_call_id,
+                                chunk: output,
+                            });
+                        }
+                    }
+                    update @ acp::SessionUpdate::UsageUpdate { used, size, .. } => {
+                        if let Some(sz) = size
+                            && sz > 0
+                        {
+                            latest_context_window = Some(sz.min(u32::MAX as u64) as u32);
+                        }
+                        if let Some(u) = used {
+                            latest_used_tokens = Some(u.min(u32::MAX as u64) as u32);
+                        }
+                        if let Some(turn_usage) = update.usage_update_turn_usage() {
+                            latest_turn_usage = Some(turn_usage);
+                        }
+                    }
+                    acp::SessionUpdate::AgentMessageChunk { .. }
+                    | acp::SessionUpdate::AgentThoughtChunk { .. }
+                    | acp::SessionUpdate::Plan { .. }
+                    | acp::SessionUpdate::CurrentModeUpdate { .. }
+                    | acp::SessionUpdate::Unknown => {}
+                },
+                |params| {
+                    let ask = ask_queue.clone();
+                    acp::session::resolve_acp_permission(params, auto_approve, ask)
+                },
+            )
+            .await;
+
+        cancel_guard.completed = true;
+        let result = match prompt_result {
+            Ok(res) => res,
+            Err(err) => {
+                // Drop a broken ACP transport/subprocess so the next turn
+                // starts fresh instead of reusing a dead handle.
+                self.acp_session = None;
+                return Err(err.into());
+            }
+        };
+
+        // Ensure every started tool call is settled so UIs never leave a
+        // spinner running after the turn completes.
+        for state in tool_states {
+            if state.started && !state.ended {
+                on_event(AgentEvent::ToolEnd {
+                    id: state.id,
+                    name: state.name,
+                    result: String::new(),
+                    ok: true,
+                });
+            }
+        }
+
+        if let Some(window) = latest_context_window {
+            self.set_context_window(Some(window));
+        }
+
+        let usage = result.usage.or(latest_turn_usage);
+        let prompt_tokens = usage
+            .as_ref()
+            .filter(|u| u.input_tokens > 0)
+            .map(|u| u.input_tokens.min(u32::MAX as u64) as u32)
+            .or(latest_used_tokens)
+            .unwrap_or(0);
+        let completion_tokens = usage
+            .as_ref()
+            .map(|u| u.output_tokens.min(u32::MAX as u64) as u32)
+            .unwrap_or(0);
+        let cached_prompt_tokens = usage
+            .as_ref()
+            .filter(|u| u.cached_read_tokens > 0)
+            .map(|u| u.cached_read_tokens.min(u32::MAX as u64) as u32);
+        let cache_creation_tokens = usage
+            .as_ref()
+            .filter(|u| u.cached_write_tokens > 0)
+            .map(|u| u.cached_write_tokens.min(u32::MAX as u64) as u32);
+        let reasoning_tokens = usage
+            .as_ref()
+            .filter(|u| u.thought_tokens > 0)
+            .map(|u| u.thought_tokens.min(u32::MAX as u64) as u32);
+        let decode_ms = first_payload
+            .map(|t| t.elapsed().as_millis().min(u32::MAX as u128) as u32)
+            .unwrap_or(0);
+        let session_cost = self.session_cost();
+
+        self.last_prompt_tokens = Some(prompt_tokens);
+        on_event(AgentEvent::Usage {
+            prompt_tokens,
+            completion_tokens,
+            decode_ms,
+            cached_prompt_tokens,
+            cache_creation_tokens,
+            reasoning_tokens,
+            cost_usd: None,
+            session_cost_usd: (session_cost > 0.0).then_some(session_cost),
+            cost_partial: self.session_cost_partial(),
+            rate_limits: None,
+        });
+
+        let mut assistant = ChatMessage::assistant(assistant_text);
+        if !assistant_reasoning.is_empty() {
+            assistant.reasoning_content = Some(assistant_reasoning);
+        }
+        ensure_assistant_has_content(&mut assistant);
+        Arc::make_mut(&mut self.messages).push(assistant);
+        on_event(AgentEvent::History(Arc::clone(&self.messages)));
+
+        self.fire_turn_end_hooks(on_event).await;
         self.release_finished_subagents();
         self.age_todos();
         self.reset_park_intent();

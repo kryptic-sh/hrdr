@@ -5,6 +5,7 @@
 //! `codex-acp`, or a custom command).
 
 pub mod protocol;
+pub(crate) mod session;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -638,6 +639,11 @@ fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
 
 /// Built-in ACP server presets supported out of the box.
 pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
+    #[cfg(windows)]
+    let command_code_bin = "cmdc";
+    #[cfg(not(windows))]
+    let command_code_bin = "cmd";
+
     vec![
         AcpServerSpec {
             name: "agy".to_string(),
@@ -667,6 +673,12 @@ pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
             name: "codex-acp".to_string(),
             command: "codex-acp".to_string(),
             args: Vec::new(),
+            env: BTreeMap::new(),
+        },
+        AcpServerSpec {
+            name: "command-code-acp".to_string(),
+            command: command_code_bin.to_string(),
+            args: vec!["acp".to_string()],
             env: BTreeMap::new(),
         },
     ]

@@ -49,7 +49,8 @@ the conventions in use.
   (`crates/hrdr-tools/src/proc.rs`: `GIT_DIR`, `GIT_WORK_TREE`,
   `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*` and the rest),
   and the provider keys `OPENAI_API_KEY`, `OPENCODE_API_KEY`,
-  `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`.
+  `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`,
+  `COMMAND_CODE_API_KEY`.
 - **CLI flags:** the config key in kebab-case (`--statusline-interval-secs`,
   `--retention-session-compress-after`, `--max-readonly-subagents`), with a
   `value_name` where the value's shape is not obvious

@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Agent Client Protocol (ACP) providers and Command Code presets.** Added a
+  first-class ACP v1 JSON-RPC 2.0 stdio client (`AcpClient`, `AcpServerSpec`,
+  `probe_acp_models`) with built-in presets (`agy`, `opencode-acp`,
+  `gemini-acp`, `claude-acp`, `codex-acp`, `command-code-acp`) plus custom
+  `[providers.<name>]` entries with `kind = "acp"`, `--model` / `/model`
+  discovery and switching, full `Agent::run` turn execution streaming thinking,
+  text, tool calls, and usage/context window into `AgentEvent`, `AskQueue`
+  permission forwarding in normal mode (auto-approved under `--yolo`), mid-turn
+  `session/cancel` on abort, and the built-in `command-code` direct API provider
+  preset (`https://api.commandcode.ai/provider/v1`, `COMMAND_CODE_API_KEY`).
+  (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
+
 ## [0.27.0] - 2026-12-16
 
 ### Breaking

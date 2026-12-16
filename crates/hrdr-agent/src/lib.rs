@@ -1216,6 +1216,13 @@ pub struct Agent {
     /// event-less entries become the post-edit file hooks in `ctx.hooks`).
     /// Arc: cloned into each tool call's future for the pre/post tool events.
     event_hooks: Arc<Vec<hrdr_tools::EventHook>>,
+    /// Live ACP subprocess session when the active provider is ACP-backed.
+    /// Lazily initialized on the first turn and reused while `(spec, cwd)`
+    /// matches; dropped on provider switch, `clear()`, `set_cwd()`, or drop.
+    acp_session: Option<acp::session::AcpSession>,
+    /// Optional pre-connected ACP client injected by callers/tests via
+    /// [`Agent::set_acp_client`] to avoid spawning an external subprocess.
+    acp_client_override: Option<Arc<acp::AcpClient>>,
 }
 
 /// Append a sub-agent persona (its role / operating instructions) after the base

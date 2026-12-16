@@ -1,0 +1,229 @@
+//! ACP session lifecycle, prompt conversion, tool-output formatting, and
+//! permission forwarding over [`hrdr_tools::AskQueue`].
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use hrdr_llm::ChatMessage;
+use hrdr_tools::{AskQueue, AskReply, AskRequest, MAX_ASK_OPTIONS};
+use serde_json::Value;
+use tokio::sync::oneshot;
+
+use super::{
+    AcpClient, AcpServerSpec, ContentBlock, PermissionOption, PermissionOptionKind,
+    PermissionOutcome, PermissionRequestParams,
+};
+
+/// Live ACP subprocess session owned by an [`crate::Agent`].
+///
+/// Reused across turns while `(spec, cwd)` matches; dropped (closing the
+/// transport and killing any spawned child process via [`AcpClient`]'s `Drop`)
+/// on provider switch, `clear()`, `set_cwd()`, or `Agent` drop.
+pub(crate) struct AcpSession {
+    pub(crate) spec: AcpServerSpec,
+    pub(crate) cwd: PathBuf,
+    pub(crate) client: Arc<AcpClient>,
+    pub(crate) session_id: String,
+    pub(crate) model_id: Option<String>,
+}
+
+/// Drop guard that sends `session/cancel` to the ACP server if an in-flight
+/// `session/prompt` turn is aborted (dropped) before completing.
+pub(crate) struct AcpCancelGuard {
+    pub(crate) client: Arc<AcpClient>,
+    pub(crate) session_id: String,
+    pub(crate) completed: bool,
+}
+
+impl Drop for AcpCancelGuard {
+    fn drop(&mut self) {
+        if !self.completed
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let client = Arc::clone(&self.client);
+            let session_id = self.session_id.clone();
+            handle.spawn(async move {
+                let _ = client.session_cancel(&session_id).await;
+            });
+        }
+    }
+}
+
+/// Convert newly delivered user/peer `ChatMessage`s (plus any image
+/// attachments) into ACP `session/prompt` content blocks.
+pub(crate) fn messages_to_acp_blocks(messages: &[ChatMessage]) -> Vec<ContentBlock> {
+    let mut blocks = Vec::new();
+    for msg in messages {
+        for attachment in &msg.attachments {
+            if attachment.media_type().is_image() {
+                blocks.push(ContentBlock::image(
+                    STANDARD.encode(attachment.bytes()),
+                    attachment.media_type().mime(),
+                ));
+            }
+        }
+        if let Some(text) = msg.content.as_deref()
+            && !text.is_empty()
+        {
+            blocks.push(ContentBlock::text(text));
+        }
+    }
+    blocks
+}
+
+/// Auto-select an approval option for `--yolo` (`SandboxMode::None`) sessions:
+/// prefer the first `allow_once` or `allow_always` option, falling back to the
+/// first option if none carries an allow kind, or `Cancelled` when empty.
+pub(crate) fn auto_approve_permission(options: &[PermissionOption]) -> PermissionOutcome {
+    let picked = options
+        .iter()
+        .find(|opt| {
+            matches!(
+                opt.kind,
+                PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
+            )
+        })
+        .or_else(|| options.first());
+    match picked {
+        Some(opt) => PermissionOutcome::Selected {
+            option_id: opt.option_id.clone(),
+        },
+        None => PermissionOutcome::Cancelled,
+    }
+}
+
+/// Format a concise user-facing prompt string for an incoming ACP
+/// `session/request_permission` `toolCall` payload.
+pub(crate) fn format_permission_question(tool_call: &Value) -> String {
+    let title = tool_call
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let kind = tool_call
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let detail = tool_call
+        .get("rawInput")
+        .and_then(|v| {
+            v.get("command")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| (!v.is_null()).then(|| v.to_string()))
+        })
+        .filter(|s| !s.trim().is_empty());
+
+    match (title.or(kind), detail) {
+        (Some(name), Some(input)) => format!("Allow ACP tool `{name}`?\n{input}"),
+        (Some(name), None) => format!("Allow ACP tool `{name}`?"),
+        (None, Some(input)) => format!("Allow ACP tool request?\n{input}"),
+        (None, None) => "Allow ACP tool request?".to_string(),
+    }
+}
+
+/// Resolve an incoming ACP `session/request_permission` request.
+///
+/// - In `--yolo` mode (`auto_approve == true`): immediately selects an allow
+///   option via [`auto_approve_permission`] without prompting.
+/// - In normal mode: forwards the question and options through `ask_queue`
+///   when attached (interactive TUI), mapping the user's chosen option back to
+///   [`PermissionOutcome::Selected`]. Returns [`PermissionOutcome::Cancelled`]
+///   on `Esc`/cancel, "Chat about this", dropped channel, empty options, or
+///   headless runs with no `AskQueue`.
+pub(crate) async fn resolve_acp_permission(
+    params: PermissionRequestParams,
+    auto_approve: bool,
+    ask_queue: Option<AskQueue>,
+) -> PermissionOutcome {
+    if auto_approve {
+        return auto_approve_permission(&params.options);
+    }
+    if params.options.is_empty() {
+        return PermissionOutcome::Cancelled;
+    }
+    let Some(queue) = ask_queue else {
+        return PermissionOutcome::Cancelled;
+    };
+
+    let shown: Vec<&PermissionOption> = params.options.iter().take(MAX_ASK_OPTIONS).collect();
+    let labels: Vec<String> = shown
+        .iter()
+        .map(|opt| {
+            let trimmed = opt.name.trim();
+            if trimmed.is_empty() {
+                opt.option_id.clone()
+            } else {
+                trimmed.to_string()
+            }
+        })
+        .collect();
+    let question = format_permission_question(&params.tool_call);
+
+    let (reply_tx, reply_rx) = oneshot::channel();
+    if queue
+        .send(AskRequest {
+            question,
+            options: labels,
+            reply: reply_tx,
+        })
+        .is_err()
+    {
+        return PermissionOutcome::Cancelled;
+    }
+
+    match reply_rx.await {
+        Ok(AskReply::Chosen { option, .. }) => {
+            if let Some(picked) = option.checked_sub(1).and_then(|idx| shown.get(idx)) {
+                PermissionOutcome::Selected {
+                    option_id: picked.option_id.clone(),
+                }
+            } else {
+                PermissionOutcome::Cancelled
+            }
+        }
+        Ok(AskReply::ChatAboutIt | AskReply::Cancelled) | Err(_) => PermissionOutcome::Cancelled,
+    }
+}
+
+/// Extract displayable text from an ACP `tool_call_update`'s `rawOutput` or
+/// `content` fields.
+pub(crate) fn format_acp_tool_output(
+    raw_output: Option<&Value>,
+    content: Option<&Value>,
+) -> String {
+    if let Some(raw) = raw_output
+        && !raw.is_null()
+    {
+        return match raw {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+    }
+    let Some(content) = content.filter(|v| !v.is_null()) else {
+        return String::new();
+    };
+    if let Some(s) = content.as_str() {
+        return s.to_string();
+    }
+    if let Some(items) = content.as_array() {
+        let mut parts = Vec::new();
+        for item in items {
+            if let Some(text) = item
+                .pointer("/content/text")
+                .or_else(|| item.get("text"))
+                .and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                parts.push(text.to_string());
+            }
+        }
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
+    }
+    content.to_string()
+}

@@ -1,0 +1,639 @@
+//! End-to-end tests for ACP-backed turns through `Agent::run` + `Mailbox`
+//! against an in-memory fake ACP server (`tokio::io::duplex`), plus Command
+//! Code API and ACP preset resolution.
+
+extern crate hrdr_test_support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use hrdr_agent::acp::{AcpClient, builtin_acp_presets};
+use hrdr_agent::{
+    Agent, AgentConfig, AgentEvent, BUILTIN_PROVIDERS, Envelope, Mailbox, ModelRef, PeerIdentity,
+    PeerMessage, Steer, builtin_provider,
+};
+use hrdr_llm::Role;
+use hrdr_tools::{AskQueue, AskReply, SandboxMode};
+use serde_json::{Value, json};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream,
+};
+
+fn make_duplex_pair() -> (
+    Arc<AcpClient>,
+    BufReader<tokio::io::ReadHalf<DuplexStream>>,
+    tokio::io::WriteHalf<DuplexStream>,
+) {
+    let (c2s_client, c2s_server) = tokio::io::duplex(64 * 1024);
+    let (s2c_server, s2c_client) = tokio::io::duplex(64 * 1024);
+    let client = Arc::new(AcpClient::from_io(BufReader::new(s2c_client), c2s_client));
+    let (server_read, _) = tokio::io::split(c2s_server);
+    let (_, server_write) = tokio::io::split(s2c_server);
+    (client, BufReader::new(server_read), server_write)
+}
+
+async fn read_json_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Option<Value> {
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).await.expect("read json line");
+    if n == 0 {
+        return None;
+    }
+    Some(serde_json::from_str(line.trim()).expect("valid json"))
+}
+
+async fn send_json_line<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) {
+    let mut bytes = serde_json::to_vec(value).expect("serialize json");
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await.expect("write json line");
+    writer.flush().await.expect("flush json line");
+}
+
+fn acp_agent_config(model: &str, sandbox: SandboxMode) -> AgentConfig {
+    AgentConfig {
+        model: model.parse::<ModelRef>().expect("valid model ref"),
+        sandbox,
+        session_sandbox: sandbox,
+        subagents: false,
+        memory: false,
+        ..Default::default()
+    }
+}
+
+async fn handle_init_and_session_new<R, W>(
+    server_in: &mut R,
+    server_out: &mut W,
+    session_id: &str,
+    current_model: &str,
+) where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let init = read_json_line(server_in).await.expect("initialize request");
+    assert_eq!(init["method"], "initialize");
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": init["id"],
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {},
+                "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+            }
+        }),
+    )
+    .await;
+
+    let created = read_json_line(server_in)
+        .await
+        .expect("session/new request");
+    assert_eq!(created["method"], "session/new");
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": created["id"],
+            "result": {
+                "sessionId": session_id,
+                "models": {
+                    "currentModelId": current_model,
+                    "availableModels": [
+                        { "modelId": current_model, "name": current_model },
+                        { "modelId": "model-b", "name": "Model B" }
+                    ]
+                }
+            }
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn acp_agent_turn_streams_events_persists_history_and_reuses_session_on_model_switch() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-1", "model-a").await;
+
+        // Turn 1: prompt with thought, text, tool call/update, usage_update, and prompt usage.
+        let prompt1 = read_json_line(&mut server_in).await.expect("prompt 1");
+        assert_eq!(prompt1["method"], "session/prompt");
+        assert_eq!(prompt1["params"]["sessionId"], "sess-1");
+        assert_eq!(prompt1["params"]["prompt"][0]["type"], "text");
+        let prompt1_text = prompt1["params"]["prompt"][0]["text"]
+            .as_str()
+            .expect("prompt 1 text");
+        assert!(
+            prompt1_text.ends_with("inspect repo"),
+            "prompt should carry user text: {prompt1_text}"
+        );
+
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-1",
+                    "update": {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": { "type": "text", "text": "thinking step" }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-1",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-1",
+                        "title": "Read Cargo.toml",
+                        "kind": "read",
+                        "status": "in_progress",
+                        "rawInput": { "path": "Cargo.toml" }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-1",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-1",
+                        "status": "completed",
+                        "rawOutput": "workspace ok"
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-1",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "All good." }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-1",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 1200,
+                        "size": 200000
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt1["id"],
+                "result": {
+                    "stopReason": "end_turn",
+                    "usage": {
+                        "inputTokens": 1200,
+                        "outputTokens": 45,
+                        "cachedReadTokens": 300,
+                        "thoughtTokens": 12
+                    }
+                }
+            }),
+        )
+        .await;
+
+        // Turn 2: after switching to agy://model-b, expect session/set_model without re-init.
+        let set_model = read_json_line(&mut server_in)
+            .await
+            .expect("session/set_model");
+        assert_eq!(set_model["method"], "session/set_model");
+        assert_eq!(set_model["params"]["sessionId"], "sess-1");
+        assert_eq!(set_model["params"]["modelId"], "model-b");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": set_model["id"],
+                "result": {}
+            }),
+        )
+        .await;
+
+        let prompt2 = read_json_line(&mut server_in).await.expect("prompt 2");
+        assert_eq!(prompt2["method"], "session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-1",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Second reply." }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt2["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("inspect repo")));
+    let mut events = Vec::new();
+    agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect("turn 1 succeeds");
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Reasoning(t) if t == "thinking step"))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Text(t) if t == "All good."))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolStart { id, name, .. } if id == "call-1" && name == "Read Cargo.toml"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolEnd { id, result, ok: true, .. }
+            if id == "call-1" && result == "workspace ok"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::Usage {
+            prompt_tokens: 1200,
+            completion_tokens: 45,
+            cached_prompt_tokens: Some(300),
+            reasoning_tokens: Some(12),
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::History(_))));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+    assert_eq!(agent.context_window(), Some(200_000));
+
+    let last = agent
+        .messages()
+        .last()
+        .expect("assistant message persisted");
+    assert_eq!(last.role, Role::Assistant);
+    assert_eq!(last.content.as_deref(), Some("All good."));
+    assert_eq!(last.reasoning_content.as_deref(), Some("thinking step"));
+
+    // Switch model on the same ACP provider: reuses session and calls session/set_model.
+    agent
+        .set_model_ref("agy://model-b".parse().expect("model-b"))
+        .expect("switch model");
+    mailbox.send(Envelope::user(Steer::plain("follow up")));
+    let mut events2 = Vec::new();
+    agent
+        .run(Arc::clone(&mailbox), |ev| events2.push(ev))
+        .await
+        .expect("turn 2 succeeds");
+    assert!(
+        events2
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Text(t) if t == "Second reply."))
+    );
+
+    server.await.expect("server task clean");
+}
+
+#[tokio::test]
+async fn acp_agent_turn_delivers_peer_message_with_untrusted_peer_framing() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-peer", "model-a").await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("peer prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        let text = prompt["params"]["prompt"][0]["text"]
+            .as_str()
+            .expect("peer prompt text");
+        assert!(
+            text.contains("[Peer message") && text.contains("source=\"peer agent\""),
+            "peer message sent to ACP must carry untrusted peer framing: {text}"
+        );
+        assert!(
+            text.contains("status check from sibling"),
+            "peer body must be preserved: {text}"
+        );
+
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-peer",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Acknowledged peer." }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    let sender = PeerIdentity {
+        session_id: "peer-123".to_string(),
+        session_name: "reviewer".to_string(),
+        agent: "main".to_string(),
+        cwd: "/tmp/repo".to_string(),
+        machine: None,
+        fingerprint: None,
+        harness: None,
+    };
+    mailbox.send(Envelope::peer(PeerMessage {
+        sender,
+        body: "status check from sibling".to_string(),
+        attachments: Vec::new(),
+    }));
+
+    let mut events = Vec::new();
+    agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect("peer ACP turn succeeds");
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PeerDelivered { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Text(t) if t == "Acknowledged peer."))
+    );
+    server.await.expect("server task clean");
+}
+
+#[tokio::test]
+async fn acp_permission_request_prompts_ask_queue_in_normal_mode_and_auto_approves_in_yolo() {
+    // 1. Normal mode: forwards permission prompt through AskQueue and returns selected optionId.
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct normal ACP agent");
+    agent.set_acp_client(client);
+    let (ask_queue, mut ask_rx) = AskQueue::channel();
+    agent.set_ask_queue(Some(ask_queue));
+
+    let ask_responder = tokio::spawn(async move {
+        let req = ask_rx.recv().await.expect("ask request received");
+        assert!(
+            req.question.contains("Run tests"),
+            "question should mention tool title: {}",
+            req.question
+        );
+        assert_eq!(req.options, vec!["Reject once", "Allow once"]);
+        req.reply
+            .send(AskReply::Chosen {
+                option: 2,
+                text: "Allow once".to_string(),
+            })
+            .expect("send ask reply");
+    });
+
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-perm", "model-a").await;
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "sess-perm",
+                    "toolCall": { "title": "Run tests", "rawInput": { "command": "cargo test" } },
+                    "options": [
+                        { "optionId": "deny-1", "name": "Reject once", "kind": "reject_once" },
+                        { "optionId": "allow-1", "name": "Allow once", "kind": "allow_once" }
+                    ]
+                }
+            }),
+        )
+        .await;
+        let perm_reply = read_json_line(&mut server_in)
+            .await
+            .expect("permission reply");
+        assert_eq!(perm_reply["id"], 99);
+        assert_eq!(perm_reply["result"]["outcome"]["outcome"], "selected");
+        assert_eq!(perm_reply["result"]["outcome"]["optionId"], "allow-1");
+
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("run tests")));
+    agent
+        .run(Arc::clone(&mailbox), |_| {})
+        .await
+        .expect("normal permission turn succeeds");
+    ask_responder.await.expect("ask responder clean");
+    server.await.expect("normal server clean");
+
+    // 2. Yolo mode: auto-selects allow_once without prompting AskQueue.
+    let (yolo_client, mut yolo_in, mut yolo_out) = make_duplex_pair();
+    let mut yolo_agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::None))
+        .expect("construct yolo ACP agent");
+    yolo_agent.set_acp_client(yolo_client);
+    let (yolo_ask_queue, mut yolo_ask_rx) = AskQueue::channel();
+    yolo_agent.set_ask_queue(Some(yolo_ask_queue));
+
+    let yolo_server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut yolo_in, &mut yolo_out, "sess-yolo", "model-a").await;
+        let prompt = read_json_line(&mut yolo_in).await.expect("yolo prompt");
+        send_json_line(
+            &mut yolo_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 100,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "sess-yolo",
+                    "toolCall": { "title": "Run shell" },
+                    "options": [
+                        { "optionId": "deny-1", "name": "Reject once", "kind": "reject_once" },
+                        { "optionId": "allow-always", "name": "Allow always", "kind": "allow_always" }
+                    ]
+                }
+            }),
+        )
+        .await;
+        let perm_reply = read_json_line(&mut yolo_in)
+            .await
+            .expect("yolo permission reply");
+        assert_eq!(perm_reply["id"], 100);
+        assert_eq!(perm_reply["result"]["outcome"]["outcome"], "selected");
+        assert_eq!(perm_reply["result"]["outcome"]["optionId"], "allow-always");
+
+        send_json_line(
+            &mut yolo_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    mailbox.send(Envelope::user(Steer::plain("run shell")));
+    yolo_agent
+        .run(Arc::clone(&mailbox), |_| {})
+        .await
+        .expect("yolo permission turn succeeds");
+    assert!(
+        yolo_ask_rx.try_recv().is_err(),
+        "yolo mode must not prompt AskQueue"
+    );
+    yolo_server.await.expect("yolo server clean");
+}
+
+#[tokio::test]
+async fn cancelling_an_in_flight_acp_turn_sends_session_cancel() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+
+    let (prompt_received_tx, prompt_received_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-cancel", "model-a")
+            .await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        let _ = prompt_received_tx.send(());
+
+        // Expect a session/cancel notification when the turn task is aborted.
+        let cancel = tokio::time::timeout(Duration::from_secs(5), read_json_line(&mut server_in))
+            .await
+            .expect("timed out waiting for session/cancel")
+            .expect("cancel frame");
+        assert_eq!(cancel["method"], "session/cancel");
+        assert!(cancel.get("id").is_none(), "cancel must be a notification");
+        assert_eq!(cancel["params"]["sessionId"], "sess-cancel");
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("long running task")));
+
+    let turn = tokio::spawn(async move {
+        let _ = agent.run(mailbox, |_| {}).await;
+    });
+
+    prompt_received_rx
+        .await
+        .expect("server received session/prompt");
+    turn.abort();
+    let _ = turn.await;
+
+    server.await.expect("server observed session/cancel");
+}
+
+#[test]
+fn command_code_api_and_acp_presets_resolve_in_config() {
+    assert!(BUILTIN_PROVIDERS.contains(&"command-code"));
+
+    let cfg = AgentConfig::default();
+    let api = cfg
+        .resolve_provider("command-code")
+        .expect("command-code API preset resolves");
+    assert_eq!(api.base_url, "https://api.commandcode.ai/provider/v1");
+    assert_eq!(api.key_env.as_deref(), Some("COMMAND_CODE_API_KEY"));
+    assert!(api.remote);
+    assert!(api.acp.is_none());
+    assert_eq!(
+        builtin_provider("command-code").map(|p| p.base_url),
+        Some("https://api.commandcode.ai/provider/v1".to_string())
+    );
+
+    let acp_provider = cfg
+        .resolve_provider("command-code-acp")
+        .expect("command-code-acp resolves");
+    let spec = acp_provider
+        .acp
+        .expect("command-code-acp resolves as an ACP spec");
+    assert_eq!(spec.name, "command-code-acp");
+    #[cfg(windows)]
+    assert_eq!(spec.command, "cmdc");
+    #[cfg(not(windows))]
+    assert_eq!(spec.command, "cmd");
+    assert_eq!(spec.args, vec!["acp".to_string()]);
+    assert_eq!(
+        cfg.resolve_acp_provider("command-code-acp"),
+        Some(spec.clone())
+    );
+    assert!(builtin_acp_presets().contains(&spec));
+}

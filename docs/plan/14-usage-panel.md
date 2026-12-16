@@ -1,8 +1,7 @@
 # 14 — Unified `/usage` panel & per-agent provider usage
 
 Status: **planned** (recorded 2026-12-16). Builds on `hrdr`'s existing session
-cost tracking, status-line `QuotaSnapshot`, and
-[13 — ACP providers & models in `hrdr`](13-acp-providers.md).
+cost tracking, status-line `QuotaSnapshot`, and plan 13 (shipped).
 
 ## Goal
 

@@ -466,14 +466,15 @@ either dead key is refused at startup, with the line that replaces it.
 
 Built-in presets:
 
-| Provider               | Endpoint                       | API key env          |
-| ---------------------- | ------------------------------ | -------------------- |
-| `zen` / `opencode`     | `https://opencode.ai/zen/v1`   | `OPENCODE_API_KEY`   |
-| `openai`               | `https://api.openai.com/v1`    | `OPENAI_API_KEY`     |
-| `openrouter`           | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
-| `claude` / `anthropic` | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY`  |
-| `deepseek`             | `https://api.deepseek.com`     | `DEEPSEEK_API_KEY`   |
-| `local` / `infr`       | `http://localhost:8080/v1`     | `HRDR_API_KEY`       |
+| Provider               | Endpoint                                 | API key env            |
+| ---------------------- | ---------------------------------------- | ---------------------- |
+| `zen` / `opencode`     | `https://opencode.ai/zen/v1`             | `OPENCODE_API_KEY`     |
+| `openai`               | `https://api.openai.com/v1`              | `OPENAI_API_KEY`       |
+| `openrouter`           | `https://openrouter.ai/api/v1`           | `OPENROUTER_API_KEY`   |
+| `claude` / `anthropic` | `https://api.anthropic.com/v1`           | `ANTHROPIC_API_KEY`    |
+| `deepseek`             | `https://api.deepseek.com`               | `DEEPSEEK_API_KEY`     |
+| `command-code`         | `https://api.commandcode.ai/provider/v1` | `COMMAND_CODE_API_KEY` |
+| `local` / `infr`       | `http://localhost:8080/v1`               | `HRDR_API_KEY`         |
 
 (`claude` / `anthropic` talks to Anthropic's **native Messages API**
 (`/v1/messages`, `x-api-key` auth) rather than its OpenAI-compat endpoint — that
@@ -614,6 +615,34 @@ tries, in order:
 
 Set `context_window` explicitly to override detection entirely. It drives the
 status bar's "X of Y" and the auto-compaction threshold.
+
+### ACP providers
+
+Any **Agent Client Protocol (ACP)** agent can be selected as a regular provider
+via `--model <provider>://<model>` or `/model`, inheriting `hrdr`'s TUI,
+headless mode, transcript persistence, peer messaging, and `ask` permission
+prompts (or automatic approval under `--yolo`).
+
+Built-in presets are auto-detected when their binary is on `PATH`:
+
+| Preset             | Command                   |
+| ------------------ | ------------------------- |
+| `agy`              | `agy acp`                 |
+| `opencode-acp`     | `opencode acp`            |
+| `gemini-acp`       | `gemini --acp`            |
+| `claude-acp`       | `claude-agent-acp`        |
+| `codex-acp`        | `codex-acp`               |
+| `command-code-acp` | `cmd acp` (`cmdc` on Win) |
+
+To configure a custom ACP binary (or override a built-in preset), add a
+`[providers.<name>]` table with `kind = "acp"`:
+
+```toml
+[providers.my-acp]
+kind = "acp"
+command = "my-agent-acp"
+args = ["--stdio"]
+```
 
 ### Context management
 

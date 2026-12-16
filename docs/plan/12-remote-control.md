@@ -3,8 +3,7 @@
 Status: **planned** (recorded 2026-12-16). Builds on the shipped messaging seam
 (plan 01), Ed25519 trust chain + Noise IK transport (plan 03), and cross-harness
 identity (plan 10). Works with every `hrdr` session — including ACP-backed
-sessions once [13 — ACP providers](13-acp-providers.md) lands — with zero
-per-harness plugin repos.
+sessions (building on plan 13 (shipped)) — with zero per-harness plugin repos.
 
 ## Goal
 
@@ -25,8 +24,8 @@ approvals.
    open.
 3. **One protocol (`hrdr` ↔ `hrdr hub`), no external plugin repos.** External
    harnesses (`agy`, OpenCode, Gemini CLI, Claude Code, Codex) are hosted inside
-   `hrdr` via [13 — ACP providers](13-acp-providers.md) rather than maintaining
-   separate per-harness hub plugins.
+   `hrdr` via plan 13 (shipped) rather than maintaining separate per-harness hub
+   plugins.
 
 ## Trust boundary: peer messaging vs `/remote-control`
 
