@@ -67,3 +67,8 @@ phase file says what is intended, in what order, and what is still open; the
   per-focused-agent status bar metrics, and `/usage` TUI page (keeping `/cost`
   as an alias) showing subscription progress bars, prepaid API balances (e.g.
   DeepSeek), and weekly/monthly metered API spend across all connected providers
+- [15 — Native-feeling ACP integration](15-acp-native-integration.md) — planned
+  (2026-12-16) — in-process `hrdr` MCP bridge (`session/new.mcpServers` for peer
+  messaging, `AgentRegistry` sub-agents, and `[[mcp]]` forwarding),
+  `session/load` resume, `Plan` → TODO panel sync, `session/set_mode`, and ACP
+  slash command / diff parity
