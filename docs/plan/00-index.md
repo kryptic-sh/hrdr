@@ -9,8 +9,13 @@ phase file says what is intended, in what order, and what is still open; the
   `crates/hrdr-agent/src/seam.rs`, `SteeringQueue` removed, `drain_background`
   and inbound `local_ipc` delivering onto `Mailbox`, and cross-transport seam
   tests
-- [03 — Peer messaging across machines](03-remote-messaging.md) — discussion; 01
-  shipped
+- 03 — Peer messaging across machines — shipped 2026-12-16 — Ed25519
+  install/session/child trust chain and `SignedEnvelope` with receiver-side
+  verification and `RequestDedupe`, TCP + Noise IK `NetworkListener` /
+  `NetworkTransport` with deterministic X25519 keys and loopback tokens,
+  `[[peers]]` config / `pair_peer_in_config` / two-source discovery, and durable
+  owner-only `Outbox` with 10 s delivery wait, retry loop, and 30-day TTL (SSH
+  exec NAT fallback and chunked binary attachments deferred to the backlog)
 - [04 — Background shell panel](04-background-panel.md) — in progress — slices 1
   and 2 shipped; presentation (keyboard selection, live popup, view scope) open
 - [05 — Custom status line, usage and hudr](05-statusline-usage.md) — shipped
@@ -34,10 +39,14 @@ phase file says what is intended, in what order, and what is still open; the
   no deadline, opted out of the untrusted-content envelope, headless fallback)
   and full-page TUI `AskModal` with `"Chat about this"`, hover, and `Esc`/`[X]`
   cancel
-- [10 — Messaging across harnesses](10-cross-harness-messaging.md) — planned
-  (2026-12-13) — blocked on 01 and 03; an adapter per harness over the same
-  authenticated envelope, so hrdr, Claude Code, Codex and antigravity sessions
-  can address each other
+- 10 — Messaging across harnesses — shipped 2026-12-16 — `Harness` (`hrdr`,
+  `claude`, `codex`, `agy`) bound into `SessionDescriptor` v2,
+  `SessionCertificate`, `SignedEnvelope`, and `PeerIdentity.harness`, with
+  `DeliveryShape` (`wake`, `prompt_boundary`) derived via
+  `Harness::delivery_shape()` and surfaced as `"delivery"` in `sessions`,
+  `hrdr __peer` (`list`, `send`, `mcp`, `drain`), stdio MCP adapter (`sessions`,
+  `message_session`, `drain_inbox`), Codex `codex queue` inbound wake forwarder,
+  and owner-only prompt-boundary inbox spool
 - 11 — Releasing sub-agents — shipped 2026-12-14 — `AgentRegistry::release`, the
   `task_release` tool (`{ id?, all? }`), the sub-agent retention reminder on
   `BackgroundKind::Task` deliveries, and view-only restored-row pane fallback

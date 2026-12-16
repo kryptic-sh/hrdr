@@ -484,28 +484,20 @@ push each verified slice to `main` before proceeding to the next slice.
    `task_peer_access`, sub-agent `sessions`/`message_session`, and
    `AgentEvent::PeerRelayed` notices) shipped; only item 1's cross-session
    sub-agent peer parity remains for item 7.
-7. **Authenticated agent-to-agent messaging.** Decisions recorded:
-   install→session→child Ed25519 chain, `0600` install key in the config
-   directory, signed envelope on every transport, TCP+Noise IK first, configured
-   peers + presence broadcast, `[[peers]]` trust store, text only
-   (`text/markdown` default; attachments later). Signing starts on the local
-   pipe too, so every transport uses the same signed envelope from the first
-   slice. Envelopes name the sender (session id, agent id, machine, key
-   fingerprint) and the recipient in the signed data, so a valid message cannot
-   be re-aimed. The receiver verifies machine key → session certificate → agent
-   certificate → message signature, checks the certificate's agent id against
-   `from.agent`, dedupes by request id before the message enters any queue, and
-   shows the verified identity as provenance rather than the claimed
-   `SessionRef`. A changed fingerprint refuses by default, and an explicit
-   re-pair showing old and new is the only way through. Discovery never implies
-   trust: the user asks the session to authenticate with a discovered peer, and
-   that fingerprint confirmation pairs it; only pairing persists a peer. A send
-   goes to a durable outbox first and the caller waits up to 10 s (delivered →
-   sent; not delivered → the result names the offline peer, says it is queued,
-   and it is retried when the peer returns). Undelivered entries expire 30 days;
-   there is no relay. Nothing implemented; starts after plan 01. Still open:
-   same-machine token handshake vs key-only, and the attachment channel shape
-   (`docs/plan/03-remote-messaging.md`).
+7. **Authenticated agent-to-agent messaging — deferred follow-ups.** Core
+   Ed25519 trust chain, `SignedEnvelope`, TCP + Noise IK (`NetworkTransport` /
+   `NetworkListener`), `[[peers]]` config/pairing/discovery, durable `Outbox`,
+   and cross-harness adapters shipped (2026-12-16). Two items deferred from the
+   original plan remain open:
+   - **SSH exec fallback transport for remote peers behind NAT** (deferred from
+     Plan 03 Step 4): remote peer delivery currently requires direct TCP + Noise
+     IK reachability (`NetworkTransport` / `NetworkListener`). Add an SSH exec
+     transport fallback for peers behind NAT or firewalls where direct TCP is
+     unreachable.
+   - **Chunked binary attachments over peer messaging** (deferred from Plan 03
+     Step 6): `SignedEnvelope` currently carries `text/*` payloads only
+     (`content_type` defaulting to `text/markdown`). Design and implement a
+     chunked binary attachment channel over the authenticated peer transport.
 8. **`git branch -D` guard.** `branch -D`/`--delete --force` is still blocked
    (`crates/hrdr-tools/src/guardrails.rs:228-244`). Plain `-d` is the intended
    safe path: git deletes a fully pushed branch itself — its commits are on the

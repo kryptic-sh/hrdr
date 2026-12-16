@@ -6,8 +6,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **Signed peer messaging wire and registration formats (`SessionDescriptor` v2,
+  local IPC messaging protocol v3).** `SessionDescriptor` (local IPC registry)
+  bumped from v1 to v2 with a `harness: Harness` field, and the local IPC
+  messaging protocol bumped from v1 to v3 to require Ed25519-signed envelopes
+  (`SignedEnvelope`) binding `Harness`. (`crates/hrdr-tools`,
+  `crates/hrdr-agent`).
+
 ### Added
 
+- **Ed25519 install/session/child trust chain and signed peer envelopes.** Added
+  `InstallKey`, `SessionKey`, `ChildKey`, and `SignedEnvelope` (with
+  `request_id` and `content_type` defaulting to `text/markdown`), receiver-side
+  signature-chain verification and bounded `RequestDedupe` on local IPC, and
+  verified `PeerIdentity.{machine, fingerprint}` provenance.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
+- **TCP + Noise IK peer transport and OS-user loopback tokens.** Implemented a
+  length-prefixed, multi-chunk TCP + Noise IK (`snow`) transport implementing
+  `seam::Transport` (`NetworkListener`, `NetworkTransport`) with deterministic
+  X25519 key derivation from `InstallKey`, mutual static-key pinning, and
+  single-use OS-user loopback tokens issued over `local_ipc`.
+  (`crates/hrdr-agent`).
+- **Remote peer config, pairing, and two-source discovery.** Added `[[peers]]`
+  configuration and validation (off by default), `pair_peer_in_config` with
+  derived fingerprints, changed-fingerprint refusal, and explicit re-pair via
+  `toml_edit`, two-source peer discovery (Noise IK candidate probing plus
+  best-effort UDP presence beacons), and remote peer `online: true/false`
+  listing in `sessions`. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **Durable on-disk peer outbox and remote `message_session` delivery.** Added
+  an owner-only on-disk `Outbox` with a 10 s delivery wait, offline queuing, a
+  background retry loop preserving fixed `request_id` deduplication, 30-day TTL
+  expiry, and remote peer sending in `message_session`. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`).
+- **Cross-harness peer messaging, `hrdr __peer` CLI, and stdio MCP adapter.**
+  Added `Harness` (`hrdr`, `claude`, `codex`, `agy`) bound into
+  `SessionDescriptor` v2, `SessionCertificate`, `SignedEnvelope`, and
+  `PeerIdentity.harness`, with `DeliveryShape` (`wake`, `prompt_boundary`)
+  derived via `Harness::delivery_shape()` and surfaced as `"delivery"` in
+  `sessions` discovery output; the hidden `hrdr __peer` CLI (`list`, `send`,
+  `mcp`, `drain`); a stdio MCP adapter server exposing `sessions`,
+  `message_session`, and `drain_inbox`; a Codex `codex queue` inbound wake
+  forwarder; and an owner-only prompt-boundary inbox spool.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
 - **Same-session sibling sub-agent peer DMs (`task_peer_access`,
   `AgentEvent::PeerRelayed`).** Added `AgentEntry.peer_access` (off by default
   and cleared automatically when a sub-agent settles, is cancelled, or is
