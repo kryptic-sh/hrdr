@@ -95,18 +95,14 @@ identity and transport primitives, but have strictly different provenance:
    `hrdr hub` for viewing all sessions across machines, streaming live turns,
    sending prompts, answering `ask` / approvals, and cancelling runs.
 
-## Open questions
+## Decisions (2026-12-16)
 
-1. **End-to-end encryption through an untrusted hub:** when running `hrdr hub`
-   on the user's own Tailscale box, TLS (`tailscale serve`) + Noise IK to the
-   hub is sufficient and lets the hub index/replay transcripts. Decide whether
-   an optional E2EE mode (browser/phone ↔ `hrdr` session) is ever needed for
-   publicly hosted relays.
-2. **Offline / sleeping sessions:** decide whether `hrdr hub` shows recently
-   disconnected sessions as `offline` with their last snapshot (and optional
-   queued prompt on reconnect) or only live connected sessions.
-3. **Per-session hub links vs local leader multiplexing:** each `hrdr` session
-   can maintain its own lightweight outbound link to the hub (simplest, zero
-   local leader dependency), or multiplex through the local machine's
-   opportunistic leader. Per-session outbound links are recommended for
-   simplicity and fault isolation.
+1. **Encryption model:** Tailscale TLS (`tailscale serve`) + Noise IK node links
+   to the self-hosted hub for v1 (no extra browser-to-node E2EE), allowing the
+   hub to index and serve recent transcript catch-up to newly opened web/mobile
+   tabs.
+2. **Disconnected / sleeping sessions:** `hrdr hub` keeps recently disconnected
+   sessions visible as `offline` with their last snapshot rather than vanishing
+   immediately.
+3. **Connection topology:** each `hrdr` session maintains its own lightweight
+   outbound link to the hub for simplicity and fault isolation.
