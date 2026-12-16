@@ -4,6 +4,7 @@
 //! binary (`agy acp`, `opencode acp`, `gemini --acp`, `claude-agent-acp`,
 //! `codex-acp`, or a custom command).
 
+pub(crate) mod mcp_bridge;
 pub mod protocol;
 pub(crate) mod session;
 
@@ -196,9 +197,21 @@ impl AcpClient {
 
     /// Create a new ACP session rooted at `cwd`.
     pub async fn session_new(&self, cwd: &Path) -> Result<SessionNewResult, AcpError> {
+        self.session_new_with_options(cwd, Vec::new(), None).await
+    }
+
+    /// Create a new ACP session rooted at `cwd`, attaching `mcp_servers` and
+    /// optional protocol extension `_meta`.
+    pub async fn session_new_with_options(
+        &self,
+        cwd: &Path,
+        mcp_servers: Vec<Value>,
+        meta: Option<Value>,
+    ) -> Result<SessionNewResult, AcpError> {
         let params = SessionNewParams {
             cwd: cwd.to_string_lossy().into_owned(),
-            mcp_servers: Vec::new(),
+            mcp_servers,
+            meta,
         };
         self.call("session/new", &params).await
     }
@@ -215,10 +228,22 @@ impl AcpClient {
         session_id: &str,
         cwd: &Path,
     ) -> Result<SessionLoadResult, AcpError> {
+        self.session_load_with_mcp(session_id, cwd, Vec::new())
+            .await
+    }
+
+    /// Load an existing ACP session rooted at `cwd` via `session/load`,
+    /// attaching `mcp_servers`.
+    pub async fn session_load_with_mcp(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+        mcp_servers: Vec<Value>,
+    ) -> Result<SessionLoadResult, AcpError> {
         let params = SessionLoadParams {
             session_id: session_id.to_string(),
             cwd: cwd.to_string_lossy().into_owned(),
-            mcp_servers: Vec::new(),
+            mcp_servers,
         };
         let result: Option<SessionLoadResult> = self.call("session/load", &params).await?;
         Ok(result.unwrap_or_default())
@@ -231,10 +256,22 @@ impl AcpClient {
         session_id: &str,
         cwd: &Path,
     ) -> Result<SessionLoadResult, AcpError> {
+        self.session_resume_with_mcp(session_id, cwd, Vec::new())
+            .await
+    }
+
+    /// Resume an existing ACP session rooted at `cwd` via `session/resume`
+    /// without replaying prior history, attaching `mcp_servers`.
+    pub async fn session_resume_with_mcp(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+        mcp_servers: Vec<Value>,
+    ) -> Result<SessionLoadResult, AcpError> {
         let params = SessionResumeParams {
             session_id: session_id.to_string(),
             cwd: cwd.to_string_lossy().into_owned(),
-            mcp_servers: Vec::new(),
+            mcp_servers,
         };
         let result: Option<SessionLoadResult> = self.call("session/resume", &params).await?;
         Ok(result.unwrap_or_default())
@@ -1691,6 +1728,46 @@ mod tests {
         };
         assert!(!resume_bool.supports_load_session());
         assert!(resume_bool.supports_resume_session());
+    }
+
+    #[test]
+    fn initialize_result_capability_helpers_detect_mcp_and_antigravity_append() {
+        let empty = InitializeResult::default();
+        assert!(!empty.supports_http_mcp());
+        assert!(!empty.supports_sse_mcp());
+        assert!(!empty.supports_antigravity_system_prompt_append());
+
+        let caps_meta: InitializeResult = serde_json::from_value(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "mcpCapabilities": { "http": true, "sse": false },
+                "_meta": {
+                    "antigravity": {
+                        "systemPrompt": { "append": true }
+                    }
+                }
+            }
+        }))
+        .expect("deserialize initialize result");
+        assert!(caps_meta.supports_http_mcp());
+        assert!(!caps_meta.supports_sse_mcp());
+        assert!(caps_meta.supports_antigravity_system_prompt_append());
+
+        let top_meta: InitializeResult = serde_json::from_value(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "mcpCapabilities": { "sse": true }
+            },
+            "_meta": {
+                "antigravity": {
+                    "systemPrompt": { "append": true }
+                }
+            }
+        }))
+        .expect("deserialize initialize result with top-level _meta");
+        assert!(!top_meta.supports_http_mcp());
+        assert!(top_meta.supports_sse_mcp());
+        assert!(top_meta.supports_antigravity_system_prompt_append());
     }
 
     #[tokio::test]

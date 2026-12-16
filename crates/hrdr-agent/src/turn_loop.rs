@@ -1405,11 +1405,59 @@ impl Agent {
         };
         let init = client.initialize().await?;
 
+        let mut mcp_servers = Vec::new();
+        let mcp_bridge = if init.supports_http_mcp() {
+            match acp::mcp_bridge::AcpMcpBridge::start(&self.tools, self.ctx.clone()).await {
+                Ok(Some(bridge)) => {
+                    mcp_servers.push(bridge.acp_server_entry());
+                    Some(bridge)
+                }
+                Ok(None) => None,
+                Err(err) => {
+                    on_event(AgentEvent::Notice(format!(
+                        "ACP hrdr MCP bridge failed to start ({err}); continuing without bridged hrdr tools"
+                    )));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        for entry in acp::mcp_bridge::forward_user_mcp_servers(
+            &self.mcp_configs,
+            init.supports_http_mcp(),
+            init.supports_sse_mcp(),
+        ) {
+            if mcp_bridge.is_some()
+                && entry.get("name").and_then(serde_json::Value::as_str) == Some("hrdr")
+            {
+                continue;
+            }
+            mcp_servers.push(entry);
+        }
+        let session_new_meta = if init.supports_antigravity_system_prompt_append() {
+            mcp_bridge.as_ref().map(|bridge| {
+                serde_json::json!({
+                    "antigravity": {
+                        "systemPrompt": {
+                            "append": bridge.system_prompt_append_hint(),
+                        }
+                    }
+                })
+            })
+        } else {
+            None
+        };
+
         let resumed = match self.pending_acp_resume.take() {
             Some(saved) if saved.provider == spec.name => {
                 if init.supports_resume_session() {
                     match client
-                        .session_resume(&saved.session_id, &self.ctx.cwd)
+                        .session_resume_with_mcp(
+                            &saved.session_id,
+                            &self.ctx.cwd,
+                            mcp_servers.clone(),
+                        )
                         .await
                     {
                         Ok(loaded) => Some((saved.session_id, loaded.models)),
@@ -1426,7 +1474,14 @@ impl Agent {
                         }
                     }
                 } else if init.supports_load_session() {
-                    match client.session_load(&saved.session_id, &self.ctx.cwd).await {
+                    match client
+                        .session_load_with_mcp(
+                            &saved.session_id,
+                            &self.ctx.cwd,
+                            mcp_servers.clone(),
+                        )
+                        .await
+                    {
                         Ok(loaded) => Some((saved.session_id, loaded.models)),
                         Err(acp::AcpError::Rpc(err)) => {
                             on_event(AgentEvent::Notice(format!(
@@ -1450,7 +1505,9 @@ impl Agent {
         let (session_id, models) = match resumed {
             Some((session_id, models)) => (session_id, models),
             None => {
-                let created = client.session_new(&self.ctx.cwd).await?;
+                let created = client
+                    .session_new_with_options(&self.ctx.cwd, mcp_servers, session_new_meta)
+                    .await?;
                 (created.session_id, created.models)
             }
         };
@@ -1471,6 +1528,7 @@ impl Agent {
             client: Arc::clone(&client),
             session_id: session_id.clone(),
             model_id,
+            _mcp_bridge: mcp_bridge,
         });
         Ok((client, session_id))
     }

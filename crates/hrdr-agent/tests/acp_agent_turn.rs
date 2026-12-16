@@ -4,13 +4,14 @@
 
 extern crate hrdr_test_support;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use hrdr_agent::acp::{AcpClient, builtin_acp_presets};
 use hrdr_agent::{
-    Agent, AgentConfig, AgentEvent, BUILTIN_PROVIDERS, Envelope, Mailbox, ModelRef, PeerIdentity,
-    PeerMessage, PersistedAcpSession, Steer, builtin_provider,
+    Agent, AgentConfig, AgentEvent, BUILTIN_PROVIDERS, Envelope, Mailbox, McpServerConfig,
+    ModelRef, PeerIdentity, PeerMessage, PersistedAcpSession, Steer, builtin_provider,
 };
 use hrdr_llm::Role;
 use hrdr_tools::{AskQueue, AskReply, SandboxMode};
@@ -1049,6 +1050,184 @@ async fn acp_agent_preserves_pending_binding_and_propagates_error_on_session_loa
         agent.acp_session_binding(),
         Some(persisted),
         "transport EOF must preserve pending ACP session binding for retry"
+    );
+    server.await.expect("server task clean");
+}
+
+#[tokio::test]
+async fn acp_agent_passes_hrdr_mcp_bridge_user_mcp_servers_and_antigravity_prompt_append() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut cfg = acp_agent_config("agy://model-a", SandboxMode::Write);
+    cfg.subagents = true;
+    let mut env = HashMap::new();
+    env.insert("FOO".to_string(), "bar".to_string());
+    cfg.mcp.push(McpServerConfig {
+        name: "docs".to_string(),
+        command: Some("docs-mcp".to_string()),
+        args: vec!["--stdio".to_string()],
+        env,
+        url: None,
+        transport: None,
+        headers: HashMap::new(),
+        disabled: false,
+    });
+    let mut agent = Agent::new(cfg).expect("construct ACP agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        let init = read_json_line(&mut server_in).await.expect("initialize");
+        assert_eq!(init["method"], "initialize");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "mcpCapabilities": { "http": true },
+                        "_meta": {
+                            "antigravity": {
+                                "systemPrompt": { "append": true }
+                            }
+                        }
+                    },
+                    "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+                }
+            }),
+        )
+        .await;
+
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        let mcp_servers = created["params"]["mcpServers"]
+            .as_array()
+            .expect("mcpServers array");
+        assert_eq!(mcp_servers.len(), 2);
+
+        let hrdr_entry = &mcp_servers[0];
+        assert_eq!(hrdr_entry["type"], "http");
+        assert_eq!(hrdr_entry["name"], "hrdr");
+        let bridge_url = hrdr_entry["url"].as_str().expect("bridge url").to_string();
+        assert!(bridge_url.starts_with("http://127.0.0.1:") && bridge_url.ends_with("/mcp"));
+        assert_eq!(hrdr_entry["headers"][0]["name"], "Authorization");
+        let bridge_auth = hrdr_entry["headers"][0]["value"]
+            .as_str()
+            .expect("bridge auth header")
+            .to_string();
+        assert!(bridge_auth.starts_with("Bearer "));
+
+        let docs_entry = &mcp_servers[1];
+        assert_eq!(
+            *docs_entry,
+            json!({
+                "name": "docs",
+                "command": "docs-mcp",
+                "args": ["--stdio"],
+                "env": [{ "name": "FOO", "value": "bar" }]
+            })
+        );
+
+        let append_prompt = created["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+            .as_str()
+            .expect("antigravity systemPrompt append");
+        assert!(
+            append_prompt.contains("hrdr") && append_prompt.contains("agent"),
+            "append hint should describe bridged hrdr tools: {append_prompt}"
+        );
+
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-mcp",
+                    "models": {
+                        "currentModelId": "model-a",
+                        "availableModels": [
+                            { "modelId": "model-a", "name": "Model A" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+
+        // Call tools/list on the live loopback MCP bridge during the turn.
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build reqwest client");
+        let resp = http
+            .post(&bridge_url)
+            .header("Authorization", &bridge_auth)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list"
+            }))
+            .send()
+            .await
+            .expect("bridge tools/list request");
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: Value = resp.json().await.expect("bridge tools/list json");
+        let tool_names: Vec<&str> = body["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(
+            tool_names.contains(&"agent"),
+            "expected `agent` in bridged tools: {tool_names:?}"
+        );
+        assert!(
+            !tool_names.contains(&"read"),
+            "non-bridged `read` tool must not be exposed: {tool_names:?}"
+        );
+
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-mcp",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Bridge verified." }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("check mcp bridge")));
+    let mut events = Vec::new();
+    agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect("ACP turn with MCP bridge succeeds");
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Text(t) if t == "Bridge verified."))
     );
     server.await.expect("server task clean");
 }

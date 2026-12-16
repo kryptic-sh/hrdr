@@ -650,6 +650,7 @@ impl Agent {
             project_docs,
             project_docs_changed,
             mcp_configs: config.mcp,
+            mcp_connected: false,
             mcp_clients: Vec::new(),
             agent_prompt: config.agent_prompt,
             memory_enabled: config.memory,
@@ -697,9 +698,14 @@ impl Agent {
     /// system prompt so they're listed. Resilient: a server that fails to start
     /// or handshake is skipped. Returns one human-readable status line per
     /// server (for the frontend to surface). Call once, after [`Self::new`],
-    /// before the first turn; a second call is a no-op (configs are consumed).
+    /// before the first turn; a second call is a no-op (guarded by
+    /// `mcp_connected`, while `mcp_configs` stays intact for ACP forwarding).
     pub async fn connect_mcp(&mut self) -> Vec<String> {
-        let configs = std::mem::take(&mut self.mcp_configs);
+        if self.mcp_connected {
+            return Vec::new();
+        }
+        self.mcp_connected = true;
+        let configs = self.mcp_configs.clone();
         let mut notices = Vec::new();
         for cfg in &configs {
             if cfg.disabled {

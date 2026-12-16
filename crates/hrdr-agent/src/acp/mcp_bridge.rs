@@ -1,0 +1,828 @@
+//! In-process loopback HTTP MCP bridge for exposing `hrdr`-specific session and
+//! sub-agent orchestration tools to an ACP agent, plus forwarding helpers for
+//! user-configured `[[mcp]]` servers.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use hrdr_tools::{Tool, ToolContext, ToolRegistry};
+use rand::RngExt as _;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+
+use super::{jsonrpc_error, jsonrpc_result};
+use crate::McpServerConfig;
+
+/// Allowlisted `hrdr` orchestration tools bridged to ACP servers over loopback
+/// HTTP MCP. Built-in file/shell/search tools stay excluded so the ACP server's
+/// own native tools are not duplicated.
+pub(crate) const BRIDGED_HRDR_TOOLS: &[&str] = &[
+    "session_list",
+    "session_message",
+    "session_rename",
+    "agent",
+    "agent_steer",
+    "agent_cancel",
+    "agent_peer_access",
+    "agent_release",
+];
+
+const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+const MCP_BRIDGE_HEADER_MAX_BYTES: usize = 16 * 1024;
+const MCP_BRIDGE_BODY_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+struct BridgeState {
+    token: String,
+    tools: HashMap<&'static str, Arc<dyn Tool>>,
+    tool_order: Vec<&'static str>,
+    ctx: ToolContext,
+}
+
+/// Live in-process loopback HTTP MCP server exposing allowlisted `hrdr` tools
+/// to a single [`super::session::AcpSession`]. Aborts its accept loop on drop.
+pub(crate) struct AcpMcpBridge {
+    addr: SocketAddr,
+    token: String,
+    tool_names: Vec<&'static str>,
+    accept_task: JoinHandle<()>,
+}
+
+impl AcpMcpBridge {
+    /// Start a loopback HTTP MCP bridge for any [`BRIDGED_HRDR_TOOLS`] present
+    /// in `tools`. Returns `Ok(None)` when none of those tools are registered.
+    pub(crate) async fn start(tools: &ToolRegistry, ctx: ToolContext) -> io::Result<Option<Self>> {
+        let mut bridged = HashMap::new();
+        let mut tool_names = Vec::new();
+        for &name in BRIDGED_HRDR_TOOLS {
+            if let Some(tool) = tools.get(name) {
+                bridged.insert(name, Arc::clone(tool));
+                tool_names.push(name);
+            }
+        }
+        if tool_names.is_empty() {
+            return Ok(None);
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let token = generate_bearer_token();
+        let state = Arc::new(BridgeState {
+            token: token.clone(),
+            tools: bridged,
+            tool_order: tool_names.clone(),
+            ctx,
+        });
+        let accept_task = tokio::spawn(accept_loop(listener, state));
+
+        Ok(Some(Self {
+            addr,
+            token,
+            tool_names,
+            accept_task,
+        }))
+    }
+
+    /// ACP `mcpServers` entry pointing the server at this bridge with its
+    /// per-session bearer token.
+    pub(crate) fn acp_server_entry(&self) -> Value {
+        json!({
+            "type": "http",
+            "name": "hrdr",
+            "url": format!("http://{}/mcp", self.addr),
+            "headers": [
+                {
+                    "name": "Authorization",
+                    "value": format!("Bearer {}", self.token),
+                }
+            ],
+        })
+    }
+
+    /// Names of the bridged `hrdr` tools served by this bridge.
+    pub(crate) fn tool_names(&self) -> &[&'static str] {
+        &self.tool_names
+    }
+
+    /// Concise system-prompt addendum describing the bridged `hrdr` MCP tools.
+    pub(crate) fn system_prompt_append_hint(&self) -> String {
+        let list = self.tool_names().join(", ");
+        format!(
+            "You have access to hrdr's local session and sub-agent orchestration tools via the `hrdr` MCP server: {list}. Use these tools when coordinating across hrdr sessions or delegating and steering hrdr sub-agents."
+        )
+    }
+}
+
+impl Drop for AcpMcpBridge {
+    fn drop(&mut self) {
+        self.accept_task.abort();
+    }
+}
+
+/// Convert user-configured `[[mcp]]` entries into ACP `mcpServers` wire
+/// objects, filtering out disabled entries and remote transports the ACP
+/// server did not advertise support for.
+pub(crate) fn forward_user_mcp_servers(
+    servers: &[McpServerConfig],
+    supports_http: bool,
+    supports_sse: bool,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    for server in servers {
+        if server.disabled || server.name.trim().is_empty() {
+            continue;
+        }
+        if let Some(url) = server.url.as_deref() {
+            match server.transport.as_deref() {
+                Some("sse") => {
+                    if supports_sse {
+                        out.push(json!({
+                            "type": "sse",
+                            "name": server.name,
+                            "url": url,
+                            "headers": sorted_kv_list(&server.headers),
+                        }));
+                    }
+                }
+                None | Some("http") => {
+                    if supports_http {
+                        out.push(json!({
+                            "type": "http",
+                            "name": server.name,
+                            "url": url,
+                            "headers": sorted_kv_list(&server.headers),
+                        }));
+                    }
+                }
+                Some(_) => {}
+            }
+        } else if let Some(command) = server.command.as_deref() {
+            out.push(json!({
+                "name": server.name,
+                "command": command,
+                "args": server.args,
+                "env": sorted_kv_list(&server.env),
+            }));
+        }
+    }
+    out
+}
+
+fn sorted_kv_list(map: &HashMap<String, String>) -> Vec<Value> {
+    let mut pairs: Vec<(&String, &String)> = map.iter().collect();
+    pairs.sort_by_key(|(k, _)| *k);
+    pairs
+        .into_iter()
+        .map(|(name, value)| json!({ "name": name, "value": value }))
+        .collect()
+}
+
+fn generate_bearer_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill(&mut bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in bytes {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_authorized(header_value: Option<&str>, expected_token: &str) -> bool {
+    let Some(value) = header_value else {
+        return false;
+    };
+    let Some((scheme, provided)) = value.trim().split_once(' ') else {
+        return false;
+    };
+    scheme.eq_ignore_ascii_case("bearer")
+        && constant_time_eq(provided.trim().as_bytes(), expected_token.as_bytes())
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+async fn accept_loop(listener: TcpListener, state: Arc<BridgeState>) {
+    loop {
+        let Ok((stream, _peer)) = listener.accept().await else {
+            continue;
+        };
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let _ = handle_connection(stream, state).await;
+        });
+    }
+}
+
+async fn handle_connection(mut stream: TcpStream, state: Arc<BridgeState>) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = find_header_end(&buf) {
+            if pos + 4 > MCP_BRIDGE_HEADER_MAX_BYTES {
+                send_empty_response(&mut stream, 431, "Request Header Fields Too Large").await?;
+                return Ok(());
+            }
+            break pos;
+        }
+        if buf.len() > MCP_BRIDGE_HEADER_MAX_BYTES {
+            send_empty_response(&mut stream, 431, "Request Header Fields Too Large").await?;
+            return Ok(());
+        }
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+
+    let Ok(header_text) = std::str::from_utf8(&buf[..header_end]) else {
+        send_empty_response(&mut stream, 400, "Bad Request").await?;
+        return Ok(());
+    };
+
+    let mut lines = header_text.split("\r\n");
+    let Some(request_line) = lines.next() else {
+        send_empty_response(&mut stream, 400, "Bad Request").await?;
+        return Ok(());
+    };
+    let mut req_parts = request_line.split_whitespace();
+    let (Some(method), Some(raw_target), Some(_version)) =
+        (req_parts.next(), req_parts.next(), req_parts.next())
+    else {
+        send_empty_response(&mut stream, 400, "Bad Request").await?;
+        return Ok(());
+    };
+
+    let path = raw_target.split('?').next().unwrap_or(raw_target);
+    if path != "/mcp" {
+        send_empty_response(&mut stream, 404, "Not Found").await?;
+        return Ok(());
+    }
+    if method != "POST" {
+        send_empty_response(&mut stream, 405, "Method Not Allowed").await?;
+        return Ok(());
+    }
+
+    let mut authorization: Option<&str> = None;
+    let mut content_length: Option<usize> = None;
+    let mut has_transfer_encoding = false;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value);
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                has_transfer_encoding = true;
+            } else if name.eq_ignore_ascii_case("content-length") {
+                let Ok(len) = value.parse::<usize>() else {
+                    send_empty_response(&mut stream, 400, "Bad Request").await?;
+                    return Ok(());
+                };
+                if let Some(prev) = content_length
+                    && prev != len
+                {
+                    send_empty_response(&mut stream, 400, "Bad Request").await?;
+                    return Ok(());
+                }
+                content_length = Some(len);
+            }
+        }
+    }
+
+    if !is_authorized(authorization, &state.token) {
+        send_empty_response(&mut stream, 401, "Unauthorized").await?;
+        return Ok(());
+    }
+
+    if has_transfer_encoding {
+        send_empty_response(&mut stream, 501, "Not Implemented").await?;
+        return Ok(());
+    }
+
+    let Some(content_len) = content_length else {
+        send_empty_response(&mut stream, 411, "Length Required").await?;
+        return Ok(());
+    };
+    if content_len > MCP_BRIDGE_BODY_MAX_BYTES {
+        send_empty_response(&mut stream, 413, "Payload Too Large").await?;
+        return Ok(());
+    }
+
+    let body_start = header_end + 4;
+    let mut body = buf[body_start..].to_vec();
+    if body.len() > content_len {
+        body.truncate(content_len);
+    }
+    while body.len() < content_len {
+        let remaining = content_len - body.len();
+        let to_read = remaining.min(chunk.len());
+        let n = stream.read(&mut chunk[..to_read]).await?;
+        if n == 0 {
+            send_empty_response(&mut stream, 400, "Bad Request").await?;
+            return Ok(());
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+
+    let req: Value = match serde_json::from_slice(&body) {
+        Ok(val) => val,
+        Err(err) => {
+            let reply = jsonrpc_error(Value::Null, -32700, &format!("parse error: {err}"));
+            send_json_response(&mut stream, 400, "Bad Request", &reply).await?;
+            return Ok(());
+        }
+    };
+
+    let id = req.get("id").filter(|v| !v.is_null()).cloned();
+    let rpc_method = req.get("method").and_then(Value::as_str);
+
+    let Some(id) = id else {
+        // JSON-RPC notifications (including `notifications/initialized`) return 202 with empty body.
+        send_empty_response(&mut stream, 202, "Accepted").await?;
+        return Ok(());
+    };
+
+    let reply = match rpc_method {
+        Some("initialize") => jsonrpc_result(
+            id,
+            json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": { "tools": {} },
+                "serverInfo": {
+                    "name": "hrdr",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            }),
+        ),
+        Some("ping") => jsonrpc_result(id, json!({})),
+        Some("tools/list") => {
+            let tools: Vec<Value> = state
+                .tool_order
+                .iter()
+                .filter_map(|name| state.tools.get(name))
+                .map(|tool| {
+                    json!({
+                        "name": tool.name(),
+                        "description": tool.description(),
+                        "inputSchema": tool.parameters(),
+                    })
+                })
+                .collect();
+            jsonrpc_result(id, json!({ "tools": tools }))
+        }
+        Some("tools/call") => {
+            let params = req.get("params").and_then(Value::as_object);
+            let Some(tool_name) = params.and_then(|p| p.get("name")).and_then(Value::as_str) else {
+                let err_reply = jsonrpc_error(id, -32602, "missing params.name");
+                send_json_response(&mut stream, 200, "OK", &err_reply).await?;
+                return Ok(());
+            };
+            let Some(tool) = state.tools.get(tool_name).cloned() else {
+                let err_reply = jsonrpc_error(id, -32602, &format!("unknown tool: {tool_name}"));
+                send_json_response(&mut stream, 200, "OK", &err_reply).await?;
+                return Ok(());
+            };
+            let args = params
+                .and_then(|p| p.get("arguments"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let call_result = match tool.execute(args, &state.ctx).await {
+                Ok(text) => json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": false,
+                }),
+                Err(err) => json!({
+                    "content": [{ "type": "text", "text": err.to_string() }],
+                    "isError": true,
+                }),
+            };
+            jsonrpc_result(id, call_result)
+        }
+        Some(other) => jsonrpc_error(id, -32601, &format!("method not found: {other}")),
+        None => jsonrpc_error(id, -32600, "missing method"),
+    };
+
+    send_json_response(&mut stream, 200, "OK", &reply).await
+}
+
+async fn send_empty_response(stream: &mut TcpStream, status: u16, reason: &str) -> io::Result<()> {
+    let head =
+        format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    stream.flush().await
+}
+
+async fn send_json_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    body: &Value,
+) -> io::Result<()> {
+    let bytes =
+        serde_json::to_vec(body).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(&bytes).await?;
+    stream.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+
+    struct FakeTool {
+        name: &'static str,
+        description: &'static str,
+        response: &'static str,
+    }
+
+    #[async_trait]
+    impl Tool for FakeTool {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn description(&self) -> &'static str {
+            self.description
+        }
+
+        fn parameters(&self) -> Value {
+            json!({
+                "type": "object",
+                "properties": {
+                    "filter": { "type": "string" }
+                }
+            })
+        }
+
+        async fn execute(&self, args: Value, _ctx: &ToolContext) -> anyhow::Result<String> {
+            let filter = args.get("filter").and_then(Value::as_str).unwrap_or("none");
+            Ok(format!("{}:{filter}", self.response))
+        }
+    }
+
+    fn http_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build reqwest client")
+    }
+
+    #[tokio::test]
+    async fn mcp_bridge_rejects_missing_or_wrong_bearer_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(FakeTool {
+            name: "session_list",
+            description: "List sessions",
+            response: "sessions",
+        }));
+
+        let bridge = AcpMcpBridge::start(&registry, ToolContext::new(dir.path()))
+            .await
+            .expect("start bridge")
+            .expect("bridge created");
+        let entry = bridge.acp_server_entry();
+        let url = entry["url"].as_str().expect("bridge url").to_string();
+        let client = http_client();
+
+        let missing = client
+            .post(&url)
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+            .send()
+            .await
+            .expect("missing auth request");
+        assert_eq!(missing.status().as_u16(), 401);
+
+        let wrong = client
+            .post(&url)
+            .header("Authorization", "Bearer deadbeef")
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+            .send()
+            .await
+            .expect("wrong auth request");
+        assert_eq!(wrong.status().as_u16(), 401);
+
+        let wrong_path = client
+            .post(url.replace("/mcp", "/other"))
+            .header("Authorization", format!("Bearer {}", bridge.token))
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+            .send()
+            .await
+            .expect("wrong path request");
+        assert_eq!(wrong_path.status().as_u16(), 404);
+
+        let wrong_method = client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", bridge.token))
+            .send()
+            .await
+            .expect("wrong method request");
+        assert_eq!(wrong_method.status().as_u16(), 405);
+    }
+
+    #[tokio::test]
+    async fn mcp_bridge_lists_only_bridged_hrdr_tools_and_executes_tool_call() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(FakeTool {
+            name: "session_list",
+            description: "List active hrdr sessions",
+            response: "listed",
+        }));
+        registry.register(Arc::new(FakeTool {
+            name: "read",
+            description: "Read a file",
+            response: "secret",
+        }));
+
+        let bridge = AcpMcpBridge::start(&registry, ToolContext::new(dir.path()))
+            .await
+            .expect("start bridge")
+            .expect("bridge created");
+        assert_eq!(bridge.tool_names(), &["session_list"]);
+
+        let entry = bridge.acp_server_entry();
+        let url = entry["url"].as_str().expect("bridge url").to_string();
+        let auth = entry["headers"][0]["value"]
+            .as_str()
+            .expect("auth header value")
+            .to_string();
+        let client = http_client();
+
+        // 1. initialize
+        let init_resp = client
+            .post(&url)
+            .header("Authorization", &auth)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {}
+            }))
+            .send()
+            .await
+            .expect("initialize request");
+        assert_eq!(init_resp.status().as_u16(), 200);
+        let init_json: Value = init_resp.json().await.expect("initialize json");
+        assert_eq!(init_json["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(init_json["result"]["serverInfo"]["name"], "hrdr");
+
+        // 2. notifications/initialized -> 202 Accepted
+        let notif_resp = client
+            .post(&url)
+            .header("Authorization", &auth)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            }))
+            .send()
+            .await
+            .expect("notification request");
+        assert_eq!(notif_resp.status().as_u16(), 202);
+        assert!(notif_resp.text().await.expect("empty body").is_empty());
+
+        // 3. tools/list -> only `session_list`, never `read`
+        let list_resp = client
+            .post(&url)
+            .header("Authorization", &auth)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list"
+            }))
+            .send()
+            .await
+            .expect("tools/list request");
+        assert_eq!(list_resp.status().as_u16(), 200);
+        let list_json: Value = list_resp.json().await.expect("tools/list json");
+        let tools = list_json["result"]["tools"]
+            .as_array()
+            .expect("tools array");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "session_list");
+        assert_eq!(tools[0]["description"], "List active hrdr sessions");
+
+        // 4. tools/call on `session_list` -> executes tool
+        let call_resp = client
+            .post(&url)
+            .header("Authorization", &auth)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "session_list",
+                    "arguments": { "filter": "active" }
+                }
+            }))
+            .send()
+            .await
+            .expect("tools/call request");
+        assert_eq!(call_resp.status().as_u16(), 200);
+        let call_json: Value = call_resp.json().await.expect("tools/call json");
+        assert_eq!(call_json["result"]["isError"], false);
+        assert_eq!(call_json["result"]["content"][0]["text"], "listed:active");
+
+        // 5. tools/call on non-bridged `read` -> JSON-RPC -32602
+        let blocked_resp = client
+            .post(&url)
+            .header("Authorization", &auth)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "read",
+                    "arguments": {}
+                }
+            }))
+            .send()
+            .await
+            .expect("blocked tools/call request");
+        assert_eq!(blocked_resp.status().as_u16(), 200);
+        let blocked_json: Value = blocked_resp.json().await.expect("blocked json");
+        assert_eq!(blocked_json["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn forward_user_mcp_servers_respects_disabled_and_transport_capabilities() {
+        let mut env = HashMap::new();
+        env.insert("Z_KEY".to_string(), "last".to_string());
+        env.insert("A_KEY".to_string(), "first".to_string());
+
+        let mut headers = HashMap::new();
+        headers.insert("X-Second".to_string(), "2".to_string());
+        headers.insert("Authorization".to_string(), "Bearer tok".to_string());
+
+        let servers = vec![
+            McpServerConfig {
+                name: "disabled-stdio".to_string(),
+                command: Some("npx".to_string()),
+                args: vec!["-y".to_string(), "server".to_string()],
+                env: HashMap::new(),
+                url: None,
+                transport: None,
+                headers: HashMap::new(),
+                disabled: true,
+            },
+            McpServerConfig {
+                name: "local-stdio".to_string(),
+                command: Some("mcp-bin".to_string()),
+                args: vec!["--flag".to_string()],
+                env,
+                url: None,
+                transport: None,
+                headers: HashMap::new(),
+                disabled: false,
+            },
+            McpServerConfig {
+                name: "remote-http".to_string(),
+                command: None,
+                args: Vec::new(),
+                env: HashMap::new(),
+                url: Some("https://example.test/mcp".to_string()),
+                transport: None,
+                headers: headers.clone(),
+                disabled: false,
+            },
+            McpServerConfig {
+                name: "remote-sse".to_string(),
+                command: None,
+                args: Vec::new(),
+                env: HashMap::new(),
+                url: Some("https://example.test/sse".to_string()),
+                transport: Some("sse".to_string()),
+                headers,
+                disabled: false,
+            },
+        ];
+
+        // Neither HTTP nor SSE supported -> only enabled stdio server forwarded.
+        let stdio_only = forward_user_mcp_servers(&servers, false, false);
+        assert_eq!(stdio_only.len(), 1);
+        assert_eq!(
+            stdio_only[0],
+            json!({
+                "name": "local-stdio",
+                "command": "mcp-bin",
+                "args": ["--flag"],
+                "env": [
+                    { "name": "A_KEY", "value": "first" },
+                    { "name": "Z_KEY", "value": "last" }
+                ]
+            })
+        );
+
+        // HTTP supported, SSE not -> stdio + HTTP.
+        let with_http = forward_user_mcp_servers(&servers, true, false);
+        assert_eq!(with_http.len(), 2);
+        assert_eq!(
+            with_http[1],
+            json!({
+                "type": "http",
+                "name": "remote-http",
+                "url": "https://example.test/mcp",
+                "headers": [
+                    { "name": "Authorization", "value": "Bearer tok" },
+                    { "name": "X-Second", "value": "2" }
+                ]
+            })
+        );
+
+        // Both HTTP and SSE supported -> stdio + HTTP + SSE.
+        let with_all = forward_user_mcp_servers(&servers, true, true);
+        assert_eq!(with_all.len(), 3);
+        assert_eq!(
+            with_all[2],
+            json!({
+                "type": "sse",
+                "name": "remote-sse",
+                "url": "https://example.test/sse",
+                "headers": [
+                    { "name": "Authorization", "value": "Bearer tok" },
+                    { "name": "X-Second", "value": "2" }
+                ]
+            })
+        );
+    }
+
+    async fn send_raw_http(addr: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).await.expect("connect to bridge");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write raw request");
+        stream.flush().await.expect("flush raw request");
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).await.expect("read response");
+        String::from_utf8(resp).expect("utf-8 response")
+    }
+
+    #[tokio::test]
+    async fn mcp_bridge_rejects_transfer_encoding_missing_and_conflicting_content_length() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(FakeTool {
+            name: "session_list",
+            description: "List sessions",
+            response: "sessions",
+        }));
+
+        let bridge = AcpMcpBridge::start(&registry, ToolContext::new(dir.path()))
+            .await
+            .expect("start bridge")
+            .expect("bridge created");
+
+        let chunked_req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            bridge.token
+        );
+        let chunked_resp = send_raw_http(bridge.addr, &chunked_req).await;
+        assert!(
+            chunked_resp.starts_with("HTTP/1.1 501 Not Implemented\r\n"),
+            "expected 501 for Transfer-Encoding, got: {chunked_resp:?}"
+        );
+
+        let missing_cl_req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n",
+            bridge.token
+        );
+        let missing_cl_resp = send_raw_http(bridge.addr, &missing_cl_req).await;
+        assert!(
+            missing_cl_resp.starts_with("HTTP/1.1 411 Length Required\r\n"),
+            "expected 411 for missing Content-Length, got: {missing_cl_resp:?}"
+        );
+
+        let conflicting_cl_req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n{{}}",
+            bridge.token
+        );
+        let conflicting_cl_resp = send_raw_http(bridge.addr, &conflicting_cl_req).await;
+        assert!(
+            conflicting_cl_resp.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "expected 400 for conflicting Content-Length, got: {conflicting_cl_resp:?}"
+        );
+    }
+}

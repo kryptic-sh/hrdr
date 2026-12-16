@@ -1149,8 +1149,11 @@ pub struct Agent {
     /// The last `refresh_system` found different project docs on disk than were in
     /// the prompt. Read by a frontend after `/new` to say so.
     project_docs_changed: bool,
-    /// MCP servers to connect (consumed by [`Self::connect_mcp`]).
+    /// Configured `[[mcp]]` servers (connected once by [`Self::connect_mcp`]
+    /// and also forwarded into ACP sessions).
     mcp_configs: Vec<McpServerConfig>,
+    /// Whether [`Self::connect_mcp`] has already connected [`Self::mcp_configs`].
+    mcp_connected: bool,
     /// Live MCP connections, kept alive for the process (their tools hold clones
     /// too; dropping these kills the server processes).
     mcp_clients: Vec<Arc<hrdr_tools::McpClient>>,

@@ -166,6 +166,8 @@ pub struct InitializeResult {
     pub agent_info: Option<AgentInfo>,
     #[serde(default)]
     pub auth_methods: Vec<Value>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
 }
 
 impl InitializeResult {
@@ -184,6 +186,38 @@ impl InitializeResult {
             .pointer("/sessionCapabilities/resume")
             .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
     }
+
+    /// Whether the server advertised `agentCapabilities.mcpCapabilities.http: true`.
+    pub fn supports_http_mcp(&self) -> bool {
+        self.agent_capabilities
+            .pointer("/mcpCapabilities/http")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Whether the server advertised `agentCapabilities.mcpCapabilities.sse: true`.
+    pub fn supports_sse_mcp(&self) -> bool {
+        self.agent_capabilities
+            .pointer("/mcpCapabilities/sse")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Whether the server advertised Antigravity's
+    /// `antigravity.systemPrompt.append` `_meta` capability on either
+    /// `agentCapabilities._meta` or the top-level `initialize` result `_meta`.
+    pub fn supports_antigravity_system_prompt_append(&self) -> bool {
+        self.agent_capabilities
+            .pointer("/_meta/antigravity/systemPrompt/append")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || self
+                .meta
+                .as_ref()
+                .and_then(|m| m.pointer("/antigravity/systemPrompt/append"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+    }
 }
 
 /// Parameters for `session/new`.
@@ -192,6 +226,8 @@ impl InitializeResult {
 pub struct SessionNewParams {
     pub cwd: String,
     pub mcp_servers: Vec<Value>,
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 /// One model advertised by an ACP server in `session/new`.

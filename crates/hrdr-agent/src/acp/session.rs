@@ -27,6 +27,7 @@ pub(crate) struct AcpSession {
     pub(crate) client: Arc<AcpClient>,
     pub(crate) session_id: String,
     pub(crate) model_id: Option<String>,
+    pub(crate) _mcp_bridge: Option<super::mcp_bridge::AcpMcpBridge>,
 }
 
 /// Drop guard that sends `session/cancel` to the ACP server if an in-flight
