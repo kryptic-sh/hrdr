@@ -1036,10 +1036,11 @@ async fn main() -> Result<()> {
     let named_specs = hrdr_agent::named_model_specs();
     let specs: Vec<hrdr_agent::ModelSpec> =
         named_specs.iter().chain(cli_spec.iter()).cloned().collect();
-    // `--model` / `$HRDR_MODEL` / config.toml settle the identity a NEW session
-    // starts on — the default, not a pin. A session that already carries an
-    // identity (it was resumed, or `/model` picked one) keeps its own: the model
-    // and the provider are part of the conversation.
+    // `$HRDR_MODEL` / config.toml settle the identity a NEW session starts on —
+    // the default, not a pin — so auto-resume and `/resume` keep the session's
+    // saved model. An explicit CLI `--model` still outranks startup auto-resume
+    // (passed into `hrdr_tui::run` as `explicit_model`), while manual `/resume`
+    // always adopts the selected session's model.
     let identity = settle_identity(&store, &specs, &config)?;
 
     // The endpoint the identity's provider resolves to — its key, headers and
@@ -1345,6 +1346,7 @@ async fn main() -> Result<()> {
         // `hrdr "/model gpt-5"` mean the same thing.
         None => {
             let command = (!cli.input.is_empty()).then(|| cli.input.join(" "));
+            let explicit_model = cli.model.is_some();
             hrdr_tui::run(
                 config,
                 ui,
@@ -1352,6 +1354,7 @@ async fn main() -> Result<()> {
                 command,
                 refused_startup,
                 launch_overrides,
+                explicit_model,
             )
             .await
         }

@@ -233,6 +233,10 @@ pub(crate) fn resume_terminal(terminal: &mut Tui) -> Result<()> {
 /// starts, its transcript says why, and the model picker opens on that provider's
 /// usable models so the user chooses. It is ignored when the session is not on that
 /// identity (an auto-resumed session brings its own).
+/// `explicit_model` is `true` when the user passed `--model` on the CLI:
+/// startup `auto_resume` then resumes the latest session's messages/state while
+/// preserving the CLI-specified model instead of overwriting it with the saved
+/// session's model. Manual `/resume` still adopts the selected session's model.
 pub async fn run(
     config: AgentConfig,
     ui: hrdr_app::UiConfig,
@@ -240,6 +244,7 @@ pub async fn run(
     command: Option<String>,
     refused: Option<RefusedDefault>,
     launch_overrides: hrdr_agent::LaunchOverrides,
+    explicit_model: bool,
 ) -> Result<()> {
     // Install a panic hook that restores the terminal to its normal state
     // *before* the panic message and backtrace are printed.  Without this the
@@ -272,7 +277,7 @@ pub async fn run(
     let retention_schedule = retention_schedule_from_config(&config);
     let retention_policy = config.retention_policy();
 
-    let mut app = App::new(config, ui, logo)?;
+    let mut app = App::new_with_explicit_model(config, ui, logo, explicit_model)?;
     // Spawned after the App so the pass can ask its registry which transcripts
     // this process still holds: a retained run's `End` frame is not final, and a
     // steered stretch appends after it. The worker re-reads the registry every
@@ -653,6 +658,7 @@ mod color_policy_tests {
             None,
             None,
             hrdr_agent::LaunchOverrides::default(),
+            false,
         )
         .await;
 

@@ -4183,22 +4183,22 @@ async fn a_narrow_viewport_drops_the_header_details() {
     assert!(!screen.contains("model  "), "details dropped:\n{screen}");
 }
 
-/// Model precedence, highest first: **the session > flag > env > config**.
+/// Model precedence without an explicit CLI `--model` (`explicit_model = false`):
+/// **the session > env > config**.
 ///
-/// `--model` / `$HRDR_MODEL` name the identity a **new** session starts on — the
-/// default, not a pin. A session that already carries one (it was resumed, or `/model`
-/// picked it) keeps it: the provider and the model are part of the conversation, and
-/// resuming it brings BOTH back — identity and endpoint together, not one half each.
-///
-/// Regression (the rule this replaces): a launch flag used to outrank the session, so
-/// resuming a `zen://kimi-k2` conversation under `hrdr --model chatgpt://gpt-5.5`
-/// carried on the old messages against a different model at a different provider.
+/// `$HRDR_MODEL` / `config.toml` name the identity a **new** session starts on —
+/// the default, not a pin. A session that already carries one (it was resumed, or
+/// `/model` picked it) keeps it: the provider and the model are part of the
+/// conversation, and resuming it brings BOTH back — identity and endpoint
+/// together, not one half each. (An explicit CLI `--model` still takes precedence
+/// on startup `auto_resume`; see
+/// `auto_resume_with_explicit_model_keeps_the_cli_model_while_resuming_messages`.)
 #[tokio::test]
 async fn a_resumed_session_keeps_its_own_model_over_a_launch_flag() {
     for explicit_resume in [false, true] {
         let mut h = Harness::new(vec![]).await;
         h.app.state_mut().usage.context_window = Some(u32::MAX);
-        // As if `hrdr --model chatgpt://gpt-5.5` (or `$HRDR_MODEL`).
+        // As if `$HRDR_MODEL` or `config.toml` set the default (`explicit_model = false`).
         h.app.state_mut().model = "chatgpt://gpt-5.5".parse().unwrap();
 
         let saved = hrdr_app::SessionState {
@@ -4255,8 +4255,8 @@ async fn a_resumed_session_keeps_its_own_model_over_a_launch_flag() {
 }
 
 /// The other half of the same rule: what `/model` picked is what a later resume
-/// restores — a pick is the session's identity, and a launch flag is only the default
-/// for a session that hasn't got one.
+/// restores — a pick is the session's identity, and config/`$HRDR_MODEL` is only
+/// the default for a session that hasn't got one (`explicit_model = false`).
 #[tokio::test]
 async fn a_model_pick_is_what_a_later_resume_restores() {
     // A pick is REMEMBERED (`apply_choice` → `record_last_model`), so it writes the
@@ -4281,7 +4281,7 @@ async fn a_model_pick_is_what_a_later_resume_restores() {
         ..Default::default()
     };
 
-    // A LATER process, launched with a different `--model`, resumes it.
+    // A LATER process, with a different config/`$HRDR_MODEL` default (`explicit_model = false`), resumes it.
     let mut h2 = Harness::new(vec![]).await;
     h2.app.state_mut().model = "chatgpt://gpt-5.5".parse().unwrap();
     h2.app.auto_resume_state(saved, "old".to_string());
@@ -4290,7 +4290,204 @@ async fn a_model_pick_is_what_a_later_resume_restores() {
     assert_eq!(
         h2.app.state().model.to_string(),
         "zen://kimi-k2",
-        "the pick came back — the launch flag is a new session's default, not a pin"
+        "the pick came back — config/$HRDR_MODEL is a new session's default, not a pin"
+    );
+}
+
+/// Startup `auto_resume` without an explicit CLI `--model` keeps the existing
+/// behaviour: the resumed session's saved model and provider take over.
+#[tokio::test]
+async fn auto_resume_without_explicit_model_adopts_the_resumed_sessions_saved_model() {
+    let cwd = tempfile::tempdir().unwrap();
+    let mut config = hrdr_agent::AgentConfig {
+        cwd: cwd.path().to_path_buf(),
+        model: "agy://gemini-4-neon-high".parse().unwrap(),
+        ..Default::default()
+    };
+    config.providers.insert(
+        "agy".to_string(),
+        hrdr_agent::ProviderConfig {
+            kind: hrdr_agent::ProviderProtocol::Acp,
+            command: Some("nonexistent-fake-agy-binary".to_string()),
+            args: vec!["acp".to_string()],
+            ..Default::default()
+        },
+    );
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        ..Default::default()
+    };
+    let mut app = App::new_with_explicit_model(config, ui, TEST_LOGO, false).unwrap();
+
+    let saved = hrdr_app::SessionState {
+        cwd: app.current_cwd(),
+        model: "zen://kimi-k2".parse().unwrap(),
+        base_url: "https://saved.example/v1".into(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("earlier question"),
+            hrdr_agent::Message::assistant("earlier answer"),
+        ],
+        transcript: vec![Entry::user("earlier question")],
+        usage: hrdr_app::SessionUsage {
+            context_window: Some(131_072),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    app.auto_resume_state(saved, "saved-default".to_string());
+    // Wait for the async provider switch task to post `TurnMsg::Identity`.
+    while let Some(msg) = app.rx.as_mut().unwrap().recv().await {
+        let done = matches!(msg, TurnMsg::Identity(..));
+        app.on_turn_msg(msg);
+        if done {
+            break;
+        }
+    }
+    app.sync_panes();
+
+    assert_eq!(
+        app.state().model.to_string(),
+        "zen://kimi-k2",
+        "auto_resume without --model adopts the resumed session's saved model"
+    );
+    let (provider, model, msg_count) = {
+        let a = app.agent.lock().await;
+        (
+            a.provider_name().to_string(),
+            a.model_name(),
+            a.messages_owned().len(),
+        )
+    };
+    assert_eq!(provider, "zen");
+    assert_eq!(model, "kimi-k2");
+    assert_eq!(msg_count, 3);
+}
+
+/// Startup `auto_resume` with an explicit CLI `--model` (including ACP models
+/// such as `agy://gemini-4-neon-high`) resumes the session's messages and
+/// transcript while preserving the CLI-specified model, context window, and
+/// status bar chrome. Manual `/resume` still adopts the selected session's
+/// saved model.
+#[tokio::test]
+async fn auto_resume_with_explicit_model_keeps_the_cli_model_while_resuming_messages() {
+    let cwd = tempfile::tempdir().unwrap();
+    let mut config = hrdr_agent::AgentConfig {
+        cwd: cwd.path().to_path_buf(),
+        model: "agy://gemini-4-neon-high".parse().unwrap(),
+        context_window: Some(524_288),
+        ..Default::default()
+    };
+    config.providers.insert(
+        "agy".to_string(),
+        hrdr_agent::ProviderConfig {
+            kind: hrdr_agent::ProviderProtocol::Acp,
+            command: Some("nonexistent-fake-agy-binary".to_string()),
+            args: vec!["acp".to_string()],
+            ..Default::default()
+        },
+    );
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        ..Default::default()
+    };
+    let mut app = App::new_with_explicit_model(config, ui, TEST_LOGO, true).unwrap();
+
+    let saved = hrdr_app::SessionState {
+        cwd: app.current_cwd(),
+        model: "deepseek://deepseek-v4-flash".parse().unwrap(),
+        base_url: "https://api.deepseek.com/v1".into(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("earlier question"),
+            hrdr_agent::Message::assistant("earlier answer"),
+        ],
+        transcript: vec![Entry::user("earlier question")],
+        usage: hrdr_app::SessionUsage {
+            context_window: Some(131_072),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    app.auto_resume_state(saved, "deepseek-prev".to_string());
+    app.sync_panes();
+
+    assert_eq!(
+        app.state().model.to_string(),
+        "agy://gemini-4-neon-high",
+        "explicit --model wins over the auto-resumed session's saved model"
+    );
+    assert_eq!(
+        app.state().usage.context_window,
+        Some(524_288),
+        "preserved CLI model keeps its own context window rather than deepseek's"
+    );
+    let (provider, model, messages) = {
+        let a = app.agent.lock().await;
+        (
+            a.provider_name().to_string(),
+            a.model_name(),
+            a.messages_owned(),
+        )
+    };
+    assert_eq!(provider, "agy", "agent stays on the CLI ACP provider");
+    assert_eq!(
+        model, "gemini-4-neon-high",
+        "agent stays on the CLI ACP model"
+    );
+    assert_eq!(messages.len(), 3, "resumed session's messages are loaded");
+    assert_eq!(messages[1].content.as_deref(), Some("earlier question"));
+    assert_eq!(messages[2].content.as_deref(), Some("earlier answer"));
+    assert!(
+        app.transcript()
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::User(t) if t == "earlier question")),
+        "resumed session's transcript is restored"
+    );
+    let chrome = app.registry.with(|v| {
+        v.iter()
+            .find(|e| e.key == hrdr_agent::MAIN_KEY)
+            .map(|e| (e.provider.clone(), e.model.clone(), e.usage.context_window))
+    });
+    assert_eq!(
+        chrome,
+        Some((
+            Some("agy".to_string()),
+            "gemini-4-neon-high".to_string(),
+            Some(524_288),
+        )),
+        "status bar chrome reflects the preserved CLI model"
+    );
+
+    // Manual `/resume` still adopts the explicitly selected session's model,
+    // even when the process was launched with `--model`.
+    let manual = hrdr_app::SessionState {
+        cwd: app.current_cwd(),
+        model: "zen://kimi-k2".parse().unwrap(),
+        base_url: "https://saved.example/v1".into(),
+        messages: vec![hrdr_agent::Message::system("sys")],
+        transcript: vec![Entry::user("manual pick")],
+        usage: hrdr_app::SessionUsage {
+            context_window: Some(200_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    app.apply_session("manual".to_string(), hrdr_app::Session::new(manual));
+    while let Some(msg) = app.rx.as_mut().unwrap().recv().await {
+        let done = matches!(msg, TurnMsg::Identity(..));
+        app.on_turn_msg(msg);
+        if done {
+            break;
+        }
+    }
+    app.sync_panes();
+    assert_eq!(
+        app.state().model.to_string(),
+        "zen://kimi-k2",
+        "manual /resume still adopts the selected session's saved model"
     );
 }
 

@@ -351,7 +351,7 @@ impl super::App {
     pub(super) fn auto_resume_state(&mut self, state: hrdr_app::SessionState, id: String) {
         let name = state.name.clone();
         let messages = state.messages.len();
-        self.adopt_state(state, Some(id));
+        self.adopt_state_inner(state, Some(id), true, self.explicit_model);
         self.system(format!(
             "resumed most recent session '{name}' ({messages} messages) — /new to start fresh"
         ));
@@ -892,12 +892,14 @@ impl super::App {
     ///
     /// * `context_window` — a saved one is a stand-in until the endpoint is
     ///   re-probed, so it never clobbers a window this process already knows.
-    /// * `model` / `provider` — the session's identity WINS. A conversation carries
-    ///   the model and the provider it ran on, and resuming it brings both back.
-    ///   `--model` / `$HRDR_MODEL` / config.toml settle the identity a **new** session
-    ///   starts on — they are the default, not a pin, and a session that already has
-    ///   an identity (resumed, or picked with `/model`) is not overridden by them.
-    ///   Applies to `/resume` as well as to startup auto-resume.
+    /// * `model` / `provider` — the session's identity WINS by default. A
+    ///   conversation carries the model and the provider it ran on, and resuming
+    ///   it brings both back (`$HRDR_MODEL` / config.toml / last-used settle the
+    ///   identity a **new** session starts on). The one exception is startup
+    ///   `auto_resume` when the user explicitly passed `--model` on the CLI
+    ///   (`preserve_model = true`), which resumes the conversation while keeping
+    ///   the CLI-specified model. Manual `/resume` always adopts the session's
+    ///   saved model.
     ///
     /// And when the session supplies the provider, the agent is **repointed to it**
     /// ([`hrdr_app::restore_session_provider`]) — endpoint, key and model together.
@@ -910,7 +912,7 @@ impl super::App {
     /// is not valid. The bar said one thing; the socket did another. A conversation's
     /// provider is part of the conversation.
     fn adopt_state(&mut self, state: hrdr_app::SessionState, id: Option<String>) {
-        self.adopt_state_inner(state, id, true);
+        self.adopt_state_inner(state, id, true, false);
     }
 
     pub(super) fn adopt_state_inner(
@@ -918,6 +920,7 @@ impl super::App {
         state: hrdr_app::SessionState,
         id: Option<String>,
         restore_crons: bool,
+        preserve_model: bool,
     ) {
         // Attachments the load could not restore. Taken before the state is
         // adopted, and reported below once the swap is done — a resumed message
@@ -925,11 +928,20 @@ impl super::App {
         // drop the user is not told about leaves them (and the model) reading a
         // label for something that is not there. Every resume path lands here.
         let losses = state.attachment_losses.clone();
+        let saved_model = state.model.clone();
+        let saved_provider_unset = state.provider_unset;
         let saved_window = state.usage.context_window;
         let probed_window = self.state().usage.context_window;
+        let registry_window = self.registry.with(|v| {
+            v.iter()
+                .find(|e| e.key == hrdr_agent::MAIN_KEY)
+                .and_then(|e| e.usage.context_window)
+        });
+        let active_window = probed_window.or(registry_window);
         let base_url = std::mem::take(&mut self.state_mut().base_url);
         // The identity in force right now — the provider an OLD session file (one
-        // that named a model but no provider) means by "this model".
+        // that named a model but no provider) means by "this model", and the
+        // launch identity kept when `preserve_model` is set.
         let in_force = self.state().model.clone();
 
         // The state *is* the main pane's — transcript, counters and all — so
@@ -970,25 +982,39 @@ impl super::App {
         let state = self.state_mut();
         state.id = id;
         state.base_url = base_url;
-        // A probe belongs to the identity it measured. It survives a resume only
-        // when that identity survives; otherwise the incoming session's own saved
-        // window is the best known value until its target is resolved or probed.
-        state.usage.context_window = if state.model == in_force {
-            probed_window.or(saved_window)
-        } else {
-            saved_window
-        };
-        // A pre-`provider://model` session file: its model, on the provider we are on.
-        if state.provider_unset {
-            state.model = hrdr_agent::ModelSpec::ModelOnly(state.model.model().to_string())
-                .apply(&in_force)
-                .expect("a bare model id always resolves");
+        if preserve_model {
+            // Explicit CLI `--model` outranks the saved session's model on
+            // startup auto-resume: keep the launch identity and its context
+            // window (falling back to the saved window only when the session
+            // was already on the same model).
+            state.model = in_force.clone();
             state.provider_unset = false;
+            state.usage.context_window = if !saved_provider_unset && saved_model == in_force {
+                active_window.or(saved_window)
+            } else {
+                active_window
+            };
+        } else {
+            // A probe belongs to the identity it measured. It survives a resume only
+            // when that identity survives; otherwise the incoming session's own saved
+            // window is the best known value until its target is resolved or probed.
             state.usage.context_window = if state.model == in_force {
                 probed_window.or(saved_window)
             } else {
                 saved_window
             };
+            // A pre-`provider://model` session file: its model, on the provider we are on.
+            if state.provider_unset {
+                state.model = hrdr_agent::ModelSpec::ModelOnly(state.model.model().to_string())
+                    .apply(&in_force)
+                    .expect("a bare model id always resolves");
+                state.provider_unset = false;
+                state.usage.context_window = if state.model == in_force {
+                    probed_window.or(saved_window)
+                } else {
+                    saved_window
+                };
+            }
         }
         // Drop the outgoing session's transcript writer before pointing the dirs
         // at the incoming one: `refresh_subagent_dir` then re-attaches against the
@@ -1042,7 +1068,7 @@ impl super::App {
                 reference.provider().to_string(),
                 reference.model().to_string(),
             ));
-        if !unchanged && !reference.model().is_empty() {
+        if !preserve_model && !unchanged && !reference.model().is_empty() {
             let name = reference.provider().to_string();
             let model = reference.model().to_string();
             // The provider the AGENT is on — the one whose endpoint (relocated or not)

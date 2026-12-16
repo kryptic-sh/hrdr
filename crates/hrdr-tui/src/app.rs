@@ -659,6 +659,10 @@ pub(crate) struct App {
     cfg: AgentConfig,
     /// CLI values that outrank a config reload — see [`hrdr_agent::LaunchOverrides`].
     launch_overrides: hrdr_agent::LaunchOverrides,
+    /// Whether the user explicitly passed `--model` on the CLI. When `true`,
+    /// startup `auto_resume` keeps the CLI-specified model instead of adopting
+    /// the resumed session's saved model; manual `/resume` still adopts it.
+    explicit_model: bool,
     /// Last-seen mtime of the config file, for hot-reload polling.
     config_mtime: Option<SystemTime>,
     /// Last-seen byte length of the config file, paired with `config_mtime` so
@@ -1037,10 +1041,20 @@ fn icon_mode_for(ui: &hrdr_app::UiConfig, glyphs: hrdr_app::Glyphs) -> hjkl_icon
 }
 
 impl App {
+    #[cfg(test)]
     pub(crate) fn new(
+        config: AgentConfig,
+        ui: hrdr_app::UiConfig,
+        logo: &'static str,
+    ) -> Result<Self> {
+        Self::new_with_explicit_model(config, ui, logo, false)
+    }
+
+    pub(crate) fn new_with_explicit_model(
         mut config: AgentConfig,
         ui: hrdr_app::UiConfig,
         logo: &'static str,
+        explicit_model: bool,
     ) -> Result<Self> {
         // A new app starts a distinct set of panes but shares this thread's render
         // caches with the prior instance (notably in in-process test/preview hosts).
@@ -1220,6 +1234,7 @@ impl App {
             repaint: false,
             cfg,
             launch_overrides: hrdr_agent::LaunchOverrides::default(),
+            explicit_model,
             config_mtime,
             config_len,
             clipboard: Clipboard::new().ok(),
@@ -6006,7 +6021,7 @@ mod tests {
             subagent_runs: vec![adopted.clone()],
             ..Default::default()
         };
-        app.adopt_state_inner(state, None, false);
+        app.adopt_state_inner(state, None, false, false);
 
         assert_eq!(
             app.registry.subagent_runs(),
