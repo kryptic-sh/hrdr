@@ -8,6 +8,7 @@
 //! the far side comes from this session's own registration, never from the
 //! model's arguments.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,9 @@ use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use hrdr_agent::messaging::{
     Discovery, MAX_MESSAGE_BYTES, Messaging, NetworkTransport, Outbox, OutboxDeliveryOutcome,
-    PeerConfig, PeerDiscovery, SendStatus,
+    OutgoingAttachment, PEER_ATTACHMENT_MAX_BYTES, PEER_ATTACHMENTS_MAX_COUNT,
+    PEER_ATTACHMENTS_TOTAL_MAX_BYTES, PeerConfig, PeerDiscovery, SendStatus,
+    validate_attachment_manifests,
 };
 use hrdr_tools::local_ipc::{EndpointId, SessionDescriptor};
 use hrdr_tools::{Tool, ToolContext};
@@ -229,13 +232,18 @@ impl Tool for MessageSessionTool {
                 "session_id": {"type": "string", "description": "The recipient's session_id, from `sessions`."},
                 "cwd": {"type": "string", "description": "The recipient's cwd, from `sessions`."},
                 "message": {"type": "string", "description": "The message for the recipient's agent."},
-                "peer": {"type": "string", "description": "Optional paired remote peer name, from `sessions` `peers`. Omit for local sessions on this machine."}
+                "peer": {"type": "string", "description": "Optional paired remote peer name, from `sessions` `peers`. Omit for local sessions on this machine."},
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of local file paths to attach to the message."
+                }
             },
             "required": ["session_id", "cwd", "message"],
             "additionalProperties": false
         })
     }
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<String> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let field = |name: &str| -> Result<String> {
             args.get(name)
                 .and_then(Value::as_str)
@@ -254,11 +262,64 @@ impl Tool for MessageSessionTool {
             }
             Some(_) => bail!("message_session `peer` must be a string"),
         };
+        let attachment_paths: Vec<String> = match args.get("attachments") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut paths = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(s) = item.as_str() else {
+                        bail!("message_session `attachments` entries must be strings");
+                    };
+                    if s.trim().is_empty() {
+                        bail!("message_session `attachments` entries must be non-empty paths");
+                    }
+                    paths.push(s.to_owned());
+                }
+                paths
+            }
+            Some(_) => bail!("message_session `attachments` must be an array of file paths"),
+        };
         if message.trim().is_empty() {
             bail!("message_session needs a non-empty `message`");
         }
         if message.len() > MAX_MESSAGE_BYTES {
             bail!("the message is over the {MAX_MESSAGE_BYTES}-byte limit");
+        }
+        if attachment_paths.len() > PEER_ATTACHMENTS_MAX_COUNT {
+            bail!(
+                "too many attachments ({}); limit is {PEER_ATTACHMENTS_MAX_COUNT}",
+                attachment_paths.len()
+            );
+        }
+        let mut attachments = Vec::with_capacity(attachment_paths.len());
+        let mut remaining_bytes = PEER_ATTACHMENTS_TOTAL_MAX_BYTES;
+        for raw_path in &attachment_paths {
+            let per_file_limit = PEER_ATTACHMENT_MAX_BYTES.min(remaining_bytes);
+            if per_file_limit == 0 {
+                bail!(
+                    "combined attachment size exceeds limit of {PEER_ATTACHMENTS_TOTAL_MAX_BYTES} bytes"
+                );
+            }
+            let path = Path::new(raw_path);
+            let resolved = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                ctx.cwd.join(path)
+            };
+            let loaded = OutgoingAttachment::from_path(&resolved, None, per_file_limit)
+                .map_err(|err| anyhow!("failed to load attachment {raw_path:?}: {err}"))?;
+            remaining_bytes = remaining_bytes.saturating_sub(loaded.manifest().byte_len);
+            attachments.push(loaded);
+        }
+        if !attachments.is_empty() {
+            let manifests: Vec<_> = attachments.iter().map(|a| a.manifest().clone()).collect();
+            validate_attachment_manifests(
+                &manifests,
+                PEER_ATTACHMENT_MAX_BYTES,
+                PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+                PEER_ATTACHMENTS_MAX_COUNT,
+            )
+            .map_err(|err| anyhow!("invalid attachments: {err}"))?;
         }
 
         if let Some(peer_name) = peer {
@@ -272,6 +333,34 @@ impl Tool for MessageSessionTool {
             };
             if !peer_cfg.is_paired() {
                 bail!("remote peer {peer_name:?} is not paired; pair it before sending messages");
+            }
+            if !attachments.is_empty() {
+                let remote_peer = peer_cfg
+                    .resolve_remote_peer(REMOTE_RESOLVE_DEADLINE)
+                    .await
+                    .map_err(|err| {
+                        anyhow!(
+                            "remote peer {peer_name:?} is offline or unreachable ({err}); \
+                             messages with attachments require the peer to be online"
+                        )
+                    })?;
+                let status = remote_ctx
+                    .transport
+                    .send_with_attachments(&remote_peer, &session_id, message, &attachments)
+                    .await
+                    .map_err(|err| {
+                        anyhow!(
+                            "remote peer {peer_name:?} is offline or delivery failed ({err}); \
+                             messages with attachments are not queued offline"
+                        )
+                    })?;
+                let (status_str, meaning) = format_send_status(status);
+                return Ok(json!({
+                    "status": status_str,
+                    "peer": peer_name,
+                    "meaning": meaning,
+                })
+                .to_string());
             }
             let outcome = match peer_cfg.resolve_remote_peer(REMOTE_RESOLVE_DEADLINE).await {
                 Ok(remote_peer) => remote_ctx
@@ -346,31 +435,42 @@ impl Tool for MessageSessionTool {
             &session_id,
             &cwd,
         )?;
-        let status = runtime.send(&target, message).await.map_err(|error| {
-            anyhow!(
-                "delivery outcome unknown ({error}); the message may have arrived, so do not \
-                 resend it automatically"
-            )
-        })?;
-        let (status, meaning) = match status {
-            SendStatus::Accepted => ("accepted", "queued for the recipient's agent"),
-            SendStatus::QueueFull => (
-                "queue_full",
-                "the recipient's mailbox is full; nothing was delivered",
-            ),
-            SendStatus::SessionChanged => (
-                "session_changed",
-                "that session was replaced before delivery; nothing was delivered",
-            ),
-            SendStatus::Unavailable => (
-                "unavailable",
-                "that session is no longer accepting messages; nothing was delivered",
-            ),
-            SendStatus::Unauthorized => (
-                "unauthorized",
-                "the recipient refused the message signature; nothing was delivered",
-            ),
-        };
+        let status = runtime
+            .send_with_attachments(&target, message, &attachments)
+            .await
+            .map_err(|error| {
+                anyhow!(
+                    "delivery outcome unknown ({error}); the message may have arrived, so do not \
+                     resend it automatically"
+                )
+            })?;
+        let (status, meaning) = format_send_status(status);
         Ok(json!({ "status": status, "meaning": meaning }).to_string())
+    }
+}
+
+fn format_send_status(status: SendStatus) -> (&'static str, &'static str) {
+    match status {
+        SendStatus::Accepted => ("accepted", "queued for the recipient's agent"),
+        SendStatus::AwaitingAttachments => (
+            "awaiting_attachments",
+            "the recipient is still awaiting attachment chunks; delivery did not complete",
+        ),
+        SendStatus::QueueFull => (
+            "queue_full",
+            "the recipient's mailbox is full; nothing was delivered",
+        ),
+        SendStatus::SessionChanged => (
+            "session_changed",
+            "that session was replaced before delivery; nothing was delivered",
+        ),
+        SendStatus::Unavailable => (
+            "unavailable",
+            "that session is no longer accepting messages; nothing was delivered",
+        ),
+        SendStatus::Unauthorized => (
+            "unauthorized",
+            "the recipient refused the message signature; nothing was delivered",
+        ),
     }
 }

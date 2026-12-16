@@ -845,6 +845,7 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
                 Envelope::peer(PeerMessage {
                     sender: child_identity.clone(),
                     body: "Which schema version should I target?".into(),
+                    attachments: Vec::new(),
                 }),
             )
             .await
@@ -993,6 +994,7 @@ async fn local_ipc_peer_and_in_process_subagent_share_the_same_mailbox_path() {
                 Envelope {
                     from: Origin::Tool(1),
                     body: Steer::plain("subagent report over in-process"),
+                    peer_attachments: Vec::new(),
                 },
             )
             .await
@@ -1190,6 +1192,7 @@ async fn messaging_transport_returns_queue_full_when_peer_mailbox_is_full() {
             b.mailbox.send(Envelope::peer(PeerMessage {
                 sender: filler.clone(),
                 body: format!("fill {i}"),
+                attachments: Vec::new(),
             })),
             SendStatus::Accepted
         );
@@ -1467,6 +1470,7 @@ async fn local_ipc_stamps_machine_and_fingerprint_provenance_from_verified_envel
     let framed = PeerMessage {
         sender: peer,
         body: delivered.body.sent,
+        attachments: delivered.peer_attachments,
     }
     .framed();
     assert!(framed.contains("\"machine\":\"box-2\""), "{framed}");
@@ -1477,6 +1481,142 @@ async fn local_ipc_stamps_machine_and_fingerprint_provenance_from_verified_envel
         )),
         "{framed}"
     );
+
+    assert_eq!(sender_rt.close().await, 0);
+    assert_eq!(target.close().await, 0);
+}
+
+#[tokio::test]
+async fn local_ipc_delivers_multi_chunk_binary_attachments_with_integrity_and_dedupe() {
+    let root = root();
+    let storage = root.path().join("attachments");
+    let sender_rt = runtime(root.path(), "sender", "/sender").await;
+    let target = runtime(root.path(), "target", "/target").await;
+    target.set_attachment_storage_dir(storage.clone());
+
+    // 100 KiB deterministic binary payload (> 64 KiB, spans 4 x 32 KiB chunks).
+    let payload: Vec<u8> = (0..(100 * 1024))
+        .map(|i| ((i * 31 + 17) & 0xff) as u8)
+        .collect();
+    let att =
+        OutgoingAttachment::from_bytes("capture.bin", "application/octet-stream", payload.clone())
+            .unwrap();
+    assert_eq!(att.chunks().len(), 4);
+
+    let status = sender_rt
+        .send_with_attachments(
+            &target.descriptor(),
+            "binary payload attached".into(),
+            std::slice::from_ref(&att),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status, SendStatus::Accepted);
+
+    let delivered = target
+        .next()
+        .expect("peer message with attachments delivered");
+    assert_eq!(delivered.body.sent, "binary payload attached");
+    assert_eq!(delivered.peer_attachments.len(), 1);
+    let received_att = &delivered.peer_attachments[0];
+    assert_eq!(received_att.filename, "capture.bin");
+    assert_eq!(received_att.media_type, "application/octet-stream");
+    assert_eq!(received_att.byte_len, payload.len() as u64);
+    assert_eq!(received_att.sha256, att.manifest().sha256);
+    assert!(received_att.path.starts_with(&storage));
+    assert_eq!(std::fs::read(&received_att.path).unwrap(), payload);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&received_att.path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let peer = sender(&delivered);
+    let framed = PeerMessage {
+        sender: peer,
+        body: delivered.body.sent,
+        attachments: delivered.peer_attachments,
+    }
+    .framed();
+    assert!(framed.contains("[Attachments]"), "{framed}");
+    assert!(framed.contains("filename=capture.bin"), "{framed}");
+    assert!(framed.contains(&att.manifest().sha256), "{framed}");
+
+    // Deduplication: re-sending a completed transfer's request_id returns Accepted
+    // immediately without re-delivering.
+    let now = unix_now_secs();
+    let custom_install = InstallKey::generate();
+    let session_key = SessionKey::generate(
+        &custom_install,
+        sender_rt.descriptor().session_id,
+        None,
+        now,
+        DEFAULT_SESSION_CERT_TTL_SECS,
+    );
+    let small =
+        OutgoingAttachment::from_bytes("note.bin", "application/octet-stream", b"abc".to_vec())
+            .unwrap();
+    let env = session_key
+        .sign_envelope_with_attachments(
+            "reqdedupeipc1",
+            target.descriptor().session_id,
+            "main",
+            DEFAULT_CONTENT_TYPE,
+            "dedupe check",
+            vec![small.manifest().clone()],
+        )
+        .unwrap();
+    let chunk = session_key
+        .sign_attachment_chunk(
+            "reqdedupeipc1",
+            &small.manifest().attachment_id,
+            0,
+            &small.chunks()[0],
+        )
+        .unwrap();
+    let send_env = |e: SignedEnvelope| {
+        serde_json::to_value(Request {
+            version: VERSION,
+            receiver: SessionRef::from(&target.descriptor()),
+            payload: Payload::Message {
+                sender: SessionRef::from(&sender_rt.descriptor()),
+                envelope: Box::new(e),
+            },
+        })
+        .unwrap()
+    };
+    let send_chunk = |c: SignedAttachmentChunk| {
+        serde_json::to_value(Request {
+            version: VERSION,
+            receiver: SessionRef::from(&target.descriptor()),
+            payload: Payload::AttachmentChunk {
+                sender: SessionRef::from(&sender_rt.descriptor()),
+                chunk: Box::new(c),
+            },
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        raw(&target, send_env(env.clone())).await.unwrap().status,
+        SendStatus::AwaitingAttachments
+    );
+    assert_eq!(
+        raw(&target, send_chunk(chunk)).await.unwrap().status,
+        SendStatus::Accepted
+    );
+    assert!(target.next().is_some());
+    // Re-sending the same manifest request_id returns Accepted without queuing a second message.
+    assert_eq!(
+        raw(&target, send_env(env)).await.unwrap().status,
+        SendStatus::Accepted
+    );
+    assert!(target.next().is_none());
 
     assert_eq!(sender_rt.close().await, 0);
     assert_eq!(target.close().await, 0);

@@ -32,6 +32,12 @@ use sha2::{Digest, Sha256};
 use snow::params::DHChoice;
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 
+use super::attachments::{
+    ATTACHMENT_CHUNK_MAX_BYTES, AttachmentManifest, PEER_ATTACHMENT_MAX_BYTES,
+    PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES, SignedAttachmentChunk,
+    validate_attachment_manifests,
+};
+use super::outbox::is_valid_request_id;
 use crate::store_lock::{StoreKind, StoreLock};
 
 /// Default media type for peer message bodies.
@@ -70,6 +76,9 @@ const CHILD_CERT_DOMAIN: &[u8] = b"hrdr-child-cert-v1\0";
 
 /// Domain separation prefix for [`SignedEnvelope`] signatures.
 const ENVELOPE_DOMAIN: &[u8] = b"hrdr-envelope-v1\0";
+
+/// Domain separation prefix for [`SignedAttachmentChunk`] signatures.
+const ATTACHMENT_CHUNK_DOMAIN: &[u8] = b"hrdr-attachment-chunk-v1\0";
 
 /// Current wall-clock time as whole seconds since the Unix epoch.
 pub fn unix_now_secs() -> u64 {
@@ -121,7 +130,7 @@ pub fn is_valid_text_content_type(content_type: &str) -> bool {
     subtype.bytes().all(is_media_token_byte)
 }
 
-fn is_media_token_byte(b: u8) -> bool {
+pub(super) fn is_media_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
             b,
@@ -557,6 +566,27 @@ impl SessionKey {
         content_type: impl Into<String>,
         body: impl Into<String>,
     ) -> Result<SignedEnvelope, EnvelopeError> {
+        self.sign_envelope_with_attachments(
+            request_id,
+            recipient_session_id,
+            recipient_agent,
+            content_type,
+            body,
+            Vec::new(),
+        )
+    }
+
+    /// Sign a [`SignedEnvelope`] as `"main"` with explicit `request_id` and
+    /// cryptographically bound [`AttachmentManifest`]s.
+    pub fn sign_envelope_with_attachments(
+        &self,
+        request_id: impl Into<String>,
+        recipient_session_id: impl Into<String>,
+        recipient_agent: impl Into<String>,
+        content_type: impl Into<String>,
+        body: impl Into<String>,
+        attachments: Vec<AttachmentManifest>,
+    ) -> Result<SignedEnvelope, EnvelopeError> {
         let request_id = request_id.into();
         if request_id.trim().is_empty() {
             return Err(EnvelopeError::EmptyRequestId);
@@ -564,6 +594,15 @@ impl SessionKey {
         let content_type = content_type.into();
         if !is_valid_text_content_type(&content_type) {
             return Err(EnvelopeError::InvalidContentType(content_type));
+        }
+        if !attachments.is_empty() {
+            validate_attachment_manifests(
+                &attachments,
+                PEER_ATTACHMENT_MAX_BYTES,
+                PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+                PEER_ATTACHMENTS_MAX_COUNT,
+            )
+            .map_err(|err| EnvelopeError::InvalidAttachment(err.to_string()))?;
         }
         let mut envelope = SignedEnvelope {
             request_id,
@@ -575,6 +614,7 @@ impl SessionKey {
             recipient_agent: recipient_agent.into(),
             content_type,
             body: body.into(),
+            attachments,
             session_cert: self.certificate.clone(),
             child_cert: None,
             signature: String::new(),
@@ -582,6 +622,44 @@ impl SessionKey {
         let sig = self.signing.sign(&envelope_signing_bytes(&envelope));
         envelope.signature = STANDARD.encode(sig.to_bytes());
         Ok(envelope)
+    }
+
+    /// Sign one [`SignedAttachmentChunk`] as `"main"`.
+    pub fn sign_attachment_chunk(
+        &self,
+        request_id: impl Into<String>,
+        attachment_id: impl Into<String>,
+        chunk_index: u32,
+        data: &[u8],
+    ) -> Result<SignedAttachmentChunk, EnvelopeError> {
+        let request_id = request_id.into();
+        if request_id.trim().is_empty() {
+            return Err(EnvelopeError::EmptyRequestId);
+        }
+        let attachment_id = attachment_id.into();
+        if !is_valid_request_id(&attachment_id) {
+            return Err(EnvelopeError::InvalidAttachment(format!(
+                "invalid attachment_id {attachment_id:?}"
+            )));
+        }
+        if data.len() > ATTACHMENT_CHUNK_MAX_BYTES {
+            return Err(EnvelopeError::InvalidAttachment(format!(
+                "chunk size {} exceeds limit of {ATTACHMENT_CHUNK_MAX_BYTES} bytes",
+                data.len()
+            )));
+        }
+        let mut chunk = SignedAttachmentChunk {
+            request_id,
+            attachment_id,
+            chunk_index,
+            data_b64: STANDARD.encode(data),
+            session_cert: self.certificate.clone(),
+            child_cert: None,
+            signature: String::new(),
+        };
+        let sig = self.signing.sign(&attachment_chunk_signing_bytes(&chunk));
+        chunk.signature = STANDARD.encode(sig.to_bytes());
+        Ok(chunk)
     }
 }
 
@@ -683,6 +761,27 @@ impl ChildKey {
         content_type: impl Into<String>,
         body: impl Into<String>,
     ) -> Result<SignedEnvelope, EnvelopeError> {
+        self.sign_envelope_with_attachments(
+            request_id,
+            recipient_session_id,
+            recipient_agent,
+            content_type,
+            body,
+            Vec::new(),
+        )
+    }
+
+    /// Sign a [`SignedEnvelope`] as this sub-agent with explicit `request_id`
+    /// and cryptographically bound [`AttachmentManifest`]s.
+    pub fn sign_envelope_with_attachments(
+        &self,
+        request_id: impl Into<String>,
+        recipient_session_id: impl Into<String>,
+        recipient_agent: impl Into<String>,
+        content_type: impl Into<String>,
+        body: impl Into<String>,
+        attachments: Vec<AttachmentManifest>,
+    ) -> Result<SignedEnvelope, EnvelopeError> {
         let request_id = request_id.into();
         if request_id.trim().is_empty() {
             return Err(EnvelopeError::EmptyRequestId);
@@ -690,6 +789,15 @@ impl ChildKey {
         let content_type = content_type.into();
         if !is_valid_text_content_type(&content_type) {
             return Err(EnvelopeError::InvalidContentType(content_type));
+        }
+        if !attachments.is_empty() {
+            validate_attachment_manifests(
+                &attachments,
+                PEER_ATTACHMENT_MAX_BYTES,
+                PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+                PEER_ATTACHMENTS_MAX_COUNT,
+            )
+            .map_err(|err| EnvelopeError::InvalidAttachment(err.to_string()))?;
         }
         let mut envelope = SignedEnvelope {
             request_id,
@@ -701,6 +809,7 @@ impl ChildKey {
             recipient_agent: recipient_agent.into(),
             content_type,
             body: body.into(),
+            attachments,
             session_cert: self.session_cert.clone(),
             child_cert: Some(self.certificate.clone()),
             signature: String::new(),
@@ -708,6 +817,44 @@ impl ChildKey {
         let sig = self.signing.sign(&envelope_signing_bytes(&envelope));
         envelope.signature = STANDARD.encode(sig.to_bytes());
         Ok(envelope)
+    }
+
+    /// Sign one [`SignedAttachmentChunk`] as this sub-agent.
+    pub fn sign_attachment_chunk(
+        &self,
+        request_id: impl Into<String>,
+        attachment_id: impl Into<String>,
+        chunk_index: u32,
+        data: &[u8],
+    ) -> Result<SignedAttachmentChunk, EnvelopeError> {
+        let request_id = request_id.into();
+        if request_id.trim().is_empty() {
+            return Err(EnvelopeError::EmptyRequestId);
+        }
+        let attachment_id = attachment_id.into();
+        if !is_valid_request_id(&attachment_id) {
+            return Err(EnvelopeError::InvalidAttachment(format!(
+                "invalid attachment_id {attachment_id:?}"
+            )));
+        }
+        if data.len() > ATTACHMENT_CHUNK_MAX_BYTES {
+            return Err(EnvelopeError::InvalidAttachment(format!(
+                "chunk size {} exceeds limit of {ATTACHMENT_CHUNK_MAX_BYTES} bytes",
+                data.len()
+            )));
+        }
+        let mut chunk = SignedAttachmentChunk {
+            request_id,
+            attachment_id,
+            chunk_index,
+            data_b64: STANDARD.encode(data),
+            session_cert: self.session_cert.clone(),
+            child_cert: Some(self.certificate.clone()),
+            signature: String::new(),
+        };
+        let sig = self.signing.sign(&attachment_chunk_signing_bytes(&chunk));
+        chunk.signature = STANDARD.encode(sig.to_bytes());
+        Ok(chunk)
     }
 }
 
@@ -726,6 +873,8 @@ pub struct SignedEnvelope {
     #[serde(default = "default_content_type")]
     pub content_type: String,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentManifest>,
     pub session_cert: SessionCertificate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_cert: Option<ChildCertificate>,
@@ -745,6 +894,7 @@ impl fmt::Debug for SignedEnvelope {
             .field("recipient_agent", &self.recipient_agent)
             .field("content_type", &self.content_type)
             .field("body_bytes", &self.body.len())
+            .field("attachments", &self.attachments.len())
             .field("has_child_cert", &self.child_cert.is_some())
             .finish_non_exhaustive()
     }
@@ -781,6 +931,7 @@ pub enum EnvelopeError {
     ChildCertInvalidSignature,
     ChildCertSessionMismatch,
     ChildCertAgentMismatch,
+    InvalidAttachment(String),
     InvalidSignature,
 }
 
@@ -835,6 +986,7 @@ impl fmt::Display for EnvelopeError {
             Self::ChildCertAgentMismatch => {
                 write!(f, "child certificate agent_id does not match envelope")
             }
+            Self::InvalidAttachment(reason) => write!(f, "invalid attachment manifest: {reason}"),
             Self::InvalidSignature => write!(f, "envelope signature is invalid"),
         }
     }
@@ -874,6 +1026,15 @@ pub fn verify_envelope_with_skew(
         return Err(EnvelopeError::InvalidContentType(
             envelope.content_type.clone(),
         ));
+    }
+    if !envelope.attachments.is_empty() {
+        validate_attachment_manifests(
+            &envelope.attachments,
+            PEER_ATTACHMENT_MAX_BYTES,
+            PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+            PEER_ATTACHMENTS_MAX_COUNT,
+        )
+        .map_err(|err| EnvelopeError::InvalidAttachment(err.to_string()))?;
     }
 
     let install_pk_bytes = decode_key_bytes(
@@ -979,6 +1140,118 @@ pub fn verify_envelope_with_skew(
     })
 }
 
+/// Verify the full trust chain (`InstallKey` -> `SessionKey`, and optionally
+/// `ChildKey`) and signature of `chunk` at `now_secs` with zero clock-skew
+/// tolerance.
+pub fn verify_attachment_chunk(
+    chunk: &SignedAttachmentChunk,
+    now_secs: u64,
+    pinned_install_key: Option<&[u8; PUBLIC_KEY_LENGTH]>,
+) -> Result<VerifiedSender, EnvelopeError> {
+    verify_attachment_chunk_with_skew(chunk, now_secs, 0, pinned_install_key)
+}
+
+/// Verify the full trust chain and signature of `chunk` at `now_secs`,
+/// allowing up to `clock_skew_secs` of NTP drift on certificate validity
+/// bounds.
+pub fn verify_attachment_chunk_with_skew(
+    chunk: &SignedAttachmentChunk,
+    now_secs: u64,
+    clock_skew_secs: u64,
+    pinned_install_key: Option<&[u8; PUBLIC_KEY_LENGTH]>,
+) -> Result<VerifiedSender, EnvelopeError> {
+    if chunk.request_id.trim().is_empty() {
+        return Err(EnvelopeError::EmptyRequestId);
+    }
+    if !is_valid_request_id(&chunk.attachment_id) {
+        return Err(EnvelopeError::InvalidAttachment(format!(
+            "invalid attachment_id {:?}",
+            chunk.attachment_id
+        )));
+    }
+
+    let install_pk_bytes =
+        decode_key_bytes(&chunk.session_cert.install_public_key, "install_public_key")?;
+    if let Some(pinned) = pinned_install_key
+        && &install_pk_bytes != pinned
+    {
+        return Err(EnvelopeError::PinnedKeyMismatch {
+            expected: fingerprint_from_bytes(pinned),
+            actual: fingerprint_from_bytes(&install_pk_bytes),
+        });
+    }
+    let install_vk = VerifyingKey::from_bytes(&install_pk_bytes)
+        .map_err(|_| EnvelopeError::InvalidEncoding("install_public_key"))?;
+
+    let session_pk_bytes =
+        decode_key_bytes(&chunk.session_cert.session_public_key, "session_public_key")?;
+    let session_vk = VerifyingKey::from_bytes(&session_pk_bytes)
+        .map_err(|_| EnvelopeError::InvalidEncoding("session_public_key"))?;
+
+    let session_cert_sig =
+        decode_signature(&chunk.session_cert.signature, "session_cert.signature")?;
+    install_vk
+        .verify_strict(
+            &session_cert_signing_bytes(&chunk.session_cert),
+            &session_cert_sig,
+        )
+        .map_err(|_| EnvelopeError::SessionCertInvalidSignature)?;
+
+    if chunk.session_cert.expires_at_secs <= chunk.session_cert.issued_at_secs
+        || now_secs
+            >= chunk
+                .session_cert
+                .expires_at_secs
+                .saturating_add(clock_skew_secs)
+    {
+        return Err(EnvelopeError::SessionCertExpired);
+    }
+    if now_secs.saturating_add(clock_skew_secs) < chunk.session_cert.issued_at_secs {
+        return Err(EnvelopeError::SessionCertNotYetValid);
+    }
+
+    let (signing_vk, agent) = match &chunk.child_cert {
+        None => (session_vk, "main".to_string()),
+        Some(child_cert) => {
+            let child_pk_bytes =
+                decode_key_bytes(&child_cert.child_public_key, "child_cert.child_public_key")?;
+            let child_vk = VerifyingKey::from_bytes(&child_pk_bytes)
+                .map_err(|_| EnvelopeError::InvalidEncoding("child_cert.child_public_key"))?;
+            let child_sig = decode_signature(&child_cert.signature, "child_cert.signature")?;
+            session_vk
+                .verify_strict(&child_cert_signing_bytes(child_cert), &child_sig)
+                .map_err(|_| EnvelopeError::ChildCertInvalidSignature)?;
+
+            if child_cert.expires_at_secs <= child_cert.issued_at_secs
+                || now_secs >= child_cert.expires_at_secs.saturating_add(clock_skew_secs)
+            {
+                return Err(EnvelopeError::ChildCertExpired);
+            }
+            if now_secs.saturating_add(clock_skew_secs) < child_cert.issued_at_secs {
+                return Err(EnvelopeError::ChildCertNotYetValid);
+            }
+            if child_cert.session_id != chunk.session_cert.session_id {
+                return Err(EnvelopeError::ChildCertSessionMismatch);
+            }
+            (child_vk, child_cert.agent_id.clone())
+        }
+    };
+
+    let chunk_sig = decode_signature(&chunk.signature, "chunk.signature")?;
+    signing_vk
+        .verify_strict(&attachment_chunk_signing_bytes(chunk), &chunk_sig)
+        .map_err(|_| EnvelopeError::InvalidSignature)?;
+
+    Ok(VerifiedSender {
+        session_id: chunk.session_cert.session_id.clone(),
+        agent,
+        machine: chunk.session_cert.machine.clone(),
+        harness: chunk.session_cert.harness,
+        install_public_key: install_pk_bytes,
+        fingerprint: fingerprint_from_bytes(&install_pk_bytes),
+    })
+}
+
 fn decode_key_bytes(
     encoded: &str,
     field: &'static str,
@@ -1060,12 +1333,41 @@ fn envelope_signing_bytes(envelope: &SignedEnvelope) -> Vec<u8> {
     push_str(&mut buf, &envelope.recipient_agent);
     push_str(&mut buf, &envelope.content_type);
     push_str(&mut buf, &envelope.body);
+    push_u64(&mut buf, envelope.attachments.len() as u64);
+    for att in &envelope.attachments {
+        push_str(&mut buf, &att.attachment_id);
+        push_str(&mut buf, &att.filename);
+        push_str(&mut buf, &att.media_type);
+        push_u64(&mut buf, att.byte_len);
+        push_str(&mut buf, &att.sha256);
+        push_u64(&mut buf, u64::from(att.chunk_count));
+    }
     push_bytes(
         &mut buf,
         &session_cert_signing_bytes(&envelope.session_cert),
     );
     push_str(&mut buf, &envelope.session_cert.signature);
     match &envelope.child_cert {
+        None => buf.push(0),
+        Some(child) => {
+            buf.push(1);
+            push_bytes(&mut buf, &child_cert_signing_bytes(child));
+            push_str(&mut buf, &child.signature);
+        }
+    }
+    buf
+}
+
+fn attachment_chunk_signing_bytes(chunk: &SignedAttachmentChunk) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(ATTACHMENT_CHUNK_DOMAIN);
+    push_str(&mut buf, &chunk.request_id);
+    push_str(&mut buf, &chunk.attachment_id);
+    push_u64(&mut buf, u64::from(chunk.chunk_index));
+    push_str(&mut buf, &chunk.data_b64);
+    push_bytes(&mut buf, &session_cert_signing_bytes(&chunk.session_cert));
+    push_str(&mut buf, &chunk.session_cert.signature);
+    match &chunk.child_cert {
         None => buf.push(0),
         Some(child) => {
             buf.push(1);
@@ -1528,5 +1830,88 @@ mod tests {
             verify_envelope(&tampered_both, now, None),
             Err(EnvelopeError::SessionCertInvalidSignature)
         );
+    }
+
+    #[test]
+    fn signed_envelope_and_attachment_chunk_reject_tampered_manifest_chunk_and_sender() {
+        use super::super::attachments::OutgoingAttachment;
+
+        let now = 1_700_000_000;
+        let install = InstallKey::generate();
+        let other_install = InstallKey::generate();
+        let session = SessionKey::generate(&install, "session-a", None, now, 300);
+        let child = ChildKey::generate(&session, "task-9", now, 120);
+
+        let att =
+            OutgoingAttachment::from_bytes("image.png", "image/png", b"png-bytes-12345".to_vec())
+                .unwrap();
+        let env = session
+            .sign_envelope_with_attachments(
+                "reqatt1",
+                "session-b",
+                "main",
+                DEFAULT_CONTENT_TYPE,
+                "see attached",
+                vec![att.manifest().clone()],
+            )
+            .unwrap();
+        assert!(verify_envelope(&env, now + 1, Some(&install.public_key_bytes())).is_ok());
+
+        // Tampered manifest sha256 fails signature verification.
+        let mut tampered_sha = env.clone();
+        tampered_sha.attachments[0].sha256 = "0".repeat(64);
+        assert_eq!(
+            verify_envelope(&tampered_sha, now + 1, None),
+            Err(EnvelopeError::InvalidSignature)
+        );
+
+        // SignedAttachmentChunk verifies for both SessionKey and ChildKey.
+        let chunk = session
+            .sign_attachment_chunk(
+                "reqatt1",
+                &att.manifest().attachment_id,
+                0,
+                &att.chunks()[0],
+            )
+            .unwrap();
+        let verified_main =
+            verify_attachment_chunk(&chunk, now + 1, Some(&install.public_key_bytes())).unwrap();
+        assert_eq!(verified_main.session_id, "session-a");
+        assert_eq!(verified_main.agent, "main");
+
+        let child_chunk = child
+            .sign_attachment_chunk(
+                "reqatt1",
+                &att.manifest().attachment_id,
+                0,
+                &att.chunks()[0],
+            )
+            .unwrap();
+        let verified_child =
+            verify_attachment_chunk(&child_chunk, now + 1, Some(&install.public_key_bytes()))
+                .unwrap();
+        assert_eq!(verified_child.agent, "task-9");
+
+        // Tampered chunk bytes fail signature verification.
+        let mut tampered_bytes = chunk.clone();
+        tampered_bytes.data_b64 = STANDARD.encode(b"evil-bytes");
+        assert_eq!(
+            verify_attachment_chunk(&tampered_bytes, now + 1, None),
+            Err(EnvelopeError::InvalidSignature)
+        );
+
+        // Tampered chunk_index fails signature verification.
+        let mut tampered_idx = chunk.clone();
+        tampered_idx.chunk_index = 1;
+        assert_eq!(
+            verify_attachment_chunk(&tampered_idx, now + 1, None),
+            Err(EnvelopeError::InvalidSignature)
+        );
+
+        // Mismatched pinned sender key fails verification.
+        assert!(matches!(
+            verify_attachment_chunk(&chunk, now + 1, Some(&other_install.public_key_bytes())),
+            Err(EnvelopeError::PinnedKeyMismatch { .. })
+        ));
     }
 }

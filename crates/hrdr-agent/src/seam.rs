@@ -92,6 +92,7 @@ impl Origin {
 pub struct Envelope {
     pub from: Origin,
     pub body: Steer,
+    pub peer_attachments: Vec<crate::PeerAttachment>,
 }
 
 impl Envelope {
@@ -101,6 +102,7 @@ impl Envelope {
         Self {
             from: Origin::User,
             body,
+            peer_attachments: Vec::new(),
         }
     }
 
@@ -109,6 +111,7 @@ impl Envelope {
         Self {
             from: Origin::Peer(message.sender),
             body: Steer::plain(message.body),
+            peer_attachments: message.attachments,
         }
     }
 
@@ -388,6 +391,7 @@ mod tests {
         Envelope::peer(PeerMessage {
             sender: peer_identity(),
             body: text.into(),
+            attachments: Vec::new(),
         })
     }
 
@@ -401,6 +405,7 @@ mod tests {
         Envelope {
             from,
             body: Steer::new("s".repeat(sent), "d".repeat(bytes - sent)),
+            peer_attachments: Vec::new(),
         }
     }
 
@@ -496,6 +501,7 @@ mod tests {
         let at_bound = Envelope {
             from: Origin::User,
             body: Steer::new("s".repeat(half), "d".repeat(MAX_INBOX_BYTES - half)),
+            peer_attachments: Vec::new(),
         };
         let mailbox = Mailbox::new();
         assert_eq!(mailbox.send(at_bound), SendStatus::Accepted);
@@ -504,6 +510,7 @@ mod tests {
         let oversize = Envelope {
             from: Origin::User,
             body: Steer::new("s".repeat(half + 1), "d".repeat(half + 1)),
+            peer_attachments: Vec::new(),
         };
         let empty = Mailbox::new();
         assert_eq!(empty.send(oversize), SendStatus::QueueFull);
@@ -532,10 +539,12 @@ mod tests {
         let first = Envelope {
             from: Origin::User,
             body: Steer::plain("first").with_attachments(vec![png(1, "one.png")]),
+            peer_attachments: Vec::new(),
         };
         let second = Envelope {
             from: Origin::User,
             body: Steer::plain("second").with_attachments(vec![png(2, "two.png")]),
+            peer_attachments: Vec::new(),
         };
         assert_eq!(mailbox.send(first), SendStatus::Accepted);
         assert_eq!(mailbox.send(second), SendStatus::Accepted);
@@ -586,6 +595,7 @@ mod tests {
             Envelope {
                 from: Origin::Tool(id),
                 body: Steer::plain(text),
+                peer_attachments: Vec::new(),
             }
         }
 

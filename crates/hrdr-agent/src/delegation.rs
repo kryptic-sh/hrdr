@@ -3942,7 +3942,8 @@ impl hrdr_tools::Tool for SubagentMessageSessionTool {
             ),
             crate::messaging::SendStatus::SessionChanged
             | crate::messaging::SendStatus::Unavailable
-            | crate::messaging::SendStatus::Unauthorized => (
+            | crate::messaging::SendStatus::Unauthorized
+            | crate::messaging::SendStatus::AwaitingAttachments => (
                 "unavailable",
                 "the sibling sub-agent is no longer accepting messages; nothing was delivered",
             ),

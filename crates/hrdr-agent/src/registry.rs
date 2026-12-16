@@ -1962,6 +1962,7 @@ impl AgentRegistry {
                 let envelope = Envelope::peer(crate::PeerMessage {
                     sender,
                     body: body.clone(),
+                    attachments: Vec::new(),
                 });
                 if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
                     return Ok((SendStatus::QueueFull, None));
@@ -2261,6 +2262,7 @@ mod tests {
                     harness: None,
                 },
                 body: "from another session".to_string(),
+                attachments: Vec::new(),
             }),
         );
         assert_eq!(live.pending_humans(1), 0, "a peer is not a human steer");
@@ -2278,6 +2280,7 @@ mod tests {
             crate::Envelope {
                 from: crate::Origin::Tool(1),
                 body: crate::Steer::plain("a report"),
+                peer_attachments: Vec::new(),
             },
         );
         assert_eq!(
@@ -3728,6 +3731,7 @@ mod tests {
                 harness: None,
             },
             body: body.into(),
+            attachments: Vec::new(),
         })
     }
 

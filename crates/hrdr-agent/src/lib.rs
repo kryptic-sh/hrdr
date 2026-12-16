@@ -97,7 +97,7 @@ pub mod messaging;
 pub mod seam;
 pub use seam::{Address, AgentId, Envelope, InProcess, Mailbox, Origin, Transport};
 mod peer;
-pub use peer::{PeerIdentity, PeerMessage};
+pub use peer::{PeerAttachment, PeerIdentity, PeerMessage};
 mod compaction;
 mod turn_state;
 pub use compaction::{
@@ -6311,6 +6311,7 @@ mod tests {
                 crate::Envelope {
                     from: crate::Origin::Tool(1),
                     body: crate::Steer::plain("deploy the widget service"),
+                    peer_attachments: Vec::new(),
                 },
                 /*opening*/ true,
                 &mut |e| events.push(e),
@@ -6333,6 +6334,7 @@ mod tests {
                 crate::Envelope {
                     from: crate::Origin::Tool(1),
                     body: crate::Steer::plain("deploy the widget service"),
+                    peer_attachments: Vec::new(),
                 },
                 /*opening*/ true,
                 &mut |e| events.push(e),
@@ -7194,6 +7196,7 @@ mod tests {
             crate::Envelope::peer(crate::PeerMessage {
                 sender: peer.clone(),
                 body: "peer one".into(),
+                attachments: Vec::new(),
             }),
             crate::Envelope::user(crate::Steer::plain("human two")),
         ] {

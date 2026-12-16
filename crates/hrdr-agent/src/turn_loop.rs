@@ -1379,7 +1379,11 @@ impl Agent {
         opening: bool,
         on_event: &mut F,
     ) -> Result<()> {
-        let Envelope { from, body: msg } = envelope;
+        let Envelope {
+            from,
+            body: msg,
+            peer_attachments,
+        } = envelope;
         // Routing is explicit for every origin rather than "peer vs everything
         // else": a background report or a harness nudge is not the user speaking.
         // Taking the user path below would give either `user_prompt` hooks,
@@ -1392,6 +1396,7 @@ impl Agent {
                 let text = PeerMessage {
                     sender: sender.clone(),
                     body: msg.sent,
+                    attachments: peer_attachments,
                 }
                 .framed();
                 on_event(AgentEvent::PeerDelivered {

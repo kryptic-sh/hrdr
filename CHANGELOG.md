@@ -9,10 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Breaking
 
 - **Signed peer messaging wire and registration formats (`SessionDescriptor` v2,
-  local IPC messaging protocol v3).** `SessionDescriptor` (local IPC registry)
-  bumped from v1 to v2 with a `harness: Harness` field, and the local IPC
-  messaging protocol bumped from v1 to v3 to require Ed25519-signed envelopes
-  (`SignedEnvelope`) binding `Harness`. (`crates/hrdr-tools`,
+  local IPC messaging protocol v4, network protocol v3).** `SessionDescriptor`
+  (local IPC registry) bumped from v1 to v2 with a `harness: Harness` field,
+  local IPC messaging protocol bumped from v1 to v4, and the TCP + Noise IK
+  network protocol bumped to v3 to require Ed25519-signed envelopes
+  (`SignedEnvelope`) binding `Harness` and chunked binary attachment manifests
+  (`AttachmentManifest`, `SignedAttachmentChunk`,
+  `SendStatus::AwaitingAttachments`). (`crates/hrdr-tools`,
   `crates/hrdr-agent`).
 
 ### Added
@@ -63,6 +66,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Notice` on the main agent's transcript (persisted via `Record::PeerRelayed`
   and emitted as `peer_relayed` in `hrdr run --json`) without pushing into the
   main agent's mailbox. (`crates/hrdr-agent`, `apps/hrdr`).
+- **Chunked binary attachments over peer messaging.** Added
+  `AttachmentManifest`, `OutgoingAttachment`, `SignedAttachmentChunk`, and a
+  bounded, TTL-evicting `AttachmentAssembler` with SHA-256 verification and
+  owner-only (`0700`/`0600`) atomic disk persistence; bound attachment manifests
+  into `SignedEnvelope`'s Ed25519 signature; wired multi-chunk attachment
+  delivery across both local IPC (`Messaging::send_with_attachments`) and TCP +
+  Noise IK (`NetworkTransport::send_with_attachments`); added `PeerAttachment`
+  provenance on `PeerMessage` and `PeerMessage::framed()`; and exposed
+  `--attach <PATH>` on `hrdr __peer send` and optional `attachments` on
+  `message_session`. (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
 
 ## [0.26.1] - 2026-12-15
 

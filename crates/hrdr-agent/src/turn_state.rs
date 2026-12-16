@@ -260,6 +260,7 @@ impl Agent {
                     Envelope {
                         from: Origin::Tool(id),
                         body: Steer::plain(body),
+                        peer_attachments: Vec::new(),
                     },
                     /*opening*/ false,
                     on_event,

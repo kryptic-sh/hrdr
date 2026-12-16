@@ -1449,6 +1449,7 @@ mod tests {
                     harness: None,
                 },
                 body: "hello\r\u{1b}[2J\u{202e}\u{2069}".into(),
+                attachments: Vec::new(),
             }));
         });
         let mut panes = PaneSet::new();
@@ -1490,6 +1491,7 @@ mod tests {
                     harness: None,
                 },
                 body: body.into(),
+                attachments: Vec::new(),
             })
         };
         live.update(1, |e| {

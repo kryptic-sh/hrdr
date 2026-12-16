@@ -15,9 +15,11 @@ use clap::{Args, Subcommand};
 use hrdr_agent::AgentConfig;
 use hrdr_agent::messaging::{
     DEFAULT_CODEX_BIN, DeliveryShape, Harness, InstallKey, MAX_MESSAGE_BYTES, McpAdapterContext,
-    Messaging, NetworkTransport, Outbox, OutboxDeliveryOutcome, PeerConfig, PeerDiscovery,
-    PromptBoundarySpool, SendStatus, resolve_foreign_session_id, run_mcp_stdio,
-    spawn_codex_wake_forwarder, spawn_prompt_boundary_spooler,
+    Messaging, NetworkTransport, Outbox, OutboxDeliveryOutcome, OutgoingAttachment,
+    PEER_ATTACHMENT_MAX_BYTES, PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+    PeerConfig, PeerDiscovery, PromptBoundarySpool, SendStatus, resolve_foreign_session_id,
+    run_mcp_stdio, spawn_codex_wake_forwarder, spawn_prompt_boundary_spooler,
+    validate_attachment_manifests,
 };
 use hrdr_agent::seam::Mailbox;
 use hrdr_tools::local_ipc::{SessionDescriptor, UserDirectory};
@@ -56,6 +58,9 @@ pub(crate) enum PeerCommand {
         /// Explicit sender session_id (defaults to native harness env var or minted id).
         #[arg(long = "from-session-id")]
         from_session_id: Option<String>,
+        /// Attach a local file to the peer message (repeatable).
+        #[arg(long = "attach", value_name = "PATH")]
+        attach: Vec<PathBuf>,
     },
     /// Run a stdio MCP adapter node for a foreign harness.
     Mcp {
@@ -95,7 +100,8 @@ pub(crate) async fn run(args: PeerArgs) -> Result<()> {
             peer,
             harness,
             from_session_id,
-        } => run_send(session_id, cwd, peer, harness, from_session_id).await,
+            attach,
+        } => run_send(session_id, cwd, peer, harness, from_session_id, attach).await,
         PeerCommand::Mcp {
             harness,
             session_id,
@@ -302,9 +308,40 @@ async fn run_send(
     peer: Option<String>,
     harness_str: String,
     from_session_id: Option<String>,
+    attach: Vec<PathBuf>,
 ) -> Result<()> {
     let harness: Harness = harness_str.parse().context("invalid --harness value")?;
     let body = read_stdin_bounded()?;
+    if attach.len() > PEER_ATTACHMENTS_MAX_COUNT {
+        bail!(
+            "too many attachments ({}); limit is {PEER_ATTACHMENTS_MAX_COUNT}",
+            attach.len()
+        );
+    }
+    let mut attachments = Vec::with_capacity(attach.len());
+    let mut remaining_bytes = PEER_ATTACHMENTS_TOTAL_MAX_BYTES;
+    for path in &attach {
+        let per_file_limit = PEER_ATTACHMENT_MAX_BYTES.min(remaining_bytes);
+        if per_file_limit == 0 {
+            bail!(
+                "combined attachment size exceeds limit of {PEER_ATTACHMENTS_TOTAL_MAX_BYTES} bytes"
+            );
+        }
+        let loaded = OutgoingAttachment::from_path(path, None, per_file_limit)
+            .with_context(|| format!("loading attachment {}", path.display()))?;
+        remaining_bytes = remaining_bytes.saturating_sub(loaded.manifest().byte_len);
+        attachments.push(loaded);
+    }
+    if !attachments.is_empty() {
+        let manifests: Vec<_> = attachments.iter().map(|a| a.manifest().clone()).collect();
+        validate_attachment_manifests(
+            &manifests,
+            PEER_ATTACHMENT_MAX_BYTES,
+            PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+            PEER_ATTACHMENTS_MAX_COUNT,
+        )
+        .context("validating attachments")?;
+    }
     let sender_id = resolve_foreign_session_id(harness, from_session_id.as_deref(), |k| {
         std::env::var(k).ok()
     });
@@ -330,6 +367,25 @@ async fn run_send(
             None,
             harness,
         );
+        if !attachments.is_empty() {
+            let remote_peer = peer_cfg
+                .resolve_remote_peer(REMOTE_RESOLVE_DEADLINE)
+                .await
+                .with_context(|| {
+                    format!(
+                        "remote peer {peer_name:?} is offline or unreachable; messages with attachments require the peer to be online"
+                    )
+                })?;
+            let status = transport
+                .send_with_attachments(&remote_peer, &session_id, body, &attachments)
+                .await
+                .context("sending remote peer message with attachments")?;
+            println!(
+                "{}",
+                json!({ "status": send_status_str(status), "peer": peer_name })
+            );
+            return Ok(());
+        }
         let outbox = Outbox::open_default().context("opening remote outbox")?;
         let outcome = match peer_cfg.resolve_remote_peer(REMOTE_RESOLVE_DEADLINE).await {
             Ok(remote_peer) => outbox
@@ -366,7 +422,7 @@ async fn run_send(
                 "request_id": request_id,
             }),
             OutboxDeliveryOutcome::Rejected { status } => json!({
-                "status": format!("{status:?}").to_ascii_lowercase(),
+                "status": send_status_str(status),
                 "peer": peer_name,
             }),
         };
@@ -418,18 +474,24 @@ async fn run_send(
         }
     };
 
-    let status = runtime.send(&target, body).await;
+    let status = runtime
+        .send_with_attachments(&target, body, &attachments)
+        .await;
     runtime.close().await;
     let status = status.context("sending peer message")?;
-    let status_str = match status {
+    println!("{}", json!({ "status": send_status_str(status) }));
+    Ok(())
+}
+
+fn send_status_str(status: SendStatus) -> &'static str {
+    match status {
         SendStatus::Accepted => "accepted",
+        SendStatus::AwaitingAttachments => "awaiting_attachments",
         SendStatus::QueueFull => "queue_full",
         SendStatus::SessionChanged => "session_changed",
         SendStatus::Unavailable => "unavailable",
         SendStatus::Unauthorized => "unauthorized",
-    };
-    println!("{}", json!({ "status": status_str }));
-    Ok(())
+    }
 }
 
 async fn run_mcp(
@@ -561,5 +623,31 @@ mod tests {
                 command: PeerCommand::List { json: true }
             }))
         ));
+
+        let parsed_send = crate::Cli::try_parse_from([
+            "hrdr",
+            "__peer",
+            "send",
+            "--session-id",
+            "s1",
+            "--cwd",
+            "/tmp",
+            "--attach",
+            "/tmp/a.png",
+            "--attach",
+            "/tmp/b.pdf",
+        ])
+        .unwrap();
+        match parsed_send.command {
+            Some(crate::Command::Peer(PeerArgs {
+                command: PeerCommand::Send { attach, .. },
+            })) => {
+                assert_eq!(
+                    attach,
+                    vec![PathBuf::from("/tmp/a.png"), PathBuf::from("/tmp/b.pdf")]
+                );
+            }
+            _ => panic!("expected PeerCommand::Send"),
+        }
     }
 }

@@ -180,6 +180,7 @@ pub fn spawn_codex_wake_forwarder(
                         let message = PeerMessage {
                             sender,
                             body: envelope.body.sent,
+                            attachments: envelope.peer_attachments,
                         };
                         if let Err(err) = forward_to_codex(&codex_bin, &thread_id, &message).await {
                             eprintln!(
@@ -410,6 +411,7 @@ pub fn spawn_prompt_boundary_spooler(
                         let message = PeerMessage {
                             sender,
                             body: envelope.body.sent,
+                            attachments: envelope.peer_attachments,
                         };
                         if let Err(err) = spool.enqueue(&message) {
                             eprintln!("hrdr: failed to spool peer message: {err}");
@@ -906,6 +908,10 @@ async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<St
         })?;
     let (status_str, meaning) = match status {
         SendStatus::Accepted => ("accepted", "queued for the recipient's agent"),
+        SendStatus::AwaitingAttachments => (
+            "awaiting_attachments",
+            "the recipient is still awaiting attachment chunks; delivery did not complete",
+        ),
         SendStatus::QueueFull => (
             "queue_full",
             "the recipient's mailbox is full; nothing was delivered",
@@ -943,6 +949,7 @@ fn tool_drain_inbox(ctx: &McpAdapterContext, args: Value) -> Result<String, Stri
             let message = PeerMessage {
                 sender,
                 body: envelope.body.sent,
+                attachments: envelope.peer_attachments,
             };
             framed.push(message.framed());
         }
@@ -1438,6 +1445,7 @@ mod tests {
                 harness: Some(Harness::Hrdr),
             },
             body: body.into(),
+            attachments: Vec::new(),
         };
 
         spool.enqueue(&sample("one")).unwrap();

@@ -3692,6 +3692,7 @@ async fn two_peer_messages_queued_while_tools_run_both_reach_the_next_request() 
                             harness: None,
                         },
                         body: text.into(),
+                        attachments: Vec::new(),
                     }));
                     assert_eq!(status, crate::messaging::SendStatus::Accepted);
                 }

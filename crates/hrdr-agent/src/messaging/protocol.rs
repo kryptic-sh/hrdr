@@ -1,10 +1,11 @@
 use std::{io, time::Duration};
 
+use super::attachments::SignedAttachmentChunk;
 use super::identity::SignedEnvelope;
 use hrdr_tools::local_ipc::{Connection, EndpointId, SessionDescriptor};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub(super) const VERSION: u32 = 3;
+pub(super) const VERSION: u32 = 4;
 pub(super) const DEADLINE: Duration = Duration::from_secs(2);
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
@@ -45,6 +46,10 @@ pub(super) enum Payload {
         sender: SessionRef,
         envelope: Box<SignedEnvelope>,
     },
+    AttachmentChunk {
+        sender: SessionRef,
+        chunk: Box<SignedAttachmentChunk>,
+    },
     LoopbackToken,
 }
 
@@ -62,6 +67,7 @@ pub(super) struct Request {
 #[serde(rename_all = "snake_case")]
 pub enum SendStatus {
     Accepted,
+    AwaitingAttachments,
     QueueFull,
     SessionChanged,
     Unavailable,

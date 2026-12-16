@@ -483,17 +483,8 @@ push each verified slice to `main` before proceeding to the next slice.
    identity. Same-session sibling DM access (`AgentEntry.peer_access`,
    `task_peer_access`, sub-agent `sessions`/`message_session`, and
    `AgentEvent::PeerRelayed` notices) shipped; only item 1's cross-session
-   sub-agent peer parity remains for item 7.
-7. **Authenticated agent-to-agent messaging — deferred follow-up.** Core Ed25519
-   trust chain, `SignedEnvelope`, TCP + Noise IK (`NetworkTransport` /
-   `NetworkListener`), `[[peers]]` config/pairing/discovery, durable `Outbox`,
-   and cross-harness adapters shipped (2026-12-16). One item deferred from the
-   original plan remains open:
-   - **Chunked binary attachments over peer messaging** (deferred from Plan 03
-     Step 6): `SignedEnvelope` currently carries `text/*` payloads only
-     (`content_type` defaulting to `text/markdown`). Design and implement a
-     chunked binary attachment channel over the authenticated peer transport.
-8. **`git branch -D` guard.** `branch -D`/`--delete --force` is still blocked
+   sub-agent peer parity remains.
+7. **`git branch -D` guard.** `branch -D`/`--delete --force` is still blocked
    (`crates/hrdr-tools/src/guardrails.rs:228-244`). Plain `-d` is the intended
    safe path: git deletes a fully pushed branch itself — its commits are on the
    upstream — and refuses only what would be lost, and the guard's message tells
@@ -503,7 +494,7 @@ push each verified slice to `main` before proceeding to the next slice.
    the user running `-D` themselves; and whether remote branch delete gets the
    same gate. Keep `git branch -d` allowed, and do not open a hole that makes an
    unapproved delete one flag away.
-9. **Background commands panel — presentation left.** Slices 1 and 2 shipped
+8. **Background commands panel — presentation left.** Slices 1 and 2 shipped
    (2026-12-11, 2026-12-12): a status-bar running count
    (`StatusRole::Background`, rendered only while one runs, with its click rect
    computed from the laid-out bar), a live panel of running
@@ -518,18 +509,18 @@ push each verified slice to `main` before proceeding to the next slice.
    keyboard selection, a live popup, and whether the panel reads the
    session-wide registry or the viewed agent's (sub-agent commands are invisible
    either way). Plan: [04-background-panel.md](plan/04-background-panel.md).
-10. **Let a sub-agent be restarted from its persisted transcript.** Only the
-    main agent resumes; a sub-agent's transcript is never read back and the id
-    counter restarts per process. Needs a way to re-open a finished/interrupted
-    run's transcript (the background-task registry would carry the path), a
-    decision on continue-same-agent vs fresh-seeded, and how a resumed run
-    appends to a file whose id counter restarted.
-11. **Gemini provider — ToS-compliant paths.** The owner must choose Path A
+9. **Let a sub-agent be restarted from its persisted transcript.** Only the main
+   agent resumes; a sub-agent's transcript is never read back and the id counter
+   restarts per process. Needs a way to re-open a finished/interrupted run's
+   transcript (the background-task registry would carry the path), a decision on
+   continue-same-agent vs fresh-seeded, and how a resumed run appends to a file
+   whose id counter restarted.
+10. **Gemini provider — ToS-compliant paths.** The owner must choose Path A
     (native `gemini://` API-key provider + `crates/hrdr-llm/src/gemini.rs`, SSE,
     `thoughtSignature`, effort→`thinkingConfig`, `inlineData`) or Path B
     (unmodified `agy`/`gemini-cli` as an opaque headless/ACP backend). No Gemini
     provider exists. Never reuse consumer OAuth (Google Clause 6).
-12. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
+11. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
     transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
     persist: a client warning and sandbox degradation each emit one
     (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds

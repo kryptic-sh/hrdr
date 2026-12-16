@@ -1,5 +1,6 @@
 //! Authenticated local session messaging, independent of the agent and frontend.
 pub mod adapter;
+pub mod attachments;
 pub mod discovery;
 pub mod identity;
 pub mod network;
@@ -16,6 +17,13 @@ pub use adapter::{
     PromptBoundarySpool, SpoolerHandle, forward_to_codex, resolve_foreign_session_id,
     run_mcp_stdio, spawn_codex_wake_forwarder, spawn_prompt_boundary_spooler,
 };
+pub use attachments::{
+    ATTACHMENT_CHUNK_MAX_BYTES, ATTACHMENT_FILENAME_MAX_BYTES, ATTACHMENT_MEDIA_TYPE_MAX_BYTES,
+    ATTACHMENT_TRANSFERS_CAPACITY, AttachmentAssembler, AttachmentError, AttachmentManifest,
+    DEFAULT_ATTACHMENT_TRANSFER_TTL, OutgoingAttachment, PEER_ATTACHMENT_MAX_BYTES,
+    PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES, SignedAttachmentChunk,
+    is_valid_attachment_filename, is_valid_media_type, validate_attachment_manifests,
+};
 pub use discovery::{
     CandidateList, DEFAULT_PRESENCE_INTERVAL, DEFAULT_PRESENCE_PORT, DEFAULT_PRESENCE_TTL,
     DISCOVERY_CANDIDATE_CAPACITY, DISCOVERY_PROBE_CONCURRENCY, DISCOVERY_PROBE_DEADLINE,
@@ -24,14 +32,15 @@ pub use discovery::{
 };
 use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
 pub use hrdr_tools::local_ipc::{DeliveryShape, Harness};
-use identity::unix_now_secs;
 pub use identity::{
     ChildCertificate, ChildKey, DEDUPE_CAPACITY, DEDUPE_TTL, DEFAULT_CHILD_CERT_TTL_SECS,
     DEFAULT_CLOCK_SKEW_SECS, DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS, EnvelopeError,
     INSTALL_KEY_FILENAME, InstallKey, NOISE_KEY_LENGTH, NoiseKeypair, RequestDedupe,
     SessionCertificate, SessionKey, SignedEnvelope, VerifiedSender, fingerprint_from_bytes,
-    is_valid_text_content_type, verify_envelope, verify_envelope_with_skew,
+    is_valid_text_content_type, verify_attachment_chunk, verify_attachment_chunk_with_skew,
+    verify_envelope, verify_envelope_with_skew,
 };
+use identity::{generate_request_id, unix_now_secs};
 pub use network::{
     LOOPBACK_TOKEN_CAPACITY, LOOPBACK_TOKEN_TTL, LoopbackTokenGrant, LoopbackTokenStore,
     NETWORK_FRAME_MAX_BYTES, NETWORK_PROTOCOL_VERSION, NOISE_CHUNK_MAX_BYTES,
@@ -52,6 +61,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io,
     net::{IpAddr, Ipv4Addr},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -92,6 +102,7 @@ struct State {
     install_key: Arc<InstallKey>,
     session_key: SessionKey,
     dedupe: RequestDedupe,
+    assembler: AttachmentAssembler,
     loopback: Option<LoopbackAttachment>,
     open: bool,
     /// The accept error that stopped the server, when one did rather than a close.
@@ -227,6 +238,7 @@ impl Messaging {
                 install_key,
                 session_key,
                 dedupe: RequestDedupe::default(),
+                assembler: AttachmentAssembler::default(),
                 loopback: None,
                 open: true,
                 stopped_by: None,
@@ -293,6 +305,17 @@ impl Messaging {
     /// Detach any previously attached loopback TCP listener.
     pub fn detach_loopback_listener(&self) {
         self.shared.state.lock().unwrap().loopback = None;
+    }
+
+    /// Override the directory where verified incoming peer attachments are
+    /// persisted (primarily for tests).
+    pub fn set_attachment_storage_dir(&self, dir: PathBuf) {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .assembler
+            .set_storage_dir(dir);
     }
 
     /// Request a single-use loopback authentication token from `target` over
@@ -434,6 +457,124 @@ impl Messaging {
         )
         .await
         .map(|(status, _)| status)
+    }
+
+    /// Send a signed peer message with zero or more chunked binary attachments
+    /// over authenticated local IPC.
+    ///
+    /// When `attachments` is empty, behaves identically to [`Self::send`].
+    pub async fn send_with_attachments(
+        &self,
+        target: &SessionDescriptor,
+        text: String,
+        attachments: &[OutgoingAttachment],
+    ) -> io::Result<SendStatus> {
+        if attachments.is_empty() {
+            return self.send(target, text).await;
+        }
+        if text.len() > MAX_MESSAGE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "peer message exceeds byte limit",
+            ));
+        }
+        let manifests: Vec<AttachmentManifest> = attachments
+            .iter()
+            .map(|att| att.manifest().clone())
+            .collect();
+        validate_attachment_manifests(
+            &manifests,
+            PEER_ATTACHMENT_MAX_BYTES,
+            PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+            PEER_ATTACHMENTS_MAX_COUNT,
+        )
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+
+        let request_id = generate_request_id();
+        let (sender, envelope) = {
+            let mut state = self.shared.state.lock().unwrap();
+            if !state.open {
+                return Ok(SendStatus::Unavailable);
+            }
+            let now = unix_now_secs();
+            if state.session_key.certificate().expires_at_secs <= now.saturating_add(60) {
+                let install_key = Arc::clone(&state.install_key);
+                let session_id = state.descriptor.session_id.clone();
+                let machine = state.session_key.certificate().machine.clone();
+                state.session_key.recertify(
+                    &install_key,
+                    session_id,
+                    machine,
+                    now,
+                    DEFAULT_SESSION_CERT_TTL_SECS,
+                );
+            }
+            let sender = SessionRef::from(&state.descriptor);
+            let envelope = state
+                .session_key
+                .sign_envelope_with_attachments(
+                    request_id.clone(),
+                    target.session_id.clone(),
+                    "main",
+                    DEFAULT_CONTENT_TYPE,
+                    text,
+                    manifests,
+                )
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+            (sender, envelope)
+        };
+
+        let (status, _) = exchange(
+            &self.directory,
+            target,
+            Payload::Message {
+                sender,
+                envelope: Box::new(envelope),
+            },
+        )
+        .await?;
+        if status != SendStatus::AwaitingAttachments {
+            return Ok(status);
+        }
+
+        let mut last_status = status;
+        for att in attachments {
+            for (chunk_idx, chunk_bytes) in att.chunks().iter().enumerate() {
+                let (sender, chunk) = {
+                    let state = self.shared.state.lock().unwrap();
+                    if !state.open {
+                        return Ok(SendStatus::Unavailable);
+                    }
+                    let sender = SessionRef::from(&state.descriptor);
+                    let chunk = state
+                        .session_key
+                        .sign_attachment_chunk(
+                            &request_id,
+                            &att.manifest().attachment_id,
+                            chunk_idx as u32,
+                            chunk_bytes,
+                        )
+                        .map_err(|err| {
+                            io::Error::new(io::ErrorKind::InvalidInput, err.to_string())
+                        })?;
+                    (sender, chunk)
+                };
+                let (chunk_status, _) = exchange(
+                    &self.directory,
+                    target,
+                    Payload::AttachmentChunk {
+                        sender,
+                        chunk: Box::new(chunk),
+                    },
+                )
+                .await?;
+                last_status = chunk_status;
+                if chunk_status != SendStatus::AwaitingAttachments {
+                    return Ok(chunk_status);
+                }
+            }
+        }
+        Ok(last_status)
     }
 
     /// The peer messages accepted onto the mailbox and not yet delivered to the
@@ -681,6 +822,7 @@ async fn receive(
     let kind = match request.payload {
         Payload::Probe => "probe",
         Payload::Message { .. } => "message",
+        Payload::AttachmentChunk { .. } => "attachment_chunk",
         Payload::LoopbackToken => "loopback_token",
     };
     answer(&mut connection, request, &descriptor, directory, shared)
@@ -770,18 +912,14 @@ async fn answer(
                     .ok_or_else(|| {
                         io::Error::new(io::ErrorKind::PermissionDenied, "unregistered peer sender")
                     })?;
-                let request_id = envelope.request_id;
-                let message = PeerMessage {
-                    sender: PeerIdentity {
-                        session_id: verified.session_id,
-                        session_name: registered_sender.session_name,
-                        cwd: registered_sender.working_directory,
-                        agent: verified.agent,
-                        machine: verified.machine,
-                        fingerprint: Some(verified.fingerprint),
-                        harness: Some(verified.harness),
-                    },
-                    body: envelope.body,
+                let peer_identity = PeerIdentity {
+                    session_id: verified.session_id.clone(),
+                    session_name: registered_sender.session_name,
+                    cwd: registered_sender.working_directory,
+                    agent: verified.agent.clone(),
+                    machine: verified.machine.clone(),
+                    fingerprint: Some(verified.fingerprint.clone()),
+                    harness: Some(verified.harness),
                 };
                 // Admission, deduplication and delivery are decided under the
                 // same lock, so a close either sees this message queued or
@@ -792,10 +930,27 @@ async fn answer(
                     SendStatus::Unavailable
                 } else if state
                     .dedupe
-                    .contains(&request_id, std::time::Instant::now())
+                    .contains(&envelope.request_id, std::time::Instant::now())
                 {
                     SendStatus::Accepted
+                } else if !envelope.attachments.is_empty() {
+                    match state.assembler.begin_transfer(
+                        &envelope,
+                        verified,
+                        peer_identity,
+                        std::time::Instant::now(),
+                    ) {
+                        Ok(()) => SendStatus::AwaitingAttachments,
+                        Err(AttachmentError::TransferCapacityExceeded) => SendStatus::QueueFull,
+                        Err(_) => SendStatus::Unauthorized,
+                    }
                 } else {
+                    let request_id = envelope.request_id;
+                    let message = PeerMessage {
+                        sender: peer_identity,
+                        body: envelope.body,
+                        attachments: Vec::new(),
+                    };
                     let status = shared.mailbox.send(Envelope::peer(message));
                     if status == SendStatus::Accepted {
                         state.dedupe.record(request_id, std::time::Instant::now());
@@ -804,6 +959,54 @@ async fn answer(
                         shared.notify.notify_one();
                     }
                     status
+                }
+            }
+            Payload::AttachmentChunk { sender, chunk } => {
+                let verified = match verify_attachment_chunk(&chunk, unix_now_secs(), None) {
+                    Ok(verified) if verified.session_id == sender.session_id => verified,
+                    Ok(_) | Err(_) => {
+                        return write_reply(connection, SendStatus::Unauthorized).await;
+                    }
+                };
+                let candidates = retry(|| directory.list_candidates()).await?;
+                let _registered_sender = candidates
+                    .into_iter()
+                    .find(|candidate| {
+                        sender.matches(candidate)
+                            && candidate.endpoint.pid() == connection.peer_pid()
+                    })
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::PermissionDenied, "unregistered peer sender")
+                    })?;
+                let mut state = shared.state.lock().unwrap();
+                if !state.open {
+                    SendStatus::Unavailable
+                } else if state
+                    .dedupe
+                    .contains(&chunk.request_id, std::time::Instant::now())
+                {
+                    SendStatus::Accepted
+                } else {
+                    let request_id = chunk.request_id.clone();
+                    match state
+                        .assembler
+                        .accept_chunk(&chunk, &verified, std::time::Instant::now())
+                    {
+                        Ok(None) => SendStatus::AwaitingAttachments,
+                        Ok(Some(message)) => {
+                            let persisted_paths: Vec<PathBuf> =
+                                message.attachments.iter().map(|a| a.path.clone()).collect();
+                            let status = shared.mailbox.send(Envelope::peer(message));
+                            if status == SendStatus::Accepted {
+                                state.dedupe.record(request_id, std::time::Instant::now());
+                                shared.notify.notify_one();
+                            } else {
+                                attachments::cleanup_persisted_attachments(&persisted_paths);
+                            }
+                            status
+                        }
+                        Err(_) => SendStatus::Unauthorized,
+                    }
                 }
             }
         }
@@ -848,7 +1051,7 @@ async fn exchange_reply(
     // the receiver checking the sender against the directory.
     let reply_deadline = match payload {
         Payload::Probe | Payload::LoopbackToken => DEADLINE,
-        Payload::Message { .. } => MESSAGE_DEADLINE,
+        Payload::Message { .. } | Payload::AttachmentChunk { .. } => MESSAGE_DEADLINE,
     };
     timeout(DEADLINE.saturating_add(reply_deadline), async {
         let mut connection = match Connection::connect(directory, &target.endpoint, DEADLINE).await

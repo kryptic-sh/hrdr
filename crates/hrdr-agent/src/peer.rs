@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use hrdr_tools::local_ipc::Harness;
 use serde::{Deserialize, Serialize};
 
@@ -17,11 +19,23 @@ pub struct PeerIdentity {
     pub harness: Option<Harness>,
 }
 
+/// Verified binary attachment delivered alongside a [`PeerMessage`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerAttachment {
+    pub filename: String,
+    pub media_type: String,
+    pub byte_len: u64,
+    pub sha256: String,
+    pub path: PathBuf,
+}
+
 /// Text sent by another session's agent. Never interpreted as slash or file input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerMessage {
     pub sender: PeerIdentity,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PeerAttachment>,
 }
 
 impl PeerIdentity {
@@ -62,10 +76,28 @@ impl PeerMessage {
     /// Format this peer message with verified provenance header and untrusted-content
     /// boundary tags, suitable for model context or cross-harness forwarding.
     pub fn framed(&self) -> String {
+        let mut content = safe_text(&self.body);
+        if !self.attachments.is_empty() {
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str("\n[Attachments]\n");
+            for att in &self.attachments {
+                let path = att.path.display().to_string();
+                content.push_str(&format!(
+                    "- filename={} media_type={} byte_len={} sha256={} path={}\n",
+                    safe_text(&att.filename),
+                    safe_text(&att.media_type),
+                    att.byte_len,
+                    safe_text(&att.sha256),
+                    safe_text(&path),
+                ));
+            }
+        }
         format!(
             "{}\n{}",
             self.sender.header(),
-            hrdr_tools::wrap_untrusted("peer agent", &safe_text(&self.body))
+            hrdr_tools::wrap_untrusted("peer agent", &content)
         )
     }
 }
@@ -122,6 +154,7 @@ mod tests {
         let message = PeerMessage {
             sender: sender.clone(),
             body: body.into(),
+            attachments: Vec::new(),
         };
         let encoded = serde_json::to_string(&message).unwrap();
         assert_eq!(

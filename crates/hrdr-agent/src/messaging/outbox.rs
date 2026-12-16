@@ -402,7 +402,13 @@ impl Outbox {
                     self.remove(&entry.request_id)?;
                     return Ok(OutboxDeliveryOutcome::Rejected { status });
                 }
-                Ok(Ok(SendStatus::Unavailable | SendStatus::QueueFull)) | Ok(Err(_)) | Err(_) => {
+                Ok(Ok(
+                    SendStatus::Unavailable
+                    | SendStatus::QueueFull
+                    | SendStatus::AwaitingAttachments,
+                ))
+                | Ok(Err(_))
+                | Err(_) => {
                     let _ = self.save_entry(&entry);
                 }
             }
@@ -491,7 +497,12 @@ impl Outbox {
                     let _ = self.remove(&entry.request_id);
                     report.rejected += 1;
                 }
-                Ok(SendStatus::Unavailable | SendStatus::QueueFull) | Err(_) => {
+                Ok(
+                    SendStatus::Unavailable
+                    | SendStatus::QueueFull
+                    | SendStatus::AwaitingAttachments,
+                )
+                | Err(_) => {
                     let _ = self.save_entry(&entry);
                     report.deferred += 1;
                 }
