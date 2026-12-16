@@ -72,3 +72,8 @@ phase file says what is intended, in what order, and what is still open; the
   messaging, `AgentRegistry` sub-agents, and `[[mcp]]` forwarding),
   `session/load` resume, `Plan` → TODO panel sync, `session/set_mode`, and ACP
   slash command / diff parity
+- [16 — Instant TUI startup & tail-first session resume](16-startup-performance.md)
+  — planned (2026-12-16) — move `connect_mcp`, `arm_file_watcher`,
+  `discover_commands`/`discover_skills`, catalog/syntax warming, and
+  `auto_resume_latest` off the pre-first-frame path into async background tasks,
+  with reverse tail-first transcript loading and viewport-preserving backfill
