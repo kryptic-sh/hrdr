@@ -33,6 +33,9 @@ env:
     Herder — fast, agentic coding harness for OpenAI-compatible models
   APK_URL: https://github.com/kryptic-sh/hrdr
   APK_LICENSE: MIT
+  # Pull Alpine from Google's official Docker Hub mirror to avoid Docker Hub
+  # anonymous 429 rate limits on GitHub Actions runners.
+  APK_IMAGE: mirror.gcr.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
   # The Scoop manifest's notes, one line.
   SCOOP_NOTES: >-
     Enable PowerShell completions: add 'hrdr --completions powershell |
@@ -791,6 +794,7 @@ jobs:
     steps:
       - uses: kryptic-sh/actions/alpine-apk@v0.6.0
         with:
+          image: ${{ env.APK_IMAGE }}
           description: ${{ env.APK_DESCRIPTION }}
           url: ${{ env.APK_URL }}
           license: ${{ env.APK_LICENSE }}
@@ -858,6 +862,7 @@ jobs:
         uses: kryptic-sh/actions/alpine-apk@v0.6.0
         with:
           dry-run: 'true'
+          image: ${{ env.APK_IMAGE }}
           tarball:
             hrdr-${{ steps.version.outputs.tag
             }}-x86_64-unknown-linux-musl.tar.gz
