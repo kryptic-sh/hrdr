@@ -51,3 +51,8 @@ phase file says what is intended, in what order, and what is still open; the
   `task_release` tool (`{ id?, all? }`), the sub-agent retention reminder on
   `BackgroundKind::Task` deliveries, and view-only restored-row pane fallback
   when a viewed sub-agent is released
+- [12 — Remote control hub & ACP-hosted harnesses](12-remote-control.md) —
+  planned (2026-12-16) — ACP client backend inside `hrdr` (hosting `agy`,
+  OpenCode, Gemini CLI, Claude Code, and Codex as first-class `hrdr` sessions)
+  plus central `hrdr hub` with HTTP/WebSocket API and web/mobile PWA for unified
+  `/remote-control` across all machines
