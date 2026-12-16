@@ -484,16 +484,11 @@ push each verified slice to `main` before proceeding to the next slice.
    `task_peer_access`, sub-agent `sessions`/`message_session`, and
    `AgentEvent::PeerRelayed` notices) shipped; only item 1's cross-session
    sub-agent peer parity remains for item 7.
-7. **Authenticated agent-to-agent messaging — deferred follow-ups.** Core
-   Ed25519 trust chain, `SignedEnvelope`, TCP + Noise IK (`NetworkTransport` /
+7. **Authenticated agent-to-agent messaging — deferred follow-up.** Core Ed25519
+   trust chain, `SignedEnvelope`, TCP + Noise IK (`NetworkTransport` /
    `NetworkListener`), `[[peers]]` config/pairing/discovery, durable `Outbox`,
-   and cross-harness adapters shipped (2026-12-16). Two items deferred from the
-   original plan remain open:
-   - **SSH exec fallback transport for remote peers behind NAT** (deferred from
-     Plan 03 Step 4): remote peer delivery currently requires direct TCP + Noise
-     IK reachability (`NetworkTransport` / `NetworkListener`). Add an SSH exec
-     transport fallback for peers behind NAT or firewalls where direct TCP is
-     unreachable.
+   and cross-harness adapters shipped (2026-12-16). One item deferred from the
+   original plan remains open:
    - **Chunked binary attachments over peer messaging** (deferred from Plan 03
      Step 6): `SignedEnvelope` currently carries `text/*` payloads only
      (`content_type` defaulting to `text/markdown`). Design and implement a
