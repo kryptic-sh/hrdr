@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-16
+
 ### Breaking
 
 - **Renamed sub-agent and session model-facing tools (`agent*`, `session_*`).**
@@ -30,6 +32,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `session/cancel` on abort, and the built-in `command-code` direct API provider
   preset (`https://api.commandcode.ai/provider/v1`, `COMMAND_CODE_API_KEY`).
   (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
+
+### Fixed
+
+- **Preserve explicit CLI `--model` across startup `auto_resume`.** When
+  `--model` is passed on the command line (including ACP models), startup
+  `auto_resume` now restores the latest session's messages and state without
+  overwriting the requested model with the saved session's model; manual
+  `/resume` continues to adopt the selected session's saved model.
+  (`crates/hrdr-tui`, `apps/hrdr`).
 
 ## [0.27.0] - 2026-12-16
 
@@ -9273,7 +9284,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/kryptic-sh/hrdr/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/kryptic-sh/hrdr/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/kryptic-sh/hrdr/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/kryptic-sh/hrdr/compare/v0.25.0...v0.26.0
