@@ -93,6 +93,7 @@ pub(crate) use turn_loop::{drain_stream, is_context_overflow};
 mod agent_impl;
 mod events;
 pub use events::*;
+pub mod acp;
 pub mod messaging;
 pub mod seam;
 pub use seam::{Address, AgentId, Envelope, InProcess, Mailbox, Origin, Transport};

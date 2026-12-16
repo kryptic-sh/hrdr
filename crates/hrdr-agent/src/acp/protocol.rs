@@ -1,0 +1,464 @@
+//! Agent Client Protocol (ACP) v1 wire types and JSON-RPC 2.0 envelopes.
+//!
+//! Incoming server payloads are deserialized permissively (no
+//! `deny_unknown_fields`, defaulted optional fields, and `Unknown` enum
+//! fallbacks) so extensions and `_meta` fields from real ACP servers never
+//! break a turn.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// ACP protocol version negotiated during `initialize`.
+pub const ACP_PROTOCOL_VERSION: u32 = 1;
+
+/// Maximum byte length of a single newline-delimited JSON-RPC frame accepted
+/// from an ACP server (4 MiB).
+pub const ACP_LINE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Default timeout for the ACP `initialize` handshake.
+pub const DEFAULT_ACP_INIT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Default timeout for probing an ACP server's advertised models.
+pub const DEFAULT_ACP_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Configuration describing how to spawn an ACP stdio server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpServerSpec {
+    /// Logical provider name (for example `"agy"` or `"claude-acp"`).
+    pub name: String,
+    /// Executable name or path (invoked directly without a shell).
+    pub command: String,
+    /// Fixed argument list passed to `command`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment variables passed to the spawned process.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Structured JSON-RPC 2.0 error object returned by an ACP server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsonRpcError {
+    pub code: i64,
+    pub message: String,
+    #[serde(default)]
+    pub data: Option<Value>,
+}
+
+impl fmt::Display for JsonRpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "JSON-RPC error {}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for JsonRpcError {}
+
+/// Errors surfaced by [`crate::acp::AcpClient`] and ACP model probing.
+#[derive(Debug)]
+pub enum AcpError {
+    /// Underlying stdio or subprocess I/O failure.
+    Io(io::Error),
+    /// JSON serialization or deserialization failure.
+    Json(serde_json::Error),
+    /// Structured JSON-RPC error returned by the ACP server.
+    Rpc(JsonRpcError),
+    /// Server emitted a single JSON-RPC line exceeding [`ACP_LINE_MAX_BYTES`].
+    LineTooLong { max_bytes: usize },
+    /// Transport closed before the pending request received a reply.
+    TransportClosed(String),
+    /// Operation exceeded its configured timeout.
+    Timeout {
+        operation: &'static str,
+        duration: Duration,
+    },
+    /// Server sent a malformed or unexpected protocol frame.
+    Protocol(String),
+}
+
+impl fmt::Display for AcpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "ACP I/O error: {err}"),
+            Self::Json(err) => write!(f, "ACP JSON error: {err}"),
+            Self::Rpc(err) => write!(f, "ACP {err}"),
+            Self::LineTooLong { max_bytes } => {
+                write!(f, "ACP JSON-RPC line exceeded {max_bytes} byte limit")
+            }
+            Self::TransportClosed(reason) => write!(f, "ACP transport closed: {reason}"),
+            Self::Timeout {
+                operation,
+                duration,
+            } => write!(f, "ACP {operation} timed out after {duration:?}"),
+            Self::Protocol(msg) => write!(f, "ACP protocol error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AcpError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Json(err) => Some(err),
+            Self::Rpc(err) => Some(err),
+            Self::LineTooLong { .. }
+            | Self::TransportClosed(_)
+            | Self::Timeout { .. }
+            | Self::Protocol(_) => None,
+        }
+    }
+}
+
+impl From<io::Error> for AcpError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<serde_json::Error> for AcpError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Json(err)
+    }
+}
+
+/// Client metadata sent during `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientInfo {
+    pub name: String,
+    pub version: String,
+}
+
+/// Parameters for the client -> agent `initialize` request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitializeParams {
+    pub protocol_version: u32,
+    pub client_capabilities: Value,
+    pub client_info: ClientInfo,
+}
+
+/// Agent metadata returned by `initialize`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Result of the `initialize` handshake.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitializeResult {
+    #[serde(default)]
+    pub protocol_version: u32,
+    #[serde(default)]
+    pub agent_capabilities: Value,
+    #[serde(default)]
+    pub agent_info: Option<AgentInfo>,
+    #[serde(default)]
+    pub auth_methods: Vec<Value>,
+}
+
+/// Parameters for `session/new`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionNewParams {
+    pub cwd: String,
+    pub mcp_servers: Vec<Value>,
+}
+
+/// One model advertised by an ACP server in `session/new`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpModelInfo {
+    pub model_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Model state reported in `session/new`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModelState {
+    #[serde(default)]
+    pub current_model_id: Option<String>,
+    #[serde(default)]
+    pub available_models: Vec<AcpModelInfo>,
+}
+
+/// One mode advertised by an ACP server in `session/new`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpModeInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Mode state reported in `session/new`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModeState {
+    #[serde(default)]
+    pub current_mode_id: Option<String>,
+    #[serde(default)]
+    pub available_modes: Vec<AcpModeInfo>,
+}
+
+/// Result of `session/new`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionNewResult {
+    pub session_id: String,
+    #[serde(default)]
+    pub models: Option<SessionModelState>,
+    #[serde(default)]
+    pub modes: Option<SessionModeState>,
+}
+
+/// Parameters for `session/set_model`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSetModelParams {
+    pub session_id: String,
+    pub model_id: String,
+}
+
+/// Content block used in `session/prompt` requests and streaming update chunks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+    /// Any future or unsupported content block type is ignored cleanly.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ContentBlock {
+    /// Construct a plain-text content block.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text { text: text.into() }
+    }
+
+    /// Construct a base64-encoded image content block.
+    pub fn image(data: impl Into<String>, mime_type: impl Into<String>) -> Self {
+        Self::Image {
+            data: data.into(),
+            mime_type: mime_type.into(),
+        }
+    }
+}
+
+/// Parameters for `session/prompt`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPromptParams {
+    pub session_id: String,
+    pub prompt: Vec<ContentBlock>,
+}
+
+/// Token usage counters reported by an ACP server in `session/prompt` results
+/// or `usage_update` metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpUsage {
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cached_read_tokens: u64,
+    #[serde(default)]
+    pub cached_write_tokens: u64,
+    #[serde(default)]
+    pub thought_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+}
+
+/// Result of `session/prompt`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPromptResult {
+    #[serde(default)]
+    pub stop_reason: String,
+    #[serde(default)]
+    pub usage: Option<AcpUsage>,
+    #[serde(rename = "_meta", default)]
+    pub meta: Option<Value>,
+}
+
+/// Parameters for the `session/cancel` notification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCancelParams {
+    pub session_id: String,
+}
+
+/// Notification payload for `session/update`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUpdateNotification {
+    pub session_id: String,
+    pub update: SessionUpdate,
+}
+
+/// Discriminated update variants delivered via `session/update`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "sessionUpdate", rename_all = "snake_case")]
+pub enum SessionUpdate {
+    AgentMessageChunk {
+        content: ContentBlock,
+    },
+    AgentThoughtChunk {
+        content: ContentBlock,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolCall {
+        tool_call_id: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        raw_input: Option<Value>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolCallUpdate {
+        tool_call_id: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        raw_output: Option<Value>,
+        #[serde(default)]
+        content: Option<Value>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Plan {
+        #[serde(default)]
+        entries: Vec<Value>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CurrentModeUpdate {
+        #[serde(default)]
+        current_mode_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UsageUpdate {
+        #[serde(default)]
+        used: Option<u64>,
+        #[serde(default)]
+        size: Option<u64>,
+        #[serde(rename = "_meta", default)]
+        meta: Option<Value>,
+    },
+    /// Any unrecognized future `sessionUpdate` kind is ignored cleanly.
+    #[serde(other)]
+    Unknown,
+}
+
+impl SessionUpdate {
+    /// Extract structured per-turn token usage from a
+    /// [`SessionUpdate::UsageUpdate`] `_meta` payload when present (for example
+    /// `_meta.antigravity.turnUsage`).
+    pub fn usage_update_turn_usage(&self) -> Option<AcpUsage> {
+        let Self::UsageUpdate {
+            meta: Some(meta), ..
+        } = self
+        else {
+            return None;
+        };
+        let turn_usage = meta
+            .pointer("/antigravity/turnUsage")
+            .or_else(|| meta.get("turnUsage"))?;
+        serde_json::from_value(turn_usage.clone()).ok()
+    }
+}
+
+/// Kind of permission option presented by an ACP server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionOptionKind {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// One selectable option in a `session/request_permission` prompt.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOption {
+    pub option_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: PermissionOptionKind,
+}
+
+/// Parameters for an incoming agent -> client `session/request_permission` request.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionRequestParams {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub tool_call: Value,
+    #[serde(default)]
+    pub options: Vec<PermissionOption>,
+}
+
+/// Outcome chosen by the client in reply to `session/request_permission`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PermissionOutcome {
+    Selected {
+        #[serde(rename = "optionId")]
+        option_id: String,
+    },
+    Cancelled,
+}
+
+/// Wire result envelope for `session/request_permission`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionResponse {
+    pub outcome: PermissionOutcome,
+}
+
+/// Summary returned by [`crate::acp::probe_acp_models`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpProbeResult {
+    pub agent_info: Option<AgentInfo>,
+    pub current_model_id: Option<String>,
+    pub available_models: Vec<AcpModelInfo>,
+    pub current_mode_id: Option<String>,
+    pub available_modes: Vec<AcpModeInfo>,
+}
