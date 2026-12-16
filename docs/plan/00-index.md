@@ -59,3 +59,8 @@ phase file says what is intended, in what order, and what is still open; the
   (2026-12-16) — first-class ACP client backend inside normal `hrdr` so
   `agy acp`, `opencode acp`, `gemini --acp`, `claude-agent-acp`, and `codex-acp`
   are selectable as regular providers/models in `--model` / `/model`
+- [14 — Unified `/usage` panel & per-agent provider usage](14-usage-panel.md) —
+  planned (2026-12-16) — provider-agnostic usage/quota/balance snapshot,
+  per-focused-agent status bar metrics, and `/usage` TUI page (keeping `/cost`
+  as an alias) showing subscription progress bars, prepaid API balances (e.g.
+  DeepSeek), and weekly/monthly metered API spend across all connected providers
