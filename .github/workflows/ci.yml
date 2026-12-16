@@ -33,9 +33,6 @@ env:
     Herder — fast, agentic coding harness for OpenAI-compatible models
   APK_URL: https://github.com/kryptic-sh/hrdr
   APK_LICENSE: MIT
-  # Pull Alpine from Google's official Docker Hub mirror to avoid Docker Hub
-  # anonymous 429 rate limits on GitHub Actions runners.
-  APK_IMAGE: mirror.gcr.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
   # The Scoop manifest's notes, one line.
   SCOOP_NOTES: >-
     Enable PowerShell completions: add 'hrdr --completions powershell |
@@ -106,7 +103,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@v0.6.0
+      - uses: kryptic-sh/actions/rust-setup@v0.6.3
         with:
           components: rustfmt
           cache: 'false'
@@ -146,7 +143,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/machete@v0.6.0
+      - uses: kryptic-sh/actions/machete@v0.6.3
 
   deny:
     name: cargo-deny
@@ -155,7 +152,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/cargo-deny@v0.6.0
+      - uses: kryptic-sh/actions/cargo-deny@v0.6.3
 
   audit:
     name: cargo-audit
@@ -168,7 +165,7 @@ jobs:
       # are warnings (exit 0), matching deny.toml's policy for the
       # syntect-transitive `bincode`/`yaml-rust` crates. Do NOT make warnings
       # fatal or those would block the release too.
-      - uses: kryptic-sh/actions/cargo-audit@v0.6.0
+      - uses: kryptic-sh/actions/cargo-audit@v0.6.3
 
   test:
     name: test ${{ matrix.os }}
@@ -389,7 +386,7 @@ jobs:
             exit 1
           fi
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: kryptic-sh/actions/github-release@v0.6.0
+        uses: kryptic-sh/actions/github-release@v0.6.3
         with:
           dry-run: 'true'
 
@@ -641,7 +638,7 @@ jobs:
           pattern: hrdr-*
           merge-multiple: true
           path: dist
-      - uses: kryptic-sh/actions/github-release@v0.6.0
+      - uses: kryptic-sh/actions/github-release@v0.6.3
         with:
           files: dist/*
 
@@ -673,14 +670,14 @@ jobs:
           persist-credentials: false
       # crates-publish needs cargo 1.90 or later, which the stable that
       # rust-setup installs is. No cache: the verify build is a one-off.
-      - uses: kryptic-sh/actions/rust-setup@v0.6.0
+      - uses: kryptic-sh/actions/rust-setup@v0.6.3
         with:
           # Empty, so the toolchain action does not add its own warnings
           # setting; the workflow-level `RUSTFLAGS` still applies, so
           # warnings still fail the publish build, as in the check jobs.
           build-warnings: ''
           cache: 'false'
-      - uses: kryptic-sh/actions/crates-publish@v0.6.0
+      - uses: kryptic-sh/actions/crates-publish@v0.6.3
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       # The action returns once the sparse index lists every version it
@@ -727,7 +724,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/aur-bin@v0.6.0
+      - uses: kryptic-sh/actions/aur-bin@v0.6.3
         with:
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
           description: ${{ env.APK_DESCRIPTION }} (binary release)
@@ -750,7 +747,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: kryptic-sh/actions/brew-tap@v0.6.0
+      - uses: kryptic-sh/actions/brew-tap@v0.6.3
         with:
           ssh-key: ${{ secrets.BREW_SSH_KEY }}
           description: ${{ env.BREW_DESCRIPTION }}
@@ -772,7 +769,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: kryptic-sh/actions/scoop-bucket@v0.6.0
+      - uses: kryptic-sh/actions/scoop-bucket@v0.6.3
         with:
           ssh-key: ${{ secrets.SCOOP_SSH_KEY }}
           description: ${{ env.APK_DESCRIPTION }}
@@ -792,9 +789,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: kryptic-sh/actions/alpine-apk@v0.6.0
+      - uses: kryptic-sh/actions/alpine-apk@v0.6.3
         with:
-          image: ${{ env.APK_IMAGE }}
           description: ${{ env.APK_DESCRIPTION }}
           url: ${{ env.APK_URL }}
           license: ${{ env.APK_LICENSE }}
@@ -825,7 +821,7 @@ jobs:
           persist-credentials: false
       # Same setting as publish-crates, so the rehearsal builds with the same
       # flags.
-      - uses: kryptic-sh/actions/rust-setup@v0.6.0
+      - uses: kryptic-sh/actions/rust-setup@v0.6.3
         with:
           build-warnings: ''
           cache: 'false'
@@ -835,11 +831,11 @@ jobs:
           crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="hrdr") | .version')
           echo "tag=v$crate" >> "$GITHUB_OUTPUT"
           echo "version=$crate" >> "$GITHUB_OUTPUT"
-      - uses: kryptic-sh/actions/github-release@v0.6.0
+      - uses: kryptic-sh/actions/github-release@v0.6.3
         with:
           tag: ${{ steps.version.outputs.tag }}
           dry-run: 'true'
-      - uses: kryptic-sh/actions/crates-publish@v0.6.0
+      - uses: kryptic-sh/actions/crates-publish@v0.6.3
         with:
           dry-run: 'true'
       # A stand-in for the release's musl tarball: alpine-apk only installs
@@ -859,10 +855,9 @@ jobs:
           cp README.md LICENSE stub/
           tar -czf "hrdr-$TAG-x86_64-unknown-linux-musl.tar.gz" -C stub .
       - if: ${{ !contains(steps.version.outputs.version, '-') }}
-        uses: kryptic-sh/actions/alpine-apk@v0.6.0
+        uses: kryptic-sh/actions/alpine-apk@v0.6.3
         with:
           dry-run: 'true'
-          image: ${{ env.APK_IMAGE }}
           tarball:
             hrdr-${{ steps.version.outputs.tag
             }}-x86_64-unknown-linux-musl.tar.gz
@@ -902,7 +897,7 @@ jobs:
               ;;
           esac
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/aur-bin@v0.6.0
+        uses: kryptic-sh/actions/aur-bin@v0.6.3
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
@@ -912,7 +907,7 @@ jobs:
           man: 'true'
           files: pkg/aur/LICENSE pkg/aur/.gitignore
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/brew-tap@v0.6.0
+        uses: kryptic-sh/actions/brew-tap@v0.6.3
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
@@ -921,7 +916,7 @@ jobs:
           completions: 'true'
           man: 'true'
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/scoop-bucket@v0.6.0
+        uses: kryptic-sh/actions/scoop-bucket@v0.6.3
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
@@ -961,7 +956,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@v0.6.0
+      - uses: kryptic-sh/actions/ci-verdict@v0.6.3
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: alpine aur-bin brew-tap scoop-bucket
@@ -990,7 +985,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@v0.6.0
+      - uses: kryptic-sh/actions/ci-verdict@v0.6.3
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: '*'
