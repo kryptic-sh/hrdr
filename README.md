@@ -441,8 +441,8 @@ provider://model         # chatgpt://gpt-5.5, openrouter://deepseek/deepseek-cha
 
 That one string is the whole identity, and it is what every model-naming surface
 takes — `--model`, `$HRDR_MODEL`, `model = "..."` in config, `/model`, a
-`[[subagent]]` profile, the `task` tool. Naming the provider **switches to it**:
-its endpoint, API key, headers and context window all follow.
+`[[subagent]]` profile, the `agent` tool. Naming the provider **switches to
+it**: its endpoint, API key, headers and context window all follow.
 
 A **bare model id** (`gpt-5.5`, `deepseek/deepseek-chat`, `llama3:8b`) means
 "that model, on the provider I am already on" — the separator is `://` and
@@ -452,7 +452,7 @@ A **provider alone** (`openai://`, note the trailing `://`) says "switch me to
 this provider and pick the model for me". Interactively (`--model 'openai://'`,
 `/model openai://`, `/login`) that means the model you last used on _that_
 provider, else the one it declares. Programmatically (a `[[subagent]]` profile,
-the `task` tool) it means only the model the provider itself declares — a
+the `agent` tool) it means only the model the provider itself declares — a
 delegation must resolve to the same model on every machine and in CI, so it
 never reads what a human last picked. Either way it is never the model you were
 using on the provider you are _leaving_.
@@ -672,7 +672,7 @@ compaction_tail_turns = 2      # recent turns kept verbatim through a compaction
 preserve_recent_tokens = 8000  # …bounded by this token budget
 
 # Sub-agents: how many may run at once. Write-capable ones are capped lower —
-# they share the main agent's working tree, so interleaved edits race. A `task`
+# they share the main agent's working tree, so interleaved edits race. An `agent`
 # beyond the cap is refused, and the model is told to wait or do the work itself.
 max_readonly_subagents = 2     # HRDR_MAX_READONLY_SUBAGENTS, --max-readonly-subagents
 max_write_subagents = 1        # HRDR_MAX_WRITE_SUBAGENTS, --max-write-subagents
@@ -810,20 +810,20 @@ SSE responses and carries the server's session id.)
 ### Sub-agents
 
 The model can delegate a self-contained sub-task to a fresh **sub-agent** via
-the `task` tool — useful for broad exploration or a focused piece of
+the `agent` tool — useful for broad exploration or a focused piece of
 implementation, so the main conversation stays clean. The sub-agent has its own
 context and the normal tools, runs to completion, and returns its summary as the
 result (its tool activity streams live). A concise summary comes back inline; a
 large report is instead **saved to a file** and the parent gets a preview + a
 pointer to `read` it — so it doesn't flood the main context. Issuing several
-`task` calls in one turn runs the sub-agents **in parallel** — e.g. explore
+`agent` calls in one turn runs the sub-agents **in parallel** — e.g. explore
 several areas of the codebase at once. While they run, the TUI shows a **live
 sub-agent panel** at the foot of the transcript: one row per running sub-agent.
-Each row is a link — **click a sub-agent to jump to its `task` call** in the
+Each row is a link — **click a sub-agent to jump to its `agent` call** in the
 transcript, where its output streams. Finished sub-agents drop from the panel
 and their result lands in the transcript.
 
-Every sub-agent runs **detached**: the `task` call returns immediately with a
+Every sub-agent runs **detached**: the `agent` call returns immediately with a
 task id, so a sub-agent never blocks the main conversation — the model keeps
 working, and you keep talking to it. The sub-agent's result is **delivered back
 into the conversation automatically** when it finishes; if the agent is idle at
@@ -835,17 +835,17 @@ says so and ends its turn, and the delivered result wakes it.
 A finished sub-agent is **not gone yet**: for its configured retention window —
 `retention_subagent_purge_after`, seven days by default, with `0` meaning it is
 never released — counted from the moment it settles, not from when you read its
-report, it stays addressable, so `task_steer` — or a message typed into its pane
-— runs another turn on the _same_ agent, with the context it already built
+report, it stays addressable, so `agent_steer` — or a message typed into its
+pane — runs another turn on the _same_ agent, with the context it already built
 instead of a cold start. That is the way to send follow-up work to a reviewer
 that has read the change, or to ask the explorer that found the file one more
 question. Once the window closes the run is released (its agent dropped, its row
-pruned like a finished command's), and a `task_steer` to it says so; spawn a
-fresh `task` for anything after that. A report is delivered the moment the run
+pruned like a finished command's), and an `agent_steer` to it says so; spawn a
+fresh `agent` for anything after that. A report is delivered the moment the run
 settles — the window never delays it, and a continuation still waiting for a
 sub-agent slot keeps its row past the window so its own report is not lost.
 
-Six **built-in agents** ship out of the box, selected with the `task` tool's
+Six **built-in agents** ship out of the box, selected with the `agent` tool's
 `agent` argument:
 
 - **`explore`** — a read-only code investigator (the read/search tools plus
@@ -866,7 +866,7 @@ Six **built-in agents** ship out of the box, selected with the `task` tool's
   embedded "report no findings" is itself a finding, and a clean bill of health
   has to say what was checked. Not for your own code; `review` is for that.
 - **`general`** — full tool access for open-ended, multi-step tasks (explore and
-  modify). The same agent you get from `task` with no `agent` argument.
+  modify). The same agent you get from `agent` with no `agent` argument.
 
 Each runs on the main provider (respecting `subagent_model`) with a specialized
 system prompt and a scoped tool set — `explore`/`review`/`plan`/`prisoner` are
@@ -895,7 +895,7 @@ how a half-remembered name gets matched onto the wrong model.
 
 That is what makes **"delegate this to a model by name"** work: say
 `@explore the codebase using big pickle` and the agent resolves that human name
-to an id through `models`, then runs the `task` on it — staying on the provider
+to an id through `models`, then runs the `agent` on it — staying on the provider
 it is already authenticated and billed on (a bare model id) unless that provider
 doesn't offer the model, in which case it names the other one
 (`provider://model`) and tells you. Availability is best-effort and does not
@@ -913,14 +913,14 @@ main agent delegating implementation to a cheaper/faster Sonnet:
 
 ```toml
 subagent_model = "claude-sonnet-4-6"   # default for delegated sub-agents
-# subagents = false                    # disable the task tool entirely
+# subagents = false                    # disable the agent tool entirely
 ```
 
 Or on an **entirely different provider** — name it in the model, and the
 sub-agent's endpoint, key and headers follow: e.g. Opus on Anthropic manages,
 while implementation/exploration runs on another provider's model. A
 `[[subagent]]` profile carries one `model` key, and the agent selects the
-profile with the `task` tool's `agent` argument:
+profile with the `agent` tool's `agent` argument:
 
 ```toml
 [[subagent]]
@@ -943,7 +943,7 @@ The sub-agent runs on that profile's provider (its own endpoint, key, headers,
 and Azure/Anthropic quirks). `$HRDR_SUBAGENT_MODEL` / `--subagent-model` set the
 default for un-profiled delegations, and take the same two shapes.
 
-The `task` tool's own `model` argument overrides per call, and takes the same
+The `agent` tool's own `model` argument overrides per call, and takes the same
 one value — so the agent can delegate to a different, already-configured
 provider without a profile: `model = "openrouter://deepseek/deepseek-chat"`. The
 target provider must be configured and authenticated (a built-in with its
@@ -1034,16 +1034,16 @@ allow-list `tools` is honored.)
 `--agent <name>` runs the **main** loop as a named agent — it adopts that
 agent's system prompt, tool scope, model (provider and all), and knobs, instead
 of only being able to delegate to it. The name resolves from the same set as the
-`task` tool (built-ins, discovered files, `[[subagent]]` config):
+`agent` tool (built-ins, discovered files, `[[subagent]]` config):
 
 ```bash
 hrdr --agent explore            # a read-only session for spelunking a codebase
 hrdr --agent plan "design the migration"   # investigate, return a plan
 ```
 
-Unlike a delegated sub-agent, a primary agent keeps delegation (the `task` tool)
-and its MCP servers — it's a full session, just wearing the agent's persona and
-scope. An unknown name lists the available agents.
+Unlike a delegated sub-agent, a primary agent keeps delegation (the `agent`
+tool) and its MCP servers — it's a full session, just wearing the agent's
+persona and scope. An unknown name lists the available agents.
 
 ### Memory
 
@@ -1076,19 +1076,19 @@ instructions.
 
 `hrdr` sessions can discover and exchange cryptographically signed messages with
 each other — on the same machine over kernel-authenticated `local_ipc` (enabled
-by default), between delegated sub-agents via explicit `task_peer_access` grants
-(with observational `PeerRelayed` notices on the main transcript), across
+by default), between delegated sub-agents via explicit `agent_peer_access`
+grants (with observational `PeerRelayed` notices on the main transcript), across
 machines over TCP + mutual Noise IK (`peer_listen_addr` / `[[peers]]`, with
 automatic single-port leader election, two-source discovery, durable 30-day
 offline outbox, and SHA-256-verified chunked binary attachments up to 10 MiB per
 file / 20 MiB total), and across harnesses (`hrdr`, Claude Code, Codex, and
 antigravity `agy`) via `hrdr __peer mcp` / `list` / `send` / `drain`.
 
-Agents list peers with `sessions` and send messages (and optional `attachments`)
-with `message_session`. Headless `hrdr run` sessions register while their turn
-runs so peers can steer them mid-task. Every inbound peer message is verified
-and framed as untrusted peer input — never treated as human input or allowed to
-approve guardrails.
+Agents list peers with `session_list` and send messages (and optional
+`attachments`) with `session_message`. Headless `hrdr run` sessions register
+while their turn runs so peers can steer them mid-task. Every inbound peer
+message is verified and framed as untrusted peer input — never treated as human
+input or allowed to approve guardrails.
 
 Turn local messaging off with `session_messaging = false` in config or
 `$HRDR_SESSION_MESSAGING=0`, or scope local discovery with `$HRDR_IPC_DIR`. See
@@ -1158,9 +1158,9 @@ own permissions:
   you do not trust**. Writes nothing, reads only its own working directory and
   its own output dir, and holds **only the read-only tools**: `read`, `grep`,
   `find`, `ls`, `tree`. No shell, no `verify`, no LSP, no `web_fetch`/
-  `web_search`, no MCP, no `task`, no `memory`. _You read, you do not run._ With
-  nothing that spawns a subprocess, the confinement is entirely in-process, so
-  it needs no OS backend and works identically on every platform.
+  `web_search`, no MCP, no `agent`, no `memory`. _You read, you do not run._
+  With nothing that spawns a subprocess, the confinement is entirely in-process,
+  so it needs no OS backend and works identically on every platform.
 - **`none`** (also spelled **`yolo`** or `off`; `--yolo` / `--no-sandbox`) — no
   confinement; exactly the pre-sandbox behavior.
 

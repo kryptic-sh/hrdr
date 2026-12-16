@@ -601,12 +601,12 @@ async fn messaging_tools_follow_the_flag_and_need_a_running_session() {
             .collect::<Vec<_>>()
     };
     let on = names(true);
-    assert!(on.iter().any(|name| name == "sessions"));
-    assert!(on.iter().any(|name| name == "message_session"));
+    assert!(on.iter().any(|name| name == "session_list"));
+    assert!(on.iter().any(|name| name == "session_message"));
     let off = names(false);
     assert!(
         !off.iter()
-            .any(|name| name == "sessions" || name == "message_session")
+            .any(|name| name == "session_list" || name == "session_message")
     );
 
     let idle = super::super::messaging::MessagingState::new(true);

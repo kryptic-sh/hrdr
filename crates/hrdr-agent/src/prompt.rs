@@ -204,9 +204,9 @@ pub fn capability_sections(
     let can_write = tools.has_write_tool();
     let has = |name: &str| tools.defs().iter().any(|d| d.function.name == name);
     // Delegation guidance is for an agent that can actually delegate — a sub-agent
-    // has no `task` tool, and telling it how to pick a model for one would be
+    // has no `agent` tool, and telling it how to pick a model for one would be
     // instructions for a tool it cannot call.
-    let can_delegate = has("task") && has("models");
+    let can_delegate = has("agent") && has("models");
     // `grep` is jail-only in a *built* agent — `Agent::new` calls
     // `drop_jail_only_tools` for every other mode. Read off the tool set like the
     // gates above rather than passed down as a mode, so the prompt can only
@@ -475,9 +475,9 @@ pub fn environment_section(
     // paid for its absence — four write `task` calls for two slots, two refusals,
     // and a re-planned batch. Stated as a capability rather than a warning: how
     // many are allowed, so a batch is sized up front instead of probed for.
-    if has("task") {
+    if has("agent") {
         lines.push(format!(
-            "- `task` concurrency: at most {} read-only and {} write-capable \
+            "- `agent` concurrency: at most {} read-only and {} write-capable \
              sub-agents run at once. A call past the cap is refused, so size each \
              batch to fit — the rest wait for a free slot.",
             limits.read_only, limits.write,
@@ -1395,7 +1395,7 @@ mod tests {
     #[async_trait::async_trait]
     impl hrdr_tools::Tool for StubTask {
         fn name(&self) -> &'static str {
-            "task"
+            "agent"
         }
         fn description(&self) -> &'static str {
             "stub"
@@ -1504,9 +1504,9 @@ mod tests {
             "the date line carries nothing but the date: {date_line:?}"
         );
 
-        // No `task` in the default registry, so no concurrency bullet — an
+        // No `agent` in the default registry, so no concurrency bullet — an
         // absent optional entry leaves no trace at all.
-        assert!(!says(body, "`task` concurrency"), "{body}");
+        assert!(!says(body, "`agent` concurrency"), "{body}");
 
         // With `task` registered, the caps come from the passed-in limits rather
         // than a constant, so a configured cap reaches the model.
@@ -1540,7 +1540,7 @@ mod tests {
         let ro_body = ro_block
             .strip_prefix("\n\nEnvironment:\n")
             .expect("the block opens with its own header");
-        assert!(!says(ro_body, "`task` concurrency"), "{ro_body}");
+        assert!(!says(ro_body, "`agent` concurrency"), "{ro_body}");
         assert!(!says(ro_body, "- Shell:"), "no shell tool: {ro_body}");
         // The gap the optional entries used to leave: a dropped bullet must
         // collapse entirely, not become an empty line.
@@ -1880,7 +1880,7 @@ mod tests {
             // capability sections' job (`shell.md`, `jail.md`); if a reword puts
             // it back into `base.md`, the loop below fails.
             ("shell", false),
-            ("task", false),
+            ("agent", false),
             ("memory", false),
         ];
         let is_tool = |n: &str| {

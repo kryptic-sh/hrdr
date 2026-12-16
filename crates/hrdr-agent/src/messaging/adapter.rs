@@ -457,8 +457,8 @@ impl McpAdapterContext {
     }
 }
 
-/// Run a newline-delimited JSON-RPC 2.0 stdio MCP server exposing `sessions`,
-/// `message_session`, and `drain_inbox` over `reader` and `writer`.
+/// Run a newline-delimited JSON-RPC 2.0 stdio MCP server exposing `session_list`,
+/// `session_message`, and `drain_inbox` over `reader` and `writer`.
 pub async fn run_mcp_stdio<R, W>(
     mut reader: R,
     mut writer: W,
@@ -628,8 +628,8 @@ fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
 fn mcp_tool_schemas() -> Value {
     json!([
         {
-            "name": "sessions",
-            "description": "List other running agent sessions across harnesses (hrdr, claude, codex, agy) you can message with `message_session`. Reports each session's `session_id`, `name`, `cwd`, `harness`, and `delivery` (`wake` or `prompt_boundary`).",
+            "name": "session_list",
+            "description": "List other running agent sessions across harnesses (hrdr, claude, codex, agy) you can message with `session_message`. Reports each session's `session_id`, `name`, `cwd`, `harness`, and `delivery` (`wake` or `prompt_boundary`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -637,15 +637,15 @@ fn mcp_tool_schemas() -> Value {
             }
         },
         {
-            "name": "message_session",
-            "description": "Send a cryptographically signed message to another running session named by `session_id` and `cwd` from `sessions` (and optional `peer` for a paired remote machine).",
+            "name": "session_message",
+            "description": "Send a cryptographically signed message to another running session named by `session_id` and `cwd` from `session_list` (and optional `peer` for a paired remote machine).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "session_id": { "type": "string", "description": "Recipient session_id from `sessions`." },
-                    "cwd": { "type": "string", "description": "Recipient cwd from `sessions`." },
+                    "session_id": { "type": "string", "description": "Recipient session_id from `session_list`." },
+                    "cwd": { "type": "string", "description": "Recipient cwd from `session_list`." },
                     "message": { "type": "string", "description": "Message body for the recipient's agent." },
-                    "peer": { "type": "string", "description": "Optional paired remote peer name from `sessions` `peers`." }
+                    "peer": { "type": "string", "description": "Optional paired remote peer name from `session_list` `peers`." }
                 },
                 "required": ["session_id", "cwd", "message"],
                 "additionalProperties": false
@@ -669,8 +669,8 @@ async fn dispatch_tool_call(
     args: Value,
 ) -> Result<String, String> {
     match tool_name {
-        "sessions" => tool_sessions(ctx, args).await,
-        "message_session" => tool_message_session(ctx, args).await,
+        "session_list" => tool_sessions(ctx, args).await,
+        "session_message" => tool_message_session(ctx, args).await,
         "drain_inbox" => tool_drain_inbox(ctx, args),
         other => Err(format!("unknown tool: {other}")),
     }
@@ -678,7 +678,7 @@ async fn dispatch_tool_call(
 
 async fn tool_sessions(ctx: &McpAdapterContext, args: Value) -> Result<String, String> {
     if args != json!({}) {
-        return Err("sessions accepts no arguments".to_string());
+        return Err("session_list accepts no arguments".to_string());
     }
     let own = ctx.messaging.descriptor().endpoint;
     let found = ctx
@@ -786,7 +786,7 @@ fn resolve_local_target(
                 "the session with session_id {session_id:?} in {cwd:?} is registered but did not answer ({reason})"
             )),
             None => Err(format!(
-                "no running session has session_id {session_id:?} in {cwd:?}; call `sessions` for the current list"
+                "no running session has session_id {session_id:?} in {cwd:?}; call `session_list` for the current list"
             )),
         },
     }
@@ -797,7 +797,7 @@ async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<St
         args.get(name)
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .ok_or_else(|| format!("message_session needs a string `{name}`"))
+            .ok_or_else(|| format!("session_message needs a string `{name}`"))
     };
     let (session_id, cwd, message) = (field("session_id")?, field("cwd")?, field("message")?);
     let peer = match args.get("peer") {
@@ -806,15 +806,15 @@ async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<St
             let trimmed = name.trim();
             if trimmed.is_empty() {
                 return Err(
-                    "message_session `peer` must be a non-empty string when provided".to_string(),
+                    "session_message `peer` must be a non-empty string when provided".to_string(),
                 );
             }
             Some(trimmed.to_owned())
         }
-        Some(_) => return Err("message_session `peer` must be a string".to_string()),
+        Some(_) => return Err("session_message `peer` must be a string".to_string()),
     };
     if message.trim().is_empty() {
-        return Err("message_session needs a non-empty `message`".to_string());
+        return Err("session_message needs a non-empty `message`".to_string());
     }
     if message.len() > MAX_MESSAGE_BYTES {
         return Err(format!(
@@ -830,7 +830,7 @@ async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<St
         };
         let Some(peer_cfg) = ctx.remote_peers.iter().find(|p| p.name == peer_name) else {
             return Err(format!(
-                "unknown remote peer {peer_name:?}; call `sessions` for the configured peers"
+                "unknown remote peer {peer_name:?}; call `session_list` for the configured peers"
             ));
         };
         if !peer_cfg.is_paired() {
@@ -1112,7 +1112,7 @@ mod tests {
             .collect();
         assert_eq!(
             tool_names,
-            vec!["sessions", "message_session", "drain_inbox"]
+            vec!["session_list", "session_message", "drain_inbox"]
         );
 
         // 4. tools/call sessions
@@ -1123,7 +1123,7 @@ mod tests {
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": { "name": "sessions", "arguments": {} }
+                "params": { "name": "session_list", "arguments": {} }
             }),
         )
         .await;
@@ -1150,7 +1150,7 @@ mod tests {
                 "id": 4,
                 "method": "tools/call",
                 "params": {
-                    "name": "message_session",
+                    "name": "session_message",
                     "arguments": {
                         "session_id": "hrdr-target",
                         "cwd": "/repo/target",

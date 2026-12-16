@@ -31,7 +31,7 @@ impl Tool for TodoTool {
                             "content": {"type": "string", "description": "The task, in a few words."},
                             "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"], "description": "pending: not started. in_progress: exactly one item at a time. completed: done. cancelled: abandoned."},
                             "evidence": {"type": "string", "description": "How you verified this item: the command you ran and what it reported (e.g. `cargo test -p x: 12 passed`). REQUIRED to move an item to `completed` — the call is rejected without it. Omit for every other status."},
-                            "waits_on": {"type": "integer", "description": "The id of a running background `shell` command or `task` sub-agent this item cannot progress without. While that task runs, ending your turn does not count the item as left unfinished; when it reports, reassess the item. Only for pending or in_progress items."},
+                            "waits_on": {"type": "integer", "description": "The id of a running background `shell` command or `agent` sub-agent this item cannot progress without. While that task runs, ending your turn does not count the item as left unfinished; when it reports, reassess the item. Only for pending or in_progress items."},
                             "waits_on_todo": {"type": "integer", "description": "The id of another TODO item this one cannot progress without — `#N` from the list. While that item is pending or in_progress, ending your turn does not count this one as left unfinished. Only for pending or in_progress items; no self-links and no cycles."}
                         },
                         "required": ["content", "status"]
@@ -228,7 +228,7 @@ fn unevidenced_completions(prior: &[TodoItem], next: &[TodoItem]) -> Option<Stri
 }
 
 /// The error owed when an item names a `waits_on` that is not a running
-/// background `shell` command or `task` sub-agent, or `None` when every link is
+/// background `shell` command or `agent` sub-agent, or `None` when every link is
 /// valid. A link on a finished item is refused too: only work still to do can
 /// be blocked.
 fn invalid_watch_links(ctx: &ToolContext, items: &[TodoItem]) -> Option<String> {
@@ -259,14 +259,14 @@ fn invalid_watch_links(ctx: &ToolContext, items: &[TodoItem]) -> Option<String> 
         return None;
     }
     Some(format!(
-        "invalid `waits_on`: {}\nLink an item only to a background `shell` command or `task` \
-         sub-agent that is still running (the id `shell` with `background: true` or `task` \
+        "invalid `waits_on`: {}\nLink an item only to a background `shell` command or `agent` \
+         sub-agent that is still running (the id `shell` with `background: true` or `agent` \
          returned), or drop `waits_on`.",
         problems.join("; ")
     ))
 }
 
-/// Whether `item` is blocked on a background `shell` command or `task`
+/// Whether `item` is blocked on a background `shell` command or `agent`
 /// sub-agent that is still running — the one case in which an unfinished item
 /// is waiting rather than neglected. A link to a finished, cancelled, cron, or
 /// unknown task is inert.

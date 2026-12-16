@@ -1918,7 +1918,7 @@ impl AgentRegistry {
                 if !from.peer_access {
                     return Err(
                     "peer access is not granted for this sub-agent; ask the main agent to grant \
-                     it with `task_peer_access`"
+                     it with `agent_peer_access`"
                         .to_string(),
                 );
                 }
@@ -1940,7 +1940,7 @@ impl AgentRegistry {
                     })
                     .ok_or_else(|| {
                         format!(
-                            "no live sibling sub-agent task#{to_bg_id}; call `sessions` for the \
+                            "no live sibling sub-agent task#{to_bg_id}; call `session_list` for the \
                          current list"
                         )
                     })?;

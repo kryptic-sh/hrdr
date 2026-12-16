@@ -55,9 +55,9 @@ Depth: $ARGUMENTS (default `low` — report only high-confidence findings; `high
    - Severity follows the traced impact, not the scariness of the function name.
      A call that cannot be reached is not critical; a `kill`, `exec` or `unsafe`
      that a guard already covers is not a finding at all.
-4. If you split the audit across `task` sub-agents, what comes back is a list of
-   CANDIDATES, not findings. You are publishing them under your own name, so the
-   verification in step 3 is yours to do — a sub-agent's confidence is not
+4. If you split the audit across `agent` sub-agents, what comes back is a list
+   of CANDIDATES, not findings. You are publishing them under your own name, so
+   the verification in step 3 is yours to do — a sub-agent's confidence is not
    evidence, and reading its report is not checking its work. Re-open every
    `file:line` it cites and re-trace before the finding enters the report; give
    each brief the verification contract from step 3, not just "report

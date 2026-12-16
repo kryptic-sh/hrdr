@@ -331,7 +331,7 @@ impl Agent {
             // all of them better; carrying them costs a decision on every turn.
             tools.drop_jail_only_tools();
         }
-        let delegation_enabled = tools.defs().iter().any(|d| d.function.name == "task");
+        let delegation_enabled = tools.defs().iter().any(|d| d.function.name == "agent");
         if let Ok(mut runtime) = delegation_runtime.lock() {
             runtime.public.delegation_enabled = delegation_enabled;
         }
@@ -566,7 +566,7 @@ impl Agent {
             pending_notices.push(format!(
                 "sandbox: `jail` needs a read-only agent — it has no shell and no writers, so a \
                  write-capable agent cannot run under it. This session is confined to `{}` \
-                 instead. To audit untrusted code, delegate it: `task` with the `prisoner` \
+                 instead. To audit untrusted code, delegate it: `agent` with the `prisoner` \
                  agent, which is jailed whatever the session says. `--agent explore` (or any \
                  read-only agent) honours `jail` directly.",
                 sandbox_mode

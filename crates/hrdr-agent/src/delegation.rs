@@ -2148,12 +2148,12 @@ impl SubagentTool {
              immediately with a task id and the sub-agent's result is delivered to you \
              automatically when it finishes. After spawning, tell the user in one line what you \
              delegated and end your turn — only continue working once the delegated work is \
-             finished and reviewed. Never poll or wait. Issue several `task` calls at once to \
+             finished and reviewed. Never poll or wait. Issue several `agent` calls at once to \
              run sub-agents in **parallel** (batch them before ending your turn). A finished task \
-             stays steerable for its retention window from the moment it settles (`task_steer`, \
+             stays steerable for its retention window from the moment it settles (`agent_steer`, \
              also for the user typing into its pane), even though its report may reach you \
              later: that runs more work on the same agent with the context it already built — \
-             prefer it over a fresh `task` when the follow-up needs what that run learned. \
+             prefer it over a fresh `agent` when the follow-up needs what that run learned. \
              Every sub-agent works in YOUR working directory: a write-capable one's edits land \
              in your tree as it makes them, so review them with `git diff` when it reports back \
              and commit them yourself. Give parallel write tasks DISJOINT sets of files — there \
@@ -2230,7 +2230,7 @@ impl SubagentTool {
 #[async_trait::async_trait]
 impl hrdr_tools::Tool for SubagentTool {
     fn name(&self) -> &'static str {
-        "task"
+        "agent"
     }
 
     /// `cwd` and `model` are the reason this route exists: neither is a constant,
@@ -2704,14 +2704,14 @@ pub(crate) struct SteerTool {
 #[async_trait::async_trait]
 impl hrdr_tools::Tool for SteerTool {
     fn name(&self) -> &'static str {
-        "task_steer"
+        "agent_steer"
     }
     fn description(&self) -> &'static str {
         "Give additional instructions — and, with `attachments`, images or PDFs — to a background \
          sub-agent. The message is queued \
          on the sub-agent's active turn and reaches it before its next model request; if its current \
          response finishes first, the retained sub-agent starts a follow-up turn with the message. \
-         Use the task id `task` returned when it started the run. A finished task stays steerable \
+         Use the task id `agent` returned when it started the run. A finished task stays steerable \
          for its configured retention window (`retention_subagent_purge_after`) counted from the \
          moment it settles (its report may reach you \
          later) — that follow-up runs on the same agent, with the context it already built — and \
@@ -2721,7 +2721,7 @@ impl hrdr_tools::Tool for SteerTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "id": { "type": "integer", "description": "The running task id, as returned by `task`." },
+                "id": { "type": "integer", "description": "The running task id, as returned by `agent`." },
                 "prompt": { "type": "string", "description": "Additional instructions for the sub-agent." },
                 "attachments": attachments_schema()
             },
@@ -2738,7 +2738,7 @@ impl hrdr_tools::Tool for SteerTool {
     ) -> anyhow::Result<String> {
         let id = args.get("id").and_then(|v| v.as_u64()).ok_or_else(|| {
             anyhow::anyhow!(
-                "task_steer needs an integer `id` — the one `task` returned when it started \
+                "agent_steer needs an integer `id` — the one `agent` returned when it started \
                      the run. {}",
                 running_tasks_hint(&self.live)
             )
@@ -2747,7 +2747,7 @@ impl hrdr_tools::Tool for SteerTool {
             .get("prompt")
             .and_then(|v| v.as_str())
             .filter(|p| !p.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("task_steer needs a non-empty `prompt`"))?;
+            .ok_or_else(|| anyhow::anyhow!("agent_steer needs a non-empty `prompt`"))?;
         // Which agent this id names, and the model it runs on — one lookup, so
         // the attachments are judged against the sub-agent's own model rather
         // than the parent's (they can differ, `task` takes a `model` argument).
@@ -2779,7 +2779,7 @@ impl hrdr_tools::Tool for SteerTool {
                 );
             }
             anyhow::bail!(
-                "no background task #{id}. Ids come from `task`'s own return value. \
+                "no background task #{id}. Ids come from `agent`'s own return value. \
                  {RESTORED_RUNS_ARE_VIEW_ONLY} {}",
                 running_tasks_hint(&self.live)
             );
@@ -2882,7 +2882,7 @@ impl hrdr_tools::Tool for SteerTool {
             }
             // Released between the lookup above and the send: gone, not finished.
             None => anyhow::bail!(
-                "no background task #{id}. Ids come from `task`'s own return value. \
+                "no background task #{id}. Ids come from `agent`'s own return value. \
                  {RESTORED_RUNS_ARE_VIEW_ONLY} {}",
                 running_tasks_hint(&self.live)
             ),
@@ -3019,7 +3019,7 @@ fn mark_cancelled_unless_owed(
     }
 }
 
-/// `task_cancel`: abort one background sub-agent.
+/// `agent_cancel`: abort one background sub-agent.
 pub(crate) struct TaskCancelTool {
     pub(crate) bg_handles: BgHandles,
     pub(crate) live: AgentRegistry,
@@ -3028,11 +3028,11 @@ pub(crate) struct TaskCancelTool {
 #[async_trait::async_trait]
 impl hrdr_tools::Tool for TaskCancelTool {
     fn name(&self) -> &'static str {
-        "task_cancel"
+        "agent_cancel"
     }
     fn description(&self) -> &'static str {
         "Cancel a running background sub-agent or background `shell` command by its `id` (the one \
-         `task` or `shell` with `background: true` returned). This stops the run; it does NOT undo \
+         `agent` or `shell` with `background: true` returned). This stops the run; it does NOT undo \
          what the sub-agent or command already wrote — both work in your working directory \
          directly, so whatever they managed before the abort is still there; check `git diff` and \
          keep or revert it deliberately. Use when the user asks to stop a task/command or it is no \
@@ -3042,7 +3042,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "id": { "type": "integer", "description": "The id, as returned by `task` or `shell` (with `background: true`)." }
+                "id": { "type": "integer", "description": "The id, as returned by `agent` or `shell` (with `background: true`)." }
             },
             "required": ["id"]
         })
@@ -3057,7 +3057,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
     ) -> anyhow::Result<String> {
         let id = args.get("id").and_then(|v| v.as_u64()).ok_or_else(|| {
             anyhow::anyhow!(
-                "task_cancel needs an integer `id` — the one `task` returned when it started the \
+                "agent_cancel needs an integer `id` — the one `agent` returned when it started the \
                  run. {}",
                 running_tasks_hint(&self.live)
             )
@@ -3235,7 +3235,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                     (hrdr_tools::BackgroundKind::Task, false)
                 }
                 None if !aborted => anyhow::bail!(
-                    "no background task #{id}. Ids come from `task` or `shell` (with \
+                    "no background task #{id}. Ids come from `agent` or `shell` (with \
                      `background: true`). {}",
                     running_tasks_hint(&self.live)
                 ),
@@ -3470,13 +3470,13 @@ impl TaskReleaseTool {
 #[async_trait::async_trait]
 impl hrdr_tools::Tool for TaskReleaseTool {
     fn name(&self) -> &'static str {
-        "task_release"
+        "agent_release"
     }
     fn description(&self) -> &'static str {
         "Release a finished background sub-agent (or all releasable finished sub-agents with \
          `all: true`), ending its retention window now. Drops its live agent, mailbox, and \
          background row while leaving its transcript on disk untouched. Refuses a running \
-         sub-agent (use `task_cancel` to stop one) and refuses a sub-agent whose report has \
+         sub-agent (use `agent_cancel` to stop one) and refuses a sub-agent whose report has \
          not been delivered yet."
     }
     fn parameters(&self) -> serde_json::Value {
@@ -3485,7 +3485,7 @@ impl hrdr_tools::Tool for TaskReleaseTool {
             "properties": {
                 "id": {
                     "type": "integer",
-                    "description": "The finished sub-agent task id to release, as returned by `task`."
+                    "description": "The finished sub-agent task id to release, as returned by `agent`."
                 },
                 "all": {
                     "type": "boolean",
@@ -3505,20 +3505,20 @@ impl hrdr_tools::Tool for TaskReleaseTool {
         let all = match args.get("all") {
             None | Some(serde_json::Value::Null) => false,
             Some(v) => v.as_bool().ok_or_else(|| {
-                anyhow::anyhow!("task_release expects boolean `all` or an integer `id`.")
+                anyhow::anyhow!("agent_release expects boolean `all` or an integer `id`.")
             })?,
         };
         let id = match args.get("id") {
             None | Some(serde_json::Value::Null) => None,
             Some(v) => Some(v.as_u64().ok_or_else(|| {
-                anyhow::anyhow!("task_release needs either an integer `id` or `all: true`.")
+                anyhow::anyhow!("agent_release needs either an integer `id` or `all: true`.")
             })?),
         };
         if all && id.is_some() {
-            anyhow::bail!("task_release takes either `id` or `all: true`, not both.");
+            anyhow::bail!("agent_release takes either `id` or `all: true`, not both.");
         }
         if !all && id.is_none() {
-            anyhow::bail!("task_release needs either an integer `id` or `all: true`.");
+            anyhow::bail!("agent_release needs either an integer `id` or `all: true`.");
         }
 
         if let Some(id) = id {
@@ -3552,7 +3552,7 @@ impl hrdr_tools::Tool for TaskReleaseTool {
                 }
                 SingleRelease::Running => anyhow::bail!(
                     "background task #{id} is still running and cannot be released — use \
-                     `task_cancel` to stop a running task."
+                     `agent_cancel` to stop a running task."
                 ),
                 SingleRelease::ReportOwed => anyhow::bail!(
                     "background task #{id} cannot be released: its report has not been delivered \
@@ -3566,7 +3566,7 @@ impl hrdr_tools::Tool for TaskReleaseTool {
                         hrdr_tools::BackgroundKind::Task => "sub-agent",
                     };
                     anyhow::bail!(
-                        "#{id} is a {noun}, not a sub-agent — `task_release` only applies to \
+                        "#{id} is a {noun}, not a sub-agent — `agent_release` only applies to \
                          finished sub-agents."
                     )
                 }
@@ -3645,7 +3645,7 @@ impl hrdr_tools::Tool for TaskReleaseTool {
     }
 }
 
-/// `task_peer_access`: grant or revoke same-session sibling peer DM access for
+/// `agent_peer_access`: grant or revoke same-session sibling peer DM access for
 /// a background sub-agent.
 pub(crate) struct TaskPeerAccessTool {
     pub(crate) live: AgentRegistry,
@@ -3654,13 +3654,13 @@ pub(crate) struct TaskPeerAccessTool {
 #[async_trait::async_trait]
 impl hrdr_tools::Tool for TaskPeerAccessTool {
     fn name(&self) -> &'static str {
-        "task_peer_access"
+        "agent_peer_access"
     }
     fn description(&self) -> &'static str {
         "Grant or revoke same-session sibling peer DM access for a live background sub-agent \
-         by its `id` (as returned by `task`). Peer access is off by default: when granted, \
-         the sub-agent may list live siblings via `sessions` and send direct peer messages to \
-         them via `message_session`. Access is revoked automatically when the task ends, is \
+         by its `id` (as returned by `agent`). Peer access is off by default: when granted, \
+         the sub-agent may list live siblings via `session_list` and send direct peer messages to \
+         them via `session_message`. Access is revoked automatically when the task ends, is \
          cancelled, or is released. Every relayed sibling DM is recorded on your transcript \
          as an observational notice without steering your turn."
     }
@@ -3670,7 +3670,7 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
             "properties": {
                 "id": {
                     "type": "integer",
-                    "description": "The background sub-agent task id, as returned by `task`."
+                    "description": "The background sub-agent task id, as returned by `agent`."
                 },
                 "grant": {
                     "type": "boolean",
@@ -3691,13 +3691,13 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
     ) -> anyhow::Result<String> {
         let id = args.get("id").and_then(|v| v.as_u64()).ok_or_else(|| {
             anyhow::anyhow!(
-                "task_peer_access needs an integer `id` — the one `task` returned when it started \
+                "agent_peer_access needs an integer `id` — the one `agent` returned when it started \
                  the run. {}",
                 running_tasks_hint(&self.live)
             )
         })?;
         let grant = args.get("grant").and_then(|v| v.as_bool()).ok_or_else(|| {
-            anyhow::anyhow!("task_peer_access needs a boolean `grant` (true or false)")
+            anyhow::anyhow!("agent_peer_access needs a boolean `grant` (true or false)")
         })?;
 
         let non_subagent = {
@@ -3718,7 +3718,7 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
                 hrdr_tools::BackgroundKind::Task => "sub-agent",
             };
             anyhow::bail!(
-                "#{id} is a {noun}, not a sub-agent — `task_peer_access` only applies to \
+                "#{id} is a {noun}, not a sub-agent — `agent_peer_access` only applies to \
                  background sub-agents."
             );
         }
@@ -3761,7 +3761,7 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
         if grant {
             Ok(format!(
                 "Granted same-session peer DM access to task#{id} ({label}). It can now list live \
-                 siblings via `sessions` and DM them via `message_session`; access is revoked \
+                 siblings via `session_list` and DM them via `session_message`; access is revoked \
                  automatically when the task ends."
             ))
         } else {
@@ -3772,9 +3772,9 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
     }
 }
 
-/// Register the sibling peer-chat tools (`sessions` and `message_session`) on a
+/// Register the sibling peer-chat tools (`session_list` and `session_message`) on a
 /// delegated sub-agent so it can use them immediately if the main agent grants
-/// `peer_access` via `task_peer_access`, without needing a restart.
+/// `peer_access` via `agent_peer_access`, without needing a restart.
 ///
 /// Jailed sub-agents never receive peer tools: jail containment forbids
 /// cross-agent messaging.
@@ -3807,10 +3807,12 @@ fn parse_sibling_target(value: &serde_json::Value) -> anyhow::Result<u64> {
             return Ok(id);
         }
     }
-    anyhow::bail!("message_session needs a sibling `target` such as \"task#2\" (from `sessions`)")
+    anyhow::bail!(
+        "session_message needs a sibling `target` such as \"task#2\" (from `session_list`)"
+    )
 }
 
-/// Sub-agent `sessions`: lists live sibling sub-agents in the same session when
+/// Sub-agent `session_list`: lists live sibling sub-agents in the same session when
 /// `peer_access` has been granted by the main agent.
 pub(crate) struct SubagentSessionsTool {
     pub(crate) live: AgentRegistry,
@@ -3820,12 +3822,12 @@ pub(crate) struct SubagentSessionsTool {
 #[async_trait::async_trait]
 impl hrdr_tools::Tool for SubagentSessionsTool {
     fn name(&self) -> &'static str {
-        "sessions"
+        "session_list"
     }
     fn description(&self) -> &'static str {
-        "List live sibling sub-agents in this session you can DM with `message_session` \
+        "List live sibling sub-agents in this session you can DM with `session_message` \
          (each one's `task#<id>` and label). Requires peer access granted by the main agent \
-         via `task_peer_access`; returns a notice when peer access is not granted."
+         via `agent_peer_access`; returns a notice when peer access is not granted."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false})
@@ -3845,12 +3847,12 @@ impl hrdr_tools::Tool for SubagentSessionsTool {
         _ctx: &hrdr_tools::ToolContext,
     ) -> anyhow::Result<String> {
         if args != serde_json::json!({}) {
-            anyhow::bail!("sessions accepts no arguments");
+            anyhow::bail!("session_list accepts no arguments");
         }
         if !self.live.has_peer_access(self.caller_key) {
             return Ok(
                 "Peer access is not granted for this sub-agent. Ask the main agent to grant \
-                 peer access via `task_peer_access` before listing or messaging siblings."
+                 peer access via `agent_peer_access` before listing or messaging siblings."
                     .to_string(),
             );
         }
@@ -3872,7 +3874,7 @@ impl hrdr_tools::Tool for SubagentSessionsTool {
     }
 }
 
-/// Sub-agent `message_session`: sends a direct peer message to a live sibling
+/// Sub-agent `session_message`: sends a direct peer message to a live sibling
 /// sub-agent in the same session when `peer_access` has been granted.
 pub(crate) struct SubagentMessageSessionTool {
     pub(crate) live: AgentRegistry,
@@ -3882,12 +3884,12 @@ pub(crate) struct SubagentMessageSessionTool {
 #[async_trait::async_trait]
 impl hrdr_tools::Tool for SubagentMessageSessionTool {
     fn name(&self) -> &'static str {
-        "message_session"
+        "session_message"
     }
     fn description(&self) -> &'static str {
         "Send a direct peer message to a live sibling sub-agent in this session, named by \
-         its `target` (`task#<id>`, from `sessions`). Requires peer access granted by the \
-         main agent via `task_peer_access`. The recipient receives it with verified peer \
+         its `target` (`task#<id>`, from `session_list`). Requires peer access granted by the \
+         main agent via `agent_peer_access`. The recipient receives it with verified peer \
          provenance, and the main agent sees a transcript notice of the relay."
     }
     fn parameters(&self) -> serde_json::Value {
@@ -3896,7 +3898,7 @@ impl hrdr_tools::Tool for SubagentMessageSessionTool {
             "properties": {
                 "target": {
                     "type": "string",
-                    "description": "The recipient sibling sub-agent id, e.g. `task#2` (from `sessions`)."
+                    "description": "The recipient sibling sub-agent id, e.g. `task#2` (from `session_list`)."
                 },
                 "message": {
                     "type": "string",
@@ -3917,7 +3919,7 @@ impl hrdr_tools::Tool for SubagentMessageSessionTool {
     ) -> anyhow::Result<String> {
         let target_val = args.get("target").ok_or_else(|| {
             anyhow::anyhow!(
-                "message_session needs a sibling `target` such as \"task#2\" (from `sessions`)"
+                "session_message needs a sibling `target` such as \"task#2\" (from `session_list`)"
             )
         })?;
         let to_bg_id = parse_sibling_target(target_val)?;
@@ -3925,7 +3927,7 @@ impl hrdr_tools::Tool for SubagentMessageSessionTool {
             .get("message")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
-            .ok_or_else(|| anyhow::anyhow!("message_session needs a string `message`"))?;
+            .ok_or_else(|| anyhow::anyhow!("session_message needs a string `message`"))?;
 
         let status = self
             .live
@@ -4170,8 +4172,8 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             model: None,
             description: Some(
                 "General-purpose agent — full tool access for open-ended, \
-                 multi-step tasks (explore and modify). Same as `task` with no \
-                 `agent`."
+                 multi-step tasks (explore and modify). Same as `agent` with no \
+                 `agent` argument."
                     .to_string(),
             ),
             prompt: None,
@@ -6891,8 +6893,8 @@ mod recorded_default_tests {
             .expect_err("running sub-agent must not be released");
         let msg = err.to_string();
         assert!(
-            msg.contains("task_cancel"),
-            "refusal names task_cancel: {msg}"
+            msg.contains("agent_cancel"),
+            "refusal names agent_cancel: {msg}"
         );
         assert!(live.key_for_bg(5).is_some(), "registry entry is untouched");
         assert_eq!(ctx.background_tasks.lock().unwrap().len(), 1);
@@ -7778,8 +7780,8 @@ mod recorded_default_tests {
         .unwrap();
         register_subagent_peer_tools(&mut ro_sub, live.clone(), 1);
         let ro_names: Vec<String> = ro_sub.tools().into_iter().map(|(n, _)| n).collect();
-        assert!(ro_names.iter().any(|n| n == "sessions"));
-        assert!(ro_names.iter().any(|n| n == "message_session"));
+        assert!(ro_names.iter().any(|n| n == "session_list"));
+        assert!(ro_names.iter().any(|n| n == "session_message"));
 
         // Jailed sub-agent does NOT receive peer tools.
         let mut jailed_sub = Agent::new(AgentConfig {
@@ -7793,7 +7795,7 @@ mod recorded_default_tests {
         .unwrap();
         register_subagent_peer_tools(&mut jailed_sub, live, 2);
         let jailed_names: Vec<String> = jailed_sub.tools().into_iter().map(|(n, _)| n).collect();
-        assert!(!jailed_names.iter().any(|n| n == "sessions"));
-        assert!(!jailed_names.iter().any(|n| n == "message_session"));
+        assert!(!jailed_names.iter().any(|n| n == "session_list"));
+        assert!(!jailed_names.iter().any(|n| n == "session_message"));
     }
 }

@@ -54,7 +54,7 @@ in the user's voice.
      promoting it.
    - Prefer cutting to hedging. A dropped true finding costs one bug; a
      confident false one costs the user's trust in the whole report.
-4. If you split the review across `task` sub-agents, what comes back is a list
+4. If you split the review across `agent` sub-agents, what comes back is a list
    of CANDIDATES, not findings. You are publishing them under your own name, so
    the verification in step 3 is yours to do — a sub-agent's confidence is not
    evidence, and reading its report is not checking its work.

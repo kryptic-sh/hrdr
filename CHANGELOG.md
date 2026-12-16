@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **Renamed sub-agent and session model-facing tools (`agent*`, `session_*`).**
+  Renamed `task` -> `agent`, `task_steer` -> `agent_steer`, `task_cancel` ->
+  `agent_cancel`, `task_release` -> `agent_release`, `task_peer_access` ->
+  `agent_peer_access`, `sessions` -> `session_list`, `message_session` ->
+  `session_message`, and `rename_session` -> `session_rename` across native
+  tools, the `hrdr __peer mcp` server, prompts, and docs. No legacy aliases are
+  kept. (`crates/hrdr-agent`, `crates/hrdr-tools`, `crates/hrdr-tui`,
+  `apps/hrdr`).
+
 ### Added
 
 - **Agent Client Protocol (ACP) providers and Command Code presets.** Added a

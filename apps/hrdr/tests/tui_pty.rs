@@ -1074,8 +1074,8 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
     })
     .to_string();
     let server = MockServer::start(vec![
-        tool("t1", "sessions", "{}"),
-        tool("t2", "message_session", &send_args),
+        tool("t1", "session_list", "{}"),
+        tool("t2", "session_message", &send_args),
         text("t3", "SENT_TO_PEER"),
         text("t4", "PEER_REPLY_SEEN"),
     ]);
@@ -1267,7 +1267,7 @@ fn two_live_tuis_message_each_other() -> Result<(), String> {
     .to_string();
     let sender_server = MockServer::start(vec![
         Chat::Sse(vec![
-            tool_start_chunk("a1", "call-a1", "message_session"),
+            tool_start_chunk("a1", "call-a1", "session_message"),
             tool_args_chunk("a1", &send_args),
             tool_calls_stop_chunk("a1"),
             "[DONE]".to_string(),

@@ -85,11 +85,11 @@ pub fn extract_agent_mention(input: &str, names: &[String]) -> Option<(String, S
 }
 
 /// Wrap a message directed at `@agent` with a directive that tells the main
-/// agent to handle it by delegating to that sub-agent via the `task` tool.
+/// agent to handle it by delegating to that sub-agent via the `agent` tool.
 pub fn agent_mention_message(agent: &str, body: &str) -> String {
     format!(
         "[Directed to the `{agent}` agent — handle this request by delegating it to the \
-         `{agent}` sub-agent via the task tool (agent=\"{agent}\").]\n\n{body}"
+         `{agent}` sub-agent via the agent tool (agent=\"{agent}\").]\n\n{body}"
     )
 }
 
@@ -1165,7 +1165,11 @@ mod tests {
         assert!(extract_agent_mention("no mention here", &names).is_none());
         // The directive names the agent and carries the body.
         let msg = agent_mention_message("explore", "find X");
-        assert!(msg.contains("`explore`") && msg.ends_with("find X"));
+        assert!(
+            msg.contains("`explore`")
+                && msg.contains("via the agent tool")
+                && msg.ends_with("find X")
+        );
     }
 
     #[test]

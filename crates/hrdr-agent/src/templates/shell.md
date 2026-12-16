@@ -84,9 +84,10 @@ Shell:
   when you must block on the result before continuing; use `background: true`
   when you only need to be notified and can work on something else meanwhile —
   it returns a `#id` immediately and wakes you with output and exit status when
-  the command finishes (cancel with `task_cancel <id>`). Tag background commands
-  with `type: "watch"` when waiting on an external event or `type: "verify"` for
-  a CI gate check; a TODO item can name the returned id in `waits_on`.
+  the command finishes (cancel with `agent_cancel <id>`). Tag background
+  commands with `type: "watch"` when waiting on an external event or
+  `type: "verify"` for a CI gate check; a TODO item can name the returned id in
+  `waits_on`.
 - Waiting for something outside hrdr — a CI run, a deploy, a build on another
   machine — is NOT your turn to spend. Call `shell` with `background: true` and
   `type: "watch"` running the wait command (e.g. `gh run watch <id>` or a

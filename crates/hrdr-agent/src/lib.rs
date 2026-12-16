@@ -310,7 +310,7 @@ impl hrdr_tools::Tool for ModelsTool {
         "What you are running on, and what else you could run on — a drill-down, in three steps: \
          `current` → `providers` → `models`. \
          `current` (default, free): the active provider, model, reasoning effort, and the model \
-         delegated `task` calls use by default. \
+         delegated `agent` calls use by default. \
          `providers`: one row per provider this session can reach — its name, how many models it \
          offers, the aliases that fold onto it, and `current: true` on the one you are on. \
          Cheap; start here. `providers` and `models` carry `scope`, naming what the list covers. \
@@ -321,7 +321,7 @@ impl hrdr_tools::Tool for ModelsTool {
          name gets matched onto the wrong model. In `models` mode a filter that matches \
          nothing carries `result` (`no_match` or `no_reachable_models`) and a `note`. \
          Rows come back as {id, provider, model, label, current}; the `id` is the coupled \
-         `provider://model`, and it is what `task` accepts. A spec is written `canonical://model`; \
+         `provider://model`, and it is what `agent` accepts. A spec is written `canonical://model`; \
          an alias folds onto its canonical name. \
          Call it when the user names a model to delegate to (\"@explore with big pickle\"): \
          `providers` to see who is reachable, then `models` with a `query` of what they said. \
@@ -2781,14 +2781,14 @@ mod tests {
                 "shell".to_string(),
                 "read".to_string(),
                 "web_fetch".to_string(),
-                "task".to_string(),
+                "agent".to_string(),
                 "memory".to_string(),
             ]),
             ..base
         })
         .unwrap();
         let widened: Vec<String> = widened.tools().into_iter().map(|(n, _)| n).collect();
-        for forbidden in ["shell", "web_fetch", "web_search", "task", "memory"] {
+        for forbidden in ["shell", "web_fetch", "web_search", "agent", "memory"] {
             assert!(
                 !widened.iter().any(|n| n == forbidden),
                 "`{forbidden}` must not be reachable in jail: {widened:?}"
@@ -2868,7 +2868,7 @@ mod tests {
             "the row's id is the whole identity: {system}"
         );
         assert!(
-            crate::prompt::says(&system, "`task`'s single `model` argument"),
+            crate::prompt::says(&system, "`agent`'s single `model` argument"),
             "one model argument, not a provider/model pair: {system}"
         );
     }
@@ -2894,25 +2894,25 @@ mod tests {
         for forbidden in [
             "pass both `provider` and `model`",
             "and `provider`",
-            "`provider` and `model` to `task`",
+            "`provider` and `model` to `agent`",
         ] {
             assert!(
                 !system.contains(forbidden),
-                "the prompt still names a `provider` argument to `task`: {forbidden}"
+                "the prompt still names a `provider` argument to `agent`: {forbidden}"
             );
         }
         // …and the schema really has none, so there is nothing for it to name.
         let defs = agent.tools.defs();
         let task = defs
             .iter()
-            .find(|d| d.function.name == "task")
-            .expect("the `task` tool is registered");
+            .find(|d| d.function.name == "agent")
+            .expect("the `agent` tool is registered");
         let props = task.function.parameters["properties"]
             .as_object()
             .expect("properties");
         assert!(
             !props.contains_key("provider"),
-            "`task` has no `provider` argument: {:?}",
+            "`agent` has no `provider` argument: {:?}",
             props.keys().collect::<Vec<_>>()
         );
         assert!(props.contains_key("model"));
@@ -4959,7 +4959,7 @@ mod tests {
                 .unwrap()
                 .tools()
                 .iter()
-                .any(|(n, _)| n == "task")
+                .any(|(n, _)| n == "agent")
         };
         assert!(has_task(true));
         assert!(!has_task(false)); // e.g. inside a sub-agent
@@ -5509,7 +5509,7 @@ mod tests {
         // or a linter — it read whole files where a diff would have done.
         assert!(tools.iter().any(|n| n == "shell"));
         // A read-only sub-agent can't itself delegate.
-        assert!(!tools.iter().any(|n| n == "task"));
+        assert!(!tools.iter().any(|n| n == "agent"));
         // The persona made it into the system prompt.
         assert!(system_prompt(&agent).contains("EXPLORE sub-agent"));
     }
@@ -5843,7 +5843,7 @@ mod tests {
         }
         // …but still cannot delegate further: sub-agents don't nest.
         assert!(
-            !general.contains(&"task".to_string()),
+            !general.contains(&"agent".to_string()),
             "no nested delegation"
         );
 
@@ -5852,7 +5852,10 @@ mod tests {
         for t in ["shell", "edit", "write", "replace", "read", "todo"] {
             assert!(coder.contains(&t.to_string()), "coder should have {t}");
         }
-        assert!(!coder.contains(&"task".to_string()), "no nested delegation");
+        assert!(
+            !coder.contains(&"agent".to_string()),
+            "no nested delegation"
+        );
 
         // Every sub-agent gets a shell — a read-only one is confined by the
         // sandbox, not by having no command line — but NONE of them may write or
@@ -5866,7 +5869,7 @@ mod tests {
             for w in ["write", "edit", "replace"] {
                 assert!(!t.contains(&w.to_string()), "{ro} must not have `{w}`");
             }
-            assert!(!t.contains(&"task".to_string()), "{ro} must not delegate");
+            assert!(!t.contains(&"agent".to_string()), "{ro} must not delegate");
         }
     }
 
@@ -6175,15 +6178,15 @@ mod tests {
             .expect("cron report was delivered");
 
         assert!(
-            task_msg.contains("task_release") && task_msg.contains("task_steer"),
+            task_msg.contains("agent_release") && task_msg.contains("agent_steer"),
             "sub-agent report carries the retention note: {task_msg}"
         );
         assert!(
-            !cmd_msg.contains("task_release") && !cmd_msg.contains("Keep this sub-agent"),
+            !cmd_msg.contains("agent_release") && !cmd_msg.contains("Keep this sub-agent"),
             "command report must not carry the sub-agent retention note: {cmd_msg}"
         );
         assert!(
-            !cron_msg.contains("task_release") && !cron_msg.contains("Keep this sub-agent"),
+            !cron_msg.contains("agent_release") && !cron_msg.contains("Keep this sub-agent"),
             "cron report must not carry the sub-agent retention note: {cron_msg}"
         );
     }
@@ -9656,8 +9659,8 @@ mod one_key_identity_tests {
             .tools
             .defs()
             .into_iter()
-            .find(|d| d.function.name == "task")
-            .expect("the task tool is registered");
+            .find(|d| d.function.name == "agent")
+            .expect("the agent tool is registered");
         let schema = def.function.parameters;
         let props = &schema["properties"];
         assert!(props.get("provider").is_none(), "the provider arg is gone");

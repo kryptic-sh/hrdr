@@ -1030,12 +1030,12 @@ mod tool_display_tests {
         assert_eq!(d.body, ToolBody::Text);
     }
 
-    /// Every other tool — `task`, MCP calls — shows its arguments as `key: value`
+    /// Every other tool — `agent`, MCP calls — shows its arguments as `key: value`
     /// rows below the name, never raw JSON beside it.
     #[test]
     fn other_tools_show_their_args_as_detail_rows() {
         let d = tool_display(
-            "task",
+            "agent",
             r#"{"agent":"explore","description":"Explore the crate","prompt":"You are\n  an agent"}"#,
             true,
         );

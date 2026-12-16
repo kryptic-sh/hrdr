@@ -15,9 +15,9 @@ input (never as human input), and verified before delivery.
   backend agent notify the frontend agent when an API schema changes — or steer
   a headless `hrdr run` mid-task from an interactive session.
 - **Delegated sub-agent collaboration:** Grant live background sub-agents
-  explicit, temporary permission (`task_peer_access`) to list and direct-message
-  their siblings while keeping every relayed message visible on your main
-  transcript as an observational notice (`PeerRelayed`).
+  explicit, temporary permission (`agent_peer_access`) to list and
+  direct-message their siblings while keeping every relayed message visible on
+  your main transcript as an observational notice (`PeerRelayed`).
 - **Cross-machine agent collaboration:** Ask a session on a GPU or build
   workstation over Tailscale, a LAN, or a VLAN to run an integration suite or
   build a binary, and have it send back logs, screenshots, or build artifacts as
@@ -53,10 +53,10 @@ Interactive `hrdr` sessions interact with peers through two tools (headless
 `hrdr run` registers in `local_ipc` to receive peer messages mid-task without
 exposing these tools):
 
-- **`sessions`** — lists other live sessions (`session_id`, `name`, `cwd`,
+- **`session_list`** — lists other live sessions (`session_id`, `name`, `cwd`,
   `harness`, `delivery`), any registered-but-unreachable local sessions with a
   diagnostic reason, and configured remote `peers` (if any).
-- **`message_session`** — sends a UTF-8 message (up to 64 KiB) to a session
+- **`session_message`** — sends a UTF-8 message (up to 64 KiB) to a session
   identified by `session_id` and `cwd` (plus optional `peer` for remote machines
   and optional `attachments` for local file paths).
   - The model never sees underlying socket or endpoint addresses: each local
@@ -70,16 +70,16 @@ exposing these tools):
     turn). If delivery fails ambiguously after transmission, the tool reports an
     unknown outcome so the agent does not blindly resend.
 
-### Sub-Agent Collaboration (`task_peer_access`)
+### Sub-Agent Collaboration (`agent_peer_access`)
 
 By default, background sub-agents cannot message sibling sub-agents. The main
 agent can grant or revoke same-session sibling DM access at runtime without
 restarting the sub-agent:
 
-- Call **`task_peer_access`** with `id` (the integer background task ID returned
-  by `task`) and `grant: true` (or `grant: false` to revoke).
-- Once granted, the sub-agent can use its `sessions` and `message_session` tools
-  to discover and DM live siblings in the same session.
+- Call **`agent_peer_access`** with `id` (the integer background task ID
+  returned by `agent`) and `grant: true` (or `grant: false` to revoke).
+- Once granted, the sub-agent can use its `session_list` and `session_message`
+  tools to discover and DM live siblings in the same session.
 - Access is revoked automatically when the task finishes, is cancelled, or is
   released. Jailed sub-agents (`SandboxMode::Jail`) can never be granted peer
   access.
@@ -178,7 +178,7 @@ Multiple `hrdr` instances on the same machine can share a single
 
 1. **Configured peer probing:** Paired `[[peers]]` entries are probed over TCP +
    Noise IK (up to 8 concurrent probes, 2-second deadline per peer).
-   - The `sessions` tool returns a structured `peers` array with each peer's
+   - The `session_list` tool returns a structured `peers` array with each peer's
      `name`, `online: true/false` state, `paired` flag, derived `fingerprint`,
      any probe `error`, and — when online and paired — its nested remote
      `sessions`.
@@ -218,7 +218,7 @@ Remote text messages are persisted to an owner-only on-disk outbox at
 Both local and remote online messages can carry binary files (logs, screenshots,
 patches, build artifacts) alongside the text message body:
 
-- **From an agent (`message_session`):** Pass local file paths in the
+- **From an agent (`session_message`):** Pass local file paths in the
   `attachments` array (relative paths resolve against the session's working
   directory):
   ```json
@@ -289,8 +289,8 @@ same signed local and remote peer network as native `hrdr` sessions.
     [--attach <path>]
   ```
 - **`hrdr __peer mcp`** — run a stdio MCP server that registers the foreign
-  harness session in local IPC and exposes three MCP tools (`sessions`,
-  `message_session`, and `drain_inbox`):
+  harness session in local IPC and exposes three MCP tools (`session_list`,
+  `session_message`, and `drain_inbox`):
   ```bash
   hrdr __peer mcp \
     --harness <hrdr|claude|codex|agy> \

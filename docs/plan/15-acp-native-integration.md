@@ -23,14 +23,14 @@ extension points:
 1. **In-process `hrdr` MCP bridge (`session/new.mcpServers`):**
    - Expose `hrdr`'s live session tools to the ACP agent over MCP (HTTP or stdio
      matching `agentCapabilities.mcpCapabilities`):
-     - **Peer messaging:** `sessions` and `message_session` (reusing the
+     - **Peer messaging:** `session_list` and `session_message` (reusing the
        session's active `Messaging` / `Outbox` runtime).
-     - **Sub-agent delegation:** `task_spawn`, `task_status`, `task_steer`,
-       `task_cancel`, `task_peer_access`, and `task_release` backed by the
-       running session's `AgentRegistry` — letting an ACP main agent spawn and
-       manage native `hrdr` sub-agents (including cross-provider sub-agents on
-       DeepSeek, Codex, Claude API, or another ACP model) right inside `hrdr`'s
-       sub-agent pane.
+     - **Sub-agent delegation:** `agent`, `agent_steer`, `agent_cancel`,
+       `agent_peer_access`, and `agent_release` backed by the running session's
+       `AgentRegistry` — letting an ACP main agent spawn and manage native
+       `hrdr` sub-agents (including cross-provider sub-agents on DeepSeek,
+       Codex, Claude API, or another ACP model) right inside `hrdr`'s sub-agent
+       pane.
    - Forward `hrdr`'s user-configured `[[mcp]]` servers into
      `session/new.mcpServers` so MCP tools work identically across direct API
      and ACP sessions.

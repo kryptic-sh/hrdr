@@ -656,7 +656,7 @@ impl Tool for ShellTool {
             return Ok(format!(
                 "started background command #{id} ({type_label}) — running `{preview}`; you'll \
                  be woken with its output and exit status when it finishes. Cancel with \
-                 `task_cancel {id}`."
+                 `agent_cancel {id}`."
             ));
         }
         // A command is the usual reason a file the model read goes stale — a
@@ -790,7 +790,7 @@ fn command_label(command_type: crate::ShellCommandType, preview: &str) -> String
 /// supervisor that records its result on completion. Returns as soon as the
 /// entry exists — neither caller waits for the command.
 ///
-/// Push before spawning: `task_cancel {id}` and the panel have to see the entry
+/// Push before spawning: `agent_cancel {id}` and the panel have to see the entry
 /// as soon as this returns.
 pub fn start_background_command(
     ctx: &ToolContext,
@@ -882,7 +882,7 @@ async fn run_background_command(job: BackgroundCommandJob) {
         mut bg_ctx,
     } = job;
     // Register for cancellation BEFORE checking `cancelled` in the registry so
-    // a `task_cancel` that landed right after `v.push(...)` cannot be missed.
+    // an `agent_cancel` that landed right after `v.push(...)` cannot be missed.
     let notified = cancel.notified();
     tokio::pin!(notified);
     notified.as_mut().enable();

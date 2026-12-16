@@ -139,7 +139,7 @@ fn handle_connection(
             })
             .to_string();
             vec![
-                tool_start_chunk("p1", "call_1", "task"),
+                tool_start_chunk("p1", "call_1", "agent"),
                 tool_args_chunk("p1", &args),
                 tool_calls_stop_chunk("p1"),
                 "[DONE]".to_string(),

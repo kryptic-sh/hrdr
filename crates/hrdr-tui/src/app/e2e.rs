@@ -8317,9 +8317,9 @@ async fn the_agent_list_switches_the_focused_agent() {
         "a fresh session shows no list"
     );
 
-    // Delegate: the parent's `task` block, and a live sub-agent behind it.
+    // Delegate: the parent's `agent` block, and a live sub-agent behind it.
     h.app
-        .push_entry(Entry::tool_running("call-1", "task", "{}"));
+        .push_entry(Entry::tool_running("call-1", "agent", "{}"));
     let sub = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
     h.app.registry.register(hrdr_agent::AgentEntry {
         key: 1,
@@ -16504,7 +16504,7 @@ async fn the_rename_tool_is_registered_and_a_resumed_pin_follows_it() {
             agent
                 .tools()
                 .iter()
-                .any(|(name, _)| name == "rename_session"),
+                .any(|(name, _)| name == "session_rename"),
             "the interactive main agent must hold the tool"
         );
     }
@@ -17345,7 +17345,7 @@ fn seed_glyph_inventory(h: &mut Harness) {
     )));
     h.app.transcript_mut().push(Entry::now(EntryKind::Tool {
         id: "call-1".into(),
-        name: "task".into(),
+        name: "agent".into(),
         args: "{}".into(),
         result: "↳ delegated to sub #1\n    ↳ cargo test: 155 passed\n⏸ paused\n≥ $1.24\n−1 slack\n🔑 wide rune".into(),
         ok: true,

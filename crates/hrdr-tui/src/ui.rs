@@ -7105,10 +7105,10 @@ mod block_tests {
         assert_eq!(rows[3], "}");
     }
 
-    /// `task` (and any MCP tool) renders its args as aligned `key  value` rows
+    /// `agent` (and any MCP tool) renders its args as aligned `key  value` rows
     /// under the tool's name — the header carries no JSON.
     ///
-    /// Regression: the header line was `✓ task {"agent": "explore", …}`.
+    /// Regression: the header line was `✓ agent {"agent": "explore", …}`.
     #[test]
     fn a_task_call_shows_aligned_detail_rows_under_its_name() {
         let t = Theme::default();
@@ -7116,7 +7116,7 @@ mod block_tests {
         let rows: Vec<String> = tool_lines(
             &t,
             true,
-            "task",
+            "agent",
             args,
             "",
             ToolState {
@@ -7129,7 +7129,7 @@ mod block_tests {
         .map(text)
         .collect();
 
-        assert_eq!(rows[0], "✓ task", "no args on the header line");
+        assert_eq!(rows[0], "✓ agent", "no args on the header line");
         // Keys padded to the widest ("description"), values aligned after it.
         assert_eq!(rows[1], "agent        explore");
         assert_eq!(rows[2], "description  Explore hrdr-editor");
@@ -7383,7 +7383,7 @@ mod block_tests {
         }
     }
 
-    /// A `task` call's long prompt renders in full — a tool call is either its
+    /// An `agent` call's long prompt renders in full — a tool call is either its
     /// group's summary or fully expanded, never a clipped preview.
     #[test]
     fn a_long_detail_value_renders_in_full() {
@@ -7394,7 +7394,7 @@ mod block_tests {
         let rows: Vec<String> = tool_lines(
             &t,
             true,
-            "task",
+            "agent",
             &args,
             "",
             ToolState {

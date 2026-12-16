@@ -384,11 +384,19 @@ const MAX_NESTED_PAYLOAD_BYTES: usize = 64 * 1024;
 /// `command not found` — which reads as a broken machine rather than as a tool it
 /// should not be shelling out at all. Both mistakes want the same correction.
 const TASK_TOOLS: &[&str] = &[
+    "agent",
+    "agent_steer",
+    "agent_cancel",
+    "agent_release",
+    "agent_peer_access",
+    // Renamed / removed tools. A model that names one is making two mistakes at
+    // once, and the message below answers the one that matters: you never poll
+    // a background task.
     "task",
     "task_steer",
     "task_cancel",
-    // Removed tools. A model that names one is making two mistakes at once, and the
-    // message below answers the one that matters: you never poll a task.
+    "task_release",
+    "task_peer_access",
     "task_output",
     "task_transcript",
     "task_list",
@@ -401,16 +409,17 @@ const TASK_TOOLS: &[&str] = &[
 const TRANSPARENT_PREFIXES: &[&str] =
     &["sudo", "nohup", "time", "command", "exec", "builtin", "env"];
 
-const TASK_TOOL_POLL_MSG: &str = "the `task_*` names are hrdr tools, not shell commands — running one in a shell does \
+const TASK_TOOL_POLL_MSG: &str = "the `agent_*` / `task_*` names are hrdr tools, not shell commands — running one in a shell does \
      nothing. There is no way to poll a background task and no need for one: it delivers its \
      result and wakes you automatically when it finishes. (`task_output`, `task_list`, \
-     `task_transcript` and `task_revive` no longer exist at all — `task`, `task_steer` and \
-     `task_cancel` are the whole family.) If you have nothing else to do until then, tell the \
-     user in one line what it is doing and end your turn.";
+     `task_transcript` and `task_revive` no longer exist at all — `agent`, `agent_steer`, \
+     `agent_cancel`, `agent_release` and `agent_peer_access` are the current family.) If you \
+     have nothing else to do until then, tell the user in one line what it is doing and end \
+     your turn.";
 
-/// Whether `command` runs one of hrdr's `task_*` tools as a program. Splits on
+/// Whether `command` runs one of hrdr's `agent_*` / `task_*` tools as a program. Splits on
 /// UNQUOTED shell control operators (`| & ; ( )` and newlines) so a quoted or
-/// argument occurrence is not mistaken for a program call — `grep 'x&' task_steer`
+/// argument occurrence is not mistaken for a program call — `grep 'x&' agent_steer`
 /// (the `&` is inside quotes) and `cat task_list.md` (an argument) are both left
 /// alone — then compares each segment's leading program word (an exact match, so
 /// `task_output.sh` or `/usr/bin/task_output` are different programs) against the
@@ -903,6 +912,10 @@ mod tests {
         assert!(blocked(
             "task_output 1 2>&1 | grep -q done || task_output 1 2>&1 | grep -q finished || false"
         ));
+        assert!(blocked("agent_steer 2"));
+        assert!(blocked("agent_cancel 1 && echo stopped"));
+        assert!(blocked("agent_release 1"));
+        assert!(blocked("agent_peer_access 1"));
         assert!(blocked("task_list"));
         assert!(blocked("task_steer 2"));
         assert!(blocked("task_transcript 3"));
@@ -912,6 +925,7 @@ mod tests {
         assert!(blocked("bash -c 'task_output 1'"));
         // Program position behind a subshell or a transparent prefix is caught.
         assert!(blocked("(task_output 1)"));
+        assert!(blocked("sudo agent_cancel 1"));
         assert!(blocked("sudo task_cancel 1"));
         assert!(blocked("env FOO=bar task_output 1"));
         // A quoted program name still runs the program.

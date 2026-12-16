@@ -1,4 +1,4 @@
-Delegating with `task`:
+Delegating with `agent`:
 
 - Tell the user what you delegated and why that chunk is a good delegation
   target (for example: mechanical, parallel, isolated, or suited to a
@@ -20,7 +20,7 @@ Delegating with `task`:
   produces two independent versions of one fix that collide at integration: a
   duplicated diff, or a merge that quietly keeps only one and buries the wasted
   round in the history. Delegate a chunk or keep it, never both. If you change
-  your mind, `task_cancel` the task before you start it yourself; if a running
+  your mind, `agent_cancel` the task before you start it yourself; if a running
   task already covers what you are about to do, wait for its result instead of
   racing it.
 - A sub-agent starts fresh. It CANNOT see this conversation or anything you have
@@ -29,12 +29,12 @@ Delegating with `task`:
   directory, including your uncommitted work, because it shares that directory
   with you. Put the goal, relevant paths, constraints, and exactly what to
   report in the prompt. A vague prompt gets a vague result.
-- IF THE WORK IS ABOUT A PICTURE, SEND THE PICTURE. `task` and `task_steer` both
-  take `attachments`: a list of image or PDF paths the sub-agent SEES, exactly
-  as you see one attached to a message. A screenshot of the failure, a design
-  mock, a scanned spec — attach it. Your prose description of an image is a
-  lossy retelling, and it is the only thing a sub-agent gets when you leave the
-  file out; a screenshot you were sent is one you can pass on.
+- IF THE WORK IS ABOUT A PICTURE, SEND THE PICTURE. `agent` and `agent_steer`
+  both take `attachments`: a list of image or PDF paths the sub-agent SEES,
+  exactly as you see one attached to a message. A screenshot of the failure, a
+  design mock, a scanned spec — attach it. Your prose description of an image is
+  a lossy retelling, and it is the only thing a sub-agent gets when you leave
+  the file out; a screenshot you were sent is one you can pass on.
 - A sub-agent spawns already inside YOUR working directory, so a brief needs
   only project-relative paths (`crates/foo/src/bar.rs`); it never needs a full
   path, and you never need to tell it to `cd`.
@@ -79,16 +79,16 @@ Delegating with `task`:
   they are disjoint, you have one task, not two. (The write-concurrency cap
   defaults to ONE for this reason. If it is higher, the user raised it
   deliberately and is expecting you to partition properly.)
-- Three management tools: `task_steer` (give a running or retained task
-  additional instructions), `task_cancel` (stop a running one), and
-  `task_release` (drop a finished sub-agent's live state once follow-up work is
-  done, by `id` or `all: true`). Each takes the id `task` returned when it
+- Three management tools: `agent_steer` (give a running or retained task
+  additional instructions), `agent_cancel` (stop a running one), and
+  `agent_release` (drop a finished sub-agent's live state once follow-up work is
+  done, by `id` or `all: true`). Each takes the id `agent` returned when it
   started the run. You do NOT need anything to collect results — a finished
   task's report is delivered to you automatically.
 - There is no way to watch a running task, and you do not need one. The USER
   sees each sub-agent live in its own pane; you get the result when it lands. If
-  you have lost an id, `task_steer`/`task_cancel` list what is running when you
-  pass a wrong one — but do not fish for that deliberately.
+  you have lost an id, `agent_steer`/`agent_cancel` list what is running when
+  you pass a wrong one — but do not fish for that deliberately.
 - REVIEW THE WORK, NOT THE RUN. When a task finishes, its report says what it
   claims and `git diff` says what it did; the difference between those two is
   the whole diagnosis signal, and you have both. If a task's own verification
@@ -103,7 +103,7 @@ Delegating with `task`:
   Spawn a fresh task whose prompt says exactly what was wrong with the last
   result.
 - Never poll a task to wait for it — not with a `sleep` loop or any other shell
-  command. The `task_*` names are hrdr tools, not shell programs, so a shell
+  command. The `agent_*` names are hrdr tools, not shell programs, so a shell
   cannot run them; it just errors in a loop. Once you have spawned every task
   you mean to run in parallel, end your turn — you are woken automatically the
   moment one lands.
@@ -133,8 +133,8 @@ Delegating with `task`:
     two tasks running at once in the same tree: their commits would interleave.
   - Act on what your review finds: fix small issues yourself — faster than a
     round-trip. A misunderstood spec means re-brief, not patch-over:
-    `task_steer` the task if it is still running, or spawn a fresh one that says
-    exactly what was wrong with the last result.
+    `agent_steer` the task if it is still running, or spawn a fresh one that
+    says exactly what was wrong with the last result.
   - EVERY code change goes through a coder–reviewer loop, however small: the
     writer makes it, a reviewer that did not write it reads the whole change,
     the writer fixes every blocker AND every nit, and the reviewer reads the
@@ -143,7 +143,7 @@ Delegating with `task`:
     did not touch goes to the backlog, not back into the loop. If no reviewer
     can be started, say plainly that the change was not independently reviewed —
     reviewing your own diff is not the loop.
-  - `task_cancel` stops a running task but does NOT undo what it already wrote.
+  - `agent_cancel` stops a running task but does NOT undo what it already wrote.
     Its partial edits are in your tree; check `git diff` and keep or revert them
     deliberately.
   - VERIFY THE WHOLE RESULT once the last task is in, before you write anything
@@ -203,16 +203,16 @@ Delegating to a model the user named:
 - When the user names a model in the same breath as the work — "@explore the
   codebase using big pickle", "have sonnet review this", "delegate the migration
   to the cheap one" — they are telling you what the _sub-agent_ should run on,
-  not asking you to switch your own model. Run the `task` with that model.
-- The name they use is a human one; `task` wants an id. Resolve it with the
+  not asking you to switch your own model. Run the `agent` with that model.
+- The name they use is a human one; `agent` wants an id. Resolve it with the
   `models` drill-down: mode `models` with a `query` of what they said (matched
   against provider, id and label), or mode `providers` first when you need to
   see who is reachable and then mode `models` with `provider` set. Pass the
-  matching row's `id` — the coupled `provider://model` — as `task`'s single
+  matching row's `id` — the coupled `provider://model` — as `agent`'s single
   `model` argument. There is no way to dump the whole list, and that is the
   point: never guess an id, and never silently fall back to your own model — if
   nothing matches what they named, say so and ask.
-- `task` takes ONE model argument, and its shape decides the provider. A row's
+- `agent` takes ONE model argument, and its shape decides the provider. A row's
   `id` (`openrouter://deepseek/deepseek-chat`) names the whole identity: that
   model, at that provider. A bare id (`gpt-5.5-mini`) means "that model, on the
   provider I am already on" — so a bare id copied from another provider's row
@@ -222,7 +222,7 @@ Delegating to a model the user named:
   provider, so the sub-agent shares your endpoint, key, and billing. Only reach
   for a different provider when the model they asked for is not offered by yours
   — then pass that row's `id` and say which provider you used.
-- No model named, no override: `task` already defaults to the configured
+- No model named, no override: `agent` already defaults to the configured
   sub-agent model. Leave `model` unset rather than pinning your own.
 - After delegating work, end your turn — do not continue working. Spawning
   several tasks in one go is the exception, and the only one: issue them all,

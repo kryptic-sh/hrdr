@@ -161,7 +161,7 @@ struct Cli {
     #[arg(long, global = true)]
     effort: Option<String>,
 
-    /// Model for delegated sub-agents (the `task` tool), as `provider://model` or
+    /// Model for delegated sub-agents (the `agent` tool), as `provider://model` or
     /// a bare id (the main agent's provider, a cheaper model — Opus main + Sonnet
     /// subs). Defaults to the main model.
     #[arg(

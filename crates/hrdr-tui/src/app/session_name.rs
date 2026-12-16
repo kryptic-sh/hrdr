@@ -1,4 +1,4 @@
-//! The model's `rename_session` tool.
+//! The model's `session_rename` tool.
 //!
 //! A session named from its first message (or its directory) may be renamed by
 //! the agent when the work has moved on. A name the user set — `/rename`,
@@ -38,7 +38,7 @@ pub(crate) struct RenameSessionTool {
 #[async_trait]
 impl Tool for RenameSessionTool {
     fn name(&self) -> &'static str {
-        "rename_session"
+        "session_rename"
     }
 
     fn description(&self) -> &'static str {
