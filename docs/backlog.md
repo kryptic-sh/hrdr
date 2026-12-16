@@ -515,12 +515,19 @@ push each verified slice to `main` before proceeding to the next slice.
    transcript (the background-task registry would carry the path), a decision on
    continue-same-agent vs fresh-seeded, and how a resumed run appends to a file
    whose id counter restarted.
-10. **Gemini provider — ToS-compliant paths.** The owner must choose Path A
-    (native `gemini://` API-key provider + `crates/hrdr-llm/src/gemini.rs`, SSE,
-    `thoughtSignature`, effort→`thinkingConfig`, `inlineData`) or Path B
-    (unmodified `agy`/`gemini-cli` as an opaque headless/ACP backend). No Gemini
-    provider exists. Never reuse consumer OAuth (Google Clause 6).
-11. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
+10. **Gemini provider — ToS-compliant paths.** Path B (unmodified `agy acp` /
+    `gemini --acp` via ACP) shipped in Plan 13 (2026-12-16). Path A (native
+    `gemini://` API-key provider + `crates/hrdr-llm/src/gemini.rs`, SSE,
+    `thoughtSignature`, effort→`thinkingConfig`, `inlineData`) remains optional
+    if direct Gemini Developer API access is wanted. Never reuse consumer OAuth
+    (Google Clause 6).
+11. **Allow `session_rename` to rename peer/remote sessions.** Extend
+    `RenameSessionTool` (`session_rename`) so `session_rename({ name })`
+    continues renaming the current session while optional `session_id` (plus
+    optional `cwd` / `peer`) sends a signed rename request over `local_ipc` or
+    `NetworkTransport` to rename another local or paired remote session
+    (enabling an orchestrator session to name the sessions it coordinates).
+12. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
     transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
     persist: a client warning and sandbox degradation each emit one
     (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds
