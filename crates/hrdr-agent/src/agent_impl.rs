@@ -667,6 +667,7 @@ impl Agent {
             allow_unpriced: config.allow_unpriced,
             event_hooks,
             acp_session: None,
+            pending_acp_resume: None,
             acp_client_override: None,
         })
     }
@@ -834,6 +835,7 @@ impl Agent {
         self.session_id = new_prompt_cache_key();
         self.client.set_session_id(Some(self.session_id.clone()));
         self.acp_session = None;
+        self.pending_acp_resume = None;
     }
 
     /// Forget which files the model has "seen": once the transcript no longer
@@ -1345,6 +1347,11 @@ impl Agent {
         {
             self.acp_session = None;
         }
+        if self.pending_acp_resume.as_ref().is_some_and(|saved| {
+            resolved.acp().map(|s| s.name.as_str()) != Some(saved.provider.as_str())
+        }) {
+            self.pending_acp_resume = None;
+        }
         self.resolved = resolved;
         self.cost_rates = None;
         // A different model has a different window; the old figure is not ours.
@@ -1501,6 +1508,9 @@ impl Agent {
     /// Change the tools' working directory. Reloads `AGENTS.md` for the new
     /// directory and refreshes the system prompt in place.
     pub fn set_cwd(&mut self, cwd: std::path::PathBuf) {
+        if self.ctx.cwd != cwd {
+            self.pending_acp_resume = None;
+        }
         if self.acp_session.as_ref().is_some_and(|s| s.cwd != cwd) {
             self.acp_session = None;
         }
@@ -1697,6 +1707,27 @@ impl Agent {
     pub fn set_acp_client(&mut self, client: Arc<acp::AcpClient>) {
         self.acp_session = None;
         self.acp_client_override = Some(client);
+    }
+
+    /// Record a persisted remote ACP session binding (restored from a saved
+    /// [`SessionState`]) to reattach on the next ACP turn. Clears any live ACP
+    /// session so the next turn reconnects against the bound session.
+    pub fn set_acp_session_binding(&mut self, binding: Option<PersistedAcpSession>) {
+        self.acp_session = None;
+        self.pending_acp_resume = binding;
+    }
+
+    /// Return the current remote ACP session binding for persistence: the live
+    /// ACP session if one is open, otherwise any pending resumed binding that
+    /// has not yet been reattached.
+    pub fn acp_session_binding(&self) -> Option<PersistedAcpSession> {
+        if let Some(session) = &self.acp_session {
+            return Some(PersistedAcpSession {
+                provider: session.spec.name.clone(),
+                session_id: session.session_id.clone(),
+            });
+        }
+        self.pending_acp_resume.clone()
     }
 
     /// Set how long a completed TODO lingers before ageing out (a frontend may

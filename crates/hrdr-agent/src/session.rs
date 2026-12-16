@@ -248,6 +248,15 @@ impl PersistedSubagentRun {
     }
 }
 
+/// Persisted remote ACP session binding so a resumed `hrdr` session can
+/// reattach to the same ACP server-side session via `session/resume` or
+/// `session/load`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedAcpSession {
+    pub provider: String,
+    pub session_id: String,
+}
+
 /// The token counters the status bar shows, persisted so a resumed conversation
 /// picks up where it left off instead of restarting from zero.
 ///
@@ -380,6 +389,11 @@ pub struct SessionState {
     /// the [`Self::active_background_tasks`] notice above is what covers it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagent_runs: Vec<PersistedSubagentRun>,
+    /// Persisted remote ACP session binding for this conversation, when it ran
+    /// on an ACP-backed provider. Cleared on session fork so a fork never
+    /// reattaches to the parent's remote ACP session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_session: Option<PersistedAcpSession>,
     /// Attachment references read out of the file, one entry per message that
     /// had any — the bytes themselves live in the blob store beside it
     /// (`crate::attachment_store`).
@@ -424,6 +438,7 @@ impl Default for SessionState {
             active_background_tasks: Vec::new(),
             clean_shutdown: false,
             subagent_runs: Vec::new(),
+            acp_session: None,
             attachment_refs: Vec::new(),
             attachment_losses: Vec::new(),
         }
@@ -487,6 +502,10 @@ impl<'de> Deserialize<'de> for SessionState {
             /// on any file written before runs were persisted.
             #[serde(default)]
             subagent_runs: Vec<PersistedSubagentRun>,
+            /// Remote ACP session binding, if this session ran on an ACP
+            /// provider.
+            #[serde(default)]
+            acp_session: Option<PersistedAcpSession>,
             /// Attachment references, one entry per message that has any.
             /// Absent on any file whose conversation had no attachments — which
             /// is every file written before the blob store existed.
@@ -553,6 +572,7 @@ impl<'de> Deserialize<'de> for SessionState {
             active_background_tasks: raw.active_background_tasks,
             clean_shutdown: raw.clean_shutdown,
             subagent_runs: raw.subagent_runs,
+            acp_session: raw.acp_session,
             attachment_refs: raw.attachments,
             attachment_losses: Vec::new(),
         })
@@ -632,6 +652,7 @@ mod persisted_messages {
 impl SessionState {
     /// Refresh the fields whose runtime owners live elsewhere, immediately
     /// before a save. `naming` chooses how an empty `name` is derived.
+    #[allow(clippy::too_many_arguments)]
     pub fn sync_from(
         &mut self,
         messages: Vec<Message>,
@@ -640,12 +661,14 @@ impl SessionState {
         crons: Vec<CronItem>,
         cwd: String,
         naming: SessionNaming,
+        acp_session: Option<PersistedAcpSession>,
     ) {
         self.messages = messages;
         self.todos = todos;
         self.goals = goals;
         self.crons = crons;
         self.cwd = cwd;
+        self.acp_session = acp_session;
         if self.name.is_empty() {
             self.name = match naming {
                 SessionNaming::Cwd => crate::default_session_name(&self.cwd),
@@ -1839,6 +1862,8 @@ impl Session {
         // own. Copying them would leave the fork's `000-…` colliding with a
         // pointer that is not it.
         state.subagent_runs.clear();
+        // A fork must never reattach to the parent's remote ACP session.
+        state.acp_session = None;
         let outcome = crate::save_session(&state, unix_style_paths)?
             .context("forked session had no user message to persist")?;
         let lock = outcome
@@ -3351,10 +3376,21 @@ mod tests {
             vec![],
             "/tmp/p".into(),
             SessionNaming::Cwd,
+            Some(PersistedAcpSession {
+                provider: "agy".into(),
+                session_id: "sess-1".into(),
+            }),
         );
         assert_eq!(st.cwd, "/tmp/p");
         assert_eq!(st.messages.len(), 1);
         assert_eq!(st.name, "p", "Cwd names after the working directory");
+        assert_eq!(
+            st.acp_session,
+            Some(PersistedAcpSession {
+                provider: "agy".into(),
+                session_id: "sess-1".into(),
+            })
+        );
 
         // `Msg` names from the first user turn.
         let mut st = SessionState::default();
@@ -3365,6 +3401,7 @@ mod tests {
             vec![],
             "/tmp/p".into(),
             SessionNaming::Msg,
+            None,
         );
         assert_eq!(
             st.name, "first line",
@@ -3380,6 +3417,7 @@ mod tests {
             vec![],
             "/tmp/p".into(),
             SessionNaming::Msg,
+            None,
         );
         assert_eq!(st.name, "Kept");
 
@@ -3392,6 +3430,7 @@ mod tests {
             vec![],
             "/tmp/my-proj".into(),
             SessionNaming::Msg,
+            None,
         );
         assert_eq!(st.name, "my-proj", "default name is the cwd basename");
 
@@ -3404,6 +3443,7 @@ mod tests {
             vec![],
             "/".into(),
             SessionNaming::Cwd,
+            None,
         );
         assert_eq!(st.name, "untitled", "Cwd with no basename");
         let mut st = SessionState::default();
@@ -3414,6 +3454,7 @@ mod tests {
             vec![],
             "/".into(),
             SessionNaming::Msg,
+            None,
         );
         assert_eq!(st.name, "untitled", "Msg with no message and no basename");
     }
@@ -5493,6 +5534,77 @@ mod tests {
         });
     }
 
+    #[test]
+    fn acp_session_binding_round_trips_and_is_omitted_when_none() {
+        let without = SessionState::default();
+        let json_without = serde_json::to_string(&Session::new(without)).unwrap();
+        assert!(
+            !json_without.contains("acp_session"),
+            "acp_session must be omitted when None: {json_without}"
+        );
+        let parsed_without = serde_json::from_str::<Session>(&json_without).unwrap();
+        assert_eq!(parsed_without.state.acp_session, None);
+
+        let binding = PersistedAcpSession {
+            provider: "agy".to_string(),
+            session_id: "acp-sess-42".to_string(),
+        };
+        let with = SessionState {
+            acp_session: Some(binding.clone()),
+            ..Default::default()
+        };
+        let json_with = serde_json::to_string(&Session::new(with)).unwrap();
+        assert!(
+            json_with.contains("acp_session"),
+            "acp_session must be serialized when Some: {json_with}"
+        );
+        let parsed_with = serde_json::from_str::<Session>(&json_with).unwrap();
+        assert_eq!(parsed_with.state.acp_session, Some(binding));
+    }
+
+    #[test]
+    fn fork_clears_acp_session_binding_so_fork_never_reattaches_parent_session() {
+        with_test_env(|tmp| {
+            let cwd = tmp.path().join("acp-fork");
+            std::fs::create_dir(&cwd).unwrap();
+            let cwd = cwd.to_str().unwrap().to_string();
+
+            let mut parent = state("acp parent", &cwd);
+            parent.acp_session = Some(PersistedAcpSession {
+                provider: "agy".to_string(),
+                session_id: "sess-parent".to_string(),
+            });
+            let saved = crate::save_session(&parent, true)
+                .expect("save parent session")
+                .expect("saveable");
+            let source_path = session_file_path(&cwd, &saved.id);
+
+            let (fork_id, forked, _fork_lock) =
+                Session::fork(&cwd, &source_path, true).expect("fork ACP session");
+            assert_eq!(
+                forked.state.acp_session, None,
+                "forked session in memory must clear acp_session"
+            );
+
+            let reloaded_fork = Session::load(&cwd, &fork_id, true).expect("reload forked session");
+            assert_eq!(
+                reloaded_fork.state.acp_session, None,
+                "forked session on disk must not carry parent's acp_session"
+            );
+
+            let reloaded_parent =
+                Session::load_path(&source_path, true).expect("reload parent session");
+            assert_eq!(
+                reloaded_parent.state.acp_session,
+                Some(PersistedAcpSession {
+                    provider: "agy".to_string(),
+                    session_id: "sess-parent".to_string(),
+                }),
+                "parent session keeps its acp_session untouched"
+            );
+        });
+    }
+
     /// Forking copies the source's on-disk snapshot into a NEW, independently
     /// locked session: a distinct id, a `" (fork)"` name, the content copied —
     /// while the SOURCE file and its held open-lock are left untouched.
@@ -6377,6 +6489,10 @@ mod roundtrip_audit {
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
                 ),
             }],
+            acp_session: Some(PersistedAcpSession {
+                provider: "agy".into(),
+                session_id: "sess-remote-1".into(),
+            }),
             // Both are per-load scratch, not conversation state: a save describes
             // the attachments on the messages, and a load fills these in.
             attachment_refs: Vec::new(),
@@ -6399,6 +6515,7 @@ mod roundtrip_audit {
             back.subagent_runs, state.subagent_runs,
             "a finished run's pointer round-trips whole: stem, snapshot, scope and end time"
         );
+        assert_eq!(back.acp_session, state.acp_session);
         assert_eq!(back.todos.len(), 1);
         assert_eq!(back.todos[0].content, "task");
         assert_eq!(back.goals.len(), 1);

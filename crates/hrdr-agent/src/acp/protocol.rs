@@ -168,6 +168,24 @@ pub struct InitializeResult {
     pub auth_methods: Vec<Value>,
 }
 
+impl InitializeResult {
+    /// Whether the server advertised `agentCapabilities.loadSession: true`.
+    pub fn supports_load_session(&self) -> bool {
+        self.agent_capabilities
+            .get("loadSession")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Whether the server advertised `agentCapabilities.sessionCapabilities.resume`
+    /// (any non-null, non-`false` value — typically `{}` or `true`).
+    pub fn supports_resume_session(&self) -> bool {
+        self.agent_capabilities
+            .pointer("/sessionCapabilities/resume")
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+    }
+}
+
 /// Parameters for `session/new`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,6 +245,34 @@ pub struct SessionNewResult {
     pub models: Option<SessionModelState>,
     #[serde(default)]
     pub modes: Option<SessionModeState>,
+}
+
+/// Parameters for `session/load`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLoadParams {
+    pub session_id: String,
+    pub cwd: String,
+    pub mcp_servers: Vec<Value>,
+}
+
+/// Result of `session/load` and `session/resume`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLoadResult {
+    #[serde(default)]
+    pub models: Option<SessionModelState>,
+    #[serde(default)]
+    pub modes: Option<SessionModeState>,
+}
+
+/// Parameters for `session/resume`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResumeParams {
+    pub session_id: String,
+    pub cwd: String,
+    pub mcp_servers: Vec<Value>,
 }
 
 /// Parameters for `session/set_model`.

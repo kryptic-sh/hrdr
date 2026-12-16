@@ -1220,6 +1220,10 @@ pub struct Agent {
     /// Lazily initialized on the first turn and reused while `(spec, cwd)`
     /// matches; dropped on provider switch, `clear()`, `set_cwd()`, or drop.
     acp_session: Option<acp::session::AcpSession>,
+    /// Persisted remote ACP session binding restored from a saved
+    /// [`SessionState`] and awaiting reattachment on the next ACP turn via
+    /// `session/resume` or `session/load`.
+    pending_acp_resume: Option<PersistedAcpSession>,
     /// Optional pre-connected ACP client injected by callers/tests via
     /// [`Agent::set_acp_client`] to avoid spawning an external subprocess.
     acp_client_override: Option<Arc<acp::AcpClient>>,

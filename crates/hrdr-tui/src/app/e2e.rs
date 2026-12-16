@@ -16482,13 +16482,15 @@ async fn a_pending_agent_rename_applies_only_to_an_auto_named_session() {
     h.app.state_mut().name = "first message".into();
     h.app.state_mut().named_by_user = false;
     h.app.session_name.lock().unwrap().pending = Some("release checks".into());
-    h.app.sync_and_enqueue_turn_save(vec![], "/tmp/x".into());
+    h.app
+        .sync_and_enqueue_turn_save(vec![], "/tmp/x".into(), None);
     assert_eq!(h.app.state().name, "release checks");
 
     h.app.state_mut().name = "mine".into();
     h.app.state_mut().named_by_user = true;
     h.app.session_name.lock().unwrap().pending = Some("theirs".into());
-    h.app.sync_and_enqueue_turn_save(vec![], "/tmp/x".into());
+    h.app
+        .sync_and_enqueue_turn_save(vec![], "/tmp/x".into(), None);
     assert_eq!(h.app.state().name, "mine");
 }
 

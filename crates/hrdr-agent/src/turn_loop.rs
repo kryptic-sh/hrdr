@@ -1364,10 +1364,17 @@ impl Agent {
     /// Lazily spawn (or reuse) the live ACP session for `spec` and `self.ctx.cwd`.
     /// When only the requested model ID changed on the same ACP provider, calls
     /// `session/set_model` on the existing session instead of recreating it.
-    async fn ensure_acp_session(
+    /// When a persisted ACP session binding is pending for `spec.name`, tries
+    /// `session/resume` (preferred) or `session/load` before falling back to
+    /// `session/new`.
+    async fn ensure_acp_session<F>(
         &mut self,
         spec: &acp::AcpServerSpec,
-    ) -> Result<(Arc<acp::AcpClient>, String)> {
+        on_event: &mut F,
+    ) -> Result<(Arc<acp::AcpClient>, String)>
+    where
+        F: FnMut(AgentEvent),
+    {
         let requested_model = self.resolved.reference().model().to_string();
         if let Some(session) = self.acp_session.as_mut()
             && session.spec == *spec
@@ -1396,25 +1403,73 @@ impl Agent {
             Some(injected) => injected,
             None => Arc::new(acp::AcpClient::spawn(spec, &self.ctx.cwd)?),
         };
-        client.initialize().await?;
-        let created = client.session_new(&self.ctx.cwd).await?;
-        let mut model_id = created
-            .models
+        let init = client.initialize().await?;
+
+        let resumed = match self.pending_acp_resume.take() {
+            Some(saved) if saved.provider == spec.name => {
+                if init.supports_resume_session() {
+                    match client
+                        .session_resume(&saved.session_id, &self.ctx.cwd)
+                        .await
+                    {
+                        Ok(loaded) => Some((saved.session_id, loaded.models)),
+                        Err(acp::AcpError::Rpc(err)) => {
+                            on_event(AgentEvent::Notice(format!(
+                                "ACP session/resume failed for `{}` ({err}); starting a fresh session",
+                                saved.session_id
+                            )));
+                            None
+                        }
+                        Err(err) => {
+                            self.pending_acp_resume = Some(saved);
+                            return Err(err.into());
+                        }
+                    }
+                } else if init.supports_load_session() {
+                    match client.session_load(&saved.session_id, &self.ctx.cwd).await {
+                        Ok(loaded) => Some((saved.session_id, loaded.models)),
+                        Err(acp::AcpError::Rpc(err)) => {
+                            on_event(AgentEvent::Notice(format!(
+                                "ACP session/load failed for `{}` ({err}); starting a fresh session",
+                                saved.session_id
+                            )));
+                            None
+                        }
+                        Err(err) => {
+                            self.pending_acp_resume = Some(saved);
+                            return Err(err.into());
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+            Some(_) | None => None,
+        };
+
+        let (session_id, models) = match resumed {
+            Some((session_id, models)) => (session_id, models),
+            None => {
+                let created = client.session_new(&self.ctx.cwd).await?;
+                (created.session_id, created.models)
+            }
+        };
+
+        let mut model_id = models
             .as_ref()
             .and_then(|models| models.current_model_id.clone());
         if requested_model != DEFAULT_MODEL && model_id.as_deref() != Some(requested_model.as_str())
         {
             client
-                .session_set_model(&created.session_id, &requested_model)
+                .session_set_model(&session_id, &requested_model)
                 .await?;
             model_id = Some(requested_model);
         }
-        let session_id = created.session_id.clone();
         self.acp_session = Some(acp::session::AcpSession {
             spec: spec.clone(),
             cwd: self.ctx.cwd.clone(),
             client: Arc::clone(&client),
-            session_id: created.session_id,
+            session_id: session_id.clone(),
             model_id,
         });
         Ok((client, session_id))
@@ -1455,7 +1510,7 @@ impl Agent {
             return Ok(());
         }
 
-        let (client, session_id) = self.ensure_acp_session(spec).await?;
+        let (client, session_id) = self.ensure_acp_session(spec, on_event).await?;
         let auto_approve = self.sandbox_mode == hrdr_tools::SandboxMode::None;
         let ask_queue = self.ctx.ask.clone();
 

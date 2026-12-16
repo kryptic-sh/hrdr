@@ -31,9 +31,9 @@ pub use protocol::{
     AcpServerSpec, AcpUsage, AgentInfo, ClientInfo, ContentBlock, DEFAULT_ACP_INIT_TIMEOUT,
     DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams, InitializeResult, JsonRpcError, PermissionOption,
     PermissionOptionKind, PermissionOutcome, PermissionRequestParams, PermissionResponse,
-    SessionCancelParams, SessionModeState, SessionModelState, SessionNewParams, SessionNewResult,
-    SessionPromptParams, SessionPromptResult, SessionSetModelParams, SessionUpdate,
-    SessionUpdateNotification,
+    SessionCancelParams, SessionLoadParams, SessionLoadResult, SessionModeState, SessionModelState,
+    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
+    SessionResumeParams, SessionSetModelParams, SessionUpdate, SessionUpdateNotification,
 };
 
 type BoxWriter = Box<dyn AsyncWrite + Unpin + Send>;
@@ -201,6 +201,43 @@ impl AcpClient {
             mcp_servers: Vec::new(),
         };
         self.call("session/new", &params).await
+    }
+
+    /// Load an existing ACP session rooted at `cwd` via `session/load`.
+    ///
+    /// Per the ACP specification, servers may replay prior history as
+    /// `session/update` notifications while `session/load` is in flight.
+    /// Because no `session/prompt` event sink is attached during this call,
+    /// `reader_loop` drops those replay notifications cleanly so `hrdr`'s
+    /// already-loaded local transcript is not duplicated.
+    pub async fn session_load(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+    ) -> Result<SessionLoadResult, AcpError> {
+        let params = SessionLoadParams {
+            session_id: session_id.to_string(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            mcp_servers: Vec::new(),
+        };
+        let result: Option<SessionLoadResult> = self.call("session/load", &params).await?;
+        Ok(result.unwrap_or_default())
+    }
+
+    /// Resume an existing ACP session rooted at `cwd` via `session/resume`
+    /// without replaying prior history.
+    pub async fn session_resume(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+    ) -> Result<SessionLoadResult, AcpError> {
+        let params = SessionResumeParams {
+            session_id: session_id.to_string(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            mcp_servers: Vec::new(),
+        };
+        let result: Option<SessionLoadResult> = self.call("session/resume", &params).await?;
+        Ok(result.unwrap_or_default())
     }
 
     /// Select the active model for an existing ACP session.
@@ -1608,5 +1645,178 @@ mod tests {
                 total_tokens: 125,
             })
         );
+    }
+
+    #[test]
+    fn initialize_result_capability_helpers_detect_load_and_resume_support() {
+        let empty = InitializeResult::default();
+        assert!(!empty.supports_load_session());
+        assert!(!empty.supports_resume_session());
+
+        let load_only = InitializeResult {
+            agent_capabilities: json!({
+                "loadSession": true,
+                "sessionCapabilities": { "resume": false }
+            }),
+            ..Default::default()
+        };
+        assert!(load_only.supports_load_session());
+        assert!(!load_only.supports_resume_session());
+
+        let resume_null = InitializeResult {
+            agent_capabilities: json!({
+                "loadSession": false,
+                "sessionCapabilities": { "resume": null }
+            }),
+            ..Default::default()
+        };
+        assert!(!resume_null.supports_load_session());
+        assert!(!resume_null.supports_resume_session());
+
+        let resume_object = InitializeResult {
+            agent_capabilities: json!({
+                "loadSession": true,
+                "sessionCapabilities": { "resume": {} }
+            }),
+            ..Default::default()
+        };
+        assert!(resume_object.supports_load_session());
+        assert!(resume_object.supports_resume_session());
+
+        let resume_bool = InitializeResult {
+            agent_capabilities: json!({
+                "sessionCapabilities": { "resume": true }
+            }),
+            ..Default::default()
+        };
+        assert!(!resume_bool.supports_load_session());
+        assert!(resume_bool.supports_resume_session());
+    }
+
+    #[tokio::test]
+    async fn session_load_sends_params_drops_replay_updates_and_returns_models() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+
+        let server = tokio::spawn(async move {
+            let req = read_json_line(&mut server_in).await.expect("load req");
+            assert_eq!(req["method"], "session/load");
+            assert_eq!(req["params"]["sessionId"], "sess-saved");
+            assert_eq!(req["params"]["cwd"], "/tmp/project");
+            assert_eq!(req["params"]["mcpServers"], json!([]));
+
+            // Replay notification sent during session/load must be dropped cleanly.
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "sess-saved",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "replayed history" }
+                        }
+                    }
+                }),
+            )
+            .await;
+
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": {
+                        "models": {
+                            "currentModelId": "model-a",
+                            "availableModels": [
+                                { "modelId": "model-a", "name": "Model A" }
+                            ]
+                        }
+                    }
+                }),
+            )
+            .await;
+        });
+
+        let loaded = client
+            .session_load("sess-saved", Path::new("/tmp/project"))
+            .await
+            .expect("session_load succeeds");
+        assert_eq!(
+            loaded
+                .models
+                .as_ref()
+                .and_then(|m| m.current_model_id.as_deref()),
+            Some("model-a")
+        );
+
+        client.shutdown().await;
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn session_resume_sends_params_and_accepts_empty_or_null_result() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+
+        let server = tokio::spawn(async move {
+            let req1 = read_json_line(&mut server_in).await.expect("resume req 1");
+            assert_eq!(req1["method"], "session/resume");
+            assert_eq!(req1["params"]["sessionId"], "sess-r1");
+            assert_eq!(req1["params"]["cwd"], "/tmp/ws");
+            assert_eq!(req1["params"]["mcpServers"], json!([]));
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req1["id"],
+                    "result": {
+                        "modes": {
+                            "currentModeId": "code",
+                            "availableModes": [
+                                { "id": "code", "name": "Code" }
+                            ]
+                        }
+                    }
+                }),
+            )
+            .await;
+
+            let req2 = read_json_line(&mut server_in).await.expect("resume req 2");
+            assert_eq!(req2["method"], "session/resume");
+            assert_eq!(req2["params"]["sessionId"], "sess-r2");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req2["id"],
+                    "result": null
+                }),
+            )
+            .await;
+        });
+
+        let resumed1 = client
+            .session_resume("sess-r1", Path::new("/tmp/ws"))
+            .await
+            .expect("session_resume with modes succeeds");
+        assert_eq!(
+            resumed1
+                .modes
+                .as_ref()
+                .and_then(|m| m.current_mode_id.as_deref()),
+            Some("code")
+        );
+        assert!(resumed1.models.is_none());
+
+        let resumed2 = client
+            .session_resume("sess-r2", Path::new("/tmp/ws"))
+            .await
+            .expect("session_resume with null result succeeds");
+        assert!(resumed2.models.is_none());
+        assert!(resumed2.modes.is_none());
+
+        client.shutdown().await;
+        server.await.expect("server task");
     }
 }

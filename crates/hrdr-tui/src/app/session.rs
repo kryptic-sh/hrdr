@@ -542,15 +542,16 @@ impl super::App {
     pub(crate) fn autosave(&mut self) {
         // A running turn holds the agent lock; skip this save rather than block
         // the UI thread (the next one will catch up).
-        let Some((msgs, cwd)) = self
-            .agent
-            .try_lock()
-            .ok()
-            .map(|a| (a.messages_owned(), a.cwd().display().to_string()))
-        else {
+        let Some((msgs, cwd, acp_session)) = self.agent.try_lock().ok().map(|a| {
+            (
+                a.messages_owned(),
+                a.cwd().display().to_string(),
+                a.acp_session_binding(),
+            )
+        }) else {
             return;
         };
-        if self.sync_and_enqueue_turn_save(msgs, cwd) {
+        if self.sync_and_enqueue_turn_save(msgs, cwd, acp_session) {
             return;
         }
         // No id yet: mint + write synchronously, unchanged.
@@ -583,6 +584,7 @@ impl super::App {
         &mut self,
         messages: Vec<hrdr_agent::Message>,
         cwd: String,
+        acp_session: Option<hrdr_agent::PersistedAcpSession>,
     ) -> bool {
         // Apply a rename the model asked for before the snapshot is taken, so
         // the save that follows persists the new name. A name the user set is
@@ -607,7 +609,7 @@ impl super::App {
         let subagent_runs = self.subagent_runs_snapshot();
         let naming = self.cfg.session_naming;
         let state = self.state_mut();
-        state.sync_from(messages, todos, goals, crons, cwd, naming);
+        state.sync_from(messages, todos, goals, crons, cwd, naming, acp_session);
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
@@ -878,6 +880,17 @@ impl super::App {
         // only — the parent shell is untouched).
         if let Some(target) = plan.new_cwd {
             self.apply_cwd(target);
+            // `apply_cwd` clears `pending_acp_resume` on a user `/cwd` change,
+            // but `plan.new_cwd` is the resumed session's own saved directory:
+            // re-apply the resumed session's remote ACP binding when it matches
+            // the active provider.
+            let acp_session = {
+                let s = self.state();
+                s.acp_session
+                    .clone()
+                    .filter(|binding| binding.provider == s.model.provider().as_str())
+            };
+            self.with_agent(|a| a.set_acp_session_binding(acp_session));
         }
         for line in plan.lines {
             self.system(line);
@@ -1031,18 +1044,24 @@ impl super::App {
         // The resumed session's spend is seeded into the agent's own counter, so it
         // counts on from there — rather than the frontend keeping a second tally and
         // adding it to the agent's on the way to the screen.
-        let (messages, todos, goals, crons, spent) = {
+        let (messages, todos, goals, crons, spent, acp_session) = {
             let s = self.state();
+            let acp_session = s
+                .acp_session
+                .clone()
+                .filter(|binding| binding.provider == s.model.provider().as_str());
             (
                 s.messages.clone(),
                 s.todos.clone(),
                 s.goals.clone(),
                 s.crons.clone(),
                 s.usage.cost_usd,
+                acp_session,
             )
         };
         self.with_agent(|a| {
             a.set_messages(messages);
+            a.set_acp_session_binding(acp_session);
             a.set_session_cost(spent);
         });
 

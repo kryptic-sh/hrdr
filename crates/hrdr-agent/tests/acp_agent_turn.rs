@@ -10,7 +10,7 @@ use std::time::Duration;
 use hrdr_agent::acp::{AcpClient, builtin_acp_presets};
 use hrdr_agent::{
     Agent, AgentConfig, AgentEvent, BUILTIN_PROVIDERS, Envelope, Mailbox, ModelRef, PeerIdentity,
-    PeerMessage, Steer, builtin_provider,
+    PeerMessage, PersistedAcpSession, Steer, builtin_provider,
 };
 use hrdr_llm::Role;
 use hrdr_tools::{AskQueue, AskReply, SandboxMode};
@@ -636,4 +636,419 @@ fn command_code_api_and_acp_presets_resolve_in_config() {
         Some(spec.clone())
     );
     assert!(builtin_acp_presets().contains(&spec));
+}
+
+#[tokio::test]
+async fn acp_agent_resumes_persisted_session_via_session_load_and_applies_model() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    let persisted = PersistedAcpSession {
+        provider: "agy".to_string(),
+        session_id: "sess-persisted".to_string(),
+    };
+    agent.set_acp_session_binding(Some(persisted.clone()));
+    assert_eq!(agent.acp_session_binding(), Some(persisted.clone()));
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        let init = read_json_line(&mut server_in).await.expect("initialize");
+        assert_eq!(init["method"], "initialize");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true },
+                    "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+                }
+            }),
+        )
+        .await;
+
+        let load = read_json_line(&mut server_in).await.expect("session/load");
+        assert_eq!(load["method"], "session/load");
+        assert_eq!(load["params"]["sessionId"], "sess-persisted");
+        // Replay notification sent during session/load must be dropped cleanly.
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-persisted",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "old replayed turn" }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": load["id"],
+                "result": {
+                    "models": {
+                        "currentModelId": "model-old",
+                        "availableModels": [
+                            { "modelId": "model-old", "name": "Model Old" },
+                            { "modelId": "model-a", "name": "Model A" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let set_model = read_json_line(&mut server_in)
+            .await
+            .expect("session/set_model");
+        assert_eq!(set_model["method"], "session/set_model");
+        assert_eq!(set_model["params"]["sessionId"], "sess-persisted");
+        assert_eq!(set_model["params"]["modelId"], "model-a");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": set_model["id"],
+                "result": {}
+            }),
+        )
+        .await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["params"]["sessionId"], "sess-persisted");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-persisted",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Resumed via load." }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("continue work")));
+    let mut events = Vec::new();
+    agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect("resumed turn succeeds");
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Text(t) if t == "Resumed via load."))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Text(t) if t.contains("old replayed turn"))),
+        "session/load replay notifications must not duplicate into AgentEvent::Text"
+    );
+    assert_eq!(agent.acp_session_binding(), Some(persisted));
+    server.await.expect("server task clean");
+}
+
+#[tokio::test]
+async fn acp_agent_prefers_session_resume_over_session_load_when_both_advertised() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    let persisted = PersistedAcpSession {
+        provider: "agy".to_string(),
+        session_id: "sess-resume-pref".to_string(),
+    };
+    agent.set_acp_session_binding(Some(persisted.clone()));
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        let init = read_json_line(&mut server_in).await.expect("initialize");
+        assert_eq!(init["method"], "initialize");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": { "resume": {} }
+                    },
+                    "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+                }
+            }),
+        )
+        .await;
+
+        let resume = read_json_line(&mut server_in)
+            .await
+            .expect("session/resume");
+        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["params"]["sessionId"], "sess-resume-pref");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": resume["id"],
+                "result": {
+                    "models": {
+                        "currentModelId": "model-a",
+                        "availableModels": [
+                            { "modelId": "model-a", "name": "Model A" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["params"]["sessionId"], "sess-resume-pref");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-resume-pref",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Resumed via resume." }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("continue")));
+    let mut events = Vec::new();
+    agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect("resume turn succeeds");
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Text(t) if t == "Resumed via resume."))
+    );
+    assert_eq!(agent.acp_session_binding(), Some(persisted));
+    server.await.expect("server task clean");
+}
+
+#[tokio::test]
+async fn acp_agent_falls_back_to_session_new_when_session_load_returns_rpc_error() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_session_binding(Some(PersistedAcpSession {
+        provider: "agy".to_string(),
+        session_id: "sess-expired".to_string(),
+    }));
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        let init = read_json_line(&mut server_in).await.expect("initialize");
+        assert_eq!(init["method"], "initialize");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true },
+                    "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+                }
+            }),
+        )
+        .await;
+
+        let load = read_json_line(&mut server_in).await.expect("session/load");
+        assert_eq!(load["method"], "session/load");
+        assert_eq!(load["params"]["sessionId"], "sess-expired");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": load["id"],
+                "error": { "code": -32001, "message": "session expired" }
+            }),
+        )
+        .await;
+
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-fresh",
+                    "models": {
+                        "currentModelId": "model-a",
+                        "availableModels": [
+                            { "modelId": "model-a", "name": "Model A" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["params"]["sessionId"], "sess-fresh");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-fresh",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Fresh fallback." }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("retry after expiry")));
+    let mut events = Vec::new();
+    agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect("fallback turn succeeds");
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(msg) if msg.contains("session/load")))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Text(t) if t == "Fresh fallback."))
+    );
+    assert_eq!(
+        agent.acp_session_binding(),
+        Some(PersistedAcpSession {
+            provider: "agy".to_string(),
+            session_id: "sess-fresh".to_string(),
+        })
+    );
+    server.await.expect("server task clean");
+}
+
+#[tokio::test]
+async fn acp_agent_preserves_pending_binding_and_propagates_error_on_session_load_eof() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    let persisted = PersistedAcpSession {
+        provider: "agy".to_string(),
+        session_id: "sess-eof".to_string(),
+    };
+    agent.set_acp_session_binding(Some(persisted.clone()));
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        let init = read_json_line(&mut server_in).await.expect("initialize");
+        assert_eq!(init["method"], "initialize");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true },
+                    "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+                }
+            }),
+        )
+        .await;
+
+        let load = read_json_line(&mut server_in).await.expect("session/load");
+        assert_eq!(load["method"], "session/load");
+        assert_eq!(load["params"]["sessionId"], "sess-eof");
+        // Drop the server writer without replying to simulate a subprocess crash / transport EOF.
+        drop(server_out);
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("resume after crash")));
+    let mut events = Vec::new();
+    let err = agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect_err("transport EOF during session/load must propagate");
+
+    assert!(
+        err.to_string().contains("EOF") || err.to_string().contains("transport closed"),
+        "expected transport-closed error, got: {err}"
+    );
+    assert!(
+        !events.iter().any(
+            |e| matches!(e, AgentEvent::Notice(msg) if msg.contains("starting a fresh session"))
+        ),
+        "transport EOF must not emit a fallback notice: {events:?}"
+    );
+    assert_eq!(
+        agent.acp_session_binding(),
+        Some(persisted),
+        "transport EOF must preserve pending ACP session binding for retry"
+    );
+    server.await.expect("server task clean");
 }

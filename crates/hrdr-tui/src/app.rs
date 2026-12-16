@@ -4865,6 +4865,7 @@ mod tests {
         app.sync_and_enqueue_turn_save(
             vec![hrdr_agent::Message::user("a message that names it")],
             cwd.clone(),
+            None,
         );
         assert_eq!(
             app.state().name,
@@ -4876,6 +4877,7 @@ mod tests {
         app.sync_and_enqueue_turn_save(
             vec![hrdr_agent::Message::user("a message that would name it")],
             cwd.clone(),
+            None,
         );
         assert_eq!(
             app.state().name,
