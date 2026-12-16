@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ed25519_dalek::PUBLIC_KEY_LENGTH;
+use hrdr_tools::local_ipc::Harness;
 use rand::RngExt as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -51,7 +52,7 @@ pub const NOISE_PATTERN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 const NOISE_PROLOGUE: &[u8] = b"hrdr-net-v1";
 
 /// Wire version for JSON requests and replies carried inside the Noise stream.
-pub const NETWORK_PROTOCOL_VERSION: u32 = 1;
+pub const NETWORK_PROTOCOL_VERSION: u32 = 2;
 
 /// Maximum encrypted Noise message size permitted by the Noise specification.
 pub const NOISE_MESSAGE_MAX_BYTES: usize = 65_535;
@@ -329,6 +330,7 @@ pub struct NetworkSessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     pub fingerprint: String,
+    pub harness: Harness,
 }
 
 /// Addressable destination and pinned Noise static public key for a peer.
@@ -685,6 +687,35 @@ impl NetworkListener {
         mailbox: Arc<Mailbox>,
         loopback_tokens: Option<Arc<LoopbackTokenStore>>,
     ) -> io::Result<Self> {
+        Self::bind_for_harness(
+            bind_addr,
+            session_id,
+            session_name,
+            working_directory,
+            machine,
+            Harness::Hrdr,
+            install_key,
+            trust,
+            mailbox,
+            loopback_tokens,
+        )
+        .await
+    }
+
+    /// Bind a TCP + Noise IK listener on `bind_addr` for a specific [`Harness`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn bind_for_harness(
+        bind_addr: SocketAddr,
+        session_id: String,
+        session_name: String,
+        working_directory: String,
+        machine: Option<String>,
+        harness: Harness,
+        install_key: Arc<InstallKey>,
+        trust: Arc<Mutex<PeerTrust>>,
+        mailbox: Arc<Mailbox>,
+        loopback_tokens: Option<Arc<LoopbackTokenStore>>,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
         let noise_keypair = install_key.noise_keypair();
@@ -695,6 +726,7 @@ impl NetworkListener {
             working_directory,
             machine,
             fingerprint: install_key.fingerprint(),
+            harness,
         };
         let shared = Arc::new(ListenerShared {
             local_addr,
@@ -936,6 +968,7 @@ async fn handle_connection(
                     agent: verified.agent,
                     machine,
                     fingerprint: Some(verified.fingerprint),
+                    harness: Some(verified.harness),
                 },
                 body: envelope.body,
             };
@@ -978,7 +1011,7 @@ pub struct NetworkTransport {
 
 impl NetworkTransport {
     /// Create a network transport signing envelopes under `install_key` and
-    /// `session_id`.
+    /// `session_id` as [`Harness::Hrdr`].
     pub fn new(
         install_key: Arc<InstallKey>,
         session_id: String,
@@ -986,11 +1019,32 @@ impl NetworkTransport {
         sender_cwd: String,
         machine: Option<String>,
     ) -> Self {
+        Self::new_for_harness(
+            install_key,
+            session_id,
+            sender_name,
+            sender_cwd,
+            machine,
+            Harness::Hrdr,
+        )
+    }
+
+    /// Create a network transport signing envelopes under `install_key`,
+    /// `session_id`, and `harness`.
+    pub fn new_for_harness(
+        install_key: Arc<InstallKey>,
+        session_id: String,
+        sender_name: String,
+        sender_cwd: String,
+        machine: Option<String>,
+        harness: Harness,
+    ) -> Self {
         let noise_keypair = install_key.noise_keypair();
-        let session_key = SessionKey::generate(
+        let session_key = SessionKey::generate_for_harness(
             &install_key,
             session_id,
             machine,
+            harness,
             unix_now_secs(),
             DEFAULT_SESSION_CERT_TTL_SECS,
         );

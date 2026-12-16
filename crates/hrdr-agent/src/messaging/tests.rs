@@ -52,6 +52,7 @@ async fn an_incompatible_session_does_not_hide_the_others() {
         session_id: "older".into(),
         session_name: "older".into(),
         working_directory: "/older".into(),
+        harness: Harness::Hrdr,
     };
     let _registration = Registration::publish(&listener, descriptor).unwrap();
     let older = tokio::spawn(async move {
@@ -219,6 +220,7 @@ async fn native_sessions_preserve_attribution_and_idle_wakeup() {
             agent: "main".into(),
             machine: None,
             fingerprint: Some(a.fingerprint()),
+            harness: Some(Harness::Hrdr),
         }
     );
     assert!(b.next().is_none());
@@ -687,6 +689,7 @@ async fn a_failed_probe_names_the_step_it_failed_at() {
         session_id: "silent".into(),
         session_name: "silent".into(),
         working_directory: "/silent".into(),
+        harness: Harness::Hrdr,
     };
     let _registration = Registration::publish(&listener, descriptor.clone()).unwrap();
     // Hang up on both probe attempts before sending a greeting.
@@ -833,6 +836,7 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
         agent: "task-1".into(),
         machine: None,
         fingerprint: None,
+        harness: None,
     };
     assert_eq!(
         transport
@@ -1108,6 +1112,7 @@ async fn messaging_transport_delivers_to_main_agent_with_authenticated_peer_prov
             agent: "main".into(),
             machine: None,
             fingerprint: Some(a.fingerprint()),
+            harness: Some(Harness::Hrdr),
         }
     );
     assert!(b.next().is_none());
@@ -1178,6 +1183,7 @@ async fn messaging_transport_returns_queue_full_when_peer_mailbox_is_full() {
         agent: "main".into(),
         machine: None,
         fingerprint: None,
+        harness: None,
     };
     for i in 0..MAX_INBOX_MESSAGES {
         assert_eq!(

@@ -149,6 +149,7 @@ fn descriptor(listener: &Listener) -> SessionDescriptor {
         session_id: "session-identity".into(),
         session_name: "duplicate name".into(),
         working_directory: "working directory".into(),
+        harness: Harness::Hrdr,
     }
 }
 
@@ -353,7 +354,7 @@ async fn rejects_malicious_records_and_bounds() {
     for bad in [
         {
             let mut bad = original.clone();
-            bad["version"] = 2.into();
+            bad["version"] = 1.into();
             serde_json::to_vec(&bad).unwrap()
         },
         {
@@ -791,4 +792,56 @@ async fn windows_rejects_unprotected_files_and_reparse_points() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(directory.list_candidates().is_err());
+}
+
+#[test]
+fn descriptor_v1_is_rejected_and_harness_round_trips_cleanly() {
+    let endpoint = EndpointId::fresh();
+    for harness in [Harness::Hrdr, Harness::Claude, Harness::Codex, Harness::Agy] {
+        let desc = SessionDescriptor {
+            endpoint: endpoint.clone(),
+            session_id: format!("sess-{harness}"),
+            session_name: "demo".into(),
+            working_directory: "/tmp/repo".into(),
+            harness,
+        };
+        let encoded = serde_json::to_value(&desc).unwrap();
+        assert_eq!(encoded["version"], 2);
+        assert_eq!(encoded["harness"], harness.as_str());
+        let decoded: SessionDescriptor = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, desc);
+        assert_eq!(harness.as_str().parse::<Harness>().unwrap(), harness);
+    }
+
+    // A v1 descriptor (without `harness` or with `version: 1`) must be rejected.
+    let v1_without_harness = serde_json::json!({
+        "version": 1,
+        "endpoint": endpoint,
+        "session_id": "sess-1",
+        "session_name": "demo",
+        "working_directory": "/tmp/repo",
+    });
+    assert!(serde_json::from_value::<SessionDescriptor>(v1_without_harness).is_err());
+
+    let v1_with_harness = serde_json::json!({
+        "version": 1,
+        "endpoint": endpoint,
+        "session_id": "sess-1",
+        "session_name": "demo",
+        "working_directory": "/tmp/repo",
+        "harness": "hrdr",
+    });
+    assert!(serde_json::from_value::<SessionDescriptor>(v1_with_harness).is_err());
+
+    // Delivery shapes match Plan 10's wake vs prompt-boundary split.
+    assert_eq!(Harness::Hrdr.delivery_shape(), DeliveryShape::Wake);
+    assert_eq!(Harness::Codex.delivery_shape(), DeliveryShape::Wake);
+    assert_eq!(
+        Harness::Claude.delivery_shape(),
+        DeliveryShape::PromptBoundary
+    );
+    assert_eq!(Harness::Agy.delivery_shape(), DeliveryShape::PromptBoundary);
+    assert_eq!(DeliveryShape::Wake.as_str(), "wake");
+    assert_eq!(DeliveryShape::PromptBoundary.as_str(), "prompt_boundary");
+    assert!("unknown".parse::<Harness>().is_err());
 }

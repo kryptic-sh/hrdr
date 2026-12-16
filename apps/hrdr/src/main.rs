@@ -21,6 +21,7 @@ extern crate hrdr_test_support;
 
 mod headless_messaging;
 mod logging;
+mod peer_cli;
 
 use std::io::Write;
 use std::time::Duration;
@@ -567,6 +568,9 @@ enum Command {
     /// List available models, as `provider://model`, across every provider this
     /// machine is set up for.
     Models,
+    /// Cross-harness peer messaging helpers and stdio MCP adapter (internal).
+    #[command(name = "__peer", hide = true)]
+    Peer(peer_cli::PeerArgs),
 }
 
 /// The identity this process runs on, from the sources that can name it.
@@ -957,6 +961,12 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // Cross-harness peer messaging subcommands (`hrdr __peer ...`) operate on
+    // the local IPC bus / remote peer transport without LLM provider setup.
+    if let Some(Command::Peer(args)) = cli.command {
+        return peer_cli::run(args).await;
+    }
+
     // A config still written in the old two-key form (`provider = …` beside
     // `model = …`) is refused outright: the pair could always disagree, and picking
     // one of a contradictory pair on the user's behalf is the whole class of bug
@@ -1318,6 +1328,7 @@ async fn main() -> Result<()> {
             run_headless(config, prompt.join(" "), json, quiet).await
         }
         Some(Command::Models) => list_models(config).await,
+        Some(Command::Peer(_)) => unreachable!("handled before provider setup"),
         // Trailing words are a command for the TUI to run at startup — the same
         // line the input box would take. Joined, so `hrdr /model gpt-5` and
         // `hrdr "/model gpt-5"` mean the same thing.
@@ -1663,6 +1674,7 @@ fn peer_event_json_preserves_sender_and_distinguishes_human_input() {
         agent: "reviewer".into(),
         machine: None,
         fingerprint: None,
+        harness: None,
     };
     let encoded = event_json(&AgentEvent::PeerDelivered {
         sender: sender.clone(),

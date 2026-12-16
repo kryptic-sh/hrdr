@@ -1930,6 +1930,7 @@ impl AgentRegistry {
                     agent: from_desc.clone(),
                     machine: None,
                     fingerprint: None,
+                    harness: Some(hrdr_tools::local_ipc::Harness::Hrdr),
                 };
 
                 let target = v
@@ -2257,6 +2258,7 @@ mod tests {
                     agent: "main".to_string(),
                     machine: None,
                     fingerprint: None,
+                    harness: None,
                 },
                 body: "from another session".to_string(),
             }),
@@ -3723,6 +3725,7 @@ mod tests {
                 agent: "reviewer".into(),
                 machine: None,
                 fingerprint: None,
+                harness: None,
             },
             body: body.into(),
         })

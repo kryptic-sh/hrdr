@@ -2885,6 +2885,7 @@ fn queued_peer(body: &str) -> hrdr_agent::Envelope {
             agent: "reviewer".into(),
             machine: None,
             fingerprint: None,
+            harness: None,
         },
         body: body.into(),
     })

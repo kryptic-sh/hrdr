@@ -1033,3 +1033,75 @@ async fn message_session_tool_delivers_queues_offline_and_refuses_unpaired_remot
 
     listener.close().await;
 }
+
+#[tokio::test]
+async fn sessions_tool_reports_harness_and_delivery_shape() {
+    use hrdr_agent::messaging::{DeliveryShape, Harness as PeerHarness};
+
+    assert_eq!(PeerHarness::Hrdr.delivery_shape(), DeliveryShape::Wake);
+    assert_eq!(PeerHarness::Codex.delivery_shape(), DeliveryShape::Wake);
+    assert_eq!(
+        PeerHarness::Claude.delivery_shape(),
+        DeliveryShape::PromptBoundary
+    );
+    assert_eq!(
+        PeerHarness::Agy.delivery_shape(),
+        DeliveryShape::PromptBoundary
+    );
+
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let _id = started(&mut h, "observer").await;
+
+    let codex_peer = Messaging::start_for_harness(
+        UserDirectory::open().unwrap(),
+        format!("codex-peer-{}", std::process::id()),
+        "codex-session".into(),
+        "/repo/codex".into(),
+        PeerHarness::Codex,
+        hrdr_agent::Mailbox::new(),
+    )
+    .await
+    .unwrap();
+    let claude_peer = Messaging::start_for_harness(
+        UserDirectory::open().unwrap(),
+        format!("claude-peer-{}", std::process::id()),
+        "claude-session".into(),
+        "/repo/claude".into(),
+        PeerHarness::Claude,
+        hrdr_agent::Mailbox::new(),
+    )
+    .await
+    .unwrap();
+
+    let tool = SessionsTool {
+        view: h.app.messaging.view(),
+        peer_discovery: None,
+    };
+    let raw = call(&tool, serde_json::json!({})).await.unwrap();
+    let json_body = raw
+        .lines()
+        .skip_while(|line| !line.starts_with('{'))
+        .take_while(|line| !line.starts_with("</untrusted-content-"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let parsed: serde_json::Value = serde_json::from_str(&json_body).unwrap();
+    let sessions = parsed["sessions"].as_array().unwrap();
+
+    let codex_row = sessions
+        .iter()
+        .find(|row| row["session_id"] == codex_peer.descriptor().session_id)
+        .expect("codex peer listed");
+    assert_eq!(codex_row["harness"], "codex");
+    assert_eq!(codex_row["delivery"], "wake");
+
+    let claude_row = sessions
+        .iter()
+        .find(|row| row["session_id"] == claude_peer.descriptor().session_id)
+        .expect("claude peer listed");
+    assert_eq!(claude_row["harness"], "claude");
+    assert_eq!(claude_row["delivery"], "prompt_boundary");
+
+    codex_peer.close().await;
+    claude_peer.close().await;
+}

@@ -25,6 +25,7 @@ use ed25519_dalek::{
     PUBLIC_KEY_LENGTH, SECRET_KEY_LENGTH, SIGNATURE_LENGTH, Signature, Signer, SigningKey,
     VerifyingKey,
 };
+use hrdr_tools::local_ipc::Harness;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -299,7 +300,7 @@ impl InstallKey {
     }
 
     /// Issue a [`SessionCertificate`] binding `session_public_key` to
-    /// `session_id`, optional `machine`, and validity window.
+    /// `session_id`, optional `machine`, [`Harness::Hrdr`], and validity window.
     pub fn certify_session(
         &self,
         session_public_key: &[u8; PUBLIC_KEY_LENGTH],
@@ -308,11 +309,33 @@ impl InstallKey {
         issued_at_secs: u64,
         expires_at_secs: u64,
     ) -> SessionCertificate {
+        self.certify_session_for_harness(
+            session_public_key,
+            session_id,
+            machine,
+            Harness::Hrdr,
+            issued_at_secs,
+            expires_at_secs,
+        )
+    }
+
+    /// Issue a [`SessionCertificate`] binding `session_public_key` to
+    /// `session_id`, optional `machine`, `harness`, and validity window.
+    pub fn certify_session_for_harness(
+        &self,
+        session_public_key: &[u8; PUBLIC_KEY_LENGTH],
+        session_id: impl Into<String>,
+        machine: Option<String>,
+        harness: Harness,
+        issued_at_secs: u64,
+        expires_at_secs: u64,
+    ) -> SessionCertificate {
         let mut cert = SessionCertificate {
             install_public_key: self.public_key_b64(),
             session_public_key: STANDARD.encode(session_public_key),
             session_id: session_id.into(),
             machine,
+            harness,
             issued_at_secs,
             expires_at_secs,
             signature: String::new(),
@@ -371,6 +394,7 @@ pub struct SessionCertificate {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    pub harness: Harness,
     pub issued_at_secs: u64,
     pub expires_at_secs: u64,
     pub signature: String,
@@ -392,7 +416,8 @@ impl fmt::Debug for SessionKey {
 }
 
 impl SessionKey {
-    /// Generate a fresh per-session keypair and certify it with `install_key`.
+    /// Generate a fresh per-session keypair for [`Harness::Hrdr`] and certify it
+    /// with `install_key`.
     pub fn generate(
         install_key: &InstallKey,
         session_id: impl Into<String>,
@@ -400,12 +425,33 @@ impl SessionKey {
         now_secs: u64,
         ttl_secs: u64,
     ) -> Self {
+        Self::generate_for_harness(
+            install_key,
+            session_id,
+            machine,
+            Harness::Hrdr,
+            now_secs,
+            ttl_secs,
+        )
+    }
+
+    /// Generate a fresh per-session keypair for `harness` and certify it with
+    /// `install_key`.
+    pub fn generate_for_harness(
+        install_key: &InstallKey,
+        session_id: impl Into<String>,
+        machine: Option<String>,
+        harness: Harness,
+        now_secs: u64,
+        ttl_secs: u64,
+    ) -> Self {
         let signing = random_signing_key();
         let pub_bytes = signing.verifying_key().to_bytes();
-        let certificate = install_key.certify_session(
+        let certificate = install_key.certify_session_for_harness(
             &pub_bytes,
             session_id,
             machine,
+            harness,
             now_secs,
             now_secs.saturating_add(ttl_secs),
         );
@@ -415,7 +461,8 @@ impl SessionKey {
         }
     }
 
-    /// Re-certify this session keypair under a new `session_id` / validity window.
+    /// Re-certify this session keypair under a new `session_id` / validity window,
+    /// preserving its certified [`Harness`].
     pub fn recertify(
         &mut self,
         install_key: &InstallKey,
@@ -425,13 +472,20 @@ impl SessionKey {
         ttl_secs: u64,
     ) {
         let pub_bytes = self.signing.verifying_key().to_bytes();
-        self.certificate = install_key.certify_session(
+        let harness = self.certificate.harness;
+        self.certificate = install_key.certify_session_for_harness(
             &pub_bytes,
             session_id,
             machine,
+            harness,
             now_secs,
             now_secs.saturating_add(ttl_secs),
         );
+    }
+
+    /// The [`Harness`] certified for this session key.
+    pub fn harness(&self) -> Harness {
+        self.certificate.harness
     }
 
     /// The session's Ed25519 verifying key.
@@ -516,6 +570,7 @@ impl SessionKey {
             sender_session_id: self.certificate.session_id.clone(),
             sender_agent: "main".to_string(),
             sender_machine: self.certificate.machine.clone(),
+            harness: self.certificate.harness,
             recipient_session_id: recipient_session_id.into(),
             recipient_agent: recipient_agent.into(),
             content_type,
@@ -641,6 +696,7 @@ impl ChildKey {
             sender_session_id: self.certificate.session_id.clone(),
             sender_agent: self.certificate.agent_id.clone(),
             sender_machine: self.session_cert.machine.clone(),
+            harness: self.session_cert.harness,
             recipient_session_id: recipient_session_id.into(),
             recipient_agent: recipient_agent.into(),
             content_type,
@@ -664,6 +720,7 @@ pub struct SignedEnvelope {
     pub sender_agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_machine: Option<String>,
+    pub harness: Harness,
     pub recipient_session_id: String,
     pub recipient_agent: String,
     #[serde(default = "default_content_type")]
@@ -683,6 +740,7 @@ impl fmt::Debug for SignedEnvelope {
             .field("sender_session_id", &self.sender_session_id)
             .field("sender_agent", &self.sender_agent)
             .field("sender_machine", &self.sender_machine)
+            .field("harness", &self.harness)
             .field("recipient_session_id", &self.recipient_session_id)
             .field("recipient_agent", &self.recipient_agent)
             .field("content_type", &self.content_type)
@@ -698,6 +756,7 @@ pub struct VerifiedSender {
     pub session_id: String,
     pub agent: String,
     pub machine: Option<String>,
+    pub harness: Harness,
     pub install_public_key: [u8; PUBLIC_KEY_LENGTH],
     pub fingerprint: String,
 }
@@ -714,6 +773,7 @@ pub enum EnvelopeError {
     SessionCertInvalidSignature,
     SessionIdMismatch,
     MachineMismatch,
+    HarnessMismatch,
     MissingChildCert,
     UnexpectedChildCert,
     ChildCertExpired,
@@ -754,6 +814,9 @@ impl fmt::Display for EnvelopeError {
                     f,
                     "envelope sender_machine does not match session certificate"
                 )
+            }
+            Self::HarnessMismatch => {
+                write!(f, "envelope harness does not match session certificate")
             }
             Self::MissingChildCert => {
                 write!(f, "sub-agent envelope requires a child certificate")
@@ -862,6 +925,9 @@ pub fn verify_envelope_with_skew(
     if envelope.session_cert.machine != envelope.sender_machine {
         return Err(EnvelopeError::MachineMismatch);
     }
+    if envelope.session_cert.harness != envelope.harness {
+        return Err(EnvelopeError::HarnessMismatch);
+    }
 
     let signing_vk = if envelope.sender_agent == "main" {
         if envelope.child_cert.is_some() {
@@ -907,6 +973,7 @@ pub fn verify_envelope_with_skew(
         session_id: envelope.sender_session_id.clone(),
         agent: envelope.sender_agent.clone(),
         machine: envelope.sender_machine.clone(),
+        harness: envelope.harness,
         install_public_key: install_pk_bytes,
         fingerprint: fingerprint_from_bytes(&install_pk_bytes),
     })
@@ -964,6 +1031,7 @@ fn session_cert_signing_bytes(cert: &SessionCertificate) -> Vec<u8> {
     push_str(&mut buf, &cert.session_public_key);
     push_str(&mut buf, &cert.session_id);
     push_opt_str(&mut buf, cert.machine.as_deref());
+    push_str(&mut buf, cert.harness.as_str());
     push_u64(&mut buf, cert.issued_at_secs);
     push_u64(&mut buf, cert.expires_at_secs);
     buf
@@ -987,6 +1055,7 @@ fn envelope_signing_bytes(envelope: &SignedEnvelope) -> Vec<u8> {
     push_str(&mut buf, &envelope.sender_session_id);
     push_str(&mut buf, &envelope.sender_agent);
     push_opt_str(&mut buf, envelope.sender_machine.as_deref());
+    push_str(&mut buf, envelope.harness.as_str());
     push_str(&mut buf, &envelope.recipient_session_id);
     push_str(&mut buf, &envelope.recipient_agent);
     push_str(&mut buf, &envelope.content_type);
@@ -1422,6 +1491,42 @@ mod tests {
         assert_eq!(
             verify_envelope(&env, now + 300, None),
             Err(EnvelopeError::SessionCertExpired)
+        );
+    }
+
+    #[test]
+    fn signed_envelope_binds_harness_cryptographically() {
+        let now = 1_700_000_000;
+        let install = InstallKey::generate();
+        let session = SessionKey::generate_for_harness(
+            &install,
+            "claude-sess-1",
+            None,
+            Harness::Claude,
+            now,
+            300,
+        );
+        let env = session
+            .sign_envelope("hrdr-sess-2", "main", DEFAULT_CONTENT_TYPE, "hi")
+            .unwrap();
+        let verified = verify_envelope(&env, now, Some(&install.public_key_bytes())).unwrap();
+        assert_eq!(verified.harness, Harness::Claude);
+
+        // Tampering envelope.harness alone fails with HarnessMismatch.
+        let mut tampered_env = env.clone();
+        tampered_env.harness = Harness::Hrdr;
+        assert_eq!(
+            verify_envelope(&tampered_env, now, None),
+            Err(EnvelopeError::HarnessMismatch)
+        );
+
+        // Tampering both envelope.harness and session_cert.harness fails cert signature verification.
+        let mut tampered_both = env.clone();
+        tampered_both.harness = Harness::Codex;
+        tampered_both.session_cert.harness = Harness::Codex;
+        assert_eq!(
+            verify_envelope(&tampered_both, now, None),
+            Err(EnvelopeError::SessionCertInvalidSignature)
         );
     }
 }

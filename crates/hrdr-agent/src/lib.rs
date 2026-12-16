@@ -7187,6 +7187,7 @@ mod tests {
             agent: "reviewer".into(),
             machine: None,
             fingerprint: None,
+            harness: None,
         };
         for envelope in [
             crate::Envelope::user(crate::Steer::plain("human one")),

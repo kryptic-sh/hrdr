@@ -4,7 +4,7 @@ use super::identity::SignedEnvelope;
 use hrdr_tools::local_ipc::{Connection, EndpointId, SessionDescriptor};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub(super) const VERSION: u32 = 2;
+pub(super) const VERSION: u32 = 3;
 pub(super) const DEADLINE: Duration = Duration::from_secs(2);
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 

@@ -1,4 +1,5 @@
 //! Authenticated local session messaging, independent of the agent and frontend.
+pub mod adapter;
 pub mod discovery;
 pub mod identity;
 pub mod network;
@@ -10,6 +11,11 @@ mod tests;
 
 use crate::seam::{Address, AgentId, Envelope, Mailbox, Transport};
 use crate::{PeerIdentity, PeerMessage};
+pub use adapter::{
+    CodexForwarderHandle, DEFAULT_CODEX_BIN, McpAdapterContext, PROMPT_BOUNDARY_SPOOL_CAPACITY,
+    PromptBoundarySpool, SpoolerHandle, forward_to_codex, resolve_foreign_session_id,
+    run_mcp_stdio, spawn_codex_wake_forwarder, spawn_prompt_boundary_spooler,
+};
 pub use discovery::{
     CandidateList, DEFAULT_PRESENCE_INTERVAL, DEFAULT_PRESENCE_PORT, DEFAULT_PRESENCE_TTL,
     DISCOVERY_CANDIDATE_CAPACITY, DISCOVERY_PROBE_CONCURRENCY, DISCOVERY_PROBE_DEADLINE,
@@ -17,6 +23,7 @@ pub use discovery::{
     PeerStatus, PresenceBeacon, PresenceBroadcaster, PresenceHandle, PresenceListener, probe_peers,
 };
 use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
+pub use hrdr_tools::local_ipc::{DeliveryShape, Harness};
 use identity::unix_now_secs;
 pub use identity::{
     ChildCertificate, ChildKey, DEDUPE_CAPACITY, DEDUPE_TTL, DEFAULT_CHILD_CERT_TTL_SECS,
@@ -128,9 +135,9 @@ pub struct Messaging {
 }
 
 impl Messaging {
-    /// Start serving under `session_id`, delivering every accepted peer message
-    /// straight into `mailbox` — the agent's own queue, whose bounds decide the
-    /// status a sender is answered with.
+    /// Start serving under `session_id` as [`Harness::Hrdr`], delivering every
+    /// accepted peer message straight into `mailbox` — the agent's own queue,
+    /// whose bounds decide the status a sender is answered with.
     pub async fn start(
         directory: UserDirectory,
         session_id: String,
@@ -138,13 +145,35 @@ impl Messaging {
         cwd: String,
         mailbox: Arc<Mailbox>,
     ) -> io::Result<Self> {
-        let key_path = InstallKey::default_path()?;
-        let install_key = Arc::new(InstallKey::load_or_create(&key_path)?);
-        Self::start_with_install_key(directory, session_id, name, cwd, mailbox, install_key).await
+        Self::start_for_harness(directory, session_id, name, cwd, Harness::Hrdr, mailbox).await
     }
 
-    /// Start serving with an explicit [`InstallKey`] (for tests or callers that
-    /// manage their own key path).
+    /// Start serving under `session_id` and `harness`, certifying this node's
+    /// ephemeral [`SessionKey`] under the default [`InstallKey`].
+    pub async fn start_for_harness(
+        directory: UserDirectory,
+        session_id: String,
+        name: String,
+        cwd: String,
+        harness: Harness,
+        mailbox: Arc<Mailbox>,
+    ) -> io::Result<Self> {
+        let key_path = InstallKey::default_path()?;
+        let install_key = Arc::new(InstallKey::load_or_create(&key_path)?);
+        Self::start_with_install_key_for_harness(
+            directory,
+            session_id,
+            name,
+            cwd,
+            harness,
+            mailbox,
+            install_key,
+        )
+        .await
+    }
+
+    /// Start serving with an explicit [`InstallKey`] as [`Harness::Hrdr`]
+    /// (for tests or callers that manage their own key path).
     pub async fn start_with_install_key(
         directory: UserDirectory,
         session_id: String,
@@ -153,11 +182,34 @@ impl Messaging {
         mailbox: Arc<Mailbox>,
         install_key: Arc<InstallKey>,
     ) -> io::Result<Self> {
+        Self::start_with_install_key_for_harness(
+            directory,
+            session_id,
+            name,
+            cwd,
+            Harness::Hrdr,
+            mailbox,
+            install_key,
+        )
+        .await
+    }
+
+    /// Start serving with an explicit [`InstallKey`] and [`Harness`].
+    pub async fn start_with_install_key_for_harness(
+        directory: UserDirectory,
+        session_id: String,
+        name: String,
+        cwd: String,
+        harness: Harness,
+        mailbox: Arc<Mailbox>,
+        install_key: Arc<InstallKey>,
+    ) -> io::Result<Self> {
         let listener = retry(|| Listener::bind(&directory)).await?;
-        let session_key = SessionKey::generate(
+        let session_key = SessionKey::generate_for_harness(
             &install_key,
             session_id.clone(),
             None,
+            harness,
             unix_now_secs(),
             DEFAULT_SESSION_CERT_TTL_SECS,
         );
@@ -166,6 +218,7 @@ impl Messaging {
             session_id,
             session_name: name,
             working_directory: cwd,
+            harness,
         };
         let registration = retry(|| Registration::publish(&listener, descriptor.clone())).await?;
         let shared = Arc::new(Shared {
@@ -223,6 +276,11 @@ impl Messaging {
     /// Internal endpoint-bearing selection; do not serialize this into model tools.
     pub fn descriptor(&self) -> SessionDescriptor {
         self.shared.state.lock().unwrap().descriptor.clone()
+    }
+
+    /// The [`Harness`] this messaging node is registered under.
+    pub fn harness(&self) -> Harness {
+        self.shared.state.lock().unwrap().descriptor.harness
     }
 
     /// Attach a loopback TCP listener's port and [`LoopbackTokenStore`] so
@@ -721,6 +779,7 @@ async fn answer(
                         agent: verified.agent,
                         machine: verified.machine,
                         fingerprint: Some(verified.fingerprint),
+                        harness: Some(verified.harness),
                     },
                     body: envelope.body,
                 };

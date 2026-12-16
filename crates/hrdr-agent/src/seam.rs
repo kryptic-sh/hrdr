@@ -380,6 +380,7 @@ mod tests {
             agent: "main".into(),
             machine: None,
             fingerprint: None,
+            harness: None,
         }
     }
 

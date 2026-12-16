@@ -1446,6 +1446,7 @@ mod tests {
                     agent: "reviewer\u{7}".into(),
                     machine: None,
                     fingerprint: None,
+                    harness: None,
                 },
                 body: "hello\r\u{1b}[2J\u{202e}\u{2069}".into(),
             }));
@@ -1486,6 +1487,7 @@ mod tests {
                     agent: "reviewer".into(),
                     machine: None,
                     fingerprint: None,
+                    harness: None,
                 },
                 body: body.into(),
             })
