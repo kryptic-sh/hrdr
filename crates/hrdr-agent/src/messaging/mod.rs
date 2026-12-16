@@ -42,10 +42,10 @@ pub use identity::{
 };
 use identity::{generate_request_id, unix_now_secs};
 pub use network::{
-    LOOPBACK_TOKEN_CAPACITY, LOOPBACK_TOKEN_TTL, LoopbackTokenGrant, LoopbackTokenStore,
-    NETWORK_FRAME_MAX_BYTES, NETWORK_PROTOCOL_VERSION, NOISE_CHUNK_MAX_BYTES,
-    NOISE_MESSAGE_MAX_BYTES, NOISE_PATTERN, NetworkListener, NetworkSessionInfo, NetworkTransport,
-    PeerTrust, RemotePeer, TrustedPeer,
+    DEFAULT_LEADER_RETRY_DELAY, LOOPBACK_TOKEN_CAPACITY, LOOPBACK_TOKEN_TTL, LoopbackTokenGrant,
+    LoopbackTokenStore, NETWORK_FRAME_MAX_BYTES, NETWORK_PROTOCOL_VERSION, NOISE_CHUNK_MAX_BYTES,
+    NOISE_MESSAGE_MAX_BYTES, NOISE_PATTERN, NetworkLeader, NetworkListener, NetworkSessionInfo,
+    NetworkTransport, PeerTrust, RemotePeer, TrustedPeer,
 };
 pub use outbox::{
     DEFAULT_OUTBOX_RETRY_DELAY, DEFAULT_OUTBOX_WAIT, OUTBOX_CAPACITY, OUTBOX_TTL_SECS, Outbox,
@@ -293,6 +293,18 @@ impl Messaging {
     /// The [`Harness`] this messaging node is registered under.
     pub fn harness(&self) -> Harness {
         self.shared.state.lock().unwrap().descriptor.harness
+    }
+
+    /// Shared mailbox handle for co-located transports (e.g. [`NetworkListener`]
+    /// local fan-out).
+    pub(crate) fn mailbox(&self) -> Arc<Mailbox> {
+        Arc::clone(&self.shared.mailbox)
+    }
+
+    /// Wake a consumer waiting on [`Self::arrival`] after an external transport
+    /// delivers directly onto this session's mailbox.
+    pub(crate) fn notify_arrival(&self) {
+        self.shared.notify.notify_one();
     }
 
     /// Attach a loopback TCP listener's port and [`LoopbackTokenStore`] so
@@ -577,6 +589,85 @@ impl Messaging {
         Ok(last_status)
     }
 
+    /// Forward a verified remote [`SignedEnvelope`] to a local sibling session
+    /// over kernel-authenticated `local_ipc`. The sibling independently
+    /// verifies the remote peer's Ed25519 signature and certificate chain.
+    pub async fn forward_remote_envelope(
+        &self,
+        target: &SessionDescriptor,
+        peer_machine: String,
+        envelope: SignedEnvelope,
+    ) -> io::Result<SendStatus> {
+        self.forward_remote_envelope_with_metadata(target, peer_machine, None, None, envelope)
+            .await
+    }
+
+    /// Forward a verified remote [`SignedEnvelope`] along with optional remote
+    /// sender display metadata (`sender_name`, `sender_cwd`) to a local sibling
+    /// session over kernel-authenticated `local_ipc`.
+    pub(crate) async fn forward_remote_envelope_with_metadata(
+        &self,
+        target: &SessionDescriptor,
+        peer_machine: String,
+        sender_name: Option<String>,
+        sender_cwd: Option<String>,
+        envelope: SignedEnvelope,
+    ) -> io::Result<SendStatus> {
+        if envelope.body.len() > MAX_MESSAGE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "peer message exceeds byte limit",
+            ));
+        }
+        let forwarder = {
+            let state = self.shared.state.lock().unwrap();
+            if !state.open {
+                return Ok(SendStatus::Unavailable);
+            }
+            SessionRef::from(&state.descriptor)
+        };
+        exchange(
+            &self.directory,
+            target,
+            Payload::ForwardedRemote {
+                forwarder,
+                peer_machine,
+                sender_name,
+                sender_cwd,
+                envelope: Box::new(envelope),
+            },
+        )
+        .await
+        .map(|(status, _)| status)
+    }
+
+    /// Forward a verified remote [`SignedAttachmentChunk`] to a local sibling
+    /// session over kernel-authenticated `local_ipc`. The sibling independently
+    /// verifies the chunk's Ed25519 signature and certificate chain.
+    pub async fn forward_remote_chunk(
+        &self,
+        target: &SessionDescriptor,
+        chunk: SignedAttachmentChunk,
+    ) -> io::Result<SendStatus> {
+        let forwarder = {
+            let state = self.shared.state.lock().unwrap();
+            if !state.open {
+                return Ok(SendStatus::Unavailable);
+            }
+            SessionRef::from(&state.descriptor)
+        };
+        exchange(
+            &self.directory,
+            target,
+            Payload::ForwardedRemoteChunk {
+                forwarder,
+                chunk: Box::new(chunk),
+            },
+        )
+        .await
+        .map(|(status, _)| status)
+    }
+
     /// The peer messages accepted onto the mailbox and not yet delivered to the
     /// agent.
     pub fn pending(&self) -> usize {
@@ -823,6 +914,8 @@ async fn receive(
         Payload::Probe => "probe",
         Payload::Message { .. } => "message",
         Payload::AttachmentChunk { .. } => "attachment_chunk",
+        Payload::ForwardedRemote { .. } => "forwarded_remote",
+        Payload::ForwardedRemoteChunk { .. } => "forwarded_remote_chunk",
         Payload::LoopbackToken => "loopback_token",
     };
     answer(&mut connection, request, &descriptor, directory, shared)
@@ -1009,6 +1102,155 @@ async fn answer(
                     }
                 }
             }
+            Payload::ForwardedRemote {
+                forwarder,
+                peer_machine,
+                sender_name,
+                sender_cwd,
+                envelope,
+            } => {
+                if envelope.body.len() > MAX_MESSAGE_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "peer message exceeds byte limit",
+                    ));
+                }
+                // Verify the local forwarder is a live, kernel-authenticated
+                // same-OS-user process before admitting the forwarded envelope.
+                let candidates = retry(|| directory.list_candidates()).await?;
+                let _registered_forwarder = candidates
+                    .into_iter()
+                    .find(|candidate| {
+                        forwarder.matches(candidate)
+                            && candidate.endpoint.pid() == connection.peer_pid()
+                    })
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "unregistered peer forwarder",
+                        )
+                    })?;
+                // Independently verify the remote peer's Ed25519 signature and
+                // certificate chain with clock skew tolerance so even the local
+                // leader cannot forge a remote peer's signature.
+                let verified = match verify_envelope_with_skew(
+                    &envelope,
+                    unix_now_secs(),
+                    DEFAULT_CLOCK_SKEW_SECS,
+                    None,
+                ) {
+                    Ok(verified)
+                        if envelope.recipient_session_id == descriptor.session_id
+                            && envelope.recipient_agent == "main" =>
+                    {
+                        verified
+                    }
+                    Ok(_) | Err(_) => {
+                        return write_reply(connection, SendStatus::Unauthorized).await;
+                    }
+                };
+                let machine = (!peer_machine.is_empty())
+                    .then_some(peer_machine)
+                    .or_else(|| verified.machine.clone());
+                let peer_identity = PeerIdentity {
+                    session_id: verified.session_id.clone(),
+                    session_name: sender_name.unwrap_or_else(|| verified.session_id.clone()),
+                    cwd: sender_cwd.unwrap_or_default(),
+                    agent: verified.agent.clone(),
+                    machine,
+                    fingerprint: Some(verified.fingerprint.clone()),
+                    harness: Some(verified.harness),
+                };
+                let mut state = shared.state.lock().unwrap();
+                if !state.open {
+                    SendStatus::Unavailable
+                } else if state
+                    .dedupe
+                    .contains(&envelope.request_id, std::time::Instant::now())
+                {
+                    SendStatus::Accepted
+                } else if !envelope.attachments.is_empty() {
+                    match state.assembler.begin_transfer(
+                        &envelope,
+                        verified,
+                        peer_identity,
+                        std::time::Instant::now(),
+                    ) {
+                        Ok(()) => SendStatus::AwaitingAttachments,
+                        Err(AttachmentError::TransferCapacityExceeded) => SendStatus::QueueFull,
+                        Err(_) => SendStatus::Unauthorized,
+                    }
+                } else {
+                    let request_id = envelope.request_id;
+                    let message = PeerMessage {
+                        sender: peer_identity,
+                        body: envelope.body,
+                        attachments: Vec::new(),
+                    };
+                    let status = shared.mailbox.send(Envelope::peer(message));
+                    if status == SendStatus::Accepted {
+                        state.dedupe.record(request_id, std::time::Instant::now());
+                        shared.notify.notify_one();
+                    }
+                    status
+                }
+            }
+            Payload::ForwardedRemoteChunk { forwarder, chunk } => {
+                let candidates = retry(|| directory.list_candidates()).await?;
+                let _registered_forwarder = candidates
+                    .into_iter()
+                    .find(|candidate| {
+                        forwarder.matches(candidate)
+                            && candidate.endpoint.pid() == connection.peer_pid()
+                    })
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "unregistered peer forwarder",
+                        )
+                    })?;
+                let verified = match verify_attachment_chunk_with_skew(
+                    &chunk,
+                    unix_now_secs(),
+                    DEFAULT_CLOCK_SKEW_SECS,
+                    None,
+                ) {
+                    Ok(verified) => verified,
+                    Err(_) => {
+                        return write_reply(connection, SendStatus::Unauthorized).await;
+                    }
+                };
+                let mut state = shared.state.lock().unwrap();
+                if !state.open {
+                    SendStatus::Unavailable
+                } else if state
+                    .dedupe
+                    .contains(&chunk.request_id, std::time::Instant::now())
+                {
+                    SendStatus::Accepted
+                } else {
+                    let request_id = chunk.request_id.clone();
+                    match state
+                        .assembler
+                        .accept_chunk(&chunk, &verified, std::time::Instant::now())
+                    {
+                        Ok(None) => SendStatus::AwaitingAttachments,
+                        Ok(Some(message)) => {
+                            let persisted_paths: Vec<PathBuf> =
+                                message.attachments.iter().map(|a| a.path.clone()).collect();
+                            let status = shared.mailbox.send(Envelope::peer(message));
+                            if status == SendStatus::Accepted {
+                                state.dedupe.record(request_id, std::time::Instant::now());
+                                shared.notify.notify_one();
+                            } else {
+                                attachments::cleanup_persisted_attachments(&persisted_paths);
+                            }
+                            status
+                        }
+                        Err(_) => SendStatus::Unauthorized,
+                    }
+                }
+            }
         }
     };
     write_reply(connection, status).await
@@ -1051,7 +1293,10 @@ async fn exchange_reply(
     // the receiver checking the sender against the directory.
     let reply_deadline = match payload {
         Payload::Probe | Payload::LoopbackToken => DEADLINE,
-        Payload::Message { .. } | Payload::AttachmentChunk { .. } => MESSAGE_DEADLINE,
+        Payload::Message { .. }
+        | Payload::AttachmentChunk { .. }
+        | Payload::ForwardedRemote { .. }
+        | Payload::ForwardedRemoteChunk { .. } => MESSAGE_DEADLINE,
     };
     timeout(DEADLINE.saturating_add(reply_deadline), async {
         let mut connection = match Connection::connect(directory, &target.endpoint, DEADLINE).await

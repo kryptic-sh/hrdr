@@ -18,7 +18,7 @@
 //!   [`LoopbackTokenStore`] requires a single-use, short-TTL token issued over
 //!   kernel-authenticated `local_ipc` and bound to `(listener_port, client_ip)`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ed25519_dalek::PUBLIC_KEY_LENGTH;
-use hrdr_tools::local_ipc::Harness;
+use hrdr_tools::local_ipc::{Harness, SessionDescriptor};
 use rand::RngExt as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -37,10 +37,12 @@ use tokio::sync::{Notify, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
+use super::Messaging;
 use super::attachments::{
-    AttachmentAssembler, AttachmentError, AttachmentManifest, OutgoingAttachment,
-    PEER_ATTACHMENT_MAX_BYTES, PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
-    SignedAttachmentChunk, cleanup_persisted_attachments, validate_attachment_manifests,
+    ATTACHMENT_TRANSFERS_CAPACITY, AttachmentAssembler, AttachmentError, AttachmentManifest,
+    DEFAULT_ATTACHMENT_TRANSFER_TTL, OutgoingAttachment, PEER_ATTACHMENT_MAX_BYTES,
+    PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES, SignedAttachmentChunk,
+    cleanup_persisted_attachments, validate_attachment_manifests,
 };
 use super::identity::{
     DEFAULT_CLOCK_SKEW_SECS, DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS, InstallKey,
@@ -88,6 +90,9 @@ pub const LOOPBACK_TOKEN_CAPACITY: usize = 256;
 
 /// Maximum concurrent connection workers served by a [`NetworkListener`].
 const MAX_WORKERS: usize = 16;
+
+/// Default interval between standby leader-election TCP bind attempts.
+pub const DEFAULT_LEADER_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// Length of the 4-byte big-endian frame length prefix.
 const LENGTH_PREFIX_BYTES: usize = 4;
@@ -654,10 +659,128 @@ fn noise_err(err: snow::Error) -> io::Error {
     )
 }
 
+struct ForwardedTransferEntry {
+    target: SessionDescriptor,
+    recorded_at: Instant,
+}
+
+type ForwardedTransferKey = ([u8; PUBLIC_KEY_LENGTH], String);
+
+/// Bounded TTL map remembering which local sibling session owns an in-flight
+/// forwarded attachment transfer, keyed by `(sender_install_key, request_id)`
+/// so one peer can never collide with or evict another peer's transfer.
+struct ForwardedTransferMap {
+    capacity: usize,
+    ttl: Duration,
+    entries: HashMap<ForwardedTransferKey, ForwardedTransferEntry>,
+    order: VecDeque<(ForwardedTransferKey, Instant)>,
+}
+
+impl Default for ForwardedTransferMap {
+    fn default() -> Self {
+        Self::new(
+            ATTACHMENT_TRANSFERS_CAPACITY,
+            DEFAULT_ATTACHMENT_TRANSFER_TTL,
+        )
+    }
+}
+
+impl ForwardedTransferMap {
+    fn new(capacity: usize, ttl: Duration) -> Self {
+        Self {
+            capacity,
+            ttl,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn evict_expired(&mut self, now: Instant) {
+        while let Some((key, recorded_at)) = self.order.front() {
+            let stale = self
+                .entries
+                .get(key)
+                .is_none_or(|entry| entry.recorded_at != *recorded_at);
+            if stale {
+                self.order.pop_front();
+            } else if now.saturating_duration_since(*recorded_at) >= self.ttl {
+                if let Some((key, _)) = self.order.pop_front() {
+                    self.entries.remove(&key);
+                }
+            } else {
+                break;
+            }
+        }
+        if self.order.len() > self.capacity.saturating_mul(2) {
+            self.order.retain(|(key, recorded_at)| {
+                self.entries
+                    .get(key)
+                    .is_some_and(|entry| entry.recorded_at == *recorded_at)
+            });
+        }
+    }
+
+    fn insert(
+        &mut self,
+        request_id: String,
+        sender_install_key: [u8; PUBLIC_KEY_LENGTH],
+        target: SessionDescriptor,
+        now: Instant,
+    ) {
+        self.evict_expired(now);
+        if self.capacity == 0 {
+            return;
+        }
+        let key = (sender_install_key, request_id);
+        if !self.entries.contains_key(&key) {
+            while self.entries.len() >= self.capacity {
+                let Some((oldest, oldest_ts)) = self.order.pop_front() else {
+                    break;
+                };
+                if self
+                    .entries
+                    .get(&oldest)
+                    .is_some_and(|entry| entry.recorded_at == oldest_ts)
+                {
+                    self.entries.remove(&oldest);
+                }
+            }
+        }
+        self.entries.insert(
+            key.clone(),
+            ForwardedTransferEntry {
+                target,
+                recorded_at: now,
+            },
+        );
+        self.order.push_back((key, now));
+    }
+
+    fn get(
+        &mut self,
+        request_id: &str,
+        sender_install_key: &[u8; PUBLIC_KEY_LENGTH],
+        now: Instant,
+    ) -> Option<SessionDescriptor> {
+        self.evict_expired(now);
+        let key = (*sender_install_key, request_id.to_string());
+        self.entries
+            .get(&key)
+            .filter(|entry| now.saturating_duration_since(entry.recorded_at) < self.ttl)
+            .map(|entry| entry.target.clone())
+    }
+
+    fn remove(&mut self, request_id: &str, sender_install_key: &[u8; PUBLIC_KEY_LENGTH]) {
+        let key = (*sender_install_key, request_id.to_string());
+        self.entries.remove(&key);
+    }
+}
+
 struct ListenerState {
     session_info: NetworkSessionInfo,
     dedupe: RequestDedupe,
     assembler: AttachmentAssembler,
+    forwarded_transfers: ForwardedTransferMap,
     open: bool,
 }
 
@@ -666,6 +789,7 @@ struct ListenerShared {
     noise_keypair: NoiseKeypair,
     trust: Arc<Mutex<PeerTrust>>,
     loopback_tokens: Option<Arc<LoopbackTokenStore>>,
+    local_messaging: Mutex<Option<Arc<Messaging>>>,
     mailbox: Arc<Mailbox>,
     notify: Notify,
     state: Mutex<ListenerState>,
@@ -726,6 +850,68 @@ impl NetworkListener {
         mailbox: Arc<Mailbox>,
         loopback_tokens: Option<Arc<LoopbackTokenStore>>,
     ) -> io::Result<Self> {
+        Self::bind_inner(
+            bind_addr,
+            session_id,
+            session_name,
+            working_directory,
+            machine,
+            harness,
+            install_key,
+            trust,
+            mailbox,
+            loopback_tokens,
+            None,
+        )
+        .await
+    }
+
+    /// Bind a TCP + Noise IK listener on `bind_addr` with `local_ipc` fan-out
+    /// backed by `local_messaging`.
+    ///
+    /// Probes return all live local sessions discovered via `local_messaging`
+    /// (always including self), and messages or attachment chunks targeting a
+    /// local sibling session are forwarded over kernel-authenticated `local_ipc`.
+    pub async fn bind_with_local_fanout(
+        bind_addr: SocketAddr,
+        machine: Option<String>,
+        install_key: Arc<InstallKey>,
+        trust: Arc<Mutex<PeerTrust>>,
+        local_messaging: Arc<Messaging>,
+        loopback_tokens: Option<Arc<LoopbackTokenStore>>,
+    ) -> io::Result<Self> {
+        let desc = local_messaging.descriptor();
+        let mailbox = local_messaging.mailbox();
+        Self::bind_inner(
+            bind_addr,
+            desc.session_id,
+            desc.session_name,
+            desc.working_directory,
+            machine,
+            desc.harness,
+            install_key,
+            trust,
+            mailbox,
+            loopback_tokens,
+            Some(local_messaging),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn bind_inner(
+        bind_addr: SocketAddr,
+        session_id: String,
+        session_name: String,
+        working_directory: String,
+        machine: Option<String>,
+        harness: Harness,
+        install_key: Arc<InstallKey>,
+        trust: Arc<Mutex<PeerTrust>>,
+        mailbox: Arc<Mailbox>,
+        loopback_tokens: Option<Arc<LoopbackTokenStore>>,
+        local_messaging: Option<Arc<Messaging>>,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
         let noise_keypair = install_key.noise_keypair();
@@ -743,12 +929,14 @@ impl NetworkListener {
             noise_keypair,
             trust,
             loopback_tokens,
+            local_messaging: Mutex::new(local_messaging),
             mailbox,
             notify: Notify::new(),
             state: Mutex::new(ListenerState {
                 session_info,
                 dedupe: RequestDedupe::default(),
                 assembler: AttachmentAssembler::default(),
+                forwarded_transfers: ForwardedTransferMap::default(),
                 open: true,
             }),
         });
@@ -823,6 +1011,22 @@ impl NetworkListener {
             .unwrap()
             .assembler
             .set_storage_dir(dir);
+    }
+
+    /// Swap the attached local [`Messaging`] runtime in place without closing
+    /// the TCP listener (e.g. when a frontend rotates sessions). Clears
+    /// per-session dedupe and in-flight self-attachment state so nothing leaks
+    /// across sessions.
+    pub fn set_local_messaging(&self, local_messaging: Arc<Messaging>) {
+        let desc = local_messaging.descriptor();
+        *self.shared.local_messaging.lock().unwrap() = Some(local_messaging);
+        let mut state = self.shared.state.lock().unwrap();
+        state.session_info.session_id = desc.session_id;
+        state.session_info.session_name = desc.session_name;
+        state.session_info.working_directory = desc.working_directory;
+        state.session_info.harness = desc.harness;
+        state.dedupe = RequestDedupe::default();
+        state.assembler = AttachmentAssembler::default();
     }
 
     /// Whether the listener still admits incoming messages.
@@ -927,20 +1131,58 @@ async fn handle_connection(
         }
     }
 
+    let local_messaging = shared.local_messaging.lock().unwrap().clone();
     let reply = match request.payload {
         NetworkPayload::Probe => {
-            let state = shared.state.lock().unwrap();
-            if state.open {
-                NetworkReply {
-                    version: NETWORK_PROTOCOL_VERSION,
-                    status: SendStatus::Accepted,
-                    sessions: vec![state.session_info.clone()],
-                }
-            } else {
+            let (open, self_info) = {
+                let state = shared.state.lock().unwrap();
+                (state.open, state.session_info.clone())
+            };
+            if !open {
                 NetworkReply {
                     version: NETWORK_PROTOCOL_VERSION,
                     status: SendStatus::Unavailable,
                     sessions: Vec::new(),
+                }
+            } else if let Some(local) = &local_messaging {
+                let mut sessions = Vec::new();
+                let mut seen = HashSet::new();
+                if local.is_open() {
+                    let own = local.descriptor();
+                    seen.insert(own.session_id.clone());
+                    sessions.push(NetworkSessionInfo {
+                        session_id: own.session_id,
+                        session_name: own.session_name,
+                        working_directory: own.working_directory,
+                        machine: self_info.machine.clone(),
+                        fingerprint: self_info.fingerprint.clone(),
+                        harness: own.harness,
+                    });
+                }
+                if let Ok(live) = local.discover().await {
+                    for desc in live {
+                        if seen.insert(desc.session_id.clone()) {
+                            sessions.push(NetworkSessionInfo {
+                                session_id: desc.session_id,
+                                session_name: desc.session_name,
+                                working_directory: desc.working_directory,
+                                machine: self_info.machine.clone(),
+                                fingerprint: self_info.fingerprint.clone(),
+                                harness: desc.harness,
+                            });
+                        }
+                    }
+                }
+                NetworkReply {
+                    version: NETWORK_PROTOCOL_VERSION,
+                    status: SendStatus::Accepted,
+                    sessions,
+                }
+            } else {
+                NetworkReply {
+                    version: NETWORK_PROTOCOL_VERSION,
+                    status: SendStatus::Accepted,
+                    sessions: vec![self_info],
                 }
             }
         }
@@ -955,19 +1197,17 @@ async fn handle_connection(
                     "peer message exceeds byte limit",
                 ));
             }
-            let local_session_id = shared.state.lock().unwrap().session_info.session_id.clone();
+            let local_session_id = match &local_messaging {
+                Some(local) => local.descriptor().session_id,
+                None => shared.state.lock().unwrap().session_info.session_id.clone(),
+            };
             let verified = match verify_envelope_with_skew(
                 &envelope,
                 unix_now_secs(),
                 DEFAULT_CLOCK_SKEW_SECS,
                 Some(&trusted_peer.install_public_key),
             ) {
-                Ok(verified)
-                    if envelope.recipient_session_id == local_session_id
-                        && envelope.recipient_agent == "main" =>
-                {
-                    verified
-                }
+                Ok(verified) if envelope.recipient_agent == "main" => verified,
                 Ok(_) | Err(_) => {
                     let reply = NetworkReply {
                         version: NETWORK_PROTOCOL_VERSION,
@@ -978,25 +1218,32 @@ async fn handle_connection(
                 }
             };
 
-            let session_name = sender_name.unwrap_or_else(|| verified.session_id.clone());
-            let cwd = sender_cwd.unwrap_or_default();
-            let machine = trusted_peer
-                .machine
-                .clone()
-                .or_else(|| verified.machine.clone());
-            let peer_identity = PeerIdentity {
-                session_id: verified.session_id.clone(),
-                session_name,
-                cwd,
-                agent: verified.agent.clone(),
-                machine,
-                fingerprint: Some(verified.fingerprint.clone()),
-                harness: Some(verified.harness),
-            };
+            let status = if envelope.recipient_session_id == local_session_id {
+                let session_name = sender_name.unwrap_or_else(|| verified.session_id.clone());
+                let cwd = sender_cwd.unwrap_or_default();
+                let machine = trusted_peer
+                    .machine
+                    .clone()
+                    .or_else(|| verified.machine.clone());
+                let peer_identity = PeerIdentity {
+                    session_id: verified.session_id.clone(),
+                    session_name,
+                    cwd,
+                    agent: verified.agent.clone(),
+                    machine,
+                    fingerprint: Some(verified.fingerprint.clone()),
+                    harness: Some(verified.harness),
+                };
 
-            let status = {
+                let target_mailbox = local_messaging
+                    .as_ref()
+                    .map_or_else(|| Arc::clone(&shared.mailbox), |local| local.mailbox());
                 let mut state = shared.state.lock().unwrap();
-                if !state.open {
+                if !state.open
+                    || local_messaging
+                        .as_ref()
+                        .is_some_and(|local| !local.is_open())
+                {
                     SendStatus::Unavailable
                 } else if state.dedupe.contains(&envelope.request_id, Instant::now()) {
                     SendStatus::Accepted
@@ -1018,13 +1265,73 @@ async fn handle_connection(
                         body: envelope.body,
                         attachments: Vec::new(),
                     };
-                    let status = shared.mailbox.send(Envelope::peer(message));
+                    let status = target_mailbox.send(Envelope::peer(message));
                     if status == SendStatus::Accepted {
                         state.dedupe.record(request_id, Instant::now());
                         shared.notify.notify_one();
+                        if let Some(local) = &local_messaging {
+                            local.notify_arrival();
+                        }
                     }
                     status
                 }
+            } else if let Some(local) = &local_messaging {
+                if !shared.state.lock().unwrap().open {
+                    SendStatus::Unavailable
+                } else {
+                    match local.discover().await {
+                        Err(_) => SendStatus::Unavailable,
+                        Ok(live) => {
+                            let target = live
+                                .into_iter()
+                                .find(|desc| desc.session_id == envelope.recipient_session_id);
+                            match target {
+                                None => SendStatus::SessionChanged,
+                                Some(target) => {
+                                    let peer_machine = trusted_peer
+                                        .machine
+                                        .clone()
+                                        .or_else(|| verified.machine.clone())
+                                        .unwrap_or_default();
+                                    let request_id = envelope.request_id.clone();
+                                    let has_attachments = !envelope.attachments.is_empty();
+                                    match local
+                                        .forward_remote_envelope_with_metadata(
+                                            &target,
+                                            peer_machine,
+                                            sender_name,
+                                            sender_cwd,
+                                            *envelope,
+                                        )
+                                        .await
+                                    {
+                                        Ok(status) => {
+                                            if has_attachments
+                                                && status == SendStatus::AwaitingAttachments
+                                            {
+                                                shared
+                                                    .state
+                                                    .lock()
+                                                    .unwrap()
+                                                    .forwarded_transfers
+                                                    .insert(
+                                                        request_id,
+                                                        trusted_peer.install_public_key,
+                                                        target,
+                                                        Instant::now(),
+                                                    );
+                                            }
+                                            status
+                                        }
+                                        Err(_) => SendStatus::Unavailable,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                SendStatus::Unauthorized
             };
             NetworkReply {
                 version: NETWORK_PROTOCOL_VERSION,
@@ -1049,9 +1356,52 @@ async fn handle_connection(
                     return noise.write_json(&reply, DEADLINE).await;
                 }
             };
-            let status = {
+            let forwarded_target = {
                 let mut state = shared.state.lock().unwrap();
                 if !state.open {
+                    None
+                } else {
+                    state.forwarded_transfers.get(
+                        &chunk.request_id,
+                        &trusted_peer.install_public_key,
+                        Instant::now(),
+                    )
+                }
+            };
+            let status = if let (Some(target), Some(local)) = (forwarded_target, &local_messaging) {
+                let request_id = chunk.request_id.clone();
+                match local.forward_remote_chunk(&target, *chunk).await {
+                    Ok(status) => {
+                        if status != SendStatus::AwaitingAttachments {
+                            shared
+                                .state
+                                .lock()
+                                .unwrap()
+                                .forwarded_transfers
+                                .remove(&request_id, &trusted_peer.install_public_key);
+                        }
+                        status
+                    }
+                    Err(_) => {
+                        shared
+                            .state
+                            .lock()
+                            .unwrap()
+                            .forwarded_transfers
+                            .remove(&request_id, &trusted_peer.install_public_key);
+                        SendStatus::Unavailable
+                    }
+                }
+            } else {
+                let target_mailbox = local_messaging
+                    .as_ref()
+                    .map_or_else(|| Arc::clone(&shared.mailbox), |local| local.mailbox());
+                let mut state = shared.state.lock().unwrap();
+                if !state.open
+                    || local_messaging
+                        .as_ref()
+                        .is_some_and(|local| !local.is_open())
+                {
                     SendStatus::Unavailable
                 } else if state.dedupe.contains(&chunk.request_id, Instant::now()) {
                     SendStatus::Accepted
@@ -1065,10 +1415,13 @@ async fn handle_connection(
                         Ok(Some(message)) => {
                             let persisted_paths: Vec<PathBuf> =
                                 message.attachments.iter().map(|a| a.path.clone()).collect();
-                            let status = shared.mailbox.send(Envelope::peer(message));
+                            let status = target_mailbox.send(Envelope::peer(message));
                             if status == SendStatus::Accepted {
                                 state.dedupe.record(request_id, Instant::now());
                                 shared.notify.notify_one();
+                                if let Some(local) = &local_messaging {
+                                    local.notify_arrival();
+                                }
                             } else {
                                 cleanup_persisted_attachments(&persisted_paths);
                             }
@@ -1087,6 +1440,170 @@ async fn handle_connection(
     };
 
     noise.write_json(&reply, DEADLINE).await
+}
+
+/// Opportunistic TCP port-holder leader election with `local_ipc` fan-out.
+///
+/// Multiple `hrdr` sessions on the same machine can share a single configured
+/// `peer_listen_addr` without a daemon: the first instance to bind the port
+/// becomes the leader and fans out remote probes, messages, and attachment
+/// chunks to sibling sessions over kernel-authenticated `local_ipc`. Subsequent
+/// instances observe `AddrInUse` and enter standby, retrying every
+/// `retry_delay` until the current leader exits and they take over.
+pub struct NetworkLeader {
+    trust: Arc<Mutex<PeerTrust>>,
+    local_messaging: Arc<Mutex<Arc<Messaging>>>,
+    listener: Arc<Mutex<Option<NetworkListener>>>,
+    shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    watcher: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl NetworkLeader {
+    /// Start leader election on `addr`.
+    ///
+    /// - If `addr` binds immediately, enters leader mode (`is_leader() == true`).
+    /// - If `addr` is already held (`AddrInUse`), enters standby mode
+    ///   (`is_leader() == false`) and retries every `retry_delay` until the
+    ///   port becomes free or [`Self::shutdown`] / `Drop` runs.
+    /// - Any other bind error (e.g. `PermissionDenied`, `AddrNotAvailable`) is
+    ///   returned immediately.
+    pub async fn start(
+        addr: SocketAddr,
+        install_key: InstallKey,
+        trust: PeerTrust,
+        local_messaging: Arc<Messaging>,
+        retry_delay: Duration,
+    ) -> io::Result<Self> {
+        let install_key = Arc::new(install_key);
+        let trust = Arc::new(Mutex::new(trust));
+        let local_slot = Arc::new(Mutex::new(Arc::clone(&local_messaging)));
+        match NetworkListener::bind_with_local_fanout(
+            addr,
+            None,
+            Arc::clone(&install_key),
+            Arc::clone(&trust),
+            local_messaging,
+            None,
+        )
+        .await
+        {
+            Ok(bound) => Ok(Self {
+                trust,
+                local_messaging: local_slot,
+                listener: Arc::new(Mutex::new(Some(bound))),
+                shutdown: Mutex::new(None),
+                watcher: Mutex::new(None),
+            }),
+            Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
+                let listener = Arc::new(Mutex::new(None));
+                let listener_bg = Arc::clone(&listener);
+                let trust_bg = Arc::clone(&trust);
+                let local_bg = Arc::clone(&local_slot);
+                let (shutdown_tx, mut stopping) = oneshot::channel();
+                let watcher = tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            _ = &mut stopping => break,
+                            _ = tokio::time::sleep(retry_delay) => {}
+                        }
+                        let current_local = Arc::clone(&local_bg.lock().unwrap());
+                        match NetworkListener::bind_with_local_fanout(
+                            addr,
+                            None,
+                            Arc::clone(&install_key),
+                            Arc::clone(&trust_bg),
+                            Arc::clone(&current_local),
+                            None,
+                        )
+                        .await
+                        {
+                            Ok(bound) => {
+                                // Lock `listener` before `local_bg` (same order as
+                                // `set_local_messaging`) and reconcile if a swap
+                                // happened while `bind_with_local_fanout` was in flight.
+                                let mut listener_guard = listener_bg.lock().unwrap();
+                                let latest = Arc::clone(&local_bg.lock().unwrap());
+                                if !Arc::ptr_eq(&latest, &current_local) {
+                                    bound.set_local_messaging(latest);
+                                }
+                                *listener_guard = Some(bound);
+                                break;
+                            }
+                            Err(err) if err.kind() == io::ErrorKind::AddrInUse => continue,
+                            Err(_) => break,
+                        }
+                    }
+                });
+                Ok(Self {
+                    trust,
+                    local_messaging: local_slot,
+                    listener,
+                    shutdown: Mutex::new(Some(shutdown_tx)),
+                    watcher: Mutex::new(Some(watcher)),
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Swap the attached local [`Messaging`] runtime in place without releasing
+    /// the TCP listener port (e.g. across session rotation). Both an active
+    /// leader listener and a standby watcher pick up the new runtime.
+    pub fn set_local_messaging(&self, local_messaging: Arc<Messaging>) {
+        // Lock `listener` before `local_messaging` (matching the standby watcher)
+        // so the swap is atomic with respect to standby takeover.
+        let listener_guard = self.listener.lock().unwrap();
+        *self.local_messaging.lock().unwrap() = Arc::clone(&local_messaging);
+        if let Some(listener) = listener_guard.as_ref() {
+            listener.set_local_messaging(local_messaging);
+        }
+    }
+
+    /// Whether this instance currently holds the TCP listener port.
+    pub fn is_leader(&self) -> bool {
+        self.listener.lock().unwrap().is_some()
+    }
+
+    /// Bound socket address when this instance is currently the leader.
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.listener
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(NetworkListener::local_addr)
+    }
+
+    /// Shared handle to the pinned peer trust registry.
+    pub fn trust(&self) -> &Arc<Mutex<PeerTrust>> {
+        &self.trust
+    }
+
+    /// Stop any standby retry watcher and release the active TCP listener.
+    pub async fn shutdown(&self) {
+        if let Some(shutdown) = self.shutdown.lock().unwrap().take() {
+            let _ = shutdown.send(());
+        }
+        let watcher = self.watcher.lock().unwrap().take();
+        if let Some(watcher) = watcher {
+            let _ = watcher.await;
+        }
+        let listener = self.listener.lock().unwrap().take();
+        if let Some(listener) = listener {
+            listener.close().await;
+        }
+    }
+}
+
+impl Drop for NetworkLeader {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.lock().unwrap().take() {
+            let _ = shutdown.send(());
+        }
+        if let Some(watcher) = self.watcher.lock().unwrap().take() {
+            watcher.abort();
+        }
+        let _ = self.listener.lock().unwrap().take();
+    }
 }
 
 /// TCP + Noise IK client transport implementing [`crate::seam::Transport`].
@@ -2286,5 +2803,421 @@ mod tests {
         assert!(mailbox.is_empty());
 
         listener.close().await;
+    }
+
+    #[tokio::test]
+    async fn opportunistic_leader_fans_out_probes_messages_attachments_and_hands_over_on_shutdown()
+    {
+        let root = temp_root();
+        let dir_a = UserDirectory::open_in(root.path()).unwrap();
+        let dir_b = UserDirectory::open_in(root.path()).unwrap();
+
+        let key_path = root.path().join("install.key");
+        let local_key_a = InstallKey::load_or_create(&key_path).unwrap();
+        let local_key_b = InstallKey::load_or_create(&key_path).unwrap();
+        let local_key = Arc::new(InstallKey::load_or_create(&key_path).unwrap());
+        let remote_key = Arc::new(InstallKey::generate());
+
+        let mailbox_a = Mailbox::new();
+        let mailbox_b = Mailbox::new();
+        let msg_a = Arc::new(
+            Messaging::start_with_install_key_for_harness(
+                dir_a,
+                "session-a".into(),
+                "alpha".into(),
+                "/srv/alpha".into(),
+                Harness::Hrdr,
+                mailbox_a.clone(),
+                local_key.clone(),
+            )
+            .await
+            .unwrap(),
+        );
+        let msg_b = Arc::new(
+            Messaging::start_with_install_key_for_harness(
+                dir_b,
+                "session-b".into(),
+                "beta".into(),
+                "/srv/beta".into(),
+                Harness::Codex,
+                mailbox_b.clone(),
+                local_key.clone(),
+            )
+            .await
+            .unwrap(),
+        );
+        let storage_b = root.path().join("attachments-b");
+        msg_b.set_attachment_storage_dir(storage_b.clone());
+
+        let mut trust_a = PeerTrust::new();
+        trust_a.insert_install_key(&remote_key, Some("remote-box".into()));
+        let mut trust_b = PeerTrust::new();
+        trust_b.insert_install_key(&remote_key, Some("remote-box".into()));
+
+        // A binds an ephemeral loopback port and becomes leader.
+        let leader_a = NetworkLeader::start(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            local_key_a,
+            trust_a,
+            Arc::clone(&msg_a),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        assert!(leader_a.is_leader());
+        let shared_addr = leader_a.local_addr().expect("leader A has bound addr");
+
+        // B targets the exact same port: observes AddrInUse and enters standby.
+        let leader_b = NetworkLeader::start(
+            shared_addr,
+            local_key_b,
+            trust_b,
+            Arc::clone(&msg_b),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        assert!(!leader_b.is_leader());
+        assert_eq!(leader_b.local_addr(), None);
+
+        let remote_transport = NetworkTransport::new_for_harness(
+            remote_key.clone(),
+            "remote-session".into(),
+            "remote-worker".into(),
+            "/srv/remote".into(),
+            Some("remote-box".into()),
+            Harness::Claude,
+        );
+        let peer = RemotePeer {
+            addr: shared_addr,
+            noise_public_key: local_key.noise_keypair().public,
+            machine: Some("local-box".into()),
+        };
+
+        // 1. Remote probe against A's port returns both A and B.
+        let (probe_status, sessions) = remote_transport.probe(&peer, None).await.unwrap();
+        assert_eq!(probe_status, SendStatus::Accepted);
+        assert_eq!(sessions.len(), 2, "sessions: {sessions:?}");
+        let info_a = sessions
+            .iter()
+            .find(|s| s.session_id == "session-a")
+            .expect("session-a listed");
+        let info_b = sessions
+            .iter()
+            .find(|s| s.session_id == "session-b")
+            .expect("session-b listed");
+        assert_eq!(info_a.session_name, "alpha");
+        assert_eq!(info_a.working_directory, "/srv/alpha");
+        assert_eq!(info_a.harness, Harness::Hrdr);
+        assert_eq!(info_a.fingerprint, local_key.fingerprint());
+        assert_eq!(info_b.session_name, "beta");
+        assert_eq!(info_b.working_directory, "/srv/beta");
+        assert_eq!(info_b.harness, Harness::Codex);
+        assert_eq!(info_b.fingerprint, local_key.fingerprint());
+
+        // 2. Remote text message targeting B via A's port delivers to B's mailbox
+        //    with independently verified remote PeerIdentity.
+        let text_status = remote_transport
+            .send_text(&peer, "session-b", "hello beta via alpha".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(text_status, SendStatus::Accepted);
+        assert!(mailbox_a.is_empty());
+        let delivered_text = mailbox_b.try_recv().expect("message delivered to B");
+        assert_eq!(delivered_text.body.sent, "hello beta via alpha");
+        match delivered_text.from {
+            Origin::Peer(identity) => {
+                assert_eq!(identity.session_id, "remote-session");
+                assert_eq!(identity.session_name, "remote-worker");
+                assert_eq!(identity.cwd, "/srv/remote");
+                assert_eq!(identity.machine.as_deref(), Some("remote-box"));
+                assert_eq!(
+                    identity.fingerprint.as_deref(),
+                    Some(remote_key.fingerprint().as_str())
+                );
+                assert_eq!(identity.harness, Some(Harness::Claude));
+            }
+            other => panic!("expected peer origin, got {other:?}"),
+        }
+
+        // 3. Remote multi-chunk binary attachment targeting B via A's port delivers
+        //    end-to-end into B's mailbox with verified bytes on disk.
+        let payload: Vec<u8> = (0u8..=255).cycle().take(70 * 1024).collect();
+        let attachment = OutgoingAttachment::from_bytes(
+            "archive.bin",
+            "application/octet-stream",
+            payload.clone(),
+        )
+        .unwrap();
+        assert!(attachment.chunks().len() >= 2, "must span multiple chunks");
+        let att_status = remote_transport
+            .send_with_attachments(
+                &peer,
+                "session-b",
+                "binary payload for beta".into(),
+                &[attachment],
+            )
+            .await
+            .unwrap();
+        assert_eq!(att_status, SendStatus::Accepted);
+        assert!(mailbox_a.is_empty());
+        let delivered_att = mailbox_b
+            .try_recv()
+            .expect("attachment message delivered to B");
+        assert_eq!(delivered_att.body.sent, "binary payload for beta");
+        assert_eq!(delivered_att.peer_attachments.len(), 1);
+        let received_att = &delivered_att.peer_attachments[0];
+        assert!(received_att.path.starts_with(&storage_b));
+        assert_eq!(std::fs::read(&received_att.path).unwrap(), payload);
+
+        // Unknown target session returns SessionChanged.
+        let missing_status = remote_transport
+            .send_text(&peer, "session-missing", "hello?".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(missing_status, SendStatus::SessionChanged);
+
+        // 4. Shut down leader A -> standby B takes over the port automatically.
+        leader_a.shutdown().await;
+        msg_a.close().await;
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !leader_b.is_leader() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            leader_b.is_leader(),
+            "standby B did not take over as leader"
+        );
+        assert_eq!(leader_b.local_addr(), Some(shared_addr));
+
+        // Remote peer can now probe and send directly to B.
+        let (probe_after, sessions_after) = remote_transport.probe(&peer, None).await.unwrap();
+        assert_eq!(probe_after, SendStatus::Accepted);
+        assert_eq!(sessions_after.len(), 1);
+        assert_eq!(sessions_after[0].session_id, "session-b");
+
+        let direct_status = remote_transport
+            .send_text(&peer, "session-b", "hello beta directly".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(direct_status, SendStatus::Accepted);
+        let direct_msg = mailbox_b.try_recv().expect("direct message delivered to B");
+        assert_eq!(direct_msg.body.sent, "hello beta directly");
+
+        leader_b.shutdown().await;
+        msg_b.close().await;
+    }
+
+    #[test]
+    fn forwarded_transfer_map_enforces_capacity_ttl_and_sender_install_key_isolation() {
+        let root = temp_root();
+        let dir = UserDirectory::open_in(root.path()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let desc_a = rt.block_on(async {
+            let msg = Messaging::start(dir, "s-a".into(), "a".into(), "/a".into(), Mailbox::new())
+                .await
+                .unwrap();
+            let desc = msg.descriptor();
+            msg.close().await;
+            desc
+        });
+        let mut desc_b = desc_a.clone();
+        desc_b.session_id = "s-b".into();
+        let mut desc_c = desc_a.clone();
+        desc_c.session_id = "s-c".into();
+
+        let key_peer1 = [1u8; PUBLIC_KEY_LENGTH];
+        let key_peer2 = [2u8; PUBLIC_KEY_LENGTH];
+        let t0 = Instant::now();
+        let mut map = ForwardedTransferMap::new(2, Duration::from_secs(10));
+
+        // Insert peer1's transfer for "req-1"; peer2 cannot read or evict it.
+        map.insert("req-1".into(), key_peer1, desc_a.clone(), t0);
+        assert_eq!(map.get("req-1", &key_peer1, t0), Some(desc_a.clone()));
+        assert_eq!(map.get("req-1", &key_peer2, t0), None);
+        map.remove("req-1", &key_peer2);
+        assert_eq!(map.get("req-1", &key_peer1, t0), Some(desc_a.clone()));
+
+        // Same request_id from peer2 occupies its own key without clobbering peer1.
+        map.insert(
+            "req-1".into(),
+            key_peer2,
+            desc_b.clone(),
+            t0 + Duration::from_secs(1),
+        );
+        assert_eq!(
+            map.get("req-1", &key_peer1, t0 + Duration::from_secs(1)),
+            Some(desc_a.clone())
+        );
+        assert_eq!(
+            map.get("req-1", &key_peer2, t0 + Duration::from_secs(1)),
+            Some(desc_b.clone())
+        );
+
+        // Inserting a 3rd entry at capacity 2 evicts the oldest (peer1's "req-1").
+        map.insert(
+            "req-2".into(),
+            key_peer1,
+            desc_c.clone(),
+            t0 + Duration::from_secs(2),
+        );
+        assert_eq!(
+            map.get("req-1", &key_peer1, t0 + Duration::from_secs(2)),
+            None
+        );
+        assert_eq!(
+            map.get("req-1", &key_peer2, t0 + Duration::from_secs(2)),
+            Some(desc_b)
+        );
+        assert_eq!(
+            map.get("req-2", &key_peer1, t0 + Duration::from_secs(2)),
+            Some(desc_c)
+        );
+
+        // Entries expire once TTL elapses.
+        let after_ttl = t0 + Duration::from_secs(15);
+        assert_eq!(map.get("req-1", &key_peer2, after_ttl), None);
+        assert_eq!(map.get("req-2", &key_peer1, after_ttl), None);
+    }
+
+    #[tokio::test]
+    async fn leader_self_delivery_tracks_messaging_refresh_and_session_rotation() {
+        let root = temp_root();
+        let dir1 = UserDirectory::open_in(root.path()).unwrap();
+        let dir2 = UserDirectory::open_in(root.path()).unwrap();
+        let key_path = root.path().join("install.key");
+        let local_key_leader = InstallKey::load_or_create(&key_path).unwrap();
+        let local_key = Arc::new(InstallKey::load_or_create(&key_path).unwrap());
+        let remote_key = Arc::new(InstallKey::generate());
+
+        let mailbox = Mailbox::new();
+        let msg1 = Arc::new(
+            Messaging::start_with_install_key(
+                dir1,
+                "new-999".into(),
+                "provisional".into(),
+                "/srv/proj".into(),
+                mailbox.clone(),
+                local_key.clone(),
+            )
+            .await
+            .unwrap(),
+        );
+        let mut trust = PeerTrust::new();
+        trust.insert_install_key(&remote_key, Some("remote-box".into()));
+
+        let leader = NetworkLeader::start(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            local_key_leader,
+            trust,
+            Arc::clone(&msg1),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        let addr = leader.local_addr().expect("leader bound");
+
+        let remote_transport = NetworkTransport::new(
+            remote_key.clone(),
+            "remote-session".into(),
+            "remote".into(),
+            "/srv/remote".into(),
+            Some("remote-box".into()),
+        );
+        let peer = RemotePeer {
+            addr,
+            noise_public_key: local_key.noise_keypair().public,
+            machine: Some("local-box".into()),
+        };
+
+        // Rename provisional session -> real session via Messaging::refresh.
+        msg1.refresh("real-session-1".into(), "real-1".into(), "/srv/proj".into())
+            .await
+            .unwrap();
+        let (probe_status, sessions) = remote_transport.probe(&peer, None).await.unwrap();
+        assert_eq!(probe_status, SendStatus::Accepted);
+        assert!(
+            sessions.iter().any(|s| s.session_id == "real-session-1"),
+            "refreshed session id missing from probe: {sessions:?}"
+        );
+        let status = remote_transport
+            .send_text(&peer, "real-session-1", "after refresh".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(status, SendStatus::Accepted);
+        assert_eq!(mailbox.try_recv().unwrap().body.sent, "after refresh");
+
+        // Stopping admission on msg1 immediately prevents further self-delivery
+        // into the shared mailbox.
+        msg1.stop_accepting();
+        let stopped_status = remote_transport
+            .send_text(&peer, "real-session-1", "must not leak".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(stopped_status, SendStatus::Unavailable);
+        assert!(mailbox.is_empty());
+
+        // Rotating to msg2 in place keeps the same TCP port bound and delivers
+        // to the new session with zero gap.
+        let msg2 = Arc::new(
+            Messaging::start_with_install_key(
+                dir2,
+                "real-session-2".into(),
+                "real-2".into(),
+                "/srv/proj".into(),
+                mailbox.clone(),
+                local_key.clone(),
+            )
+            .await
+            .unwrap(),
+        );
+        leader.set_local_messaging(Arc::clone(&msg2));
+        msg1.close().await;
+
+        let rotated_status = remote_transport
+            .send_text(&peer, "real-session-2", "after rotation".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(rotated_status, SendStatus::Accepted);
+        assert_eq!(mailbox.try_recv().unwrap().body.sent, "after rotation");
+
+        leader.shutdown().await;
+        msg2.close().await;
+    }
+
+    #[tokio::test]
+    async fn network_leader_returns_non_addr_in_use_bind_errors_immediately() {
+        let root = temp_root();
+        let dir = UserDirectory::open_in(root.path()).unwrap();
+        let local_key = InstallKey::generate();
+        let msg = Arc::new(
+            Messaging::start(
+                dir,
+                "s-err".into(),
+                "err".into(),
+                "/tmp".into(),
+                Mailbox::new(),
+            )
+            .await
+            .unwrap(),
+        );
+        // 192.0.2.1 (RFC 5737 TEST-NET-1) is not assigned to a local interface,
+        // so bind fails immediately with AddrNotAvailable rather than entering standby.
+        let err = NetworkLeader::start(
+            SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 0)),
+            local_key,
+            PeerTrust::new(),
+            Arc::clone(&msg),
+            Duration::from_secs(60),
+        )
+        .await
+        .err()
+        .expect("unassignable address should fail immediately");
+        assert_ne!(err.kind(), io::ErrorKind::AddrInUse);
+        msg.close().await;
     }
 }

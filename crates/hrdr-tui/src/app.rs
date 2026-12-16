@@ -1067,7 +1067,8 @@ impl App {
         config.todo_ttl = todo_ttl;
         let cfg = config.clone();
         let messaging = messaging::MessagingState::new(cfg.session_messaging)
-            .with_peers(cfg.peers.clone(), &cfg.cwd);
+            .with_peers(cfg.peers.clone(), &cfg.cwd)
+            .with_peer_listen_addr(cfg.peer_listen_addr.as_deref());
         let session_name = session_name::shared();
         let mut agent = Agent::new(config)?;
         messaging.register_tools(&mut agent);

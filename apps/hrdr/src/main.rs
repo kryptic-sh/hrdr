@@ -261,6 +261,11 @@ struct Cli {
     #[arg(long = "prompt-cache", global = true, value_name = "off|on|auto")]
     prompt_cache: Option<String>,
 
+    /// TCP socket address for the opportunistic remote peer listener (e.g.
+    /// `0.0.0.0:9876` or `127.0.0.1:9876`). Default: off (`$HRDR_PEER_LISTEN_ADDR`).
+    #[arg(long = "peer-listen-addr", global = true, value_name = "ADDR")]
+    peer_listen_addr: Option<std::net::SocketAddr>,
+
     /// Don't auto-resume the most recent session for the working directory.
     #[arg(long = "no-auto-resume", global = true)]
     no_auto_resume: bool,
@@ -1195,6 +1200,9 @@ async fn main() -> Result<()> {
         .extend(cli.sandbox_writable_root);
     if let Some(p) = cli.prompt_cache {
         config.prompt_cache = Some(p);
+    }
+    if let Some(addr) = cli.peer_listen_addr {
+        config.peer_listen_addr = Some(addr.to_string());
     }
     cli.retention.apply(&mut config);
 

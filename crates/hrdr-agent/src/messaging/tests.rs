@@ -1621,3 +1621,57 @@ async fn local_ipc_delivers_multi_chunk_binary_attachments_with_integrity_and_de
     assert_eq!(sender_rt.close().await, 0);
     assert_eq!(target.close().await, 0);
 }
+
+#[tokio::test]
+async fn sibling_rejects_tampered_forwarded_remote_signature_and_unregistered_forwarder() {
+    let root = root();
+    let forwarder = runtime(root.path(), "forwarder-1", "/tmp/leader").await;
+    let target = runtime(root.path(), "sibling-1", "/tmp/sibling").await;
+
+    let remote_key = InstallKey::generate();
+    let remote_session_key = SessionKey::generate(
+        &remote_key,
+        "remote-session",
+        Some("remote-box".into()),
+        unix_now_secs(),
+        DEFAULT_SESSION_CERT_TTL_SECS,
+    );
+    let valid_envelope = remote_session_key
+        .sign_envelope("sibling-1", "main", DEFAULT_CONTENT_TYPE, "legit body")
+        .unwrap();
+
+    // 1. Tampering with the signed envelope body causes the sibling to refuse
+    //    it independently with Unauthorized even when forwarded by a live local peer.
+    let mut tampered = valid_envelope.clone();
+    tampered.body = "forged by compromised leader".into();
+    let status = forwarder
+        .forward_remote_envelope(&target.descriptor(), "remote-box".into(), tampered)
+        .await
+        .unwrap();
+    assert_eq!(status, SendStatus::Unauthorized);
+    assert!(target.next().is_none());
+
+    // 2. A raw ForwardedRemote claiming an unregistered forwarder is rejected
+    //    at the local_ipc boundary without admitting the message.
+    let bogus_forwarder = SessionRef {
+        endpoint: forwarder.descriptor().endpoint.clone(),
+        session_id: "unregistered-forwarder-id".into(),
+    };
+    let bogus_req = serde_json::to_value(Request {
+        version: VERSION,
+        receiver: SessionRef::from(&target.descriptor()),
+        payload: Payload::ForwardedRemote {
+            forwarder: bogus_forwarder,
+            peer_machine: "remote-box".into(),
+            sender_name: Some("remote-worker".into()),
+            sender_cwd: Some("/srv/remote".into()),
+            envelope: Box::new(valid_envelope),
+        },
+    })
+    .unwrap();
+    assert!(raw(&target, bogus_req).await.is_err());
+    assert!(target.next().is_none());
+
+    assert_eq!(forwarder.close().await, 0);
+    assert_eq!(target.close().await, 0);
+}

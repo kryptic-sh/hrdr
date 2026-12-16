@@ -9,14 +9,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Breaking
 
 - **Signed peer messaging wire and registration formats (`SessionDescriptor` v2,
-  local IPC messaging protocol v4, network protocol v3).** `SessionDescriptor`
+  local IPC messaging protocol v5, network protocol v3).** `SessionDescriptor`
   (local IPC registry) bumped from v1 to v2 with a `harness: Harness` field,
-  local IPC messaging protocol bumped from v1 to v4, and the TCP + Noise IK
-  network protocol bumped to v3 to require Ed25519-signed envelopes
-  (`SignedEnvelope`) binding `Harness` and chunked binary attachment manifests
-  (`AttachmentManifest`, `SignedAttachmentChunk`,
-  `SendStatus::AwaitingAttachments`). (`crates/hrdr-tools`,
-  `crates/hrdr-agent`).
+  local IPC messaging protocol bumped from v1 to v5 (adding forwarded remote
+  envelopes and attachment chunks), and the TCP + Noise IK network protocol
+  bumped to v3 to require Ed25519-signed envelopes (`SignedEnvelope`) binding
+  `Harness` and chunked binary attachment manifests (`AttachmentManifest`,
+  `SignedAttachmentChunk`, `SendStatus::AwaitingAttachments`).
+  (`crates/hrdr-tools`, `crates/hrdr-agent`).
 
 ### Added
 
@@ -32,6 +32,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   X25519 key derivation from `InstallKey`, mutual static-key pinning, and
   single-use OS-user loopback tokens issued over `local_ipc`.
   (`crates/hrdr-agent`).
+- **Opportunistic TCP leader election and `local_ipc` fan-out
+  (`peer_listen_addr`, `HRDR_PEER_LISTEN_ADDR`, `--peer-listen-addr`,
+  `NetworkLeader`).** Multiple `hrdr` instances on the same machine can now
+  share one configured `peer_listen_addr` with zero daemon: the port holder
+  (`NetworkLeader`) fans out remote probes, signed envelopes, and multi-chunk
+  attachments to sibling sessions over kernel-authenticated `local_ipc` (with
+  independent Ed25519 signature verification on the receiving sibling), while
+  standby instances automatically take over when the leader exits.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
 - **Remote peer config, pairing, and two-source discovery.** Added `[[peers]]`
   configuration and validation (off by default), `pair_peer_in_config` with
   derived fingerprints, changed-fingerprint refusal, and explicit re-pair via

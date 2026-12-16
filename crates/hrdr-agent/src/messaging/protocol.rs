@@ -5,7 +5,7 @@ use super::identity::SignedEnvelope;
 use hrdr_tools::local_ipc::{Connection, EndpointId, SessionDescriptor};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub(super) const VERSION: u32 = 4;
+pub(super) const VERSION: u32 = 5;
 pub(super) const DEADLINE: Duration = Duration::from_secs(2);
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
@@ -48,6 +48,19 @@ pub(super) enum Payload {
     },
     AttachmentChunk {
         sender: SessionRef,
+        chunk: Box<SignedAttachmentChunk>,
+    },
+    ForwardedRemote {
+        forwarder: SessionRef,
+        peer_machine: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender_cwd: Option<String>,
+        envelope: Box<SignedEnvelope>,
+    },
+    ForwardedRemoteChunk {
+        forwarder: SessionRef,
         chunk: Box<SignedAttachmentChunk>,
     },
     LoopbackToken,

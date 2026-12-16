@@ -86,12 +86,58 @@ struct FailedStart {
     delay: std::time::Duration,
 }
 
+/// Lifecycle handle for the optional opportunistic [`hrdr_agent::messaging::NetworkLeader`].
+struct NetworkLeaderHandle {
+    slot: Arc<std::sync::Mutex<Option<hrdr_agent::messaging::NetworkLeader>>>,
+    pending_local: Arc<std::sync::Mutex<Option<Arc<hrdr_agent::messaging::Messaging>>>>,
+    start_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl NetworkLeaderHandle {
+    fn set_local_messaging(&self, runtime: Arc<hrdr_agent::messaging::Messaging>) {
+        // Hold `slot` while updating `pending_local` so `start_task` cannot
+        // install a leader between the check and the store.
+        let slot = self.slot.lock().unwrap();
+        if let Some(leader) = slot.as_ref() {
+            leader.set_local_messaging(runtime);
+        } else {
+            *self.pending_local.lock().unwrap() = Some(runtime);
+        }
+    }
+
+    async fn shutdown(mut self) {
+        if let Some(task) = self.start_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        let leader = self.slot.lock().unwrap().take();
+        if let Some(leader) = leader {
+            leader.shutdown().await;
+        }
+    }
+}
+
+impl Drop for NetworkLeaderHandle {
+    fn drop(&mut self) {
+        if let Some(task) = self.start_task.take() {
+            task.abort();
+        }
+    }
+}
+
 /// The messaging lifecycle for the session's main agent.
 pub(crate) struct MessagingState {
     enabled: bool,
     active: Option<ActiveMessaging>,
     /// Publishes the active runtime to the model's messaging tools.
     slot: tokio::sync::watch::Sender<Option<Arc<hrdr_agent::messaging::Messaging>>>,
+    /// Configured remote peers used for both outbound discovery/delivery and
+    /// inbound Noise IK trust pinning when [`peer_listen_addr`] is set.
+    peers: Vec<hrdr_agent::PeerConfig>,
+    /// Optional TCP socket address for the opportunistic remote peer listener.
+    peer_listen_addr: Option<std::net::SocketAddr>,
+    /// Active or starting opportunistic TCP leader handle, shut down on rotation/exit.
+    network_leader: Option<NetworkLeaderHandle>,
     /// Optional remote peer discovery service when `[[peers]]` is configured.
     peer_discovery: Option<Arc<hrdr_agent::messaging::PeerDiscovery>>,
     /// Optional remote peer delivery state (transport + paired peers + outbox).
@@ -123,6 +169,9 @@ impl MessagingState {
             enabled,
             active: None,
             slot: tokio::sync::watch::Sender::new(None),
+            peers: Vec::new(),
+            peer_listen_addr: None,
+            network_leader: None,
             peer_discovery: None,
             remote_messaging: None,
             outbox_retry: None,
@@ -146,6 +195,7 @@ impl MessagingState {
         if !self.enabled || peers.is_empty() {
             return self;
         }
+        self.peers = peers.clone();
         let Ok(key_path) = hrdr_agent::messaging::InstallKey::default_path() else {
             return self;
         };
@@ -176,6 +226,16 @@ impl MessagingState {
                 outbox,
             });
         }
+        self
+    }
+
+    /// Configure the optional TCP socket address for opportunistic remote peer
+    /// leader election (`peer_listen_addr`).
+    pub(crate) fn with_peer_listen_addr(mut self, addr: Option<&str>) -> Self {
+        if !self.enabled {
+            return self;
+        }
+        self.peer_listen_addr = addr.and_then(|raw| raw.parse::<std::net::SocketAddr>().ok());
         self
     }
 
@@ -453,8 +513,10 @@ impl App {
                 } else if moved_on {
                     self.close_messaging(active);
                 } else {
-                    self.forward_arrivals(active.runtime.clone());
+                    let runtime = active.runtime.clone();
+                    self.forward_arrivals(runtime.clone());
                     self.messaging.set_active(Some(active));
+                    self.start_network_leader(runtime);
                 }
             }
             Err(error) => {
@@ -593,12 +655,78 @@ impl App {
         });
     }
 
+    /// Start the opportunistic TCP [`hrdr_agent::messaging::NetworkLeader`] when
+    /// `peer_listen_addr` is configured, or swap its attached local runtime in
+    /// place when rotating sessions so the TCP port stays bound without a gap.
+    fn start_network_leader(&mut self, runtime: Arc<hrdr_agent::messaging::Messaging>) {
+        let Some(addr) = self.messaging.peer_listen_addr else {
+            return;
+        };
+        if !self.messaging.enabled {
+            return;
+        }
+        if let Some(handle) = &self.messaging.network_leader {
+            handle.set_local_messaging(runtime);
+            return;
+        }
+        let mut trust = hrdr_agent::messaging::PeerTrust::new();
+        for peer in &self.messaging.peers {
+            if let Some(trusted) = peer.to_trusted_peer() {
+                trust.insert(trusted);
+            }
+        }
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let slot_bg = Arc::clone(&slot);
+        let pending_local = Arc::new(std::sync::Mutex::new(None));
+        let pending_bg = Arc::clone(&pending_local);
+        let tx = self.tx.clone();
+        let start_task = tokio::spawn(async move {
+            let result = async {
+                let key_path = hrdr_agent::messaging::InstallKey::default_path()?;
+                let install_key = hrdr_agent::messaging::InstallKey::load_or_create(&key_path)?;
+                hrdr_agent::messaging::NetworkLeader::start(
+                    addr,
+                    install_key,
+                    trust,
+                    runtime,
+                    hrdr_agent::messaging::DEFAULT_LEADER_RETRY_DELAY,
+                )
+                .await
+            }
+            .await;
+            match result {
+                Ok(leader) => {
+                    let mut slot = slot_bg.lock().unwrap();
+                    if let Some(newer) = pending_bg.lock().unwrap().take() {
+                        leader.set_local_messaging(newer);
+                    }
+                    *slot = Some(leader);
+                }
+                Err(error) => {
+                    let _ = tx
+                        .send(TurnMsg::System(format!(
+                            "peer network listener failed on {addr}: {error}"
+                        )))
+                        .await;
+                }
+            }
+        });
+        self.messaging.network_leader = Some(NetworkLeaderHandle {
+            slot,
+            pending_local,
+            start_task: Some(start_task),
+        });
+    }
+
     /// Close the runtime as the app exits, counting the peer messages it leaves
     /// undelivered. The count is the mailbox's — one queue holds them all now, so
     /// nothing is added for a message already standing behind the cancelled turn.
     pub(crate) async fn shutdown_messaging(&mut self) {
         if let Some(retry) = self.messaging.outbox_retry.take() {
             retry.stop().await;
+        }
+        if let Some(leader) = self.messaging.network_leader.take() {
+            leader.shutdown().await;
         }
         if let Some(active) = self.messaging.take_active() {
             self.messaging.undelivered_on_exit += active.runtime.close().await;

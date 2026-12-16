@@ -605,6 +605,11 @@ pub struct AgentConfig {
     pub hooks: Vec<HookConfig>,
     /// Configured remote peers (`[[peers]]` in `config.toml`; off by default).
     pub peers: Vec<PeerConfig>,
+    /// Optional TCP socket address (`host:port`, e.g. `0.0.0.0:9876` or
+    /// `127.0.0.1:9876`) for the opportunistic peer network listener
+    /// (`peer_listen_addr`, `$HRDR_PEER_LISTEN_ADDR`, `--peer-listen-addr`).
+    /// `None` (default) disables the network listener.
+    pub peer_listen_addr: Option<String>,
     /// Post-edit LSP diagnostics (`[lsp] mode`, `$HRDR_LSP_MODE`; default
     /// [`LspMode::Off`]): after a mutating tool writes a file, its language
     /// server (only if installed) checks it and any errors ride back with the
@@ -1174,6 +1179,7 @@ pub(crate) struct FileConfig {
     pub(crate) subagents: Option<bool>,
     pub(crate) memory: Option<bool>,
     pub(crate) session_messaging: Option<bool>,
+    pub(crate) peer_listen_addr: Option<String>,
     pub(crate) ask_user: Option<bool>,
     pub(crate) max_ask_options: Option<usize>,
     /// `session_naming = "cwd" | "msg"`; see [`AgentConfig::session_naming`].
@@ -1409,6 +1415,13 @@ impl FileConfig {
                 ));
             }
         }
+        if let Some(addr) = &self.peer_listen_addr
+            && addr.parse::<std::net::SocketAddr>().is_err()
+        {
+            errors.push(format!(
+                "peer_listen_addr = {addr:?} is invalid; expected a socket address like \"0.0.0.0:9876\" or \"127.0.0.1:9876\""
+            ));
+        }
         errors.extend(crate::messaging::validate_peers(&self.peers));
         errors
     }
@@ -1507,6 +1520,7 @@ impl Default for AgentConfig {
             guardrails: Vec::new(),
             hooks: Vec::new(),
             peers: Vec::new(),
+            peer_listen_addr: None,
             tool_max_bytes: DEFAULT_MAX_OUTPUT,
             tool_max_lines: DEFAULT_MAX_OUTPUT_LINES,
             compaction_tail_turns: DEFAULT_TAIL_TURNS,
@@ -2313,6 +2327,9 @@ impl AgentConfig {
         if let Some(v) = fc.session_messaging {
             self.session_messaging = v;
         }
+        if let Some(v) = fc.peer_listen_addr {
+            self.peer_listen_addr = Some(v);
+        }
         if let Some(v) = fc.ask_user {
             self.ask_user = v;
         }
@@ -2762,6 +2779,19 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
     }),
     ("HRDR_SESSION_MESSAGING", |c, v| {
         c.session_messaging = env_bool(v)?;
+        Ok(())
+    }),
+    ("HRDR_PEER_LISTEN_ADDR", |c, v| {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            c.peer_listen_addr = None;
+        } else {
+            let _: std::net::SocketAddr = env_parse(
+                trimmed,
+                "a socket address like 0.0.0.0:9876 or 127.0.0.1:9876",
+            )?;
+            c.peer_listen_addr = Some(trimmed.to_string());
+        }
         Ok(())
     }),
     ("HRDR_ASK_USER", |c, v| {
@@ -4731,5 +4761,56 @@ transport = "http"
                 let _ = setter(&mut cfg, &raw);
             }
         }
+    }
+
+    #[test]
+    fn peer_listen_addr_parses_from_toml_env_and_rejects_invalid_addresses() {
+        // Off by default.
+        assert_eq!(AgentConfig::default().peer_listen_addr, None);
+
+        // Valid IPv4 and IPv6 addresses parse cleanly and validate with no errors.
+        for valid in ["127.0.0.1:9876", "0.0.0.0:9876", "[::1]:9876"] {
+            let fc: FileConfig = toml::from_str(&format!("peer_listen_addr = {valid:?}")).unwrap();
+            assert!(
+                fc.validate(true).is_empty(),
+                "expected {valid:?} to be valid"
+            );
+            let mut cfg = AgentConfig::default();
+            cfg.apply_file(fc);
+            assert_eq!(cfg.peer_listen_addr.as_deref(), Some(valid));
+        }
+
+        // Empty or malformed addresses are rejected by FileConfig::validate.
+        for invalid in [
+            "",
+            "   ",
+            "localhost:9876",
+            "127.0.0.1",
+            "999.999.999.999:80",
+        ] {
+            let fc: FileConfig =
+                toml::from_str(&format!("peer_listen_addr = {invalid:?}")).unwrap();
+            let errors = fc.validate(true);
+            assert!(
+                errors.iter().any(|e| e.contains("peer_listen_addr")),
+                "expected validation error for {invalid:?}, got {errors:?}"
+            );
+        }
+
+        // HRDR_PEER_LISTEN_ADDR env setter accepts valid addresses, clears on empty,
+        // and rejects invalid addresses without clobbering the previous value.
+        let (_, setter) = ENV_SETTERS
+            .iter()
+            .find(|(name, _)| *name == "HRDR_PEER_LISTEN_ADDR")
+            .expect("HRDR_PEER_LISTEN_ADDR registered in ENV_SETTERS");
+        let mut cfg = AgentConfig::default();
+        setter(&mut cfg, "127.0.0.1:4567").unwrap();
+        assert_eq!(cfg.peer_listen_addr.as_deref(), Some("127.0.0.1:4567"));
+
+        assert!(setter(&mut cfg, "not-a-socket-addr").is_err());
+        assert_eq!(cfg.peer_listen_addr.as_deref(), Some("127.0.0.1:4567"));
+
+        setter(&mut cfg, "   ").unwrap();
+        assert_eq!(cfg.peer_listen_addr, None);
     }
 }
