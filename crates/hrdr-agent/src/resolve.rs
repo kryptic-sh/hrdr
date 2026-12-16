@@ -62,6 +62,7 @@ pub struct ResolvedModel {
     headers: Vec<(String, String)>,
     kind: ResolvedProviderKind,
     context_window: Option<u32>,
+    acp: Option<crate::acp::AcpServerSpec>,
 }
 
 impl ResolvedModel {
@@ -96,6 +97,17 @@ impl ResolvedModel {
     /// The trust identity — see [`ResolvedProviderKind`].
     pub fn kind(&self) -> ResolvedProviderKind {
         self.kind
+    }
+
+    /// ACP server launch specification when this model's provider is backed by
+    /// an ACP subprocess.
+    pub fn acp(&self) -> Option<&crate::acp::AcpServerSpec> {
+        self.acp.as_ref()
+    }
+
+    /// Whether this model is served by an ACP subprocess rather than an HTTP API.
+    pub fn is_acp(&self) -> bool {
+        self.acp.is_some()
     }
 
     /// The context window DERIVED from `(endpoint, model)` — exactly what
@@ -145,9 +157,11 @@ impl ResolvedModel {
     /// still derived from the `(endpoint, model)` in force.
     pub fn from_config(cfg: &AgentConfig) -> Self {
         let name = cfg.model.provider().as_str();
-        let kind = cfg
-            .resolve_provider(name)
+        let resolved_provider = cfg.resolve_provider(name);
+        let kind = resolved_provider
+            .as_ref()
             .map_or(ResolvedProviderKind::BuiltIn, |p| p.kind);
+        let acp = resolved_provider.and_then(|p| p.acp);
         Self {
             reference: cfg.model.clone(),
             base_url: cfg.base_url.clone(),
@@ -156,6 +170,7 @@ impl ResolvedModel {
             headers: cfg.headers.clone(),
             kind,
             context_window: derived_context_window(Some(name), &cfg.base_url, cfg.model.model()),
+            acp,
         }
     }
 }
@@ -224,6 +239,7 @@ pub fn resolve_in(
         headers: sorted_headers(&p.headers),
         kind: p.kind,
         context_window,
+        acp: p.acp,
     })
 }
 

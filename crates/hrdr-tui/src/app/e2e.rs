@@ -13098,13 +13098,8 @@ async fn refused_startup_harness() -> (Harness, crate::RefusedDefault) {
                 "local".to_string(),
                 hrdr_agent::ProviderConfig {
                     base_url: config.base_url.clone(),
-                    key_env: None,
-                    api_key: None,
                     model: Some("test-model".to_string()),
-                    remote: None,
-                    context_window: None,
-                    headers: std::collections::HashMap::new(),
-                    api_version: None,
+                    ..Default::default()
                 },
             );
         },

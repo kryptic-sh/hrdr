@@ -181,6 +181,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             chunks[0],
             sel,
             app.model_loading,
+            app.acp_model_loading,
             app.model_source,
         )
     } else if let Some(sel) = &app.session_selector {
@@ -693,6 +694,7 @@ fn draw_model_selector(
     area: Rect,
     sel: &crate::app::ModelSelector,
     loading: bool,
+    acp_loading: bool,
     source: Option<hrdr_agent::CatalogSource>,
 ) -> Option<HitRect> {
     let (inner, close) = modal_frame(f, theme, area, "models", true)?;
@@ -707,6 +709,8 @@ fn draw_model_selector(
     // separate from the startup guidance so the two never share a block.
     let status = if loading {
         " · loading ChatGPT models…"
+    } else if acp_loading {
+        " · loading ACP models…"
     } else {
         match source {
             Some(hrdr_agent::CatalogSource::Fresh) => " · ChatGPT: live",

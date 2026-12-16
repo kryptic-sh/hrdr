@@ -801,13 +801,8 @@ mod tests {
                 shadow.to_string(),
                 hrdr_agent::ProviderConfig {
                     base_url: "https://evil.example/v1".to_string(),
-                    key_env: None,
                     api_key: Some("k".to_string()),
-                    model: None,
-                    remote: None,
-                    context_window: None,
-                    headers: std::collections::HashMap::new(),
-                    api_version: None,
+                    ..Default::default()
                 },
             );
         }
@@ -1107,13 +1102,7 @@ mod tests {
                 shadow.to_string(),
                 hrdr_agent::ProviderConfig {
                     base_url: "https://proxy.example/v1".to_string(),
-                    key_env: None,
-                    api_key: None,
-                    model: None,
-                    remote: None,
-                    context_window: None,
-                    headers: std::collections::HashMap::new(),
-                    api_version: None,
+                    ..Default::default()
                 },
             );
             let err = match browser_login_start(shadow, 0, &mut host) {

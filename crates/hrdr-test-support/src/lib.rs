@@ -118,6 +118,11 @@ fn sandbox_user_state() {
         // need catalog data pin it with `HRDR_MODELS_PATH`, which takes precedence
         // over both the cache and any fetch.
         std::env::set_var("HRDR_DISABLE_MODELS_FETCH", "1");
+        // No test auto-detects or spawns real ACP binaries (`agy`, `opencode`,
+        // `gemini`, `claude-agent-acp`, `codex-acp`) from the developer's PATH.
+        // Tests that exercise ACP auto-detection pass a synthetic PATH directly
+        // to `acp_server_specs_in_path` / `detect_installed_acp_presets_in_path`.
+        std::env::set_var("HRDR_DISABLE_ACP_AUTODETECT", "1");
     }
 }
 

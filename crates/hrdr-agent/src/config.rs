@@ -872,12 +872,38 @@ impl SubagentProfile {
     }
 }
 
+/// Wire protocol spoken by a `[providers.<name>]` entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderProtocol {
+    /// Standard OpenAI-compatible (or native Anthropic) HTTP API.
+    #[default]
+    Openai,
+    /// Agent Client Protocol (ACP) v1 JSON-RPC 2.0 over stdio.
+    Acp,
+}
+
 /// A user-defined provider from `[providers.<name>]` in config.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
-    /// OpenAI-compatible base URL (including the `/v1` suffix).
+    /// Wire protocol: `"openai"` (default) or `"acp"`.
+    #[serde(default)]
+    pub kind: ProviderProtocol,
+    /// OpenAI-compatible base URL (including the `/v1` suffix). Required and
+    /// non-empty for `kind = "openai"`; must be omitted/empty for `kind = "acp"`.
+    #[serde(default)]
     pub base_url: String,
+    /// ACP subprocess executable (invoked directly without a shell). Required
+    /// and non-empty for `kind = "acp"`; forbidden for `kind = "openai"`.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Fixed arguments passed to `command` when `kind = "acp"`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment variables passed to the ACP subprocess when `kind = "acp"`.
+    #[serde(default)]
+    pub env: HashMap<String, String>,
     /// Environment variable holding the API key (preferred over an inline key).
     #[serde(default)]
     pub key_env: Option<String>,
@@ -1116,6 +1142,10 @@ pub struct ResolvedProvider {
     /// Trust identity — set only by [`AgentConfig::resolve_provider`]. See
     /// [`ResolvedProviderKind`].
     pub kind: ResolvedProviderKind,
+    /// ACP server launch specification when this provider is backed by an ACP
+    /// subprocess (a user `[providers.<name>]` with `kind = "acp"` or a
+    /// built-in ACP preset).
+    pub acp: Option<crate::acp::AcpServerSpec>,
 }
 
 /// `[tool_output]` config table: per-tool truncation thresholds. Mirrors
@@ -1423,6 +1453,75 @@ impl FileConfig {
             ));
         }
         errors.extend(crate::messaging::validate_peers(&self.peers));
+        let mut provider_names: Vec<&String> = self.providers.keys().collect();
+        provider_names.sort();
+        for name in provider_names {
+            let p = &self.providers[name];
+            match p.kind {
+                ProviderProtocol::Openai => {
+                    if p.base_url.trim().is_empty() {
+                        errors.push(format!(
+                            "providers.{name}.base_url must be non-empty for kind = \"openai\""
+                        ));
+                    }
+                    if p.command.is_some() {
+                        errors.push(format!(
+                            "providers.{name}.command is only valid for kind = \"acp\""
+                        ));
+                    }
+                    if !p.args.is_empty() {
+                        errors.push(format!(
+                            "providers.{name}.args is only valid for kind = \"acp\""
+                        ));
+                    }
+                    if !p.env.is_empty() {
+                        errors.push(format!(
+                            "providers.{name}.env is only valid for kind = \"acp\""
+                        ));
+                    }
+                }
+                ProviderProtocol::Acp => {
+                    match p.command.as_deref() {
+                        Some(cmd) if !cmd.trim().is_empty() && !cmd.contains('\0') => {}
+                        Some(cmd) if cmd.contains('\0') => {
+                            errors.push(format!(
+                                "providers.{name}.command must not contain null bytes"
+                            ));
+                        }
+                        _ => {
+                            errors.push(format!(
+                                "providers.{name}.command must be a non-empty executable name or path for kind = \"acp\""
+                            ));
+                        }
+                    }
+                    if !p.base_url.trim().is_empty() {
+                        errors.push(format!(
+                            "providers.{name}.base_url is not valid for kind = \"acp\""
+                        ));
+                    }
+                    if p.key_env.is_some() {
+                        errors.push(format!(
+                            "providers.{name}.key_env is not valid for kind = \"acp\" (ACP harnesses handle their own auth)"
+                        ));
+                    }
+                    if p.api_key.is_some() {
+                        errors.push(format!(
+                            "providers.{name}.api_key is not valid for kind = \"acp\" (ACP harnesses handle their own auth)"
+                        ));
+                    }
+                    if p.api_version.is_some() {
+                        errors.push(format!(
+                            "providers.{name}.api_version is not valid for kind = \"acp\""
+                        ));
+                    }
+                    if !p.headers.is_empty() {
+                        errors.push(format!(
+                            "providers.{name}.headers is not valid for kind = \"acp\""
+                        ));
+                    }
+                }
+            }
+        }
         errors
     }
 }
@@ -1562,9 +1661,70 @@ impl Default for AgentConfig {
 
 impl AgentConfig {
     /// Resolve a provider name to a preset: a `[providers.<name>]` entry from
-    /// config takes precedence over the built-ins (`zen`/`openai`/`local`).
+    /// config takes precedence over the built-ins (`zen`/`openai`/`local`) and
+    /// built-in ACP presets (`agy`/`opencode-acp`/`gemini-acp`/`claude-acp`/
+    /// `codex-acp`).
     pub fn resolve_provider(&self, name: &str) -> Option<ResolvedProvider> {
         resolve_provider_in(&self.providers, name)
+    }
+
+    /// Resolve `provider_name` to an [`crate::acp::AcpServerSpec`] when it is
+    /// backed by an ACP provider (configured or built-in).
+    pub fn resolve_acp_provider(&self, provider_name: &str) -> Option<crate::acp::AcpServerSpec> {
+        self.resolve_provider(provider_name).and_then(|p| p.acp)
+    }
+
+    /// Return all configured `[providers.<name>]` ACP providers plus detected
+    /// installed built-in ACP presets on `PATH` (user `[providers.<name>]`
+    /// entries shadow any built-in preset of the same canonical name).
+    ///
+    /// When `HRDR_DISABLE_ACP_AUTODETECT` is set (as in the test suite), only
+    /// explicitly configured `[providers.<name>]` ACP entries are returned.
+    pub fn acp_server_specs(&self) -> Vec<crate::acp::AcpServerSpec> {
+        let path = if std::env::var_os("HRDR_DISABLE_ACP_AUTODETECT").is_some() {
+            None
+        } else {
+            std::env::var_os("PATH")
+        };
+        self.acp_server_specs_in_path(path.as_deref())
+    }
+
+    /// Pure core of [`Self::acp_server_specs`], searching `path` for installed
+    /// built-in ACP presets.
+    pub fn acp_server_specs_in_path(
+        &self,
+        path: Option<&std::ffi::OsStr>,
+    ) -> Vec<crate::acp::AcpServerSpec> {
+        let mut out = Vec::new();
+        let mut shadowed: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        let mut names: Vec<&String> = self.providers.keys().collect();
+        names.sort();
+        for name in names {
+            let canonical = ProviderName::new(name).as_str().to_string();
+            let c = &self.providers[name];
+            if !shadowed.insert(canonical.clone()) {
+                continue;
+            }
+            if c.kind == ProviderProtocol::Acp
+                && let Some(cmd) = c.command.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                out.push(crate::acp::AcpServerSpec {
+                    name: canonical,
+                    command: cmd.to_string(),
+                    args: c.args.clone(),
+                    env: c.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                });
+            }
+        }
+
+        for spec in crate::acp::detect_installed_acp_presets_in_path(path) {
+            let canonical = ProviderName::new(&spec.name).as_str().to_string();
+            if shadowed.insert(canonical) {
+                out.push(spec);
+            }
+        }
+        out
     }
 
     /// Whether the identity in force is the `default` model sentinel — i.e. no
@@ -1691,6 +1851,26 @@ pub fn resolve_provider_in(
         .iter()
         .find(|(k, _)| ProviderName::new(k) == canonical)
     {
+        if c.kind == ProviderProtocol::Acp {
+            let spec = crate::acp::AcpServerSpec {
+                name: canonical.as_str().to_string(),
+                command: c.command.clone().unwrap_or_default(),
+                args: c.args.clone(),
+                env: c.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            };
+            return Some(ResolvedProvider {
+                base_url: String::new(),
+                key_env: None,
+                api_key: None,
+                model: c.model.clone(),
+                remote: false,
+                context_window: c.context_window,
+                headers: HashMap::new(),
+                api_version: None,
+                kind: ResolvedProviderKind::Custom,
+                acp: Some(spec),
+            });
+        }
         return Some(ResolvedProvider {
             base_url: c.base_url.clone(),
             key_env: c.key_env.clone(),
@@ -1704,6 +1884,7 @@ pub fn resolve_provider_in(
             // spelled `chatgpt`/`codex`/`openai-oauth`. This branch runs
             // BEFORE `builtin_provider`, so it shadows the built-in name.
             kind: ResolvedProviderKind::Custom,
+            acp: None,
         });
     }
     builtin_provider(name)
@@ -1811,6 +1992,9 @@ pub fn resolve_api_key(
     parent_key: Option<&str>,
     parent_base_url: Option<&str>,
 ) -> Option<String> {
+    if p.acp.is_some() {
+        return None;
+    }
     p.api_key
         .clone()
         .or_else(|| p.key_env.as_ref().and_then(|e| std::env::var(e).ok()))
@@ -1935,6 +2119,9 @@ pub(crate) fn provider_auth_state_with(
     parent_base_url: Option<&str>,
     oauth_ready: bool,
 ) -> ProviderAuthState {
+    if resolved.acp.is_some() {
+        return ProviderAuthState::Keyless;
+    }
     if resolve_api_key(name, resolved, parent_key, parent_base_url).is_some() {
         return ProviderAuthState::Key;
     }
@@ -1971,7 +2158,8 @@ pub fn is_chatgpt_provider_name(name: &str) -> bool {
 /// [`oauth_derived`](crate::oauth_derived), which fires only when the built-in
 /// `openai` has no resolvable API key but a stored OpenAI OAuth credential.
 pub fn builtin_provider(name: &str) -> Option<ResolvedProvider> {
-    let (base_url, key_env, remote) = match name.trim().to_ascii_lowercase().as_str() {
+    let lowered = name.trim().to_ascii_lowercase();
+    let (base_url, key_env, remote) = match lowered.as_str() {
         "zen" | "opencode" | "opencode-zen" => {
             ("https://opencode.ai/zen/v1", "OPENCODE_API_KEY", true)
         }
@@ -1985,7 +2173,23 @@ pub fn builtin_provider(name: &str) -> Option<ResolvedProvider> {
         "claude" | "anthropic" => ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", true),
         "deepseek" => ("https://api.deepseek.com", "DEEPSEEK_API_KEY", true),
         "local" | "infr" => ("http://localhost:8080/v1", "HRDR_API_KEY", false),
-        _ => return None,
+        _ => {
+            let spec = crate::acp::builtin_acp_presets()
+                .into_iter()
+                .find(|s| s.name == lowered)?;
+            return Some(ResolvedProvider {
+                base_url: String::new(),
+                key_env: None,
+                api_key: None,
+                model: None,
+                remote: false,
+                context_window: None,
+                headers: HashMap::new(),
+                api_version: None,
+                kind: ResolvedProviderKind::BuiltIn,
+                acp: Some(spec),
+            });
+        }
     };
     Some(ResolvedProvider {
         base_url: base_url.to_string(),
@@ -1997,6 +2201,7 @@ pub fn builtin_provider(name: &str) -> Option<ResolvedProvider> {
         headers: HashMap::new(),
         api_version: None,
         kind: ResolvedProviderKind::BuiltIn,
+        acp: None,
     })
 }
 
@@ -4812,5 +5017,193 @@ transport = "http"
 
         setter(&mut cfg, "   ").unwrap();
         assert_eq!(cfg.peer_listen_addr, None);
+    }
+
+    #[test]
+    fn acp_provider_toml_parses_and_validates_cleanly() {
+        let doc = r#"
+[providers.my_acp]
+kind = "acp"
+command = "custom-acp-bin"
+args = ["--stdio", "--mode=fast"]
+env = { CUSTOM_FLAG = "1", TOKEN = "abc" }
+"#;
+        let fc: FileConfig = toml::from_str(doc).expect("valid ACP provider TOML parses");
+        let errors = fc.validate(true);
+        assert!(errors.is_empty(), "expected no errors, got {errors:?}");
+
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+
+        let resolved = cfg
+            .resolve_provider("my_acp")
+            .expect("configured ACP provider resolves");
+        assert_eq!(resolved.kind, ResolvedProviderKind::Custom);
+        assert!(!resolved.remote, "ACP providers never require an API key");
+        assert!(resolved.base_url.is_empty());
+        assert_eq!(
+            provider_auth_state("my_acp", &resolved, Some("parent-key"), Some("")),
+            ProviderAuthState::Keyless
+        );
+        assert_eq!(
+            resolve_api_key("my_acp", &resolved, Some("parent-key"), Some("")),
+            None
+        );
+
+        let spec = resolved.acp.expect("ACP spec populated");
+        assert_eq!(spec.name, "my_acp");
+        assert_eq!(spec.command, "custom-acp-bin");
+        assert_eq!(spec.args, vec!["--stdio", "--mode=fast"]);
+        assert_eq!(spec.env.get("CUSTOM_FLAG").map(String::as_str), Some("1"));
+        assert_eq!(spec.env.get("TOKEN").map(String::as_str), Some("abc"));
+
+        assert_eq!(cfg.resolve_acp_provider("my_acp"), Some(spec));
+    }
+
+    #[test]
+    fn acp_provider_validation_rejects_missing_command_and_http_fields() {
+        // 1. kind = "acp" missing command.
+        let fc: FileConfig = toml::from_str(
+            r#"
+[providers.broken_acp]
+kind = "acp"
+"#,
+        )
+        .unwrap();
+        let errs = fc.validate(true);
+        assert!(
+            errs.iter().any(|e| e.contains("broken_acp.command")),
+            "expected missing command error, got {errs:?}"
+        );
+
+        // 2. kind = "acp" rejects base_url, key_env, api_key, api_version, headers.
+        let fc: FileConfig = toml::from_str(
+            r#"
+[providers.bad_http_fields]
+kind = "acp"
+command = "agy"
+base_url = "https://example.invalid/v1"
+key_env = "SOME_KEY"
+api_key = "secret"
+api_version = "2025-01-01"
+headers = { "X-Custom" = "value" }
+"#,
+        )
+        .unwrap();
+        let errs = fc.validate(true);
+        for field in ["base_url", "key_env", "api_key", "api_version", "headers"] {
+            assert!(
+                errs.iter()
+                    .any(|e| e.contains(&format!("bad_http_fields.{field}"))),
+                "expected validation error for {field}, got {errs:?}"
+            );
+        }
+
+        // 3. kind = "openai" (default) rejects empty base_url and ACP fields.
+        let fc: FileConfig = toml::from_str(
+            r#"
+[providers.bad_openai]
+command = "agy"
+args = ["acp"]
+env = { FOO = "bar" }
+"#,
+        )
+        .unwrap();
+        let errs = fc.validate(true);
+        for field in ["base_url", "command", "args", "env"] {
+            assert!(
+                errs.iter()
+                    .any(|e| e.contains(&format!("bad_openai.{field}"))),
+                "expected validation error for {field}, got {errs:?}"
+            );
+        }
+
+        // 4. deny_unknown_fields still rejects typos in [providers.<name>].
+        assert!(
+            toml::from_str::<FileConfig>(
+                r#"
+[providers.typo_acp]
+kind = "acp"
+command = "agy"
+bogus_key = true
+"#
+            )
+            .is_err(),
+            "unknown fields on ProviderConfig must still be rejected"
+        );
+    }
+
+    #[test]
+    fn resolve_provider_resolves_builtin_acp_presets_and_user_shadows_them() {
+        let cfg = AgentConfig::default();
+        for (name, expected_cmd, expected_args) in [
+            ("agy", "agy", vec!["acp"]),
+            ("opencode-acp", "opencode", vec!["acp"]),
+            ("gemini-acp", "gemini", vec!["--acp"]),
+            ("claude-acp", "claude-agent-acp", vec![]),
+            ("codex-acp", "codex-acp", vec![]),
+        ] {
+            let p = cfg
+                .resolve_provider(name)
+                .unwrap_or_else(|| panic!("built-in ACP preset '{name}' must resolve"));
+            assert_eq!(p.kind, ResolvedProviderKind::BuiltIn, "{name}");
+            assert!(!p.remote, "{name} must have remote = false");
+            assert_eq!(
+                provider_auth_state(name, &p, None, None),
+                ProviderAuthState::Keyless,
+                "{name} must not report Missing auth"
+            );
+            let spec = p.acp.expect("built-in ACP preset populates acp spec");
+            assert_eq!(spec.name, name);
+            assert_eq!(spec.command, expected_cmd);
+            assert_eq!(spec.args, expected_args);
+        }
+
+        // User [providers.agy] shadows the built-in preset cleanly.
+        let mut shadowed = AgentConfig::default();
+        shadowed.providers.insert(
+            "agy".to_string(),
+            ProviderConfig {
+                kind: ProviderProtocol::Acp,
+                command: Some("/custom/bin/agy".to_string()),
+                args: vec!["acp".to_string(), "--profile=work".to_string()],
+                ..Default::default()
+            },
+        );
+        let p = shadowed
+            .resolve_provider("agy")
+            .expect("shadowed agy resolves");
+        assert_eq!(p.kind, ResolvedProviderKind::Custom);
+        let spec = p.acp.expect("shadowed agy has custom ACP spec");
+        assert_eq!(spec.command, "/custom/bin/agy");
+        assert_eq!(spec.args, vec!["acp", "--profile=work"]);
+
+        // acp_server_specs_in_path combines configured providers with detected
+        // installed presets on PATH while letting user config shadow built-ins.
+        let bin_dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let make_exec = |dir: &std::path::Path, name: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        #[cfg(windows)]
+        let make_exec = |dir: &std::path::Path, name: &str| {
+            std::fs::write(dir.join(format!("{name}.exe")), b"").unwrap();
+        };
+        make_exec(bin_dir.path(), "agy");
+        make_exec(bin_dir.path(), "gemini");
+
+        let specs = shadowed.acp_server_specs_in_path(Some(bin_dir.path().as_os_str()));
+        assert_eq!(
+            specs.len(),
+            2,
+            "shadowed agy + detected gemini-acp: {specs:?}"
+        );
+        let agy = specs.iter().find(|s| s.name == "agy").unwrap();
+        assert_eq!(agy.command, "/custom/bin/agy");
+        let gemini = specs.iter().find(|s| s.name == "gemini-acp").unwrap();
+        assert_eq!(gemini.command, "gemini");
     }
 }

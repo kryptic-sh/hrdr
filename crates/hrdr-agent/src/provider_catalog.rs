@@ -101,8 +101,10 @@ fn refreshable_providers(config: &AgentConfig) -> Vec<String> {
             push((*name).to_string());
         }
     }
-    for name in config.providers.keys() {
-        push(crate::ProviderName::new(name).as_str().to_string());
+    for (name, c) in &config.providers {
+        if c.kind == crate::ProviderProtocol::Openai {
+            push(crate::ProviderName::new(name).as_str().to_string());
+        }
     }
     names
 }
@@ -327,13 +329,7 @@ mod tests {
             "mygateway".to_string(),
             crate::ProviderConfig {
                 base_url: "http://localhost:9099/v1".to_string(),
-                key_env: None,
-                api_key: None,
-                model: None,
-                remote: None,
-                context_window: None,
-                headers: std::collections::HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         let names = refreshable_providers(&cfg);

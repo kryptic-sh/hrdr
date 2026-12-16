@@ -780,15 +780,16 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         if self.agent_or_refuse().is_none() {
             return;
         }
-        let choices = hrdr_agent::model_choices(
-            &self.app.cfg,
-            Some(self.app.state().model.provider().as_str()),
-        );
-        // A ChatGPT (Codex) OAuth login contributes rows asynchronously (its
-        // models aren't in the sync catalog), so the picker may open even when
-        // the sync list is empty — the async load fills it.
+        self.app.model_chatgpt.clear();
+        self.app.model_filter_provider = None;
+        let choices = self.app.build_model_choices();
+        // A ChatGPT (Codex) OAuth login or an ACP provider contributes rows
+        // asynchronously (their models aren't in the sync catalog), so the
+        // picker may open even when the sync list is empty — the async load
+        // fills it.
         let chatgpt_ready = self.app.on_chatgpt_oauth();
-        if choices.is_empty() && !chatgpt_ready {
+        let acp_ready = !self.app.cfg.acp_server_specs().is_empty();
+        if choices.is_empty() && !chatgpt_ready && !acp_ready {
             self.info(
                 "no models to choose from yet — configure a provider (or run a turn so the \
                  models.dev catalog is cached), then try /model again"
@@ -802,6 +803,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.model_source = None;
         self.app.model_selector = Some(super::model_selector(choices));
         self.app.spawn_model_catalog_load(false);
+        self.app.spawn_acp_model_probe();
     }
     /// The picker, restricted to one provider's models — what `/login <provider>`
     /// opens when the provider declares no model and none was ever used on it.
@@ -813,11 +815,13 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             return;
         }
         let name = hrdr_agent::ProviderName::new(provider);
-        let mut choices = hrdr_agent::model_choices(&self.app.cfg, Some(name.as_str()));
-        choices.retain(|c| hrdr_agent::ProviderName::new(&c.provider) == name);
+        self.app.model_chatgpt.clear();
+        self.app.model_filter_provider = Some(name.clone());
+        let choices = self.app.build_model_choices();
+        let acp_provider = self.app.cfg.resolve_acp_provider(name.as_str()).is_some();
         // No rows for it (a provider the catalog doesn't cover, before its first
         // turn caches one) → the unfiltered picker is still better than nothing.
-        if choices.is_empty() {
+        if choices.is_empty() && !acp_provider {
             self.begin_model_selector();
             return;
         }
@@ -825,6 +829,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.model_source = None;
         self.app.model_selector = Some(super::model_selector(choices));
         self.app.spawn_model_catalog_load(true);
+        self.app.spawn_acp_model_probe();
     }
     fn begin_session_selector(&mut self) {
         // Every directory's sessions, newest first — the cwd column tells them
@@ -1308,12 +1313,14 @@ impl super::App {
         if provider != "openai" {
             return;
         }
-        let choices =
-            hrdr_agent::model_choices(&self.cfg, Some(self.state().model.provider().as_str()));
+        self.model_chatgpt.clear();
+        self.model_filter_provider = None;
+        let choices = self.build_model_choices();
         self.model_gen = self.model_gen.wrapping_add(1);
         self.model_source = None;
         self.model_selector = Some(super::model_selector(choices));
         self.spawn_model_catalog_load(true);
+        self.spawn_acp_model_probe();
     }
 
     /// Spawn an authenticated ChatGPT catalog load without blocking the UI. Only
@@ -1407,13 +1414,145 @@ impl super::App {
             return; // token/refresh failed — keep the cached rows.
         }
         self.model_source = Some(source);
-        let provider = self.state().model.provider().to_string();
+        self.model_chatgpt = models;
+        self.rebuild_model_selector_choices();
+    }
+
+    /// Collect all ACP server specs relevant to the open `/model` picker: when
+    /// filtered to a single provider, return ONLY that provider's ACP spec (if
+    /// it is an ACP provider); otherwise return every configured or installed
+    /// ACP preset.
+    fn picker_acp_specs(&self) -> Vec<hrdr_agent::acp::AcpServerSpec> {
+        if let Some(filter) = &self.model_filter_provider {
+            return self
+                .cfg
+                .resolve_acp_provider(filter.as_str())
+                .into_iter()
+                .collect();
+        }
+        self.cfg.acp_server_specs()
+    }
+
+    /// Build the `/model` selector's choice list from the sync catalog, any
+    /// loaded ChatGPT models, and any cached ACP models, applying the optional
+    /// single-provider filter.
+    pub(super) fn build_model_choices(&self) -> Vec<hrdr_agent::ModelChoice> {
+        let active = self
+            .model_filter_provider
+            .as_ref()
+            .map(hrdr_agent::ProviderName::as_str)
+            .unwrap_or_else(|| self.state().model.provider().as_str());
+        let usage = hrdr_agent::load_model_usage();
+        let mut choices = hrdr_agent::model_choices(&self.cfg, Some(active));
+        if !self.model_chatgpt.is_empty() {
+            choices = hrdr_agent::merge_chatgpt_choices(choices, &self.model_chatgpt, &usage);
+        }
+        let discovered: Vec<(String, Vec<hrdr_agent::acp::AcpModelInfo>)> = self
+            .picker_acp_specs()
+            .into_iter()
+            .filter_map(|spec| {
+                self.acp_model_cache
+                    .get(&spec)
+                    .filter(|models| !models.is_empty())
+                    .map(|models| (spec.name, models.clone()))
+            })
+            .collect();
+        if !discovered.is_empty() {
+            choices = hrdr_agent::merge_acp_choices(choices, &discovered, &usage);
+        }
+        if let Some(filter) = &self.model_filter_provider {
+            choices.retain(|c| hrdr_agent::ProviderName::new(&c.provider) == *filter);
+        }
+        choices
+    }
+
+    /// Refresh the open `/model` selector's rows from the current caches,
+    /// preserving the filter and highlighted row.
+    fn rebuild_model_selector_choices(&mut self) {
+        if self.model_selector.is_none() {
+            return;
+        }
+        let merged = self.build_model_choices();
         if let Some(sel) = &mut self.model_selector {
-            let base = hrdr_agent::model_choices(&self.cfg, Some(&provider));
-            let usage = hrdr_agent::load_model_usage();
-            let merged = hrdr_agent::merge_chatgpt_choices(base, &models, &usage);
             sel.replace_model_choices(merged);
         }
+    }
+
+    /// Probe any uncached ACP providers asynchronously without blocking the UI.
+    /// Discovered models are cached in memory per [`hrdr_agent::acp::AcpServerSpec`]
+    /// for the session so reopening `/model` is instant. Concurrent probe
+    /// subprocesses are bounded to avoid spawning too many ACP binaries at once.
+    pub(super) fn spawn_acp_model_probe(&mut self) {
+        const ACP_PROBE_CONCURRENCY: usize = 4;
+
+        let specs: Vec<hrdr_agent::acp::AcpServerSpec> = self
+            .picker_acp_specs()
+            .into_iter()
+            .filter(|spec| !self.acp_model_cache.contains_key(spec))
+            .collect();
+        if specs.is_empty() {
+            self.acp_model_loading = false;
+            return;
+        }
+        self.acp_model_loading = true;
+        let generation = self.model_gen;
+        let cwd = self.tools_cwd();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(ACP_PROBE_CONCURRENCY));
+            let mut set = tokio::task::JoinSet::new();
+            for spec in specs {
+                let cwd = cwd.clone();
+                let semaphore = std::sync::Arc::clone(&semaphore);
+                set.spawn(async move {
+                    let _permit = semaphore.acquire_owned().await.ok();
+                    let models = match hrdr_agent::acp::probe_acp_models(
+                        &spec,
+                        &cwd,
+                        hrdr_agent::acp::DEFAULT_ACP_PROBE_TIMEOUT,
+                    )
+                    .await
+                    {
+                        Ok(result) => result.available_models,
+                        Err(_) => Vec::new(),
+                    };
+                    (spec, models)
+                });
+            }
+            let mut discovered = Vec::new();
+            while let Some(joined) = set.join_next().await {
+                if let Ok(entry) = joined {
+                    discovered.push(entry);
+                }
+            }
+            let _ = tx
+                .send(TurnMsg::AcpModelCatalog {
+                    generation,
+                    discovered,
+                })
+                .await;
+        });
+    }
+
+    /// Apply a finished ACP model probe: cache all results per spec for the
+    /// session, and if the picker generation still matches, merge the
+    /// discovered rows into the open selector.
+    pub(super) fn apply_acp_catalog_result(
+        &mut self,
+        generation: u64,
+        discovered: Vec<(
+            hrdr_agent::acp::AcpServerSpec,
+            Vec<hrdr_agent::acp::AcpModelInfo>,
+        )>,
+    ) {
+        for (spec, models) in discovered {
+            self.acp_model_cache.insert(spec, models);
+        }
+        if generation != self.model_gen {
+            return;
+        }
+        self.acp_model_loading = false;
+        self.rebuild_model_selector_choices();
     }
 
     /// Close the `/model` picker and bump the generation so any in-flight catalog
@@ -1421,7 +1560,10 @@ impl super::App {
     pub(super) fn close_model_selector(&mut self) {
         self.model_selector = None;
         self.model_loading = false;
+        self.acp_model_loading = false;
         self.model_source = None;
+        self.model_chatgpt.clear();
+        self.model_filter_provider = None;
         self.model_gen = self.model_gen.wrapping_add(1);
     }
 
@@ -1521,5 +1663,268 @@ impl super::App {
             Some(v) => format!("effort → {} ({v})", c.label),
             None => "effort → default (the model/provider default)".to_string(),
         });
+    }
+}
+
+#[cfg(test)]
+mod acp_picker_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+
+    /// Dynamic ACP model discovery populates the `/model` picker from a fake
+    /// in-memory ACP server (`probe_acp_client` over `tokio::io::duplex`, no
+    /// real external binary spawned) and caches the discovered models per
+    /// `AcpServerSpec` so reopening `/model` is instant.
+    #[tokio::test]
+    async fn acp_model_discovery_populates_model_picker_and_caches_per_spec() {
+        // 1. Run a real ACP `initialize` + `session/new` probe against an
+        //    in-memory fake server to produce authentic `AcpModelInfo` rows.
+        let (c2s_client, c2s_server) = duplex(16 * 1024);
+        let (s2c_server, s2c_client) = duplex(16 * 1024);
+        let client = hrdr_agent::acp::AcpClient::from_io(BufReader::new(s2c_client), c2s_client);
+
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(c2s_server);
+            let mut writer = s2c_server;
+            let mut line = String::new();
+
+            // initialize
+            reader.read_line(&mut line).await.unwrap();
+            let req: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            let resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentInfo": { "name": "fake-agy", "version": "1.0.0" }
+                }
+            });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            writer.flush().await.unwrap();
+
+            // session/new
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let req: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            let resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "sessionId": "sess-1",
+                    "models": {
+                        "currentModelId": "gemini-4-neon-high",
+                        "availableModels": [
+                            {
+                                "modelId": "gemini-4-neon-high",
+                                "name": "Gemini 4 Neon (High)"
+                            },
+                            {
+                                "modelId": "claude-sonnet-4",
+                                "name": "Claude Sonnet 4"
+                            }
+                        ]
+                    }
+                }
+            });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            writer.flush().await.unwrap();
+        });
+
+        let cwd = tempfile::tempdir().unwrap();
+        let probe = hrdr_agent::acp::probe_acp_client(&client, cwd.path(), Duration::from_secs(5))
+            .await
+            .expect("fake ACP probe succeeds");
+        server.await.unwrap();
+        client.shutdown().await;
+
+        // 2. Configure an ACP provider on `App` (using a non-existent command
+        //    so even if anything ever spawned it, it would fail harmlessly).
+        let mut config = hrdr_agent::AgentConfig {
+            cwd: cwd.path().to_path_buf(),
+            ..Default::default()
+        };
+        config.providers.insert(
+            "agy".to_string(),
+            hrdr_agent::ProviderConfig {
+                kind: hrdr_agent::ProviderProtocol::Acp,
+                command: Some("nonexistent-fake-agy-binary".to_string()),
+                args: vec!["acp".to_string()],
+                ..Default::default()
+            },
+        );
+        let spec = config
+            .resolve_acp_provider("agy")
+            .expect("configured agy ACP spec resolves");
+
+        let ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            ..Default::default()
+        };
+        let mut app = App::new(config, ui, "").expect("App::new succeeds");
+
+        // Open the `/model` selector directly (bump generation without spawning
+        // the nonexistent binary, then deliver the probed models).
+        app.model_gen = app.model_gen.wrapping_add(1);
+        let generation = app.model_gen;
+        app.model_selector = Some(super::model_selector(app.build_model_choices()));
+        app.acp_model_loading = true;
+
+        app.apply_acp_catalog_result(generation, vec![(spec.clone(), probe.available_models)]);
+        assert!(!app.acp_model_loading);
+
+        let sel = app.model_selector.as_ref().expect("model selector open");
+        let labels: Vec<&str> = sel.rows().map(|c| c.model_label.as_str()).collect();
+        assert!(
+            labels.contains(&"agy://gemini-4-neon-high — Gemini 4 Neon (High)"),
+            "expected formatted ACP model label, got {labels:?}"
+        );
+        assert!(
+            labels.contains(&"agy://claude-sonnet-4 — Claude Sonnet 4"),
+            "expected second ACP model label, got {labels:?}"
+        );
+
+        // 3. Reopening `/model` uses the session cache immediately without
+        //    re-probing (`acp_model_loading` stays false).
+        app.close_model_selector();
+        {
+            let mut host = TuiHost { app: &mut app };
+            host.begin_model_selector();
+        }
+        assert!(
+            !app.acp_model_loading,
+            "cached ACP spec must not re-spawn a probe on reopen"
+        );
+        let sel = app
+            .model_selector
+            .as_ref()
+            .expect("model selector reopened from cache");
+        let cached_labels: Vec<&str> = sel.rows().map(|c| c.model_label.as_str()).collect();
+        assert!(
+            cached_labels.contains(&"agy://gemini-4-neon-high — Gemini 4 Neon (High)"),
+            "cached ACP models appear immediately on reopen: {cached_labels:?}"
+        );
+        assert!(app.acp_model_cache.contains_key(&spec));
+    }
+
+    /// Concurrent ChatGPT and ACP async catalog loads compose cleanly in BOTH
+    /// arrival orders without clobbering each other's rows.
+    #[tokio::test]
+    async fn chatgpt_and_acp_catalog_results_compose_in_both_orders() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut config = hrdr_agent::AgentConfig {
+            cwd: cwd.path().to_path_buf(),
+            ..Default::default()
+        };
+        config.providers.insert(
+            "agy".to_string(),
+            hrdr_agent::ProviderConfig {
+                kind: hrdr_agent::ProviderProtocol::Acp,
+                command: Some("nonexistent-fake-agy-binary".to_string()),
+                args: vec!["acp".to_string()],
+                ..Default::default()
+            },
+        );
+        let spec = config.resolve_acp_provider("agy").unwrap();
+        let acp_models = vec![hrdr_agent::acp::AcpModelInfo {
+            model_id: "gemini-4-neon-high".to_string(),
+            name: "Gemini 4 Neon (High)".to_string(),
+            description: None,
+        }];
+        let chatgpt_models = vec![hrdr_agent::ChatGptModel {
+            slug: "gpt-5.5".to_string(),
+            label: "GPT-5.5".to_string(),
+            context_window: Some(272_000),
+            picker_visible: true,
+            ..Default::default()
+        }];
+
+        for acp_first in [true, false] {
+            let ui = hrdr_app::UiConfig {
+                auto_resume: false,
+                ..Default::default()
+            };
+            let mut app = App::new(config.clone(), ui, "").expect("App::new succeeds");
+            app.model_gen = app.model_gen.wrapping_add(1);
+            let generation = app.model_gen;
+            app.model_selector = Some(super::model_selector(app.build_model_choices()));
+
+            if acp_first {
+                app.apply_acp_catalog_result(generation, vec![(spec.clone(), acp_models.clone())]);
+                app.apply_catalog_result(
+                    generation,
+                    chatgpt_models.clone(),
+                    hrdr_agent::CatalogSource::Fresh,
+                    None,
+                );
+            } else {
+                app.apply_catalog_result(
+                    generation,
+                    chatgpt_models.clone(),
+                    hrdr_agent::CatalogSource::Fresh,
+                    None,
+                );
+                app.apply_acp_catalog_result(generation, vec![(spec.clone(), acp_models.clone())]);
+            }
+
+            let sel = app.model_selector.as_ref().expect("selector stays open");
+            let pairs: Vec<(&str, &str)> = sel
+                .rows()
+                .map(|c| (c.provider.as_str(), c.model.as_str()))
+                .collect();
+            assert!(
+                pairs.contains(&("agy", "gemini-4-neon-high")),
+                "acp_first={acp_first}: ACP model must survive, got {pairs:?}"
+            );
+            assert!(
+                pairs.contains(&("openai", "gpt-5.5")),
+                "acp_first={acp_first}: ChatGPT model must survive, got {pairs:?}"
+            );
+        }
+    }
+
+    /// Opening the single-provider picker for a non-ACP provider (e.g. `local`)
+    /// must NOT probe unrelated configured ACP providers or set
+    /// `acp_model_loading`.
+    #[tokio::test]
+    async fn single_provider_picker_for_non_acp_does_not_probe_acp() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut config = hrdr_agent::AgentConfig {
+            cwd: cwd.path().to_path_buf(),
+            ..Default::default()
+        };
+        config.providers.insert(
+            "agy".to_string(),
+            hrdr_agent::ProviderConfig {
+                kind: hrdr_agent::ProviderProtocol::Acp,
+                command: Some("nonexistent-fake-agy-binary".to_string()),
+                args: vec!["acp".to_string()],
+                ..Default::default()
+            },
+        );
+        let ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            ..Default::default()
+        };
+        let mut app = App::new(config, ui, "").expect("App::new succeeds");
+        {
+            let mut host = TuiHost { app: &mut app };
+            host.begin_model_selector_for("local");
+        }
+        assert!(app.model_selector.is_some(), "local picker opened");
+        assert!(
+            !app.acp_model_loading,
+            "filtering to non-ACP provider `local` must not trigger ACP probing"
+        );
+        assert!(
+            app.picker_acp_specs().is_empty(),
+            "picker_acp_specs returns nothing when filtered to a non-ACP provider"
+        );
     }
 }

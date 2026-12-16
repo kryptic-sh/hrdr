@@ -197,6 +197,12 @@ fn validate_identity_with(
     let reference = m.reference();
     let model = reference.model();
 
+    // 0. ACP providers advertise and validate their own models dynamically;
+    //    models.dev has no knowledge of them.
+    if m.is_acp() {
+        return Identity::Known(Vec::new());
+    }
+
     // 1. The ChatGPT/Codex endpoint is AUTHORITATIVE about itself — but a CACHE of
     //    its answer is not, and only in one direction. An entitlement list grows:
     //    presence in a stale copy still means entitled (near enough), while absence

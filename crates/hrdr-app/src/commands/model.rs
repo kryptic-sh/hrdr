@@ -340,16 +340,22 @@ pub async fn endpoint_health_warning(
     model: String,
     base_url: String,
 ) -> Option<String> {
-    let (client, kind, has_credential, provider, reference) = {
+    let (client, kind, is_acp, has_credential, provider, reference) = {
         let a = agent.lock().await;
         (
             a.client(),
             a.provider_kind(),
+            a.resolved().is_acp(),
             a.has_credential(),
             a.provider_name().to_string(),
             a.model_ref().clone(),
         )
     };
+    // ACP providers communicate over stdio JSON-RPC rather than HTTP `/models`
+    // and handle their own auth, so skip the HTTP health probe entirely.
+    if is_acp {
+        return None;
+    }
     // Never call a provider that requires auth with no auth. The 401 that comes
     // back is a fact about the missing key, not about the endpoint — reporting it
     // as "unreachable" sends the user off to debug a server that is fine. A local
@@ -550,13 +556,7 @@ mod tests {
             "codex".to_string(),
             hrdr_agent::ProviderConfig {
                 base_url: URL.to_string(),
-                key_env: None,
-                api_key: None,
-                model: None,
-                remote: None,
-                context_window: None,
-                headers: std::collections::HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
 
@@ -584,5 +584,152 @@ mod tests {
                 "{raw}: no account bearer for an endpoint the user configured"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn acp_model_choice_resolves_and_switches_without_api_key() {
+        struct AcpTestHost {
+            cfg: hrdr_agent::AgentConfig,
+            agent: Arc<Mutex<hrdr_agent::Agent>>,
+            model: ModelRef,
+            spawned: std::sync::Mutex<Vec<crate::commands::LineFuture>>,
+        }
+
+        impl CommandHost for AcpTestHost {
+            fn info(&mut self, _line: String) {}
+            fn cwd(&self) -> std::path::PathBuf {
+                self.cfg.cwd.clone()
+            }
+            fn unix_style_paths(&self) -> bool {
+                self.cfg.unix_style_paths
+            }
+            fn project_instructions(&self) -> hrdr_agent::ProjectInstructions {
+                hrdr_agent::ProjectInstructions::Load
+            }
+            fn base_url(&self) -> String {
+                String::new()
+            }
+            fn model_ref(&self) -> ModelRef {
+                self.model.clone()
+            }
+            fn set_model_ref(&mut self, reference: ModelRef) {
+                self.model = reference;
+            }
+            fn clear_conversation(&mut self) {}
+            fn session_id(&self) -> Option<String> {
+                None
+            }
+            fn set_session_label(&mut self, _name: String) {}
+            fn autosave(&mut self) {}
+            fn resume(&mut self, _id: String, _session: crate::Session) {}
+            fn line_poster(&self) -> Box<dyn Fn(crate::commands::LineKind, String) + Send> {
+                Box::new(|_, _| {})
+            }
+            fn is_busy(&self) -> bool {
+                false
+            }
+            fn send_prompt(&mut self, _prompt: String, _show_as_user: bool) {}
+            fn goals(&self) -> Vec<hrdr_agent::Goal> {
+                Vec::new()
+            }
+            fn prune_goals(&mut self) -> usize {
+                0
+            }
+            fn clear_goals(&mut self) -> usize {
+                0
+            }
+            fn pause_goals(&mut self) -> usize {
+                0
+            }
+            fn resume_goals(&mut self) -> usize {
+                0
+            }
+            fn set_input(&mut self, _text: String) {}
+            fn prepend_input(&mut self, _text: String) {}
+            fn insert_input(&mut self, _text: String) {}
+            fn set_tool_expansion(&mut self, _mode: crate::commands::ExpandMode) -> String {
+                String::new()
+            }
+            fn start_compaction(&mut self, _instructions: Option<String>) {}
+            fn agent(&self) -> Option<Arc<Mutex<hrdr_agent::Agent>>> {
+                Some(Arc::clone(&self.agent))
+            }
+            fn resolve_provider(&self, name: &str) -> Option<hrdr_agent::ResolvedProvider> {
+                self.cfg.resolve_provider(name)
+            }
+            fn spawn_line(&self, fut: crate::commands::LineFuture) {
+                self.spawned.lock().unwrap().push(fut);
+            }
+        }
+
+        let mut cfg = hrdr_agent::AgentConfig::default();
+        cfg.providers.insert(
+            "my_acp".to_string(),
+            hrdr_agent::ProviderConfig {
+                kind: hrdr_agent::ProviderProtocol::Acp,
+                command: Some("fake-acp".to_string()),
+                args: vec!["--acp".to_string()],
+                ..Default::default()
+            },
+        );
+        let agent = Arc::new(Mutex::new(hrdr_agent::Agent::new(cfg.clone()).unwrap()));
+        let mut host = AcpTestHost {
+            cfg,
+            agent: Arc::clone(&agent),
+            model: "local://default".parse().unwrap(),
+            spawned: std::sync::Mutex::new(Vec::new()),
+        };
+
+        // Built-in `agy` preset switches cleanly without demanding an API key.
+        apply_choice(&mut host, "agy", "gemini-4-neon-high".to_string(), None)
+            .expect("agy://gemini-4-neon-high resolves through apply_choice");
+        let switch_task = host
+            .spawned
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("switch task spawned");
+        let warning = switch_task.await;
+        assert!(
+            warning.is_empty(),
+            "expected no warnings on ACP switch, got: {warning}"
+        );
+        {
+            let a = agent.lock().await;
+            assert_eq!(a.model_ref().to_string(), "agy://gemini-4-neon-high");
+            assert!(a.resolved().is_acp());
+            assert!(a.has_credential());
+        }
+        assert_eq!(
+            endpoint_health_warning(
+                Arc::clone(&agent),
+                "gemini-4-neon-high".to_string(),
+                String::new(),
+            )
+            .await,
+            None,
+            "ACP providers skip HTTP health probes and missing-key warnings"
+        );
+
+        // User-defined `[providers.my_acp]` also switches cleanly.
+        apply_choice(&mut host, "my_acp", "custom-model".to_string(), None)
+            .expect("my_acp://custom-model resolves through apply_choice");
+        let switch_task = host
+            .spawned
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("switch task spawned");
+        let warning = switch_task.await;
+        assert!(
+            warning.is_empty(),
+            "expected no warnings on custom ACP switch, got: {warning}"
+        );
+        let a = agent.lock().await;
+        assert_eq!(a.model_ref().to_string(), "my_acp://custom-model");
+        assert_eq!(
+            a.resolved().acp().map(|s| s.command.as_str()),
+            Some("fake-acp")
+        );
     }
 }

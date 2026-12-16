@@ -144,13 +144,7 @@ fn zen_serves_its_free_models_anonymously_and_its_priced_ones_only_to_an_account
         "zen".to_string(),
         hrdr_agent::ProviderConfig {
             base_url: "http://localhost:9099/v1".to_string(),
-            key_env: None,
-            api_key: None,
-            model: None,
-            remote: None,
-            context_window: None,
-            headers: std::collections::HashMap::new(),
-            api_version: None,
+            ..Default::default()
         },
     );
     let shadow = cfg.resolve_provider("zen").expect("the user's entry wins");

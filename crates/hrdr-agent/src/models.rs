@@ -52,6 +52,9 @@ struct ConfiguredProvider {
     /// only its free models are actually runnable — every priced one answers 401.
     /// The picker offers exactly the runnable subset.
     free_only: bool,
+    /// This provider is backed by an ACP subprocess rather than an HTTP API, so
+    /// `models.dev` and HTTP `/v1/models` caches must not supply rows for it.
+    is_acp: bool,
 }
 
 /// The providers the user can switch a model to: every custom `[providers.*]`,
@@ -65,7 +68,7 @@ fn configured_providers(config: &AgentConfig, active: Option<&str>) -> Vec<Confi
     // spelled with an alias would be validated against one endpoint (the auth gate
     // resolves it) and talked to on another (`ModelRef::new` folds it): the picker
     // is the one place both halves are composed, so it must not hold the split.
-    let mut push = |name: String, model: Option<String>, free_only: bool| {
+    let mut push = |name: String, model: Option<String>, free_only: bool, is_acp: bool| {
         let name = ProviderName::new(&name).as_str().to_string();
         if seen.insert(name.clone()) {
             let catalog_key = builtin_catalog_key(&name)
@@ -75,13 +78,19 @@ fn configured_providers(config: &AgentConfig, active: Option<&str>) -> Vec<Confi
                 catalog_key,
                 configured_model: model,
                 free_only,
+                is_acp,
             });
         }
     };
 
     // Custom providers are always in — the user defined them explicitly.
     for (name, c) in &config.providers {
-        push(name.clone(), c.model.clone(), false);
+        push(
+            name.clone(),
+            c.model.clone(),
+            false,
+            c.kind == crate::ProviderProtocol::Acp,
+        );
     }
     // Every built-in the machine is actually set up for. "Set up" is
     // [`provider_auth_state`], not "has an API key": a subscription login stores
@@ -100,6 +109,7 @@ fn configured_providers(config: &AgentConfig, active: Option<&str>) -> Vec<Confi
                     (*name).to_string(),
                     p.model,
                     state == crate::ProviderAuthState::Anonymous,
+                    p.acp.is_some(),
                 ),
             }
         }
@@ -110,7 +120,7 @@ fn configured_providers(config: &AgentConfig, active: Option<&str>) -> Vec<Confi
     {
         let free_only =
             crate::provider_auth_state(a, &p, None, None) == crate::ProviderAuthState::Anonymous;
-        push(a.to_string(), p.model, free_only);
+        push(a.to_string(), p.model, free_only, p.acp.is_some());
     }
     out
 }
@@ -157,8 +167,9 @@ fn choices_from(
 ) -> Vec<ModelChoice> {
     let mut out: Vec<ModelChoice> = Vec::new();
     for p in providers {
-        let from_catalog =
-            catalog.and_then(|c| hrdr_llm::catalog::provider_models(c, &p.catalog_key));
+        let from_catalog = (!p.is_acp)
+            .then(|| catalog.and_then(|c| hrdr_llm::catalog::provider_models(c, &p.catalog_key)))
+            .flatten();
         // A provider is only runnable-anonymously for its FREE models, and only
         // the catalog prices them — so an unpriced (or uncatalogued) id is not
         // offered to an anonymous caller at all. It would 401.
@@ -170,11 +181,15 @@ fn choices_from(
             .iter()
             .flat_map(|(_, models)| models.iter().map(|(id, name)| (id.as_str(), name.as_str())))
             .collect();
-        let ids: Option<Vec<String>> = live.get(&p.name).cloned().or_else(|| {
-            from_catalog
-                .as_ref()
-                .map(|(_, models)| models.iter().map(|(id, _)| id.clone()).collect())
-        });
+        let ids: Option<Vec<String>> = (!p.is_acp)
+            .then(|| {
+                live.get(&p.name).cloned().or_else(|| {
+                    from_catalog
+                        .as_ref()
+                        .map(|(_, models)| models.iter().map(|(id, _)| id.clone()).collect())
+                })
+            })
+            .flatten();
         match ids {
             Some(ids) => {
                 let provider_label = from_catalog
@@ -290,6 +305,61 @@ pub fn merge_chatgpt_choices(
     out.extend(chatgpt_model_choices(chatgpt));
     sort_choices(&mut out, usage);
     out
+}
+
+/// Convert discovered ACP models for `provider` into selector choices.
+///
+/// Each row displays `<provider>://<modelId>` (with its human `name` from
+/// [`crate::acp::AcpModelInfo::name`] appended when present and distinct, e.g.
+/// `agy://gemini-4-neon-high — Gemini 4 Neon (High)`).
+pub fn acp_model_choices(provider: &str, models: &[crate::acp::AcpModelInfo]) -> Vec<ModelChoice> {
+    let canonical = ProviderName::new(provider).as_str().to_string();
+    let provider_label = format!("{} (ACP)", pretty_provider(&canonical));
+    models
+        .iter()
+        .filter(|m| !m.model_id.trim().is_empty())
+        .map(|m| {
+            let id = m.model_id.trim();
+            let human = m.name.trim();
+            let model_label = if !human.is_empty() && human != id {
+                format!("{canonical}://{id} — {human}")
+            } else {
+                format!("{canonical}://{id}")
+            };
+            ModelChoice {
+                provider: canonical.clone(),
+                model: id.to_string(),
+                provider_label: provider_label.clone(),
+                model_label,
+                context_window: None,
+            }
+        })
+        .collect()
+}
+
+/// Merge dynamically discovered ACP models into a base selector list, replacing
+/// any placeholder/stale rows for each ACP provider that returned at least one
+/// model, then re-sort by the global ordering.
+pub fn merge_acp_choices(
+    mut base: Vec<ModelChoice>,
+    discovered: &[(String, Vec<crate::acp::AcpModelInfo>)],
+    usage: &HashMap<String, u64>,
+) -> Vec<ModelChoice> {
+    let mut changed = false;
+    for (provider, models) in discovered {
+        let rows = acp_model_choices(provider, models);
+        if rows.is_empty() {
+            continue;
+        }
+        let target = ProviderName::new(provider);
+        base.retain(|c| ProviderName::new(&c.provider) != target);
+        base.extend(rows);
+        changed = true;
+    }
+    if changed {
+        sort_choices(&mut base, usage);
+    }
+    base
 }
 
 /// The usage-count store's path, `<XDG data>/hrdr/model_usage.json`.
@@ -538,6 +608,7 @@ pub fn model_choices(config: &AgentConfig, active: Option<&str>) -> Vec<ModelCho
 fn live_models(providers: &[ConfiguredProvider]) -> HashMap<String, Vec<String>> {
     providers
         .iter()
+        .filter(|p| !p.is_acp)
         .filter_map(|p| {
             crate::provider_catalog::cached_models(&p.name).map(|ids| (p.name.clone(), ids))
         })
@@ -576,9 +647,13 @@ pub fn available_models(config: &AgentConfig, active: Option<&str>) -> Vec<Avail
     let live = live_models(&providers);
     let mut rows = Vec::new();
     for provider in providers {
-        let from_catalog = catalog
-            .as_ref()
-            .and_then(|c| hrdr_llm::catalog::provider_models(c, &provider.catalog_key));
+        let from_catalog = (!provider.is_acp)
+            .then(|| {
+                catalog
+                    .as_ref()
+                    .and_then(|c| hrdr_llm::catalog::provider_models(c, &provider.catalog_key))
+            })
+            .flatten();
         let runnable = |id: &str| {
             id != "default"
                 && (!provider.free_only
@@ -866,12 +941,14 @@ mod tests {
                 catalog_key: "opencode".into(),
                 configured_model: None,
                 free_only: false,
+                is_acp: false,
             },
             ConfiguredProvider {
                 name: "go".into(),
                 catalog_key: "opencode-go".into(),
                 configured_model: None,
                 free_only: false,
+                is_acp: false,
             },
         ]
     }
@@ -958,6 +1035,7 @@ mod tests {
             catalog_key: "opencode".into(),
             configured_model: None,
             free_only: true,
+            is_acp: false,
         }];
         let live = HashMap::from([(
             "zen".to_string(),
@@ -983,6 +1061,7 @@ mod tests {
                 catalog_key: "opencode".into(),
                 configured_model: None,
                 free_only: true,
+                is_acp: false,
             }
         }];
         assert_eq!(
@@ -1199,6 +1278,7 @@ mod tests {
             catalog_key: "mylocal".into(),
             configured_model: Some("Qwen3-30B".into()),
             free_only: false,
+            is_acp: false,
         }];
         let out = choices_from(&ps, Some(&catalog()), &HashMap::new(), &HashMap::new());
         assert_eq!(out.len(), 1);
@@ -1222,13 +1302,9 @@ mod tests {
             "anthropic".to_string(),
             crate::ProviderConfig {
                 base_url: "http://localhost:9999/v1".to_string(),
-                key_env: None,
                 api_key: Some("k".to_string()),
                 model: Some("claude-x".to_string()),
-                remote: None,
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         let ps = configured_providers(&cfg, None);
@@ -1264,6 +1340,7 @@ mod tests {
             catalog_key: "local".into(),
             configured_model: None,
             free_only: false,
+            is_acp: false,
         }];
         let out = choices_from(&ps, Some(&catalog()), &HashMap::new(), &HashMap::new());
         assert_eq!(out.len(), 1);
@@ -1538,5 +1615,77 @@ mod tests {
         assert_eq!(builtin_catalog_key("OpenAI"), Some("openai")); // case-insensitive
         assert_eq!(builtin_catalog_key("local"), None);
         assert_eq!(builtin_catalog_key("mycustom"), None);
+    }
+
+    #[test]
+    fn acp_model_choices_formats_provider_prefixed_labels_and_merges() {
+        let acp_models = vec![
+            crate::acp::AcpModelInfo {
+                model_id: "gemini-4-neon-high".to_string(),
+                name: "Gemini 4 Neon (High)".to_string(),
+                description: None,
+            },
+            crate::acp::AcpModelInfo {
+                model_id: "bare-id".to_string(),
+                name: String::new(),
+                description: None,
+            },
+        ];
+        let rows = acp_model_choices("agy", &acp_models);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].provider, "agy");
+        assert_eq!(rows[0].model, "gemini-4-neon-high");
+        assert_eq!(
+            rows[0].model_label,
+            "agy://gemini-4-neon-high — Gemini 4 Neon (High)"
+        );
+        assert_eq!(rows[0].provider_label, "Agy (ACP)");
+        assert_eq!(rows[1].model_label, "agy://bare-id");
+
+        let base = vec![
+            ModelChoice {
+                provider: "agy".to_string(),
+                model: "default".to_string(),
+                provider_label: "Agy".to_string(),
+                model_label: "default".to_string(),
+                context_window: None,
+            },
+            ModelChoice {
+                provider: "local".to_string(),
+                model: "default".to_string(),
+                provider_label: "Local".to_string(),
+                model_label: "default".to_string(),
+                context_window: None,
+            },
+        ];
+        let merged = merge_acp_choices(base, &[("agy".to_string(), acp_models)], &HashMap::new());
+        assert_eq!(merged.len(), 3, "replaces stale agy row and keeps local");
+        assert!(merged.iter().any(|c| c.provider == "local"));
+        assert!(
+            merged
+                .iter()
+                .any(|c| c.provider == "agy" && c.model == "gemini-4-neon-high")
+        );
+        assert!(
+            !merged
+                .iter()
+                .any(|c| c.provider == "agy" && c.model == "default"),
+            "placeholder agy row was superseded"
+        );
+    }
+
+    #[test]
+    fn acp_provider_shadowing_http_builtin_skips_models_dev_and_live_http_rows() {
+        let ps = vec![ConfiguredProvider {
+            name: "zen".into(),
+            catalog_key: "opencode".into(),
+            configured_model: None,
+            free_only: false,
+            is_acp: true,
+        }];
+        let live = HashMap::from([("zen".to_string(), vec!["stale-http-model".to_string()])]);
+        let out = choices_from(&ps, Some(&catalog()), &live, &HashMap::new());
+        assert_eq!(out.len(), 1, "only fallback row, no HTTP catalog rows");
+        assert_eq!(out[0].model, "default");
     }
 }

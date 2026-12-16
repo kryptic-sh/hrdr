@@ -27,7 +27,7 @@ pub const DEFAULT_ACP_INIT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_ACP_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Configuration describing how to spawn an ACP stdio server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AcpServerSpec {
     /// Logical provider name (for example `"agy"` or `"claude-acp"`).
     pub name: String,

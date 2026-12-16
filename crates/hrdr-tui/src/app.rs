@@ -342,6 +342,17 @@ pub(crate) enum TurnMsg {
         source: hrdr_agent::CatalogSource,
         warning: Option<String>,
     },
+    /// An async ACP model probe finished for one or more ACP providers.
+    /// Successful/completed probes populate the session cache even if the
+    /// picker closed in the meantime; the open picker is updated only when
+    /// `generation` still matches.
+    AcpModelCatalog {
+        generation: u64,
+        discovered: Vec<(
+            hrdr_agent::acp::AcpServerSpec,
+            Vec<hrdr_agent::acp::AcpModelInfo>,
+        )>,
+    },
     /// `@file` completion index built off-thread for `cwd` — each entry is
     /// `(path, lowercase_path)`, the lowercase half precomputed by the builder.
     FileIndex(std::path::PathBuf, Vec<(String, String)>),
@@ -714,9 +725,22 @@ pub(crate) struct App {
     pub(crate) model_gen: u64,
     /// Whether an async ChatGPT catalog load is in flight for the open picker.
     pub(crate) model_loading: bool,
+    /// Whether an async ACP model probe is in flight for the open picker.
+    pub(crate) acp_model_loading: bool,
     /// Provenance of the rows currently shown (fresh / stale / built-in
     /// fallback), rendered separately from the startup guidance.
     pub(crate) model_source: Option<hrdr_agent::CatalogSource>,
+    /// Entitled ChatGPT models loaded for the current picker session, retained
+    /// so a concurrent ACP probe result does not clobber them (or vice versa).
+    pub(crate) model_chatgpt: Vec<hrdr_agent::ChatGptModel>,
+    /// Optional single-provider filter active on the open `/model` picker.
+    pub(crate) model_filter_provider: Option<hrdr_agent::ProviderName>,
+    /// Session-scoped in-memory cache of dynamically probed ACP models keyed by
+    /// [`hrdr_agent::acp::AcpServerSpec`], so reopening `/model` is instant.
+    pub(crate) acp_model_cache: std::collections::HashMap<
+        hrdr_agent::acp::AcpServerSpec,
+        Vec<hrdr_agent::acp::AcpModelInfo>,
+    >,
     /// A launch message held while the refused-default picker is open. Sending it
     /// first would put the turn on the identity the account just refused; it goes
     /// out when a model switch lands, or back to the input box on cancel.
@@ -1215,7 +1239,11 @@ impl App {
             model_selector: None,
             model_gen: 0,
             model_loading: false,
+            acp_model_loading: false,
             model_source: None,
+            model_chatgpt: Vec::new(),
+            model_filter_provider: None,
+            acp_model_cache: std::collections::HashMap::new(),
             held_startup_input: None,
             session_selector: None,
             session_rows: None,
@@ -3541,6 +3569,7 @@ impl App {
                 self.launch_overrides.apply(&mut cfg);
                 self.apply_runtime_config(&cfg, &hrdr_app::UiConfig::load());
                 self.cfg = cfg;
+                self.acp_model_cache.clear();
                 self.system(if manual {
                     hrdr_app::RELOAD_MANUAL_MSG.to_string()
                 } else {
@@ -4395,6 +4424,10 @@ impl App {
                 source,
                 warning,
             } => self.apply_catalog_result(generation, models, source, warning),
+            TurnMsg::AcpModelCatalog {
+                generation,
+                discovered,
+            } => self.apply_acp_catalog_result(generation, discovered),
             TurnMsg::ConfigChanged => self.maybe_reload_config(),
             TurnMsg::StatusLine(generation, result) => {
                 // A failure the reader has not been told about becomes a notice:

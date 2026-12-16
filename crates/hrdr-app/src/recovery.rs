@@ -143,13 +143,8 @@ mod tests {
             "openai".to_string(),
             ProviderConfig {
                 base_url: "https://api.openai.com/v1".to_string(),
-                key_env: None,
-                api_key: None,
                 model: Some("dall-e-3".to_string()),
-                remote: None,
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         let config = AgentConfig {

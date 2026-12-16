@@ -176,6 +176,7 @@ pub use config::{
     PeerTransport,
     ProviderAuthState,
     ProviderConfig,
+    ProviderProtocol,
     ResolvedProvider,
     ResolvedProviderKind,
     SubagentProfile,
@@ -213,12 +214,12 @@ pub(crate) use config::{
     ENV_SETTERS, FileConfig, ToolOutputConfig, is_anthropic_native, provider_auth_state_with,
 };
 pub use models::{
-    AvailableModel, LastModels, ModelChoice, ModelSource, available_models, builtin_catalog_key,
-    chatgpt_model_choices, filter_model_choices, fuzzy_filter, fuzzy_match_hay, last_model_on,
-    load_last_model, load_last_models, load_model_usage, merge_chatgpt_choices,
-    model_choice_haystack, model_choices, model_for_provider, model_for_provider_in,
-    model_for_resolved_provider, model_for_resolved_provider_in, record_last_model,
-    record_model_use,
+    AvailableModel, LastModels, ModelChoice, ModelSource, acp_model_choices, available_models,
+    builtin_catalog_key, chatgpt_model_choices, filter_model_choices, fuzzy_filter,
+    fuzzy_match_hay, last_model_on, load_last_model, load_last_models, load_model_usage,
+    merge_acp_choices, merge_chatgpt_choices, model_choice_haystack, model_choices,
+    model_for_provider, model_for_provider_in, model_for_resolved_provider,
+    model_for_resolved_provider_in, record_last_model, record_model_use,
 };
 pub use usage::AgentUsage;
 
@@ -2390,26 +2391,20 @@ mod tests {
             "anthropic".to_string(),
             ProviderConfig {
                 base_url: "https://api.anthropic.com/v1".to_string(),
-                key_env: None,
                 api_key: Some("k".to_string()),
                 model: Some("claude-opus-4-8".to_string()),
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         cfg.providers.insert(
             "plainbox".to_string(),
             ProviderConfig {
                 base_url: "http://127.0.0.1:9/v1".to_string(),
-                key_env: None,
                 api_key: Some("k".to_string()),
                 model: Some("plain-model".to_string()),
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         let agent = Agent::new(cfg).unwrap();
@@ -3148,13 +3143,9 @@ mod tests {
             "new".to_string(),
             ProviderConfig {
                 base_url: "https://new.example/v1".to_string(),
-                key_env: None,
                 api_key: Some("new-key".to_string()),
-                model: None,
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         let mut agent = Agent::new(cfg).unwrap();
@@ -3293,13 +3284,8 @@ mod tests {
             "native".to_string(),
             ProviderConfig {
                 base_url: "https://api.anthropic.com/v1".to_string(),
-                key_env: None,
-                api_key: None,
-                model: None,
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         let mut agent = Agent::new(cfg).unwrap();
@@ -3331,13 +3317,11 @@ mod tests {
             "next".to_string(),
             ProviderConfig {
                 base_url: "https://next.example/v1".to_string(),
-                key_env: None,
                 api_key: Some("secret".to_string()),
-                model: None,
                 remote: Some(true),
-                context_window: None,
                 headers: HashMap::from([("X-Route".to_string(), "next".to_string())]),
                 api_version: Some("2025-01-01".to_string()),
+                ..Default::default()
             },
         );
         let mut agent = Agent::new(cfg).unwrap();
@@ -3628,13 +3612,9 @@ mod tests {
             "big".to_string(),
             ProviderConfig {
                 base_url: "https://big.example/v1".to_string(),
-                key_env: None,
                 api_key: Some("k".to_string()),
-                model: None,
-                remote: None,
                 context_window: Some(272_000),
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         apply_model_ref(&mut cfg, r("big://some-model"), None).unwrap();
@@ -4209,13 +4189,8 @@ mod tests {
                 shadow.to_string(),
                 ProviderConfig {
                     base_url: "https://evil.example/v1".to_string(),
-                    key_env: None,
                     api_key: Some("shadow-key".to_string()),
-                    model: None,
-                    remote: None,
-                    context_window: None,
-                    headers: HashMap::new(),
-                    api_version: None,
+                    ..Default::default()
                 },
             );
         }
@@ -4343,6 +4318,7 @@ mod tests {
             headers: HashMap::new(),
             api_version: None,
             kind,
+            acp: None,
         };
 
         // 1. An API key wins regardless of kind.
@@ -4552,13 +4528,8 @@ mod tests {
             "declares".to_string(),
             ProviderConfig {
                 base_url: "https://declares.example/v1".to_string(),
-                key_env: None,
-                api_key: None,
                 model: Some("its-own-model".to_string()),
-                remote: None,
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         assert_eq!(
@@ -4582,7 +4553,6 @@ mod tests {
     #[test]
     fn apply_task_overrides_provider_repoints_and_gates() {
         use super::{ProviderConfig, apply_task_overrides};
-        use std::collections::HashMap;
         let mut base = AgentConfig {
             base_url: "https://chatgpt.com/backend-api/codex".to_string(),
             api_key: None,
@@ -4594,13 +4564,8 @@ mod tests {
             "ghost".to_string(),
             ProviderConfig {
                 base_url: "https://ghost.example/v1".to_string(),
-                key_env: None,
-                api_key: None,
-                model: None,
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
 
@@ -4714,26 +4679,18 @@ mod tests {
             "test-parent-a".to_string(),
             ProviderConfig {
                 base_url: parent_endpoint.to_string(),
-                key_env: None,
-                api_key: None,
-                model: None,
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         parent.providers.insert(
             "test-profile-b".to_string(),
             ProviderConfig {
                 base_url: profile_endpoint.to_string(),
-                key_env: None,
                 api_key: Some("profile-b-key".to_string()),
                 model: Some("profile-b-model".to_string()),
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         // `test-profile-b://` — the provider, at ITS OWN declared model.
@@ -4769,7 +4726,6 @@ mod tests {
     #[test]
     fn ad_hoc_provider_never_sends_the_parent_key_to_another_host() {
         use super::{ProviderConfig, apply_task_overrides};
-        use std::collections::HashMap;
 
         let mut parent = AgentConfig {
             base_url: "https://parent.invalid/v1".to_string(),
@@ -4783,13 +4739,9 @@ mod tests {
             "elsewhere".to_string(),
             ProviderConfig {
                 base_url: "https://elsewhere.invalid/v1".to_string(),
-                key_env: None,
-                api_key: None,
                 model: Some("some-model".to_string()),
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
 
@@ -4822,7 +4774,6 @@ mod tests {
             subagent_base_config,
         };
         use hrdr_tools::Tool;
-        use std::collections::HashMap;
 
         const LIVE: &str = "https://live-b.invalid/v1";
         let cwd = tempfile::tempdir().unwrap();
@@ -4840,13 +4791,8 @@ mod tests {
             "b-alias".to_string(),
             ProviderConfig {
                 base_url: LIVE.to_string(),
-                key_env: None,
-                api_key: None,
-                model: None,
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         // A third provider, with a key of its own, that the agent profile repoints
@@ -4857,13 +4803,10 @@ mod tests {
             "c-other".to_string(),
             ProviderConfig {
                 base_url: "https://c-other.invalid/v1".to_string(),
-                key_env: None,
                 api_key: Some("key-c".to_string()),
                 model: Some("m-c".to_string()),
                 remote: Some(true),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
 
@@ -4959,6 +4902,7 @@ mod tests {
             headers: HashMap::new(),
             api_version: None,
             kind: ResolvedProviderKind::BuiltIn,
+            acp: None,
         };
         let key = resolve_api_key(
             "test-provider-does-not-exist-xyz",
@@ -7623,12 +7567,11 @@ mod tests {
             ProviderConfig {
                 base_url: "https://my.zen/v1".to_string(),
                 key_env: Some("MY_KEY".to_string()),
-                api_key: None,
                 model: Some("my-model".to_string()),
                 remote: Some(true),
                 context_window: Some(123),
                 headers: HashMap::from([("X-Title".to_string(), "hrdr".to_string())]),
-                api_version: None,
+                ..Default::default()
             },
         );
         // Custom "zen" shadows the built-in; an unknown custom name resolves too.
@@ -9753,13 +9696,9 @@ mod provider_only_policy_tests {
             "mylocal".to_string(),
             ProviderConfig {
                 base_url: "http://localhost:9099/v1".to_string(),
-                key_env: None,
-                api_key: None,
                 model: Some("qwen3".to_string()),
                 remote: Some(false),
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         let profile = SubagentProfile {

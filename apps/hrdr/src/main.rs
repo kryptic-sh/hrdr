@@ -675,7 +675,10 @@ async fn startup_checks(config: &AgentConfig, listing: bool) -> Result<(), Start
             eprintln!("{w}");
         }
     }
-    if !listing && resolved.reference().model() == hrdr_agent::PLACEHOLDER_MODEL {
+    if !listing
+        && !resolved.is_acp()
+        && resolved.reference().model() == hrdr_agent::PLACEHOLDER_MODEL
+    {
         let probe = hrdr_llm::Client::new(
             resolved.base_url().to_string(),
             resolved.api_key().map(str::to_string),
@@ -1463,6 +1466,9 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
     // on the same machine and answers in milliseconds.
     let mut config = config;
     if config.context_window.is_none()
+        && config
+            .resolve_acp_provider(config.model.provider().as_str())
+            .is_none()
         && config.base_url != hrdr_agent::CHATGPT_CODEX_BASE_URL
         && hrdr_agent::context_window_for(
             Some(config.model.provider().as_str()),
@@ -2324,13 +2330,8 @@ mod cli_tests {
             "declares".to_string(),
             hrdr_agent::ProviderConfig {
                 base_url: "https://declares.example/v1".to_string(),
-                key_env: None,
-                api_key: None,
                 model: Some("its-own-model".to_string()),
-                remote: None,
-                context_window: None,
-                headers: std::collections::HashMap::new(),
-                api_version: None,
+                ..Default::default()
             },
         );
         let declares: ModelSpec = "declares://".parse().unwrap();
@@ -2383,13 +2384,7 @@ mod cli_tests {
             "myserver".to_string(),
             ProviderConfig {
                 base_url: "http://localhost:1234/v1".to_string(),
-                key_env: None,
-                api_key: None,
-                model: None,
-                remote: None,
-                context_window: None,
-                headers: Default::default(),
-                api_version: None,
+                ..Default::default()
             },
         );
         let spec: hrdr_agent::ModelSpec = "myserver://qwen".parse().unwrap();
@@ -2619,5 +2614,33 @@ mod retention_cli_tests {
         let mut ui = UiConfig::default();
         super::apply_ui_flags(&mut ui, &cli);
         assert!(!ui.thinking);
+    }
+
+    #[tokio::test]
+    async fn cli_model_flag_resolves_builtin_and_custom_acp_providers_without_api_key() {
+        let cli = Cli::try_parse_from(["hrdr", "--model", "agy://gemini-4-neon-high"]).unwrap();
+        let spec: hrdr_agent::ModelSpec = cli.model.as_deref().unwrap().parse().unwrap();
+        let mut cfg = hrdr_agent::AgentConfig::default();
+        let identity = super::settle_identity(&hrdr_agent::LastModels::default(), &[spec], &cfg)
+            .expect("agy://gemini-4-neon-high settles");
+        assert_eq!(identity.to_string(), "agy://gemini-4-neon-high");
+
+        let resolved = cfg
+            .resolve_provider(identity.provider().as_str())
+            .expect("built-in agy preset resolves");
+        assert!(resolved.acp.is_some());
+        assert!(!resolved.remote);
+        assert_ne!(
+            hrdr_agent::provider_auth_state("agy", &resolved, None, None),
+            hrdr_agent::ProviderAuthState::Missing
+        );
+
+        cfg.model = identity;
+        cfg.base_url = resolved.base_url;
+        cfg.api_key = None;
+        assert!(
+            super::startup_checks(&cfg, false).await.is_ok(),
+            "startup_checks passes for ACP provider without API key or HTTP probe"
+        );
     }
 }

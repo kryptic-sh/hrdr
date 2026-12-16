@@ -1392,7 +1392,7 @@ impl Agent {
     /// which says nothing about the endpoint and everything about the missing
     /// credential.
     pub fn has_credential(&self) -> bool {
-        if self.resolved.kind() == ResolvedProviderKind::ChatGptOAuth {
+        if self.resolved.kind() == ResolvedProviderKind::ChatGptOAuth || self.resolved.is_acp() {
             return true;
         }
         self.resolved.api_key().is_some()
@@ -1435,6 +1435,9 @@ impl Agent {
     }
 
     pub async fn probe_context_window(&self) -> Option<u32> {
+        if self.resolved.is_acp() {
+            return None;
+        }
         if let Some(n) = self.client.context_window().await {
             return Some(n);
         }
