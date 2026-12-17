@@ -51,10 +51,12 @@ phase file says what is intended, in what order, and what is still open; the
   `task_release` tool (`{ id?, all? }`), the sub-agent retention reminder on
   `BackgroundKind::Task` deliveries, and view-only restored-row pane fallback
   when a viewed sub-agent is released
-- [12 — Remote control hub (`/remote-control`)](12-remote-control.md) — planned
-  (2026-12-16) — central `hrdr hub` on an always-on machine with outbound Noise
-  IK/WSS links from `hrdr` sessions, HTTP/WebSocket API, and embedded web/mobile
-  PWA for unified `/remote-control` across all machines
+- 12 — Remote control hub (`/remote-control`) — shipped 2026-12-17 — outbound
+  Noise IK + Ed25519-signed `HubClient` protocol with pinned `InstallKey`
+  verification, `/remote-control [on|off|status]` + `--remote-control` + `[hub]`
+  config, central `hrdr hub` (`HubServer`) with multi-machine session registry,
+  bounded replay buffers, HTTP/1.1 + SSE API with bearer and `--tailscale-auth`
+  modes, and embedded zero-CDN Web / Mobile PWA (`/`, `/manifest.webmanifest`)
 - 13 — ACP providers & models in `hrdr` — shipped 2026-12-16 — ACP v1 stdio
   JSON-RPC 2.0 client (`AcpClient`), built-in presets (`agy`, `opencode-acp`,
   `gemini-acp`, `claude-acp`, `codex-acp`, `command-code-acp`) and custom

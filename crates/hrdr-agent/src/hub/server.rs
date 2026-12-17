@@ -63,6 +63,16 @@ const HUB_HTTP_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum time allowed for a connecting node to finish the Noise IK handshake.
 const HUB_NODE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Embedded single-file Web / Mobile PWA shell served at `GET /` and `GET /index.html`.
+const HUB_PWA_HTML: &str = include_str!("pwa.html");
+
+/// Embedded PWA web app manifest served at `GET /manifest.webmanifest`.
+const HUB_WEBMANIFEST_JSON: &str = include_str!("manifest.webmanifest");
+
+/// Strict Content-Security-Policy for the embedded PWA (zero external origins).
+const HUB_PWA_CSP: &str =
+    "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'";
+
 /// Client authentication mode for the hub's HTTP/SSE API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubHttpAuth {
@@ -701,6 +711,8 @@ struct ApprovalReplyRequest {
 }
 
 enum Route {
+    PwaIndex,
+    PwaManifest,
     Health,
     Sessions,
     SessionStream {
@@ -723,6 +735,12 @@ enum Route {
 }
 
 fn match_route(path: &str) -> Result<Option<Route>, ()> {
+    if path == "/" || path == "/index.html" {
+        return Ok(Some(Route::PwaIndex));
+    }
+    if path == "/manifest.webmanifest" {
+        return Ok(Some(Route::PwaManifest));
+    }
     if path == "/api/health" {
         return Ok(Some(Route::Health));
     }
@@ -887,14 +905,57 @@ async fn handle_http_connection(
         }
     };
 
-    // `/api/health` is intentionally lightweight and unauthenticated (no secrets/sessions).
-    if matches!(route, Route::Health) {
-        if method != "GET" {
-            send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed").await?;
+    // Static PWA shell, webmanifest, and `/api/health` are intentionally
+    // unauthenticated (no secrets or session data); all `/api/*` data endpoints
+    // remain strictly authenticated below.
+    match route {
+        Route::PwaIndex => {
+            if method != "GET" {
+                send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed")
+                    .await?;
+                return Ok(());
+            }
+            send_static_response(
+                &mut stream,
+                "text/html; charset=utf-8",
+                &[
+                    ("Content-Security-Policy", HUB_PWA_CSP),
+                    ("X-Content-Type-Options", "nosniff"),
+                    ("Cache-Control", "no-cache"),
+                ],
+                HUB_PWA_HTML.as_bytes(),
+            )
+            .await?;
             return Ok(());
         }
-        send_json_response(&mut stream, 200, "OK", &json!({ "ok": true })).await?;
-        return Ok(());
+        Route::PwaManifest => {
+            if method != "GET" {
+                send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed")
+                    .await?;
+                return Ok(());
+            }
+            send_static_response(
+                &mut stream,
+                "application/manifest+json; charset=utf-8",
+                &[
+                    ("X-Content-Type-Options", "nosniff"),
+                    ("Cache-Control", "no-cache"),
+                ],
+                HUB_WEBMANIFEST_JSON.as_bytes(),
+            )
+            .await?;
+            return Ok(());
+        }
+        Route::Health => {
+            if method != "GET" {
+                send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed")
+                    .await?;
+                return Ok(());
+            }
+            send_json_response(&mut stream, 200, "OK", &json!({ "ok": true })).await?;
+            return Ok(());
+        }
+        _ => {}
     }
 
     let query_token = query.and_then(|q| extract_query_param(q, "token"));
@@ -909,7 +970,11 @@ async fn handle_http_connection(
     }
 
     let expected_method = match route {
-        Route::Health | Route::Sessions | Route::SessionStream { .. } => "GET",
+        Route::PwaIndex
+        | Route::PwaManifest
+        | Route::Health
+        | Route::Sessions
+        | Route::SessionStream { .. } => "GET",
         Route::SessionPrompt { .. }
         | Route::SessionCancel { .. }
         | Route::SessionAsk { .. }
@@ -962,7 +1027,7 @@ async fn handle_http_connection(
     };
 
     match route {
-        Route::Health => unreachable!("handled above"),
+        Route::PwaIndex | Route::PwaManifest | Route::Health => unreachable!("handled above"),
         Route::Sessions => {
             let summaries = state.list_sessions();
             let value = serde_json::to_value(&summaries)
@@ -1309,6 +1374,25 @@ fn percent_decode(input: &str) -> Result<String, ()> {
         }
     }
     String::from_utf8(out).map_err(|_| ())
+}
+
+async fn send_static_response(
+    stream: &mut TcpStream,
+    content_type: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+) -> io::Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in extra_headers {
+        let _ = write!(&mut head, "{name}: {value}\r\n");
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.flush().await
 }
 
 async fn send_json_error(
@@ -1846,5 +1930,86 @@ mod tests {
         let sessions: Vec<HubSessionSummary> = resp.json().await.expect("sessions json");
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].session_id, "sess-allowed");
+    }
+
+    #[tokio::test]
+    async fn hub_serves_embedded_pwa_and_webmanifest_with_security_headers() {
+        let token = generate_hub_bearer_token();
+        let hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(loopback_addr(), loopback_addr(), HubHttpAuth::Bearer(token)),
+        )
+        .await
+        .expect("start hub server");
+
+        let http = http_client();
+        let base_url = format!("http://{}", hub.http_addr());
+
+        for path in ["/", "/index.html"] {
+            let resp = http
+                .get(format!("{base_url}{path}"))
+                .send()
+                .await
+                .expect("GET PWA shell");
+            assert_eq!(resp.status().as_u16(), 200, "path={path}");
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(
+                ct.starts_with("text/html"),
+                "expected text/html for {path}, got {ct:?}"
+            );
+            let csp = resp
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert_eq!(csp, HUB_PWA_CSP);
+            let nosniff = resp
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert_eq!(nosniff, "nosniff");
+
+            let body = resp.text().await.expect("PWA html body");
+            assert!(body.contains("hrdr hub"), "missing title in {path}");
+            assert!(
+                body.contains("/api/sessions"),
+                "missing /api/sessions call in {path}"
+            );
+        }
+
+        let manifest_resp = http
+            .get(format!("{base_url}/manifest.webmanifest"))
+            .send()
+            .await
+            .expect("GET /manifest.webmanifest");
+        assert_eq!(manifest_resp.status().as_u16(), 200);
+        let manifest_ct = manifest_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            manifest_ct.starts_with("application/manifest+json"),
+            "expected application/manifest+json, got {manifest_ct:?}"
+        );
+        let manifest_json: Value = manifest_resp
+            .json()
+            .await
+            .expect("valid manifest.webmanifest JSON");
+        assert_eq!(manifest_json["display"], "standalone");
+        assert_eq!(manifest_json["name"], "hrdr hub");
+
+        // Non-GET methods on static PWA routes are rejected with 405.
+        let post_root = http
+            .post(format!("{base_url}/"))
+            .send()
+            .await
+            .expect("POST /");
+        assert_eq!(post_root.status().as_u16(), 405);
     }
 }

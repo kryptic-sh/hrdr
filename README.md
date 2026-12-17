@@ -1096,6 +1096,23 @@ Turn local messaging off with `session_messaging = false` in config or
 cross-machine pairing, attachment bounds, cross-harness adapters, and security
 model.
 
+### Remote control (`hrdr hub`)
+
+Run `hrdr hub` on an always-on machine (for example behind `tailscale serve`
+with `--tailscale-auth`, or with a `--token` / auto-generated bearer token) to
+view and control live `hrdr` sessions across all of your machines from a single
+desktop or mobile browser. `hrdr hub` serves both the HTTP/1.1 + SSE API
+(`/api/sessions`, `/api/sessions/:id/stream`, `prompt`, `cancel`, `ask`,
+`approval`) and an embedded, zero-CDN Web / Mobile PWA at `/` and
+`/manifest.webmanifest`.
+
+Each `hrdr` session connects **outbound** to the hub over TCP + mutual Noise IK
+with a pinned hub `InstallKey` configured under `[hub]` in `config.toml` (as
+printed by `hrdr hub` on startup), and verifies Ed25519 signatures on every
+inbound `Origin::User` command. Enable per session with
+`/remote-control [on|off|status]` or `--remote-control` (or
+`auto_connect = true` under `[hub]`).
+
 ### Asking the user
 
 The main agent has an **`ask` tool** for putting a question with 2–5 options in

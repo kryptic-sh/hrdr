@@ -8,6 +8,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Remote control hub (`hrdr hub`, `/remote-control`, Plan 12).** Added the
+  outbound Noise IK + Ed25519-signed remote-control protocol (`HubClient`,
+  `HubFrame`, `HubEventEnvelope`, `SignedHubCommand`) with pinned hub
+  `InstallKey` verification so `Origin::User` control commands (`prompt`,
+  `steer`, `cancel`, `ask_reply`, `approval_reply`) stay strictly separated from
+  untrusted peer messaging; `/remote-control [on|off|status]`,
+  `--remote-control`, and `[hub]` config (`addr`, `public_key`,
+  `noise_public_key`, `fingerprint`, `auto_connect`); the central `hrdr hub`
+  server (`HubServer`, `hrdr hub`) with multi-machine session registry, bounded
+  per-session replay buffers, offline session retention, optional `--allow-node`
+  Noise key allowlisting, and HTTP/1.1 + SSE API (`/api/health`,
+  `/api/sessions`, `/api/sessions/:id/stream`, `prompt`, `cancel`, `ask`,
+  `approval`) supporting constant-time bearer token auth and loopback
+  `--tailscale-auth` (`Tailscale-User-Login`); and an embedded, zero-CDN
+  dark-themed Web / Mobile PWA (`GET /`, `/index.html`, `/manifest.webmanifest`)
+  served directly by `hrdr hub`. (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`, `apps/hrdr`).
 - **Peer and remote `session_rename`.** Extended `session_rename`
   (`RenameSessionTool`) with optional `session_id`, `cwd`, and `peer` parameters
   to send signed `application/vnd.hrdr.session-rename+json`
