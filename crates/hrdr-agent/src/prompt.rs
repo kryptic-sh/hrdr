@@ -451,7 +451,10 @@ pub fn environment_section(
         // Local date: models otherwise guess from their training cutoff and get
         // it wrong in changelog dates, copyright headers, and anything
         // date-relative. Re-rendered each session (and on /clear).
-        format!("- Date: {}", chrono::Local::now().format("%Y-%m-%d")),
+        format!(
+            "- Date: {}",
+            jiff::ZonedDateTime::now().strftime("%Y-%m-%d")
+        ),
     ];
     // Name the shell the `shell` tool runs, so the model writes for it — but only
     // when the agent actually has a shell (a read-only agent gets no line).
@@ -3730,7 +3733,7 @@ mod tests {
         // The date rides the trailing environment block now.
         let p = render_system(&tools, false).unwrap()
             + &environment_section(true, Path::new("/tmp/x"), &tools, test_limits());
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
         assert!(p.contains(&format!("- Date: {today}")), "{p}");
     }
 

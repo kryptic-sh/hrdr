@@ -1733,7 +1733,7 @@ fn flatten_tool_protocol(messages: &[ChatMessage]) -> Vec<ChatMessage> {
 const USER_TIMESTAMP_FMT: &str = "%Y-%m-%d %H:%M:%S %:z";
 
 fn timestamped_user_message(text: impl Into<String>) -> ChatMessage {
-    let now = chrono::Local::now().format(USER_TIMESTAMP_FMT);
+    let now = jiff::ZonedDateTime::now().strftime(USER_TIMESTAMP_FMT);
     ChatMessage::user(format!("[{now}] {}", text.into()))
 }
 
@@ -1751,7 +1751,7 @@ pub fn strip_user_timestamp(content: &str) -> &str {
     let Some(close) = rest.find("] ") else {
         return content;
     };
-    if chrono::DateTime::parse_from_str(&rest[..close], USER_TIMESTAMP_FMT).is_ok() {
+    if jiff::Timestamp::strptime(USER_TIMESTAMP_FMT, &rest[..close]).is_ok() {
         &rest[close + 2..]
     } else {
         content
@@ -9057,6 +9057,27 @@ mod tests {
         assert_eq!(
             strip_user_timestamp("[2026-13-99] nope"),
             "[2026-13-99] nope"
+        );
+        // Existing sessions written by chrono use `YYYY-MM-DD HH:MM:SS ±HH:MM`
+        // and must continue to strip cleanly across positive, negative, UTC,
+        // and half-hour offsets.
+        for legacy in [
+            "[2026-07-16 14:30:05 +08:00] legacy east",
+            "[2026-07-16 02:30:05 -04:00] legacy west",
+            "[2026-07-16 06:30:05 +00:00] legacy utc",
+            "[2026-07-16 12:00:05 +05:30] legacy india",
+        ] {
+            let expected = legacy.split_once("] ").unwrap().1;
+            assert_eq!(strip_user_timestamp(legacy), expected, "{legacy}");
+        }
+        // Missing offset or trailing garbage inside brackets is not stripped.
+        assert_eq!(
+            strip_user_timestamp("[2026-07-16 14:30:05] no offset"),
+            "[2026-07-16 14:30:05] no offset"
+        );
+        assert_eq!(
+            strip_user_timestamp("[2026-07-16 14:30:05 +08:00 extra] bad"),
+            "[2026-07-16 14:30:05 +08:00 extra] bad"
         );
     }
 

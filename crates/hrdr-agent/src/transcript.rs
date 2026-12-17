@@ -10,7 +10,7 @@
 //! lossy rebuild from the chat messages.
 
 use crate::AgentEvent;
-use chrono::{DateTime, Local};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,7 +49,7 @@ pub struct Entry {
     pub kind: EntryKind,
     /// When this entry was added, stored as unix seconds.
     #[serde(with = "unix_time")]
-    pub time: DateTime<Local>,
+    pub time: Timestamp,
     /// Precomputed hash of the content fields that affect rendering (excludes
     /// timestamps and `took_ms`).
     /// Computed on construction and refreshed on mutation. Never serialized.
@@ -109,19 +109,19 @@ pub enum EntryKind {
 }
 
 impl Entry {
-    /// An entry stamped with the current local time.
+    /// An entry stamped with the current time.
     pub fn now(kind: EntryKind) -> Self {
         let content_hash = Self::kind_hash(&kind);
         Self {
             kind,
-            time: Local::now(),
+            time: Timestamp::now(),
             content_hash,
             id: EntryId::fresh(),
         }
     }
 
     /// An entry stamped with an explicit time (restoring, or in tests).
-    pub fn at(kind: EntryKind, time: DateTime<Local>) -> Self {
+    pub fn at(kind: EntryKind, time: Timestamp) -> Self {
         let content_hash = Self::kind_hash(&kind);
         Self {
             kind,
@@ -296,35 +296,32 @@ pub fn settle_restored_entries_with_reason(entries: &mut [Entry], reason: Option
     settled_tools
 }
 
-/// A unix-second timestamp as a local time, falling back to `fallback` for a
-/// value chrono can't represent — a corrupt file shouldn't wrap into a
-/// plausible pre-epoch date (which `as i64` would do), nor panic.
-pub fn time_from_unix(secs: i64, fallback: DateTime<Local>) -> DateTime<Local> {
-    DateTime::from_timestamp(secs, 0)
-        .map(|utc| utc.with_timezone(&Local))
-        .unwrap_or(fallback)
+/// A unix-second timestamp, falling back to `fallback` for a value `jiff`
+/// can't represent — a corrupt file shouldn't wrap into a plausible pre-epoch
+/// date (which `as i64` would do), nor panic.
+pub fn time_from_unix(secs: i64, fallback: Timestamp) -> Timestamp {
+    Timestamp::from_second(secs).unwrap_or(fallback)
 }
 
-/// A `SystemTime` as a local timestamp. The agent domain has no chrono, so a
-/// turn's wall-clock start ([`crate::TurnStats::started_at`]) crosses over as
-/// a `SystemTime` and is rendered here.
-pub fn time_from_system(t: std::time::SystemTime) -> DateTime<Local> {
-    DateTime::<Local>::from(t)
+/// A `SystemTime` as a [`Timestamp`]. The agent domain uses `SystemTime` for
+/// turn wall-clock start ([`crate::TurnStats::started_at`]) and converts it
+/// here.
+pub fn time_from_system(t: std::time::SystemTime) -> Timestamp {
+    Timestamp::try_from(t).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
-/// `DateTime<Local>` as unix seconds, for [`Entry`]'s `time` field.
+/// [`Timestamp`] as unix seconds, for [`Entry`]'s `time` field.
 mod unix_time {
-    use chrono::{DateTime, Local, TimeZone};
+    use jiff::Timestamp;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S: Serializer>(t: &DateTime<Local>, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_i64(t.timestamp())
+    pub fn serialize<S: Serializer>(t: &Timestamp, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_i64(t.as_second())
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Local>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Timestamp, D::Error> {
         let secs = i64::deserialize(d)?;
-        let epoch = Local.timestamp_opt(0, 0).unwrap();
-        Ok(super::time_from_unix(secs, epoch))
+        Ok(super::time_from_unix(secs, Timestamp::UNIX_EPOCH))
     }
 }
 
@@ -664,7 +661,7 @@ pub fn apply_event(transcript: &mut Vec<Entry>, ev: &AgentEvent) -> TranscriptMu
                     ok: true,
                     done: false,
                 },
-                chrono::Local::now(),
+                Timestamp::now(),
             ));
             mutation.include(Some(index));
         }
@@ -765,7 +762,7 @@ pub(crate) fn finish_open_reasoning_at(transcript: &mut [Entry]) -> Option<usize
         ..
     } = &mut entry.kind
     {
-        let ms = (chrono::Local::now() - opened_at).num_milliseconds();
+        let ms = Timestamp::now().duration_since(opened_at).as_millis();
         *took = Some(ms.max(0) as u64);
         return Some(index);
     }
@@ -811,7 +808,7 @@ mod tests {
     fn entry_identity_is_process_local_and_not_serialized() {
         let entry = Entry::at(
             EntryKind::Assistant("hello".into()),
-            time_from_unix(1_700_000_000, Local::now()),
+            time_from_unix(1_700_000_000, Timestamp::now()),
         );
         let clone = entry.clone();
         let other = Entry::assistant("hello");

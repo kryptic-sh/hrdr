@@ -29,7 +29,7 @@ pub fn export_conversation(
     let path = match file {
         Some(f) => crate::resolve_under(cwd, f),
         None => {
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
             let ext = if json { "json" } else { "md" };
             cwd.join(format!("hrdr-transcript-{stamp}.{ext}"))
         }

@@ -3189,7 +3189,7 @@ mod tests {
     /// save/resume cycles (the Task 6 diagnostics invariant).
     #[test]
     fn async_warning_notices_do_not_persist_or_accrete() {
-        let t = crate::time_from_unix(1_700_000_000, chrono::Local::now());
+        let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
         let mut s = state("Chat", "/tmp/p");
         s.transcript = vec![
             Entry::at(EntryKind::User("hi".into()), t),
@@ -3308,7 +3308,7 @@ mod tests {
             let mut st = state("Round Trip", &cwd);
             // Entry times persist as whole unix seconds; use one so the
             // comparison below isn't defeated by dropped sub-second precision.
-            let t = crate::time_from_unix(1_700_000_000, chrono::Local::now());
+            let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
             st.transcript = vec![
                 Entry::at(EntryKind::User("hi".into()), t),
                 Entry::at(
@@ -3404,7 +3404,7 @@ mod tests {
     /// would then render one restored message as another.
     #[test]
     fn restoring_rebuilds_the_render_hashes() {
-        let t = crate::time_from_unix(1_700_000_000, chrono::Local::now());
+        let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
         let raw = SessionState {
             transcript: vec![
                 // As they arrive from serde: content present, hash zeroed.
@@ -6494,7 +6494,7 @@ mod roundtrip_audit {
     /// load is an assignment"), so it gets an explicit test rather than trust.
     #[test]
     fn state_to_json_to_state_is_lossless_except_for_the_transcript() {
-        let t = crate::time_from_unix(1_700_000_000, chrono::Local::now());
+        let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
         let mut assistant = Message::assistant("hello");
         assistant.reasoning_content = Some("secret thoughts".into());
 
@@ -6640,7 +6640,7 @@ mod roundtrip_audit {
     /// the sibling jsonl now).
     #[test]
     fn the_only_lossy_fields_are_the_intended_ones() {
-        let t = crate::time_from_unix(1_700_000_000, chrono::Local::now());
+        let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
         let state = SessionState {
             id: Some("chat".into()),
             transcript: vec![Entry::at(

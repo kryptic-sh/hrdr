@@ -29,9 +29,7 @@ Conventions:
 Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
 tagged on `d6eedc2`):
 
-1. **Dependency cleanup (clear both `deny.toml` RUSTSEC ignores):**
-   - Migrate `chrono` → `jiff` (1.0+) and drop the `RUSTSEC-2026-0543` ignore in
-     `deny.toml` ([details](#replacing-chrono-with-jiff--decided-2026-12-18)).
+1. **Dependency cleanup (clear remaining `deny.toml` RUSTSEC ignore):**
    - Replace `serde_yaml_ng` → pure-Rust `serde-saphyr` (keep `gate.rs`
      recursion/byte caps and strict frontmatter) and drop the
      `RUSTSEC-2024-0449` ignore in `deny.toml`
@@ -825,28 +823,6 @@ still its newest release. `deny.toml` currently ignores it with a reason.
 (removing the C-transpiled `unsafe` code), keeping `gate.rs`'s recursion and
 byte caps and the strict-frontmatter behaviour (`parse_frontmatter`), and drop
 the `RUSTSEC-2024-0449` ignore from `deny.toml`.
-
-## Replacing `chrono` with `jiff` — decided 2026-12-18
-
-- **Migrate `chrono` → `jiff` (1.0+).** (Decided 2026-12-18; queued first.)
-  RUSTSEC-2026-0543 (2026-09-14) marks every chrono version unmaintained, with
-  no patched release. Its maintainer soft-deprecated chrono and chrono-tz in
-  chronotope/chrono#1768 and recommends jiff (1.0 since; the advisory waited for
-  it); the advisory also lists `time`. kryptic-sh/lyr is moving to jiff on the
-  owner's call (2026-11-28); kryptic-sh/infr dropped chrono for the C library's
-  `strftime` instead, since it used one function. Here chrono is a workspace
-  dependency (`clock`) of hrdr-agent, hrdr-app, hrdr-tools and hrdr-tui, used
-  mostly as `chrono::Local::now()` for the date in the system prompt, file name
-  stamps and message timestamps (`USER_TIMESTAMP_FMT`, parsed back with
-  `DateTime::parse_from_str` in hrdr-agent), plus the cron tool's schedule
-  (`tools/cron.rs`, which resolves local times with
-  `with_ymd_and_hms(..).earliest()`). jiff has the same pieces:
-  `jiff::ZonedDateTime::now()`, `strftime`/`strptime`, and DST-aware
-  `TimeZone::to_ambiguous_zoned_datetime(..).earlier()` for the cron case. Check
-  that every format string's `%` specifiers mean the same in jiff (jiff has no
-  `%+` or `%v`, and `%f` and `%Z` differ), and that timestamps already written
-  to sessions still parse. Drop the `RUSTSEC-2026-0543` ignore in `deny.toml`
-  with chrono.
 
 ## Compaction rewrite
 

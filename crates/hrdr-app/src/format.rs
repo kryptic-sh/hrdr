@@ -38,19 +38,16 @@ pub fn fmt_cost_maybe_partial(usd: f64, partial: bool) -> String {
 
 /// Human-friendly elapsed time since `then`, with compound units for the larger
 /// ranges (`now`, `42s ago`, `5m ago`, `1h30m ago`, `2d3h ago`).
-pub fn relative_time(then: chrono::DateTime<chrono::Local>) -> String {
-    relative_time_since(then, chrono::Local::now())
+pub fn relative_time(then: jiff::Timestamp) -> String {
+    relative_time_since(then, jiff::Timestamp::now())
 }
 
 /// [`relative_time`] against a caller-supplied `now`.
 ///
-/// A frame renders many of these, and reading the clock (with its timezone
-/// lookup) per entry is pure waste: take the reading once and pass it in.
-pub fn relative_time_since(
-    then: chrono::DateTime<chrono::Local>,
-    now: chrono::DateTime<chrono::Local>,
-) -> String {
-    let secs = (now - then).num_seconds().max(0);
+/// A frame renders many of these, and reading the clock per entry is pure
+/// waste: take the reading once and pass it in.
+pub fn relative_time_since(then: jiff::Timestamp, now: jiff::Timestamp) -> String {
+    let secs = now.duration_since(then).as_secs().max(0);
     if secs < 5 {
         "now".to_string()
     } else if secs < 60 {
@@ -82,11 +79,8 @@ pub fn relative_time_since(
 /// the string — a formatted timestamp per entry per frame is an allocation (and a
 /// clock read) for a label that changes at most once a minute.
 /// `bucket_agrees_with_the_string_it_stands_for` holds the two in step.
-pub fn relative_time_bucket(
-    then: chrono::DateTime<chrono::Local>,
-    now: chrono::DateTime<chrono::Local>,
-) -> u64 {
-    let secs = (now - then).num_seconds().max(0) as u64;
+pub fn relative_time_bucket(then: jiff::Timestamp, now: jiff::Timestamp) -> u64 {
+    let secs = now.duration_since(then).as_secs().max(0) as u64;
     // Each arm mirrors a range of `relative_time_since`, reduced to the coarsest
     // value the string is sensitive to, and offset so ranges cannot collide.
     match secs {
@@ -132,25 +126,28 @@ mod tests {
 
     #[test]
     fn relative_time_ranges() {
-        use chrono::Duration;
-        let now = chrono::Local::now();
+        use jiff::SignedDuration;
+        let now = jiff::Timestamp::now();
         assert_eq!(relative_time(now), "now");
-        assert_eq!(relative_time(now - Duration::seconds(42)), "42s ago");
-        assert_eq!(relative_time(now - Duration::minutes(5)), "5m ago");
         assert_eq!(
-            relative_time(now - Duration::minutes(90)),
+            relative_time(now - SignedDuration::from_secs(42)),
+            "42s ago"
+        );
+        assert_eq!(relative_time(now - SignedDuration::from_mins(5)), "5m ago");
+        assert_eq!(
+            relative_time(now - SignedDuration::from_mins(90)),
             "1h30m ago" // 1h30m
         );
         assert_eq!(
-            relative_time(now - Duration::hours(2) - Duration::minutes(1)),
+            relative_time(now - SignedDuration::from_hours(2) - SignedDuration::from_mins(1)),
             "2h1m ago"
         );
         assert_eq!(
-            relative_time(now - Duration::days(2) - Duration::hours(3)),
+            relative_time(now - SignedDuration::from_hours(48) - SignedDuration::from_hours(3)),
             "2d3h ago"
         );
         // Future times clamp to "now" (negative elapsed).
-        assert_eq!(relative_time(now + Duration::hours(1)), "now");
+        assert_eq!(relative_time(now + SignedDuration::from_hours(1)), "now");
     }
 
     /// The bucket must be a faithful stand-in for the string: same bucket → same
@@ -163,8 +160,8 @@ mod tests {
     /// cache would be worthless. Sweep the ranges and the boundaries between them.
     #[test]
     fn bucket_agrees_with_the_string_it_stands_for() {
-        use chrono::Duration;
-        let now = chrono::Local::now();
+        use jiff::SignedDuration;
+        let now = jiff::Timestamp::now();
         let secs: Vec<i64> = (0..130)
             .chain([300, 359, 360, 3599, 3600, 3601, 3660, 7199, 7200])
             .chain([86_399, 86_400, 86_401, 90_000, 172_800, 176_400])
@@ -173,7 +170,7 @@ mod tests {
         let sample: Vec<(u64, String)> = secs
             .iter()
             .map(|s| {
-                let then = now - Duration::seconds(*s);
+                let then = now - SignedDuration::from_secs(*s);
                 (
                     relative_time_bucket(then, now),
                     relative_time_since(then, now),

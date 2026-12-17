@@ -91,7 +91,7 @@ impl ErrorLog {
         }
         inner.records.push_back(Record {
             id,
-            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            time: jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string(),
             level,
             target: target.into(),
             message: capped(message.into()),

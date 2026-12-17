@@ -15,7 +15,10 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-use chrono::{Datelike, Local, Timelike};
+use jiff::{
+    SignedDuration, ZonedDateTime,
+    tz::{AmbiguousOffset, TimeZone},
+};
 use serde_json::json;
 
 use crate::{BackgroundKind, BackgroundTask, CronItem, Tool, ToolContext};
@@ -107,7 +110,7 @@ impl Tool for CronTool {
                 // a scheduler that silently does nothing.
                 parse_schedule(&schedule)
                     .map_err(|e| anyhow!("invalid schedule `{schedule}`: {e}"))?;
-                if next_fire(&schedule, Local::now()).is_none() {
+                if next_fire(&schedule, ZonedDateTime::now()).is_none() {
                     bail!(
                         "schedule `{schedule}` never fires within the next {} days — \
                          is that what you meant?",
@@ -291,9 +294,11 @@ fn parse_field(field: &str, lo: u32, hi: u32) -> Result<Vec<u32>> {
 /// Whether `t`'s day satisfies the Vixie day rule: with both day-of-month and
 /// day-of-week restricted, either may match; with either side a wildcard, only
 /// the restricted side decides.
-fn day_hit(sched: &Schedule, t: &chrono::DateTime<Local>) -> bool {
-    let dom_hit = sched.dom.contains(&t.day());
-    let dow_hit = sched.dow.contains(&t.weekday().num_days_from_sunday());
+fn day_hit(sched: &Schedule, t: &ZonedDateTime) -> bool {
+    let dom_hit = sched.dom.contains(&(t.day() as u32));
+    let dow_hit = sched
+        .dow
+        .contains(&(t.weekday().to_sunday_zero_offset() as u32));
     if sched.dom_restricted && sched.dow_restricted {
         dom_hit || dow_hit
     } else {
@@ -301,11 +306,11 @@ fn day_hit(sched: &Schedule, t: &chrono::DateTime<Local>) -> bool {
     }
 }
 
-fn matches(sched: &Schedule, t: &chrono::DateTime<Local>) -> bool {
-    sched.month.contains(&t.month())
+fn matches(sched: &Schedule, t: &ZonedDateTime) -> bool {
+    sched.month.contains(&(t.month() as u32))
         && day_hit(sched, t)
-        && sched.hour.contains(&t.hour())
-        && sched.minute.contains(&t.minute())
+        && sched.hour.contains(&(t.hour() as u32))
+        && sched.minute.contains(&(t.minute() as u32))
 }
 
 /// The next fire strictly after `from`, or `None` when the schedule never
@@ -317,10 +322,12 @@ fn matches(sched: &Schedule, t: &chrono::DateTime<Local>) -> bool {
 /// spring-forward gap, is stepped over, not leapt near), so the earliest match
 /// is identical to the minute walk; the horizon still caps the never-fires
 /// case.
-fn next_fire(expr: &str, from: chrono::DateTime<Local>) -> Option<chrono::DateTime<Local>> {
+fn next_fire(expr: &str, from: ZonedDateTime) -> Option<ZonedDateTime> {
     let sched = parse_schedule(expr).ok()?;
-    let horizon = from + chrono::Duration::days(NEXT_FIRE_HORIZON_DAYS);
-    let mut cand = from + chrono::Duration::minutes(1);
+    let horizon = from
+        .checked_add(SignedDuration::from_hours(NEXT_FIRE_HORIZON_DAYS * 24))
+        .ok()?;
+    let mut cand = from.checked_add(SignedDuration::from_mins(1)).ok()?;
     loop {
         if cand > horizon {
             return None;
@@ -328,88 +335,111 @@ fn next_fire(expr: &str, from: chrono::DateTime<Local>) -> Option<chrono::DateTi
         if matches(&sched, &cand) {
             return Some(cand);
         }
-        if !sched.month.contains(&cand.month()) {
-            cand = next_month_start(&sched, cand);
+        if !sched.month.contains(&(cand.month() as u32)) {
+            cand = next_month_start(&sched, &cand)?;
         } else if !day_hit(&sched, &cand) {
-            cand = next_local_midnight(cand);
-        } else if !sched.hour.contains(&cand.hour()) {
-            match next_hour_start(&sched, cand) {
+            cand = next_local_midnight(&cand)?;
+        } else if !sched.hour.contains(&(cand.hour() as u32)) {
+            match next_hour_start(&sched, &cand) {
                 Some(t) => cand = t,
-                None => cand = next_local_midnight(cand),
+                None => cand = next_local_midnight(&cand)?,
             }
         } else {
             // The hour matches but the minute does not: step to the next
             // matching minute, or escalate past the hour when exhausted.
-            let Some(&m) = sched.minute.iter().find(|&&m| m > cand.minute()) else {
-                match next_hour_start(&sched, cand) {
+            let Some(&m) = sched.minute.iter().find(|&&m| m > cand.minute() as u32) else {
+                match next_hour_start(&sched, &cand) {
                     Some(t) => cand = t,
-                    None => cand = next_local_midnight(cand),
+                    None => cand = next_local_midnight(&cand)?,
                 }
                 continue;
             };
-            // m comes from a 0..=59 field, so with_minute cannot fail; the
-            // fallback only exists to keep the loop total.
+            // m comes from a 0..=59 field, so setting the minute cannot fail;
+            // the fallback only exists to keep the loop total.
             cand = cand
-                .with_minute(m)
-                .unwrap_or(cand + chrono::Duration::minutes(1));
+                .with()
+                .minute(m as i8)
+                .build()
+                .ok()
+                .or_else(|| cand.checked_add(SignedDuration::from_mins(1)).ok())?;
         }
     }
 }
 
 /// The first day of the next month whose number is in `sched.month` (wrapping
-/// into the next year), at local midnight — or, when that midnight does not
-/// exist (a whole-day zone skip, practically never), the instant 24 h after
-/// `from`: the loop then walks days inside the target month rather than
-/// leaping past its matching days.
-fn next_month_start(sched: &Schedule, from: chrono::DateTime<Local>) -> chrono::DateTime<Local> {
-    let (mut year, mut month) = (from.year(), from.month());
+/// into the next year), at its earliest local instant.
+fn next_month_start(sched: &Schedule, from: &ZonedDateTime) -> Option<ZonedDateTime> {
+    let (mut year, mut month) = (from.year(), from.month() as u32);
     loop {
         month += 1;
         if month > 12 {
             month = 1;
-            year += 1;
+            year = year.checked_add(1)?;
         }
         if sched.month.contains(&month) {
             break;
         }
     }
-    to_local_datetime(year, month, 1, 0, 0, 0).unwrap_or(from + chrono::Duration::days(1))
+    let date = jiff::civil::Date::new(year, month as i8, 1).ok()?;
+    start_of_local_day(from.time_zone(), date)
 }
 
 /// The next matching hour after `from`'s hour on the same day, at minute 0 —
 /// `None` when the hour list is exhausted (the caller moves to the next day).
 /// An hour swallowed by a DST gap is stepped over, not returned as `None`.
-fn next_hour_start(
-    sched: &Schedule,
-    from: chrono::DateTime<Local>,
-) -> Option<chrono::DateTime<Local>> {
+fn next_hour_start(sched: &Schedule, from: &ZonedDateTime) -> Option<ZonedDateTime> {
     sched
         .hour
         .iter()
-        .filter(|&&h| h > from.hour())
-        .find_map(|&h| to_local_datetime(from.year(), from.month(), from.day(), h, 0, 0))
+        .filter(|&&h| h > from.hour() as u32)
+        .find_map(|&h| {
+            to_local_datetime(
+                from.time_zone(),
+                from.year(),
+                from.month(),
+                from.day(),
+                h as i8,
+                0,
+                0,
+            )
+        })
 }
 
-/// The instant of the next day's local midnight. Falls back to `from + 24 h`
-/// when midnight does not exist as a local time — the loop re-evaluates and
-/// jumps again.
-fn next_local_midnight(from: chrono::DateTime<Local>) -> chrono::DateTime<Local> {
-    let next = from + chrono::Duration::days(1);
-    to_local_datetime(next.year(), next.month(), next.day(), 0, 0, 0).unwrap_or(next)
+/// The earliest existing local instant on `date`: local midnight when it
+/// exists, or the first instant after a midnight spring-forward gap (e.g.
+/// `America/Havana`, `America/Sao_Paulo`).
+fn start_of_local_day(tz: &TimeZone, date: jiff::civil::Date) -> Option<ZonedDateTime> {
+    to_local_datetime(tz, date.year(), date.month(), date.day(), 0, 0, 0).or_else(|| {
+        tz.to_ambiguous_zoned_datetime(date.at(0, 0, 0, 0))
+            .later()
+            .ok()
+    })
 }
 
-/// `with_ymd_and_hms` against the local zone, choosing the earliest instant
-/// when a fall-back makes the wall time ambiguous; `None` when it does not
-/// exist (a spring-forward gap).
+/// The earliest existing local instant of the next calendar day.
+fn next_local_midnight(from: &ZonedDateTime) -> Option<ZonedDateTime> {
+    let next_date = from.date().tomorrow().ok()?;
+    start_of_local_day(from.time_zone(), next_date)
+}
+
+/// Resolve civil wall-clock components against `tz`, choosing the earlier
+/// instant when a fall-back fold makes the wall time ambiguous; `None` when
+/// it does not exist (a spring-forward gap).
 fn to_local_datetime(
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-) -> Option<chrono::DateTime<Local>> {
-    chrono::TimeZone::with_ymd_and_hms(&Local, year, month, day, hour, minute, second).earliest()
+    tz: &TimeZone,
+    year: i16,
+    month: i8,
+    day: i8,
+    hour: i8,
+    minute: i8,
+    second: i8,
+) -> Option<ZonedDateTime> {
+    let dt = jiff::civil::DateTime::new(year, month, day, hour, minute, second, 0).ok()?;
+    let amb = tz.to_ambiguous_zoned_datetime(dt);
+    match amb.offset() {
+        AmbiguousOffset::Gap { .. } => None,
+        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => amb.earlier().ok(),
+    }
 }
 
 // ---- the per-cron scheduler task ----
@@ -470,13 +500,14 @@ async fn run_scheduler(ctx: ToolContext, id: u64) {
                 }
             }
         };
-        let Some(next) = next_fire(&schedule, Local::now()) else {
+        let Some(next) = next_fire(&schedule, ZonedDateTime::now()) else {
             // Unreachable after create-time validation, but a schedule edited on
             // disk between resume and arm must not spin: stop quietly.
             mark_unarmed(&ctx, id);
             return;
         };
-        let wait = (next - Local::now()).to_std().unwrap_or(Duration::ZERO);
+        let wait = Duration::try_from(next.duration_since(&ZonedDateTime::now()))
+            .unwrap_or(Duration::ZERO);
         tokio::time::sleep(wait).await;
         // Deliver the fire atomically with respect to `cron cancel`: the
         // existence check and the push share `deliver`'s crons →
@@ -572,7 +603,10 @@ fn cancel_pending_deliveries(ctx: &ToolContext, cron_id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+
+    fn local_dt(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> ZonedDateTime {
+        to_local_datetime(&TimeZone::system(), year, month, day, hour, minute, second).unwrap()
+    }
 
     /// Arm every cron in the shared list — the same call the agent makes on
     /// resume. Exposed for tests via the tool's own create path; here we test
@@ -604,8 +638,8 @@ mod tests {
     #[test]
     fn next_fire_honors_minute_hour_and_month() {
         // Every 30 minutes, starting just after :25 → the :30 mark of the same hour.
-        let from = Local.with_ymd_and_hms(2026, 8, 30, 10, 25, 0).unwrap();
-        let next = next_fire("*/30 * * * *", from).unwrap();
+        let from = local_dt(2026, 8, 30, 10, 25, 0);
+        let next = next_fire("*/30 * * * *", from.clone()).unwrap();
         assert_eq!((next.hour(), next.minute()), (10, 30), "{next}");
 
         // Daily 9am; from 10:25 today → tomorrow 09:00.
@@ -617,11 +651,11 @@ mod tests {
         );
 
         // Weekday 9am; from Sat 2026-08-29 10:25 → Mon 2026-08-31 09:00.
-        let from_sat = Local.with_ymd_and_hms(2026, 8, 29, 10, 25, 0).unwrap();
-        assert_eq!(from_sat.weekday().num_days_from_sunday(), 6, "Saturday");
+        let from_sat = local_dt(2026, 8, 29, 10, 25, 0);
+        assert_eq!(from_sat.weekday().to_sunday_zero_offset(), 6, "Saturday");
         let next = next_fire("0 9 * * 1-5", from_sat).unwrap();
         assert_eq!(
-            (next.weekday().num_days_from_sunday(), next.hour()),
+            (next.weekday().to_sunday_zero_offset(), next.hour()),
             (1, 9),
             "{next}"
         );
@@ -633,27 +667,27 @@ mod tests {
         // dom=13 AND dow=Mon both restricted → either matches (OR): the next
         // Monday OR the 13th, whichever comes first. From 2026-08-10 (a
         // Monday) → that same Monday 10:30, because Monday matches.
-        let from = Local.with_ymd_and_hms(2026, 8, 10, 10, 0, 0).unwrap();
-        assert_eq!(from.weekday().num_days_from_sunday(), 1, "Monday");
+        let from = local_dt(2026, 8, 10, 10, 0, 0);
+        assert_eq!(from.weekday().to_sunday_zero_offset(), 1, "Monday");
         let next = next_fire("30 10 13 * 1", from).unwrap();
         assert_eq!(next.day(), 10, "Monday wins over the 13th: {next}");
 
         // dom=1 with dow=* → the AND side is a wildcard, so only the 1st matters.
-        let from = Local.with_ymd_and_hms(2026, 8, 10, 10, 0, 0).unwrap();
+        let from = local_dt(2026, 8, 10, 10, 0, 0);
         let next = next_fire("30 10 1 * *", from).unwrap();
         assert_eq!((next.month(), next.day()), (9, 1), "{next}");
     }
 
     #[test]
     fn next_fire_finds_feb_29_within_the_horizon() {
-        let from = Local.with_ymd_and_hms(2026, 8, 30, 0, 0, 0).unwrap();
+        let from = local_dt(2026, 8, 30, 0, 0, 0);
         let next = next_fire("0 0 29 2 *", from).unwrap();
         assert_eq!((next.month(), next.day()), (2, 29), "{next}");
     }
 
     #[test]
     fn next_fire_returns_none_for_a_schedule_that_never_fires() {
-        let from = Local.with_ymd_and_hms(2026, 8, 30, 0, 0, 0).unwrap();
+        let from = local_dt(2026, 8, 30, 0, 0, 0);
         // Feb 30 does not exist — the horizon is 4 years, and no Feb has 30 days.
         assert!(next_fire("0 0 30 2 *", from).is_none());
     }
@@ -663,7 +697,7 @@ mod tests {
     /// year wrap.
     #[test]
     fn next_fire_fast_forwards_across_months_to_the_yearly_fire() {
-        let from = Local.with_ymd_and_hms(2026, 1, 3, 14, 12, 0).unwrap();
+        let from = local_dt(2026, 1, 3, 14, 12, 0);
         let next = next_fire("30 9 13 6 *", from).unwrap();
         assert_eq!(
             (
@@ -678,7 +712,7 @@ mod tests {
         );
         // The only fire within ~a year is after the year boundary: the month
         // list wraps to January of the next year.
-        let from = Local.with_ymd_and_hms(2026, 11, 20, 23, 59, 0).unwrap();
+        let from = local_dt(2026, 11, 20, 23, 59, 0);
         let next = next_fire("0 0 1 1 *", from).unwrap();
         assert_eq!(
             (next.year(), next.month(), next.day()),
@@ -691,9 +725,101 @@ mod tests {
     /// matching hour, not to the next day.
     #[test]
     fn next_fire_escalates_minutes_to_the_next_hour() {
-        let from = Local.with_ymd_and_hms(2026, 8, 30, 10, 50, 0).unwrap();
+        let from = local_dt(2026, 8, 30, 10, 50, 0);
         let next = next_fire("45 * * * *", from).unwrap();
         assert_eq!((next.hour(), next.minute()), (11, 45), "{next}");
+    }
+
+    /// DST transitions: a spring-forward gap has no local instant (stepped over
+    /// rather than looping backward into the pre-gap hour), and a fall-back
+    /// fold picks the earlier offset.
+    #[test]
+    fn next_fire_handles_dst_spring_forward_gap_and_fall_back_fold() {
+        let tz = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        // 2026-03-08 02:00..02:59 does not exist in EST5EDT.
+        assert!(to_local_datetime(&tz, 2026, 3, 8, 2, 0, 0).is_none());
+        let before_gap = to_local_datetime(&tz, 2026, 3, 8, 1, 30, 0).unwrap();
+        let next_2am = next_fire("0 2 * * *", before_gap.clone()).unwrap();
+        assert_eq!(
+            (
+                next_2am.month(),
+                next_2am.day(),
+                next_2am.hour(),
+                next_2am.minute()
+            ),
+            (3, 9, 2, 0),
+            "skipped 02:00 on spring-forward day lands on the next day: {next_2am}"
+        );
+        let next_3am = next_fire("0 3 * * *", before_gap).unwrap();
+        assert_eq!(
+            (
+                next_3am.month(),
+                next_3am.day(),
+                next_3am.hour(),
+                next_3am.minute()
+            ),
+            (3, 8, 3, 0),
+            "hour after the gap fires the same morning: {next_3am}"
+        );
+
+        // 2026-11-01 01:30 occurs twice (EDT -04:00 then EST -05:00): earlier wins.
+        let fold = to_local_datetime(&tz, 2026, 11, 1, 1, 30, 0).unwrap();
+        assert_eq!(
+            fold.offset(),
+            jiff::tz::offset(-4),
+            "earlier fold offset: {fold}"
+        );
+
+        // 2026-11-01 (25-hour fall-back Sunday) at 00:30 with !day_hit: calendar
+        // stepping must advance to Monday rather than looping on 2026-11-01.
+        let fall_back_morning = to_local_datetime(&tz, 2026, 11, 1, 0, 30, 0).unwrap();
+        let next_mon = next_fire("0 9 * * 1", fall_back_morning).unwrap();
+        assert_eq!(
+            (
+                next_mon.year(),
+                next_mon.month(),
+                next_mon.day(),
+                next_mon.hour(),
+                next_mon.minute()
+            ),
+            (2026, 11, 2, 9, 0),
+            "fall-back morning steps to next calendar day: {next_mon}"
+        );
+
+        // 2026-03-07 23:30 (night before 23-hour spring-forward day): calendar
+        // stepping must land on 2026-03-08 rather than skipping past it to 2026-03-09.
+        let before_spring_day = to_local_datetime(&tz, 2026, 3, 7, 23, 30, 0).unwrap();
+        let next_mar8 = next_fire("0 9 8 3 *", before_spring_day).unwrap();
+        assert_eq!(
+            (
+                next_mar8.year(),
+                next_mar8.month(),
+                next_mar8.day(),
+                next_mar8.hour(),
+                next_mar8.minute()
+            ),
+            (2026, 3, 8, 9, 0),
+            "pre-spring-forward night does not skip spring-forward day: {next_mar8}"
+        );
+
+        // Midnight spring-forward gap on the 1st of a month: jumping across
+        // months from Feb 28 23:30 must resolve March 1's start to the post-gap
+        // instant (01:00) rather than falling back 24 hours past 09:00.
+        let midnight_gap_tz = TimeZone::posix("CST5CDT,M3.1.0/0,M11.1.0/0").unwrap();
+        assert!(to_local_datetime(&midnight_gap_tz, 2026, 3, 1, 0, 0, 0).is_none());
+        let before_mar1_gap = to_local_datetime(&midnight_gap_tz, 2026, 2, 28, 23, 30, 0).unwrap();
+        let next_mar1 = next_fire("0 9 1 3 *", before_mar1_gap).unwrap();
+        assert_eq!(
+            (
+                next_mar1.year(),
+                next_mar1.month(),
+                next_mar1.day(),
+                next_mar1.hour(),
+                next_mar1.minute()
+            ),
+            (2026, 3, 1, 9, 0),
+            "midnight spring-forward gap on the 1st of a month does not skip 09:00: {next_mar1}"
+        );
     }
 
     /// Differential oracle: the fast-forward must land on the same matching
@@ -726,10 +852,12 @@ mod tests {
         for expr in schedules {
             let sched = parse_schedule(expr).unwrap();
             for (y, mo, d, h, mi, se) in starts {
-                let from = Local.with_ymd_and_hms(y, mo, d, h, mi, se).unwrap();
-                let horizon = from + chrono::Duration::days(366);
+                let from = local_dt(y, mo, d, h, mi, se);
+                let horizon = from
+                    .checked_add(SignedDuration::from_hours(366 * 24))
+                    .unwrap();
                 // The reference: one minute at a time, exactly the old walk.
-                let mut walk = from + chrono::Duration::minutes(1);
+                let mut walk = from.checked_add(SignedDuration::from_mins(1)).unwrap();
                 let expected = loop {
                     if walk > horizon {
                         break None;
@@ -737,10 +865,10 @@ mod tests {
                     if matches(&sched, &walk) {
                         break Some(walk);
                     }
-                    walk += chrono::Duration::minutes(1);
+                    walk = walk.checked_add(SignedDuration::from_mins(1)).unwrap();
                 };
-                let got = next_fire(expr, from);
-                match (got, expected) {
+                let got = next_fire(expr, from.clone());
+                match (&got, &expected) {
                     (None, None) => {}
                     (Some(g), Some(e)) => {
                         assert_eq!(

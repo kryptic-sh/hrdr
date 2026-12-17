@@ -1876,7 +1876,7 @@ async fn an_async_data_commands_output_lands_in_the_popup() {
 #[tokio::test]
 async fn verbose_toggles_all_tool_blocks_between_on_and_off() {
     let mut h = Harness::new(vec![]).await;
-    let t = |secs: i64| hrdr_app::time_from_unix(secs, chrono::Local::now());
+    let t = |secs: i64| hrdr_app::time_from_unix(secs, jiff::Timestamp::now());
     // Two finished calls: a group of two, folded behind its summary by default.
     // The result text appears in no collapsed form, so its presence is proof
     // the calls rendered in full.
@@ -1935,7 +1935,7 @@ async fn verbose_toggles_all_tool_blocks_between_on_and_off() {
 #[tokio::test]
 async fn thinking_and_verbose_toggles_are_independent() {
     let mut h = Harness::new(vec![]).await;
-    let t = |secs: i64| hrdr_app::time_from_unix(secs, chrono::Local::now());
+    let t = |secs: i64| hrdr_app::time_from_unix(secs, jiff::Timestamp::now());
     h.app.transcript_mut().push(Entry::at(
         EntryKind::Reasoning {
             text: "THINKING-ONLY-THOUGHT".into(),
@@ -2265,7 +2265,7 @@ async fn transcript_renders_padded_blocks_with_per_kind_backgrounds() {
 async fn resume_restores_the_full_transcript_with_its_timestamps() {
     let mut h = Harness::new(vec![]).await;
 
-    let t = |secs: i64| hrdr_app::time_from_unix(secs, chrono::Local::now());
+    let t = |secs: i64| hrdr_app::time_from_unix(secs, jiff::Timestamp::now());
     let transcript = vec![
         Entry::at(EntryKind::User("hi".into()), t(1_700_000_000)),
         Entry::at(
@@ -2379,7 +2379,7 @@ async fn cancelling_settles_a_thought_left_streaming() {
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     // Opened twelve seconds ago, so a real elapsed is distinguishable from the
     // placeholder zero.
-    let opened = chrono::Local::now() - chrono::Duration::seconds(12);
+    let opened = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(12);
     h.app.push_entry(Entry::at(
         EntryKind::Reasoning {
             text: "a half-finished thought".into(),
@@ -4132,7 +4132,7 @@ async fn the_header_persists_and_shows_live_details() {
     // Times persist as whole unix seconds.
     let back: Entry = serde_json::from_str(&json).unwrap();
     assert_eq!(back.kind, entry.kind, "round-trips");
-    assert_eq!(back.time.timestamp(), entry.time.timestamp());
+    assert_eq!(back.time.as_second(), entry.time.as_second());
 
     let mut h = Harness::new(vec![]).await;
     h.app.state_mut().usage.context_window = Some(u32::MAX);
@@ -12958,7 +12958,7 @@ async fn path_style_reload_updates_cwd_chrome_and_warm_session_picker() {
         id: "path-style".into(),
         name: "Path style".into(),
         cwd: raw_cwd.clone(),
-        updated: chrono::Local::now().timestamp() as u64,
+        updated: jiff::Timestamp::now().as_second() as u64,
         path: session_path.clone(),
         error: None,
     }]));
@@ -13834,7 +13834,7 @@ async fn session_selector_renders_columns_filters_and_closes() {
     let mut h = Harness::new(vec![]).await;
     // A recent timestamp so the age cell reads "2m ago" (epoch 0 would render
     // a "20644d…" age too wide for the column and get truncated).
-    let two_min_ago = (chrono::Local::now().timestamp() - 120) as u64;
+    let two_min_ago = (jiff::Timestamp::now().as_second() - 120) as u64;
     let meta = |id: &str, name: &str, cwd: &str| hrdr_app::SessionMeta {
         id: id.to_string(),
         name: name.to_string(),

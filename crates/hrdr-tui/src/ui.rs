@@ -990,8 +990,9 @@ impl SessionRows {
         let rows: Vec<(String, String, String, String, Option<String>)> = sel
             .rows()
             .map(|m| {
-                let ts = chrono::DateTime::from_timestamp(m.updated as i64, 0)
-                    .map(|t| hrdr_app::relative_time(t.with_timezone(&chrono::Local)))
+                let ts = jiff::Timestamp::from_second(m.updated as i64)
+                    .ok()
+                    .map(hrdr_app::relative_time)
                     .unwrap_or_else(|| "—".to_string());
                 let cwd = hrdr_agent::display_dir_with_style(
                     std::path::Path::new(&m.cwd),
@@ -3791,7 +3792,7 @@ fn materialize_dynamic_body(
     app: &App,
     width: u16,
     inner: u16,
-    now: chrono::DateTime<chrono::Local>,
+    now: jiff::Timestamp,
     frame: &'static str,
 ) -> Vec<Line<'static>> {
     if !body.matches(app) {
@@ -3867,7 +3868,7 @@ fn materialize_dynamic_body(
 #[derive(Clone, Copy)]
 struct DynamicFrame<'a> {
     app: Option<&'a App>,
-    now: chrono::DateTime<chrono::Local>,
+    now: jiff::Timestamp,
     spinner: &'static str,
 }
 
@@ -4342,7 +4343,7 @@ fn materialize_transcript<'a>(
     width: u16,
 ) -> (Vec<Chunk<'a>>, Vec<usize>, Option<Color>) {
     let theme = &app.theme;
-    let now = chrono::Local::now();
+    let now = jiff::Timestamp::now();
     let frame_idx = (app.header_anchor.elapsed().as_millis() / SPINNER_FRAME_MS as u128) as u64;
     let frame = SPINNER[frame_idx as usize % SPINNER.len()];
     let frame_context = DynamicFrame {
@@ -4805,7 +4806,7 @@ fn tool_group_summary(members: &[Entry]) -> (Vec<String>, bool, bool) {
 fn thinking_summary_lines(
     entry: &Entry,
     took_ms: Option<u64>,
-    now: chrono::DateTime<chrono::Local>,
+    now: jiff::Timestamp,
     frame: &'static str,
     theme: &Theme,
     inner: u16,
@@ -4821,7 +4822,7 @@ fn thinking_summary_lines(
             theme.warn,
             format!(
                 "Thinking for {}",
-                human_duration((now - entry.time).num_milliseconds().max(0) as u64)
+                human_duration(now.duration_since(entry.time).as_millis().max(0) as u64)
             ),
         ),
     };
@@ -6096,7 +6097,7 @@ mod cache_tests {
             };
             let frame = DynamicFrame {
                 app: Some(&app),
-                now: chrono::Local::now(),
+                now: jiff::Timestamp::now(),
                 spinner: SPINNER[0],
             };
             let mut chunks = Vec::new();
@@ -6130,7 +6131,7 @@ mod cache_tests {
                 &app.theme,
                 DynamicFrame {
                     app: Some(&app),
-                    now: chrono::Local::now(),
+                    now: jiff::Timestamp::now(),
                     spinner: SPINNER[0],
                 },
             );
@@ -6776,7 +6777,7 @@ mod block_tests {
                 &theme,
                 DynamicFrame {
                     app: None,
-                    now: chrono::Local::now(),
+                    now: jiff::Timestamp::now(),
                     spinner: SPINNER[0],
                 },
             );
@@ -6791,7 +6792,7 @@ mod block_tests {
                     &theme,
                     DynamicFrame {
                         app: None,
-                        now: chrono::Local::now(),
+                        now: jiff::Timestamp::now(),
                         spinner: SPINNER[0],
                     },
                 );
@@ -6843,7 +6844,7 @@ mod block_tests {
                 &theme,
                 DynamicFrame {
                     app: None,
-                    now: chrono::Local::now(),
+                    now: jiff::Timestamp::now(),
                     spinner: SPINNER[0],
                 },
             );
@@ -6873,7 +6874,7 @@ mod block_tests {
             &theme,
             DynamicFrame {
                 app: None,
-                now: chrono::Local::now(),
+                now: jiff::Timestamp::now(),
                 spinner: SPINNER[0],
             },
         );
@@ -7250,7 +7251,7 @@ mod block_tests {
             text: "secret".into(),
             took_ms: Some(92_000),
         });
-        let now = chrono::Local::now();
+        let now = jiff::Timestamp::now();
         let settled = thinking_summary_lines(&entry, Some(92_000), now, "⠋", &theme, 80);
         assert_eq!(settled.len(), 1, "one line, however the clock ticks");
         let line = settled[0].to_string();
