@@ -385,10 +385,14 @@ pub(crate) enum TurnMsg {
     /// `@file` completion index built off-thread for `cwd` — each entry is
     /// `(path, lowercase_path)`, the lowercase half precomputed by the builder.
     FileIndex(std::path::PathBuf, Vec<(String, String)>),
-    /// The watched cwd changed on disk (entries created/renamed/removed —
-    /// external edits, a `git pull`, the agent's own writes). The `@file`
-    /// index is stale; the frontend invalidates it.
+    /// The watched cwd changed on disk (pathless event or watcher error).
+    /// The `@file` index is stale; the frontend invalidates it.
     FileIndexDirty,
+    /// Filtered per-path filesystem events from the recursive cwd watcher
+    /// (entries under `WALK_SKIP_DIRS` already excluded). Invalidates the
+    /// `@file` index and drives watched-file transcript notices and diffs
+    /// during active turns.
+    FileWatchEvents(Vec<std::path::PathBuf>),
     /// A background [`notify::RecommendedWatcher`] finished recursive
     /// registration for the cwd at `generation`; ignored if a newer
     /// [`App::arm_file_watcher`] call has since superseded it.
@@ -805,6 +809,8 @@ pub(crate) struct App {
     /// [`Self::arm_file_watcher`] call so a watcher finishing for an earlier
     /// directory is dropped instead of replacing the current one.
     file_watcher_generation: u64,
+    /// Per-turn watched-file baseline, debounce, and diff tracker.
+    file_watch: hrdr_app::FileWatchTracker,
     /// Show every tool result in full (`/verbose on`); per-entry expansion
     /// overrides this for individual tool groups. Reasoning blocks are
     /// controlled separately by [`Self::thinking`].
@@ -1326,6 +1332,8 @@ impl App {
             )
         };
         let (config_mtime, config_len) = current_config_stamp();
+        let file_watch =
+            hrdr_app::FileWatchTracker::new(cwd_for_commands.clone(), cfg.unix_style_paths);
         let mut app = Self {
             agent: Arc::new(tokio::sync::Mutex::new(agent)),
             subagent_dir,
@@ -1390,6 +1398,7 @@ impl App {
             file_index_dirty: false,
             file_watcher: None,
             file_watcher_generation: 0,
+            file_watch,
             verbose: false,
             thinking,
             pending_edit: None,
@@ -3635,6 +3644,7 @@ impl App {
         self.dir = display_dir_with_style(new, self.cfg.unix_style_paths);
         self.branch = git_branch(new);
         self.file_index_cwd = None; // force a rebuild for the new directory
+        self.file_watch.set_root(new.to_path_buf());
         self.arm_file_watcher(new);
         self.rediscover(new);
     }
@@ -3653,6 +3663,7 @@ impl App {
         self.launch_overrides.ui.apply(&mut ui);
         self.theme = Theme::load(ui.theme.as_deref());
         self.dir = display_dir_with_style(&self.dir_cwd, cfg.unix_style_paths);
+        self.file_watch.set_unix_style_paths(cfg.unix_style_paths);
         if self.cfg.unix_style_paths != cfg.unix_style_paths {
             self.completion_cache = None;
             if let Some(mut sel) = self.session_selector.take() {
@@ -3840,6 +3851,8 @@ impl App {
         self.park_intent
             .store(hrdr_tools::ParkIntent::Kill.as_u8(), Ordering::Release);
         self.abort_in_flight_turn();
+        let watched = self.file_watch.end_turn();
+        self.emit_watched_file_changes(watched);
         // If the user typed while the turn was running, those messages are still
         // in the steering queue. They are neither dropped nor sent: they go back
         // into the composer, where the user can edit, resend or clear them.
@@ -3942,6 +3955,8 @@ impl App {
             .store(hrdr_tools::ParkIntent::Park.as_u8(), Ordering::Release);
         self.flush_in_flight = true;
         self.abort_in_flight_turn();
+        let watched = self.file_watch.end_turn();
+        self.emit_watched_file_changes(watched);
         // Await the aborted turn before anything else. Its batch guard's `Drop`
         // is what takes the live calls out of the abort, and the next turn's
         // `run` stores `Kill` again at its start — a relaunch that raced the
@@ -4191,6 +4206,7 @@ impl App {
             self.clear_turn_in_progress();
             self.system("no agent to run this turn on".to_string());
         } else {
+            self.file_watch.begin_turn();
             self.mark_turn_in_progress();
         }
     }
@@ -4556,6 +4572,10 @@ impl App {
                     self.push_entry(Entry::system(format!("[error] {e}")));
                 }
                 self.notify_hub_turn_end(err);
+                // Flush any remaining debounced watched-file changes before
+                // closing the turn and appending its stats footer.
+                let watched = self.file_watch.end_turn();
+                self.emit_watched_file_changes(watched);
                 // Append the final stats for the turn (before stats are reset by
                 // any queued turn that spawns next).
                 if let Some(stats) = self.turn_stats() {
@@ -4625,6 +4645,10 @@ impl App {
                 }
             }
             TurnMsg::FileIndexDirty => self.on_file_index_dirty(),
+            TurnMsg::FileWatchEvents(paths) => {
+                self.on_file_index_dirty();
+                self.file_watch.record_paths(paths, Instant::now());
+            }
             TurnMsg::FileWatcherReady {
                 generation,
                 watcher,
@@ -4951,6 +4975,44 @@ impl App {
         // (`AgentRegistry::start_turn`), for every agent alike. Nothing is folded
         // here; this wake-up only brings the panes up to date with that record.
         self.sync_panes();
+        match &ev {
+            AgentEvent::ToolStart { id, name, args } => {
+                self.file_watch.on_tool_start(id, name, args);
+            }
+            AgentEvent::ToolEnd {
+                id,
+                name,
+                result,
+                ok,
+            } => {
+                let changes = self.file_watch.on_tool_end(id, name, result, *ok);
+                self.emit_watched_file_changes(changes);
+            }
+            _ => {}
+        }
+    }
+
+    /// Next instant when a debounced watched-file change is due to flush.
+    pub(crate) fn file_watch_deadline(&self) -> Option<Instant> {
+        self.file_watch.next_flush_deadline()
+    }
+
+    /// Flush any debounced watched-file changes whose quiet window has elapsed
+    /// by `now`. Returns `true` if at least one transcript entry was appended.
+    pub(crate) fn flush_due_file_watch(&mut self, now: Instant) -> bool {
+        let changes = self.file_watch.flush_due(now);
+        let emitted = !changes.is_empty();
+        self.emit_watched_file_changes(changes);
+        emitted
+    }
+
+    fn emit_watched_file_changes(&mut self, changes: Vec<hrdr_app::WatchedFileChange>) {
+        for change in changes {
+            self.push_entry(Entry::system(change.notice));
+            if let Some(diff) = change.diff {
+                self.push_entry(Entry::diff(diff));
+            }
+        }
     }
 }
 

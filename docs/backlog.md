@@ -281,20 +281,6 @@ only the list. Delete a line when its question is answered.
   is rendered and keyed `1..=9` alongside the options up to nine without being
   returned as a numbered choice; decide whether it should be unnumbered at every
   size.
-- **Transcript notices and diffs must come from watched files on disk, not only
-  from `edit`/`write` arguments.** Models that edit through `python`, `sed` or
-  shell redirection leave changes invisible today. On a watched-file change,
-  emit a notice line (`changed path (+12 −3)`, `created path (48 lines)`,
-  `deleted path`) plus a diff computed against a baseline snapshot taken at turn
-  start (or first sight), attributed to the tool call in flight or to the turn
-  when none is active. Dedupe against `edit`/`write`/`replace`'s own blocks.
-  Caps: bytes diffed per file and per turn, a debounce for formatter writes,
-  directory skips (`WALK_SKIP_DIRS` in `crates/hrdr-app/src/util.rs` names
-  `target/`, `.git/`, `node_modules` and the rest, for the `@file` walk), and
-  binary/oversized files notice-only. The only watcher today,
-  `App::arm_file_watcher` (`crates/hrdr-tui/src/app/completion.rs`), sends a
-  bare `FileIndexDirty` with no path and filters nothing, and it exists only in
-  the TUI: it has to emit per-path events before it can drive a diff.
 - **Forked session `named_by_user` pin** — whether `Session::fork` inherits
   `named_by_user` or starts auto-named so `rename_session` can rename it. _Known
   behaviour to revisit._

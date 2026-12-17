@@ -273,20 +273,33 @@ impl super::App {
 }
 
 /// Build and register a recursive [`notify::RecommendedWatcher`] on `dir`
-/// forwarding non-access filesystem events as [`super::TurnMsg::FileIndexDirty`].
+/// forwarding non-access filesystem events as [`super::TurnMsg::FileWatchEvents`]
+/// (filtered against [`hrdr_app::WALK_SKIP_DIRS`]) or
+/// [`super::TurnMsg::FileIndexDirty`] on pathless events / watcher errors.
 fn build_file_watcher(
     dir: &std::path::Path,
     tx: tokio::sync::mpsc::Sender<super::TurnMsg>,
 ) -> Option<notify::RecommendedWatcher> {
     use notify::{RecursiveMode, Watcher};
-    notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let dirty = match res {
-            Ok(ev) => !matches!(ev.kind, notify::EventKind::Access(_)),
-            // A watcher error (e.g. a watch-limit hit) means events may be
-            // missed — err towards invalidating.
-            Err(_) => true,
-        };
-        if dirty {
+    let root = dir.to_path_buf();
+    let canonical_root = std::fs::canonicalize(dir).unwrap_or_else(|_| root.clone());
+    notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
+        Ok(ev) => {
+            if matches!(ev.kind, notify::EventKind::Access(_)) {
+                return;
+            }
+            if ev.paths.is_empty() {
+                let _ = tx.try_send(super::TurnMsg::FileIndexDirty);
+                return;
+            }
+            let kept = hrdr_app::filter_watch_paths(&ev.paths, &root, &canonical_root);
+            if !kept.is_empty() {
+                let _ = tx.try_send(super::TurnMsg::FileWatchEvents(kept));
+            }
+        }
+        // A watcher error (e.g. a watch-limit hit) means events may be
+        // missed — err towards invalidating.
+        Err(_) => {
             let _ = tx.try_send(super::TurnMsg::FileIndexDirty);
         }
     })

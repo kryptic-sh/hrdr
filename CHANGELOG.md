@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Watched-file transcript notices and diffs.** Upgraded the recursive cwd
+  watcher (`App::arm_file_watcher`) to filter out `WALK_SKIP_DIRS` (`target/`,
+  `.git/`, `node_modules/`, etc.) and emit per-path `TurnMsg::FileWatchEvents`,
+  backed by `FileWatchTracker` (`crates/hrdr-app/src/file_watch.rs`). During an
+  active turn, external edits made through `shell`/`python`/`sed` emit concise
+  transcript notices (`changed <path> (+A −B)`, `created <path> (N lines)`,
+  `deleted <path>`) attributed to the in-flight tool or to `[turn]`, plus a
+  unified diff against a bounded turn-start baseline snapshot. Deduplicates
+  against native `edit`/`write`/`replace` tool calls while still catching later
+  shell edits to the same files, coalesces rapid formatter bursts via
+  `WATCH_DEBOUNCE`, enforces per-file (`WATCH_DIFF_FILE_MAX_BYTES`) and per-turn
+  (`WATCH_DIFF_TURN_MAX_BYTES`) diff caps, and emits notice-only entries for
+  binary or oversized files. (`crates/hrdr-app`, `crates/hrdr-tui`).
 - **Remote control hub (`hrdr hub`, `/remote-control`, Plan 12).** Added the
   outbound Noise IK + Ed25519-signed remote-control protocol (`HubClient`,
   `HubFrame`, `HubEventEnvelope`, `SignedHubCommand`) with pinned hub

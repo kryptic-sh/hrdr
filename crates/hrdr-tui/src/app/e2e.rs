@@ -20032,3 +20032,138 @@ async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_
     h.submit("/remote-control off").await;
     assert!(h.app.hub_client.is_none());
 }
+
+/// Watched-file changes during a turn emit concise notice lines (`changed`,
+/// `created`, `deleted`) plus unified diffs attributed to the in-flight tool or
+/// to the turn, skip `WALK_SKIP_DIRS`, dedupe native `edit`/`write`/`replace`
+/// changes, and coalesce rapid bursts via debounce.
+#[tokio::test]
+async fn watched_file_changes_emit_notices_and_diffs_in_transcript_and_dedupe_native_edits() {
+    let mut h = Harness::new(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    let tracked = root.join("src/app.rs");
+    std::fs::create_dir_all(tracked.parent().unwrap()).unwrap();
+    std::fs::write(&tracked, "fn main() {\n    println!(\"old\");\n}\n").unwrap();
+
+    let doomed = root.join("obsolete.txt");
+    std::fs::write(&doomed, "remove me\n").unwrap();
+
+    let skipped = root.join("target/debug/out.txt");
+    std::fs::create_dir_all(skipped.parent().unwrap()).unwrap();
+    std::fs::write(&skipped, "build artifact\n").unwrap();
+
+    // Point the app at the temp workspace and start a turn baseline.
+    h.app.apply_cwd_view(root);
+    h.app.file_watch.begin_turn();
+
+    // 1. Native `edit` change is deduped — no duplicate watcher notice or diff.
+    h.app.apply_event(hrdr_agent::AgentEvent::ToolStart {
+        id: "edit-1".to_string(),
+        name: "edit".to_string(),
+        args: r#"{"path":"src/app.rs"}"#.to_string(),
+    });
+    std::fs::write(&tracked, "fn main() {\n    println!(\"native\");\n}\n").unwrap();
+    h.app
+        .on_turn_msg(TurnMsg::FileWatchEvents(vec![tracked.clone()]));
+    h.app.apply_event(hrdr_agent::AgentEvent::ToolEnd {
+        id: "edit-1".to_string(),
+        name: "edit".to_string(),
+        result: "Replaced 1 occurrence(s) in src/app.rs\n--- a/src/app.rs\n+++ b/src/app.rs\n"
+            .to_string(),
+        ok: true,
+    });
+    // Delayed watcher event after native edit is also deduped.
+    h.app
+        .on_turn_msg(TurnMsg::FileWatchEvents(vec![tracked.clone()]));
+    assert!(!h.app.flush_due_file_watch(
+        std::time::Instant::now() + hrdr_app::WATCH_DEBOUNCE + std::time::Duration::from_millis(10),
+    ));
+
+    // 2. Subsequent `shell` edit to the same file + skipped `target/` write.
+    h.app.apply_event(hrdr_agent::AgentEvent::ToolStart {
+        id: "sh-1".to_string(),
+        name: "shell".to_string(),
+        args: r#"{"command":"sed -i 's/native/shell/' src/app.rs"}"#.to_string(),
+    });
+    std::fs::write(&tracked, "fn main() {\n    println!(\"shell\");\n}\n").unwrap();
+    std::fs::write(&skipped, "updated build artifact\n").unwrap();
+    h.app.on_turn_msg(TurnMsg::FileWatchEvents(vec![
+        tracked.clone(),
+        skipped.clone(),
+    ]));
+    // Index is invalidated when FileWatchEvents arrives.
+    assert!(h.app.file_index_dirty);
+    h.app.apply_event(hrdr_agent::AgentEvent::ToolEnd {
+        id: "sh-1".to_string(),
+        name: "shell".to_string(),
+        result: "exit 0".to_string(),
+        ok: true,
+    });
+
+    // 3. Created + deleted + binary files outside any active tool call (turn-attributed).
+    let created = root.join("added.txt");
+    std::fs::write(&created, "one\ntwo\n").unwrap();
+    std::fs::remove_file(&doomed).unwrap();
+    let binary = root.join("blob.bin");
+    std::fs::write(&binary, [0u8, 1, 2, 3]).unwrap();
+
+    h.app.on_turn_msg(TurnMsg::FileWatchEvents(vec![
+        created.clone(),
+        doomed.clone(),
+        binary.clone(),
+    ]));
+    assert!(h.app.file_watch_deadline().is_some());
+    assert!(h.app.flush_due_file_watch(
+        std::time::Instant::now() + hrdr_app::WATCH_DEBOUNCE + std::time::Duration::from_millis(10),
+    ));
+
+    let transcript = h.app.panes.main().transcript();
+    let systems: Vec<&str> = transcript
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::System(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    let diffs: Vec<&str> = transcript
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::Diff(d) => Some(d.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert!(
+        systems.contains(&"[shell] changed src/app.rs (+1 −1)"),
+        "expected shell change notice, got: {systems:?}"
+    );
+    assert!(
+        systems.contains(&"[turn] created added.txt (2 lines)"),
+        "expected created notice, got: {systems:?}"
+    );
+    assert!(
+        systems.contains(&"[turn] deleted obsolete.txt"),
+        "expected deleted notice, got: {systems:?}"
+    );
+    assert!(
+        systems.contains(&"[turn] created blob.bin (binary)"),
+        "expected binary notice-only, got: {systems:?}"
+    );
+    assert!(
+        !systems.iter().any(|s| s.contains("target/debug/out.txt")),
+        "WALK_SKIP_DIRS path must not appear: {systems:?}"
+    );
+    assert!(
+        diffs
+            .iter()
+            .any(|d| d.contains("-    println!(\"native\");")
+                && d.contains("+    println!(\"shell\");")),
+        "expected unified diff against post-edit baseline, got: {diffs:?}"
+    );
+    assert!(
+        !diffs.iter().any(|d| d.contains("blob.bin")),
+        "binary file must not emit a diff: {diffs:?}"
+    );
+}

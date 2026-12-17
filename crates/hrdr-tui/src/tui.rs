@@ -293,6 +293,8 @@ pub(crate) async fn run_loop(
         // A warning or error the subscriber captured since the last frame is
         // never drawn over the alt screen; toast it and let `/errors` show it.
         dirty |= app.poll_error_log();
+        // Flush any debounced watched-file changes whose quiet window elapsed.
+        dirty |= app.flush_due_file_watch(Instant::now());
         // Compact an idle session while its prompt cache is still warm, so the
         // next turn sends a summary instead of re-reading the whole history.
         if Instant::now() >= next_cache_expiry_check {
@@ -373,8 +375,11 @@ pub(crate) async fn run_loop(
             ));
             trace_next_wait = false;
         }
-        let wake =
-            wait_for_event_until(app, &mut events, &mut rx, &mut ticker, deferred_frame).await;
+        let next_wake = match (deferred_frame, app.file_watch_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let wake = wait_for_event_until(app, &mut events, &mut rx, &mut ticker, next_wake).await;
         woken_by_messages = matches!(wake, Wake::Message(_));
         match wake {
             Wake::Input(maybe_ev) => {

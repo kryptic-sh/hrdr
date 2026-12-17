@@ -21,6 +21,7 @@ mod config;
 mod display;
 mod effort;
 pub mod error_log;
+mod file_watch;
 mod format;
 mod highlight;
 mod history;
@@ -44,6 +45,7 @@ pub use effort::*;
 // The module path stays for its functions: `error_log::global()` reads as what it
 // is, where a bare `hrdr_app::global()` names nothing.
 pub use error_log::{ErrorLog, Level, LogLocation, Record};
+pub use file_watch::*;
 pub use format::*;
 pub use highlight::*;
 pub use history::*;

@@ -652,8 +652,9 @@ pub fn parse_msg_range(spec: &str) -> Option<(usize, usize)> {
 const WALK_MAX_FILES: usize = 20_000;
 const WALK_MAX_DEPTH: usize = 12;
 
-/// Directory names skipped by the fallback walk (non-git projects).
-const WALK_SKIP_DIRS: &[&str] = &[
+/// Directory names skipped by the fallback walk (non-git projects) and by the
+/// recursive file watcher.
+pub const WALK_SKIP_DIRS: &[&str] = &[
     ".git",
     "target",
     "node_modules",
