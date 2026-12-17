@@ -408,6 +408,111 @@ impl LaunchOverrides {
     }
 }
 
+/// Remote-control hub configuration (`[hub]` in `config.toml`; opt-in).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubConfig {
+    /// Hub Noise IK TCP address (`host:port`, e.g. `hub.tailnet.ts.net:9877`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addr: Option<String>,
+    /// Base64-encoded 32-byte Ed25519 install public key of the hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
+    /// Base64-encoded 32-byte X25519 Noise static public key of the hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_public_key: Option<String>,
+    /// Optional pinned SHA-256 fingerprint (`sha256:<hex>`) of the hub's
+    /// Ed25519 install public key. Derived from `public_key` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    /// Connect to the hub automatically on startup (`--remote-control` /
+    /// `$HRDR_REMOTE_CONTROL`). Default: `false`.
+    #[serde(default)]
+    pub auto_connect: bool,
+}
+
+fn is_valid_sha256_fingerprint(s: &str) -> bool {
+    s.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+impl HubConfig {
+    /// Validate any populated `[hub]` fields, returning human-readable errors.
+    pub fn validate(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        let any_set = self.addr.is_some()
+            || self.public_key.is_some()
+            || self.noise_public_key.is_some()
+            || self.fingerprint.is_some()
+            || self.auto_connect;
+        if !any_set {
+            return errors;
+        }
+        if self.addr.is_none() {
+            errors.push("hub.addr is required when [hub] is configured".to_string());
+        }
+        if self.public_key.is_none() {
+            errors.push("hub.public_key is required when [hub] is configured".to_string());
+        }
+        if self.noise_public_key.is_none() {
+            errors.push("hub.noise_public_key is required when [hub] is configured".to_string());
+        }
+        if let Some(addr) = &self.addr
+            && (addr.trim().is_empty() || addr.chars().any(|c| c.is_whitespace() || c.is_control()))
+        {
+            errors.push(format!(
+                "hub.addr = {addr:?} is invalid; expected \"host:port\" with no whitespace"
+            ));
+        }
+        let decoded_pk = match self.public_key.as_deref() {
+            Some(raw) => match crate::messaging::peers::decode_ed25519_public_key(raw) {
+                Ok(bytes) => Some(bytes),
+                Err(err) => {
+                    errors.push(format!("hub.{err}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some(raw) = self.noise_public_key.as_deref()
+            && let Err(err) = crate::messaging::peers::decode_noise_public_key(raw)
+        {
+            errors.push(format!("hub.{err}"));
+        }
+        if let Some(fp) = self.fingerprint.as_deref() {
+            let trimmed = fp.trim();
+            if !is_valid_sha256_fingerprint(trimmed) {
+                errors.push(format!(
+                    "hub.fingerprint = {fp:?} is invalid; expected \"sha256:<64 lowercase hex chars>\""
+                ));
+            } else if let Some(pk_bytes) = decoded_pk {
+                let actual = crate::messaging::identity::fingerprint_from_bytes(&pk_bytes);
+                if trimmed != actual {
+                    errors.push(format!(
+                        "hub.fingerprint ({trimmed}) does not match hub.public_key ({actual})"
+                    ));
+                }
+            }
+        }
+        errors
+    }
+
+    /// Derived or configured SHA-256 fingerprint (`sha256:<hex>`), if available.
+    pub fn effective_fingerprint(&self) -> Option<String> {
+        if let Some(raw) = self.public_key.as_deref()
+            && let Ok(bytes) = crate::messaging::peers::decode_ed25519_public_key(raw)
+        {
+            return Some(crate::messaging::identity::fingerprint_from_bytes(&bytes));
+        }
+        self.fingerprint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+}
+
 /// The model identity — WHICH model at WHICH provider — is the single
 /// [`model`](Self::model) field. `base_url` / `api_key` / `api_version` /
 /// `headers` are **derived** from it: they are the cached output of
@@ -606,6 +711,8 @@ pub struct AgentConfig {
     pub hooks: Vec<HookConfig>,
     /// Configured remote peers (`[[peers]]` in `config.toml`; off by default).
     pub peers: Vec<PeerConfig>,
+    /// Remote-control hub configuration (`[hub]` in `config.toml`; opt-in).
+    pub hub: HubConfig,
     /// Optional TCP socket address (`host:port`, e.g. `0.0.0.0:9876` or
     /// `127.0.0.1:9876`) for the opportunistic peer network listener
     /// (`peer_listen_addr`, `$HRDR_PEER_LISTEN_ADDR`, `--peer-listen-addr`).
@@ -1250,6 +1357,7 @@ pub(crate) struct FileConfig {
     pub(crate) mcp: Vec<McpServerConfig>,
     #[serde(default)]
     pub(crate) peers: Vec<PeerConfig>,
+    pub(crate) hub: Option<HubConfig>,
     pub(crate) prompt_cache: Option<String>,
     pub(crate) lsp: Option<LspFileConfig>,
 
@@ -1454,6 +1562,9 @@ impl FileConfig {
             ));
         }
         errors.extend(crate::messaging::validate_peers(&self.peers));
+        if let Some(hub) = &self.hub {
+            errors.extend(hub.validate());
+        }
         let mut provider_names: Vec<&String> = self.providers.keys().collect();
         provider_names.sort();
         for name in provider_names {
@@ -1620,6 +1731,7 @@ impl Default for AgentConfig {
             guardrails: Vec::new(),
             hooks: Vec::new(),
             peers: Vec::new(),
+            hub: HubConfig::default(),
             peer_listen_addr: None,
             tool_max_bytes: DEFAULT_MAX_OUTPUT,
             tool_max_lines: DEFAULT_MAX_OUTPUT_LINES,
@@ -2627,6 +2739,9 @@ impl AgentConfig {
         if !fc.peers.is_empty() {
             self.peers = fc.peers;
         }
+        if let Some(hub) = fc.hub {
+            self.hub = hub;
+        }
         if let Some(v) = fc.prompt_cache {
             self.prompt_cache = Some(v);
         }
@@ -3003,6 +3118,55 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
             )?;
             c.peer_listen_addr = Some(trimmed.to_string());
         }
+        Ok(())
+    }),
+    ("HRDR_HUB_ADDR", |c, v| {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            c.hub.addr = None;
+        } else if trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err("expected \"host:port\" with no whitespace".to_string());
+        } else {
+            c.hub.addr = Some(trimmed.to_string());
+        }
+        Ok(())
+    }),
+    ("HRDR_HUB_PUBLIC_KEY", |c, v| {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            c.hub.public_key = None;
+        } else {
+            crate::messaging::peers::decode_ed25519_public_key(trimmed)?;
+            c.hub.public_key = Some(trimmed.to_string());
+        }
+        Ok(())
+    }),
+    ("HRDR_HUB_NOISE_PUBLIC_KEY", |c, v| {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            c.hub.noise_public_key = None;
+        } else {
+            crate::messaging::peers::decode_noise_public_key(trimmed)?;
+            c.hub.noise_public_key = Some(trimmed.to_string());
+        }
+        Ok(())
+    }),
+    ("HRDR_HUB_FINGERPRINT", |c, v| {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            c.hub.fingerprint = None;
+        } else if !is_valid_sha256_fingerprint(trimmed) {
+            return Err("expected \"sha256:<64 lowercase hex chars>\"".to_string());
+        } else {
+            c.hub.fingerprint = Some(trimmed.to_string());
+        }
+        Ok(())
+    }),
+    ("HRDR_REMOTE_CONTROL", |c, v| {
+        c.hub.auto_connect = env_bool(v)?;
         Ok(())
     }),
     ("HRDR_ASK_USER", |c, v| {

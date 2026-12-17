@@ -1801,6 +1801,7 @@ mod tests {
             "/log",
             "/mode",
             "/acp",
+            "/remote-control",
         ];
 
         for (name, _) in crate::SLASH_COMMANDS {

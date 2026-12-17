@@ -54,6 +54,7 @@ pub use recovery::{Recovery, recover_refused};
 // Session persistence and the pane conversation-management core moved into
 // hrdr-agent (the core crate). Re-export every moved public item so downstream
 // `hrdr_app::…` uses keep compiling.
+pub use hrdr_agent::hub;
 pub use hrdr_agent::{
     BackfillSpec, DEFAULT_TAIL_RESUME_TURNS, MAX_SESSION_FILE_BYTES, OpenError,
     PersistedAcpSession, PersistedBackgroundTask, RESTART_TOOL_RESULT, Reservation,
@@ -122,6 +123,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/effort", "reasoning effort (picker)"),
     ("/status", "session info"),
     (
+        "/remote-control",
+        "connect to remote-control hub (on|off|status)",
+    ),
+    (
         "/usage",
         "session & provider usage, quotas, and balances (alias /cost)",
     ),
@@ -151,7 +156,15 @@ pub const HELP_GROUPS: &[(&str, &[&str])] = &[
     (
         "Session",
         &[
-            "/new", "/resume", "/rename", "/compact", "/status", "/find", "/next", "/prev",
+            "/new",
+            "/resume",
+            "/rename",
+            "/compact",
+            "/status",
+            "/remote-control",
+            "/find",
+            "/next",
+            "/prev",
         ],
     ),
     (

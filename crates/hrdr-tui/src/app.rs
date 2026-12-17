@@ -61,6 +61,7 @@ pub(crate) mod ask;
 mod commands;
 mod completion;
 use completion::CompletionKind;
+mod hub;
 mod messaging;
 mod messaging_tools;
 mod selector;
@@ -307,6 +308,8 @@ pub(crate) enum TurnMsg {
     ),
     /// A peer message arrived; the loop iteration this wakes delivers it.
     PeerReady,
+    /// A verified `Origin::User` command received from the remote-control hub.
+    HubCommand(hrdr_agent::hub::VerifiedHubCommand),
     /// A failed messaging start is due a retry; the loop iteration this wakes
     /// makes it.
     MessagingRetry,
@@ -1112,6 +1115,8 @@ pub(crate) struct App {
     /// When the current thinking block started (for the "Thought:" footer).
     tx: mpsc::Sender<TurnMsg>,
     pub(crate) rx: Option<mpsc::Receiver<TurnMsg>>,
+    pub(crate) hub_client: Option<hrdr_agent::hub::HubClientHandle>,
+    hub_forwarder: Option<hub::HubForwarderGuard>,
     pub(crate) should_quit: bool,
     /// Set by a turn task that *caught* a tool panic: the process-global panic
     /// hook already tore the terminal down (left the alt screen, dropped raw
@@ -1477,6 +1482,8 @@ impl App {
             pending_fork: None,
             tx,
             rx: Some(rx),
+            hub_client: None,
+            hub_forwarder: None,
             should_quit: false,
             terminal_lost: Arc::new(AtomicBool::new(false)),
         };
@@ -1489,6 +1496,9 @@ impl App {
         app.arm_file_watcher(&cwd_for_commands);
         if auto_resume && !defer_startup_io {
             app.auto_resume_latest();
+        }
+        if app.cfg.hub.auto_connect && !defer_startup_io {
+            app.auto_connect_hub();
         }
         Ok(app)
     }
@@ -4115,6 +4125,7 @@ impl App {
         // An Esc armed against the *previous* turn must not carry over and kill
         // this one on a single press.
         self.cancel_armed = false;
+        self.notify_hub_turn_start();
         // Keep last_usage so the status-bar context size persists between turns;
         // it's refreshed when this turn's Usage event arrives.
         let tx = self.tx.clone();
@@ -4499,6 +4510,9 @@ impl App {
             TurnMsg::Ask => {
                 self.install_next_ask();
             }
+            TurnMsg::HubCommand(cmd) => {
+                self.handle_hub_command(cmd);
+            }
             TurnMsg::Done(err) => {
                 // A cancelled turn took the handle with it *and* marked the agent
                 // idle; a `Done` arriving after that is stale. Both signals are
@@ -4521,9 +4535,10 @@ impl App {
                 self.bump_completion_generation();
                 // The turn is over — clear any sub-agents still in the live panel
                 // (an interrupted turn may not have delivered their ToolEnd).
-                if let Some(e) = err {
+                if let Some(e) = &err {
                     self.push_entry(Entry::system(format!("[error] {e}")));
                 }
+                self.notify_hub_turn_end(err);
                 // Append the final stats for the turn (before stats are reset by
                 // any queued turn that spawns next).
                 if let Some(stats) = self.turn_stats() {
@@ -4907,6 +4922,7 @@ impl App {
     /// What is left here is what is genuinely the terminal's: writing the session
     /// file, and the wall-clock it holds for a reasoning block's duration.
     fn apply_event(&mut self, ev: AgentEvent) {
+        self.forward_agent_event_to_hub(&ev);
         // The agent already emits a steered message in the form the user typed it:
         // the queue carries both, so nothing here has to pair them up.
         // Mid-turn durability: the agent committed a round and sent its history.

@@ -300,6 +300,11 @@ impl InstallKey {
         fingerprint_from_bytes(&self.public_key_bytes())
     }
 
+    /// Sign an already domain-separated byte payload with this install key.
+    pub(crate) fn sign_bytes(&self, message: &[u8]) -> [u8; SIGNATURE_LENGTH] {
+        self.signing.sign(message).to_bytes()
+    }
+
     /// Derive a deterministic X25519 static keypair for Noise IK from this
     /// install key's 32-byte Ed25519 seed using domain-separated SHA-256.
     pub fn noise_keypair(&self) -> NoiseKeypair {

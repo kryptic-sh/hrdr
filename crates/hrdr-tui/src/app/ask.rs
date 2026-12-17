@@ -23,6 +23,7 @@ pub(crate) const CHAT_ABOUT_THIS: &str = "Chat about this";
 /// front of [`App::pending_asks`], and settling the modal pops and answers it
 /// from there.
 pub(crate) struct AskModal {
+    pub(crate) request_id: String,
     pub(crate) question: String,
     pub(crate) options: Vec<String>,
     /// Selected row index in `0..=options.len()`, where `options.len()` is
@@ -33,6 +34,7 @@ pub(crate) struct AskModal {
 impl AskModal {
     pub(crate) fn new(question: String, options: Vec<String>) -> Self {
         Self {
+            request_id: hrdr_agent::messaging::identity::generate_request_id(),
             question,
             options,
             selected: 0,
@@ -105,6 +107,9 @@ impl App {
         self.ask_hits.clear();
         if self.ask.is_none() {
             self.modal_close = None;
+            self.sync_hub_registration();
+        } else {
+            self.notify_hub_ask_prompt();
         }
     }
 
@@ -132,6 +137,9 @@ impl App {
         self.ask_hits.clear();
         if self.ask.is_none() {
             self.modal_close = None;
+            self.sync_hub_registration();
+        } else {
+            self.notify_hub_ask_prompt();
         }
     }
 

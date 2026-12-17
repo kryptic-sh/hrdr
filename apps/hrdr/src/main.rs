@@ -266,6 +266,11 @@ struct Cli {
     #[arg(long = "peer-listen-addr", global = true, value_name = "ADDR")]
     peer_listen_addr: Option<std::net::SocketAddr>,
 
+    /// Connect this session to the configured `[hub]` remote-control server on
+    /// startup (`$HRDR_REMOTE_CONTROL`). Opt-in; off by default.
+    #[arg(long = "remote-control", global = true)]
+    remote_control: bool,
+
     /// Don't auto-resume the most recent session for the working directory.
     #[arg(long = "no-auto-resume", global = true)]
     no_auto_resume: bool,
@@ -1207,6 +1212,9 @@ async fn main() -> Result<()> {
     }
     if let Some(addr) = cli.peer_listen_addr {
         config.peer_listen_addr = Some(addr.to_string());
+    }
+    if cli.remote_control {
+        config.hub.auto_connect = true;
     }
     cli.retention.apply(&mut config);
 

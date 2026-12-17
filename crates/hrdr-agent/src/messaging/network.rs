@@ -95,7 +95,7 @@ const MAX_WORKERS: usize = 16;
 pub const DEFAULT_LEADER_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// Length of the 4-byte big-endian frame length prefix.
-const LENGTH_PREFIX_BYTES: usize = 4;
+pub(crate) const LENGTH_PREFIX_BYTES: usize = 4;
 
 /// Single-use loopback authentication grant returned over `local_ipc`.
 #[derive(Clone, PartialEq, Eq)]
@@ -386,14 +386,14 @@ struct NetworkReply {
     sessions: Vec<NetworkSessionInfo>,
 }
 
-fn noise_params() -> snow::params::NoiseParams {
+pub(crate) fn noise_params() -> snow::params::NoiseParams {
     NOISE_PATTERN
         .parse()
         .expect("NOISE_PATTERN is a valid Noise IK parameter string")
 }
 
-async fn write_raw_frame_inner(
-    stream: &mut TcpStream,
+pub(crate) async fn write_raw_frame_inner<W: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut W,
     payload: &[u8],
     max_len: usize,
 ) -> io::Result<()> {
@@ -410,8 +410,8 @@ async fn write_raw_frame_inner(
     stream.flush().await
 }
 
-async fn write_raw_frame(
-    stream: &mut TcpStream,
+pub(crate) async fn write_raw_frame<W: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut W,
     payload: &[u8],
     max_len: usize,
     deadline: Duration,
@@ -421,7 +421,10 @@ async fn write_raw_frame(
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out writing network frame"))?
 }
 
-async fn read_raw_frame_inner(stream: &mut TcpStream, max_len: usize) -> io::Result<Vec<u8>> {
+pub(crate) async fn read_raw_frame_inner<R: tokio::io::AsyncRead + Unpin>(
+    stream: &mut R,
+    max_len: usize,
+) -> io::Result<Vec<u8>> {
     let mut header = [0u8; LENGTH_PREFIX_BYTES];
     stream.read_exact(&mut header).await?;
     let len = u32::from_be_bytes(header) as usize;
@@ -436,8 +439,8 @@ async fn read_raw_frame_inner(stream: &mut TcpStream, max_len: usize) -> io::Res
     Ok(buf)
 }
 
-async fn read_raw_frame(
-    stream: &mut TcpStream,
+pub(crate) async fn read_raw_frame<R: tokio::io::AsyncRead + Unpin>(
+    stream: &mut R,
     max_len: usize,
     deadline: Duration,
 ) -> io::Result<Vec<u8>> {
@@ -652,7 +655,7 @@ impl NoiseStream {
     }
 }
 
-fn noise_err(err: snow::Error) -> io::Error {
+pub(crate) fn noise_err(err: snow::Error) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
         format!("noise handshake or transport failed: {err}"),

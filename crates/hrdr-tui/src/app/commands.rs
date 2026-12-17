@@ -37,6 +37,7 @@ impl super::App {
             "usage" => self.usage_cmd(),
             "mode" => self.mode_cmd(arg),
             "acp" => self.acp_cmd(arg),
+            "remote-control" => self.remote_control_cmd(arg),
             // help, clear, model, tools, diff, rename, thinking,
             // sessions, resume, export → shared dispatcher (TuiHost overrides
             // route /diff to the colored EntryKind::Diff rendering).

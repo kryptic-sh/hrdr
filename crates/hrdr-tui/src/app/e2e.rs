@@ -19778,3 +19778,225 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         "unrelated provider quota/balance must not appear on agy bar:\n{agy_screen}"
     );
 }
+
+#[tokio::test]
+async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_and_cancel() {
+    use hrdr_agent::hub::{
+        HubCommand, HubConnectionStatus, HubEvent, HubFrame, SignedHubCommand, noise_accept_node,
+    };
+    use hrdr_agent::messaging::identity::{InstallKey, unix_now_secs};
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![
+        MockReply::Text("remote ok".to_string()),
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: serde_json::json!({"command": "sleep 30"}).to_string(),
+        },
+    ])
+    .await;
+
+    // 1. Unconfigured `/remote-control status` and `/remote-control on` stay off.
+    h.submit("/remote-control status").await;
+    assert!(h.app.hub_client.is_none());
+    h.submit("/remote-control on").await;
+    assert!(h.app.hub_client.is_none());
+
+    // 2. Spin up a loopback Noise IK mock hub and configure `[hub]`.
+    let hub_key = InstallKey::generate();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    h.app.cfg.hub = hrdr_agent::HubConfig {
+        addr: Some(addr.to_string()),
+        public_key: Some(hub_key.public_key_b64()),
+        noise_public_key: Some(hub_key.noise_keypair().public_key_b64()),
+        fingerprint: Some(hub_key.fingerprint()),
+        auto_connect: false,
+    };
+
+    let (got_text_tx, got_text_rx) = tokio::sync::oneshot::channel::<String>();
+    let (send_cancel_tx, send_cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    let (cancel_ack_tx, cancel_ack_rx) = tokio::sync::oneshot::channel::<bool>();
+
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let (mut stream, _remote_static) = noise_accept_node(
+            sock,
+            &hub_key.noise_keypair(),
+            |_| true,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        let reg_frame = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+        let mut session_id = match reg_frame {
+            HubFrame::Register(reg) => reg.session_id,
+            other => panic!("expected Register frame, got {other:?}"),
+        };
+
+        // Send verified Prompt command.
+        let prompt_cmd = SignedHubCommand::new_signed(
+            &hub_key,
+            "11111111111111111111111111111111",
+            unix_now_secs(),
+            &session_id,
+            HubCommand::Prompt {
+                text: "hello from hub".to_string(),
+            },
+        );
+        stream
+            .write_frame(&HubFrame::Command(prompt_cmd), Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        // Collect frames until we see both CommandAck(ok) and the streamed TextDelta.
+        let mut saw_ack = false;
+        let mut streamed_text = String::new();
+        while !(saw_ack && streamed_text.contains("remote ok")) {
+            match stream.read_frame(Duration::from_secs(10)).await.unwrap() {
+                HubFrame::Register(reg) => {
+                    session_id = reg.session_id;
+                }
+                HubFrame::CommandAck { request_id, ok, .. }
+                    if request_id == "11111111111111111111111111111111" =>
+                {
+                    assert!(ok);
+                    saw_ack = true;
+                }
+                HubFrame::Event(env) => {
+                    if let HubEvent::TextDelta { text } = env.event {
+                        streamed_text.push_str(&text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = got_text_tx.send(streamed_text);
+
+        // Wait until the test signals that a second (long-running) turn has started,
+        // draining any registration/event frames until then.
+        let mut send_cancel_rx = send_cancel_rx;
+        loop {
+            tokio::select! {
+                _ = &mut send_cancel_rx => break,
+                frame = stream.read_frame(Duration::from_secs(10)) => {
+                    if let Ok(HubFrame::Register(reg)) = frame {
+                        session_id = reg.session_id;
+                    }
+                }
+            }
+        }
+
+        // Send verified Cancel command.
+        let cancel_cmd = SignedHubCommand::new_signed(
+            &hub_key,
+            "22222222222222222222222222222222",
+            unix_now_secs(),
+            &session_id,
+            HubCommand::Cancel,
+        );
+        stream
+            .write_frame(&HubFrame::Command(cancel_cmd), Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        loop {
+            match stream.read_frame(Duration::from_secs(10)).await.unwrap() {
+                HubFrame::CommandAck { request_id, ok, .. }
+                    if request_id == "22222222222222222222222222222222" =>
+                {
+                    let _ = cancel_ack_tx.send(ok);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // 3. `/remote-control on` connects and `/remote-control status` reports connected.
+    h.submit("/remote-control on").await;
+    assert!(h.app.hub_client.is_some());
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if h.app
+                .hub_client
+                .as_ref()
+                .is_some_and(|c| c.status() == HubConnectionStatus::Connected)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("TUI hub client should connect");
+
+    h.submit("/remote-control status").await;
+
+    // 4. Pump the TUI event loop so the hub's Prompt command executes and finishes.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let msg = h.rx.recv().await.expect("turn channel open");
+            let done = matches!(msg, TurnMsg::Done(_));
+            h.app.on_turn_msg(msg);
+            if done {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("hub-initiated prompt turn should finish");
+
+    let hub_seen = tokio::time::timeout(Duration::from_secs(5), got_text_rx)
+        .await
+        .expect("hub should receive streamed text")
+        .unwrap();
+    assert!(hub_seen.contains("remote ok"), "hub saw: {hub_seen:?}");
+
+    let screen = h.render();
+    assert!(
+        screen.contains("hello from hub"),
+        "prompt missing from transcript:\n{screen}"
+    );
+    assert!(
+        screen.contains("remote ok"),
+        "reply missing from transcript:\n{screen}"
+    );
+
+    // 5. Launch a long-running tool turn, then cancel it via verified HubCommand::Cancel.
+    h.type_str("run long sleep");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("shell").await;
+    assert!(h.app.running());
+
+    let _ = send_cancel_tx.send(());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if !h.app.running() && h.app.turn_handle.is_none() {
+                break;
+            }
+            if let Ok(msg) = tokio::time::timeout(Duration::from_millis(50), h.rx.recv()).await
+                && let Some(msg) = msg
+            {
+                h.app.on_turn_msg(msg);
+            }
+        }
+    })
+    .await
+    .expect("hub Cancel command should cancel the active turn");
+
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), cancel_ack_rx)
+            .await
+            .expect("cancel ack")
+            .unwrap()
+    );
+    server.await.unwrap();
+
+    // 6. `/remote-control off` disconnects cleanly.
+    h.submit("/remote-control off").await;
+    assert!(h.app.hub_client.is_none());
+}

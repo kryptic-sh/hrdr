@@ -97,6 +97,7 @@ mod agent_impl;
 mod events;
 pub use events::*;
 pub mod acp;
+pub mod hub;
 pub mod messaging;
 pub mod seam;
 pub use seam::{Address, AgentId, Envelope, InProcess, Mailbox, Origin, Transport};
@@ -171,6 +172,7 @@ pub use config::{
     DEFAULT_TODO_TTL_TURNS,
     GuardrailConfig,
     HookConfig,
+    HubConfig,
     LaunchOverrides,
     LspFileConfig,
     LspMode,
