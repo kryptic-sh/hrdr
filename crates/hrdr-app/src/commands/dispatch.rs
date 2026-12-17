@@ -596,7 +596,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 None => host.info(format!("no session matching '{arg}' (see /resume)")),
             }
         }
-        "cost" => {
+        "usage" => {
             let (tokens_in, tokens_out) = host.session_tokens();
             let mut line = format!("session tokens: ↑{tokens_in} input · ↓{tokens_out} output");
             // The one figure that says whether the prompt cache is working

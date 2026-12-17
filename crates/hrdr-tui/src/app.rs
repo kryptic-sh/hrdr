@@ -93,7 +93,14 @@ pub(crate) struct UserShell {
     command: String,
 }
 
-/// A slash command's data output (`/status`, `/cost`, `/help`, …), shown as a
+/// Which kind of full-page notice popup is currently open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PopupKind {
+    Notice,
+    Usage,
+}
+
+/// A slash command's data output (`/status`, `/usage`, `/help`, …), shown as a
 /// full page over the transcript rather than a floating box: Esc (or a click on
 /// its `[X]`) dismisses it. Scrolls with Up/Down and PgUp/PgDn when the text is
 /// taller than the page, clamped to the content.
@@ -108,6 +115,9 @@ pub(crate) struct NoticePopup {
     pub(crate) max_scroll: u16,
     /// One page: the page's body row count, for PgUp/PgDn.
     pub(crate) page: u16,
+    /// Distinguishes interactive data pages like `/usage` (which support `r`
+    /// to refresh and live in-place updates) from static notices.
+    pub(crate) kind: PopupKind,
 }
 
 impl NoticePopup {
@@ -117,6 +127,17 @@ impl NoticePopup {
             scroll: 0,
             max_scroll: 0,
             page: 0,
+            kind: PopupKind::Notice,
+        }
+    }
+
+    pub(crate) fn usage(text: String) -> Self {
+        Self {
+            text,
+            scroll: 0,
+            max_scroll: 0,
+            page: 0,
+            kind: PopupKind::Usage,
         }
     }
 }
@@ -297,9 +318,12 @@ pub(crate) enum TurnMsg {
     },
     /// Out-of-band system line (e.g. async `/models` result).
     System(String),
-    /// A slash command's data output (`/status`, `/cost`, `/help`, …) from a
+    /// A slash command's data output (`/status`, `/usage`, `/help`, …) from a
     /// spawned line task — shown in an Esc-dismissible popup.
     Popup(String),
+    /// Connected-provider usage, quota, and balance snapshots refreshed in the
+    /// background for `/usage` and the per-focused-agent status bar.
+    ProviderUsageRefreshed(Vec<hrdr_app::ProviderUsageSnapshot>),
     /// Out-of-band diff block (e.g. async `/diff` result).
     Diff(String),
     /// Compaction finished: `Ok((before, after))` message counts, or an error.
@@ -802,6 +826,11 @@ pub(crate) struct App {
         hrdr_agent::acp::AcpServerSpec,
         Vec<hrdr_agent::acp::AcpModelInfo>,
     >,
+    /// Cached connected-provider usage, quota, and balance snapshots, populated
+    /// asynchronously when `/usage` (or `/cost`) refreshes.
+    pub(crate) provider_usage: Vec<hrdr_app::ProviderUsageSnapshot>,
+    /// Whether a background connected-provider usage refresh is currently in flight.
+    pub(crate) provider_usage_loading: bool,
     /// A launch message held while the refused-default picker is open. Sending it
     /// first would put the turn on the identity the account just refused; it goes
     /// out when a model switch lands, or back to the input box on cancel.
@@ -1355,6 +1384,8 @@ impl App {
             model_chatgpt: Vec::new(),
             model_filter_provider: None,
             acp_model_cache: std::collections::HashMap::new(),
+            provider_usage: Vec::new(),
+            provider_usage_loading: false,
             held_startup_input: None,
             session_selector: None,
             session_rows: None,
@@ -4446,6 +4477,20 @@ impl App {
             }
             TurnMsg::Popup(text) => {
                 self.popup = Some(NoticePopup::new(text));
+            }
+            TurnMsg::ProviderUsageRefreshed(snapshots) => {
+                self.provider_usage = snapshots;
+                self.provider_usage_loading = false;
+                if self
+                    .popup
+                    .as_ref()
+                    .is_some_and(|p| p.kind == PopupKind::Usage)
+                {
+                    let text = self.render_usage_page();
+                    if let Some(popup) = &mut self.popup {
+                        popup.text = text;
+                    }
+                }
             }
             TurnMsg::Diff(text) => {
                 self.push_entry(Entry::diff(text));

@@ -62,11 +62,13 @@ phase file says what is intended, in what order, and what is still open; the
   `Agent::run` turn execution with `AgentEvent` streaming, `AskQueue` permission
   forwarding (auto-approved under `--yolo`), mid-turn `session/cancel`, and the
   `command-code` direct API preset
-- [14 — Unified `/usage` panel & per-agent provider usage](14-usage-panel.md) —
-  planned (2026-12-16) — provider-agnostic usage/quota/balance snapshot,
-  per-focused-agent status bar metrics, and `/usage` TUI page (keeping `/cost`
-  as an alias) showing subscription progress bars, prepaid API balances (e.g.
-  DeepSeek), and weekly/monthly metered API spend across all connected providers
+- 14 — Unified `/usage` panel & per-agent provider usage — shipped 2026-12-17 —
+  provider-agnostic `ProviderUsageSnapshot` and local weekly/monthly usage
+  ledger (`usage-ledger.jsonl`), DeepSeek/OpenRouter/OAuth/ACP usage fetchers
+  (`collect_connected_provider_usage`), per-focused-agent status bar quota,
+  balance, and tier switching, and the promoted `/usage` TUI page (keeping
+  `/cost` as an alias) with non-blocking refresh (`r`) and Unicode/ASCII
+  progress bars
 - 15 — Native-feeling ACP integration — shipped 2026-12-17 — persistent ACP
   session resume (`PersistedAcpSession`, `session/resume` / `session/load` with
   `session/new` fallback), in-process loopback HTTP MCP bridge (`AcpMcpBridge`

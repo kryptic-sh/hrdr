@@ -383,7 +383,7 @@ mod tests {
         };
         // Typing an alias surfaces its canonical command…
         assert_eq!(names("/clear").first(), Some(&"/new"));
-        assert_eq!(names("/usage").first(), Some(&"/cost"));
+        assert_eq!(names("/cost").first(), Some(&"/usage"));
         assert_eq!(names("/health").first(), Some(&"/doctor"));
         // …and alias rows themselves never appear anywhere in the list.
         for i in ["/", "/c", "/new", "/us", "/h"] {

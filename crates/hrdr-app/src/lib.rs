@@ -121,7 +121,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/temp", "show or set temperature"),
     ("/effort", "reasoning effort (picker)"),
     ("/status", "session info"),
-    ("/cost", "session token usage"),
+    (
+        "/usage",
+        "session & provider usage, quotas, and balances (alias /cost)",
+    ),
     ("/doctor", "check health: endpoint, deps, config"),
     ("/find", "jump to text (or 'clear' to drop search)"),
     ("/next", "jump to next /find match"),
@@ -138,7 +141,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/continue", "alias of /resume"),
     ("/sessions", "alias of /resume"),
     ("/summarize", "alias of /compact"),
-    ("/usage", "alias of /cost"),
+    ("/cost", "alias of /usage"),
     ("/health", "alias of /doctor"),
     ("/log", "alias of /errors"),
 ];
@@ -168,7 +171,7 @@ pub const HELP_GROUPS: &[(&str, &[&str])] = &[
             "/paste",
         ],
     ),
-    ("Reply", &["/export", "/cost"]),
+    ("Reply", &["/export", "/usage"]),
     ("Appearance", &["/theme", "/statusbar", "/todo-ttl"]),
     (
         "Other",
@@ -229,7 +232,7 @@ pub fn resolve_alias(cmd: &str) -> String {
         // listing (`:name`), so it dispatches to itself.
         "?" => "help",
         // usage / health variants.
-        "usage" => "cost",
+        "cost" => "usage",
         "health" => "doctor",
         // the diagnostics page's short name.
         "log" => "errors",
@@ -317,6 +320,7 @@ mod tests {
         assert_eq!(resolve_alias("sessions"), "resume");
         assert_eq!(resolve_alias("summarize"), "compact");
         assert_eq!(resolve_alias("?"), "help");
+        assert_eq!(resolve_alias("cost"), "usage");
         assert_eq!(resolve_alias("model"), "model"); // unknown passes through
     }
 

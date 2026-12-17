@@ -583,8 +583,16 @@ fn draw_notice_popup(
         })
         .collect();
     lines.push(Line::from(""));
+    let hint = match popup.kind {
+        crate::app::PopupKind::Usage => {
+            "r to refresh · Esc to dismiss · click [X] · Up/Down, PgUp/PgDn to scroll"
+        }
+        crate::app::PopupKind::Notice => {
+            "Esc to dismiss · click [X] · Up/Down, PgUp/PgDn to scroll"
+        }
+    };
     lines.push(Line::from(Span::styled(
-        "Esc to dismiss · click [X] · Up/Down, PgUp/PgDn to scroll",
+        hint,
         Style::default().fg(theme.dim).bg(bg),
     )));
     let mut para = Paragraph::new(lines).wrap(Wrap { trim: false });
@@ -2512,8 +2520,12 @@ fn build_status_sections(app: &App) -> (Vec<StatusSection>, Vec<StatusSection>, 
             .iter()
             .any(|run| run.role == hrdr_app::StatusRole::Background)
     });
+    let mut left_sections = to_sections(left_segs);
+    if let Some(badge) = app.focused_provider_usage_badge() {
+        left_sections.push((3, vec![Span::styled(badge, Style::default().fg(t.accent2))]));
+    }
     (
-        to_sections(left_segs),
+        left_sections,
         to_sections(hrdr_app::status_right_sections(&inputs)),
         background,
     )

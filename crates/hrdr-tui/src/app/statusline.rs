@@ -301,15 +301,10 @@ fn frame_inputs<'a>(
             .to_string(),
         ),
         terminal_width: Some(app.terminal_width),
-        // The provider's own quota report, when this pane's agent has one: only
-        // the native Anthropic backend reports it, and every other endpoint
-        // leaves it `None` so `quota` is simply absent from the document.
-        quota: pane
-            .state()
-            .usage
-            .rate_limits
-            .as_ref()
-            .and_then(hrdr_app::quota_from_rate_limits),
+        // The focused pane's own provider quota report (live rate limits, or
+        // cached subscription windows for that same provider). Never leaks
+        // another provider's quota onto a focused sub-agent.
+        quota: app.focused_provider_quota(),
     };
     (inputs, extras)
 }

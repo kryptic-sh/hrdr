@@ -29,6 +29,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   slash-command forwarding, and unified diff + `locations` rendering on ACP tool
   cards. (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-app`,
   `crates/hrdr-tui`).
+- **Unified `/usage` panel & per-focused-agent provider usage (Plan 14).** Added
+  provider-agnostic `ProviderUsageSnapshot`
+  (`ProviderBilling::{Subscription, Prepaid, Metered, Acp}`, `QuotaWindow`,
+  `PrepaidBalance`, `PeriodTotals`), an owner-only append-only local usage
+  ledger (`usage-ledger.jsonl`) aggregating rolling 7-day and 30-day
+  per-provider spend and token totals, remote balance and quota fetchers for
+  DeepSeek (`GET /user/balance`), OpenRouter (`GET /api/v1/key`), OAuth
+  rate-limit windows, and ACP plan tiers (`collect_connected_provider_usage`),
+  per-focused-agent status bar switching so sub-agent panes show their own
+  provider quota/balance/tier without leaking another provider's quota, and the
+  promoted `/usage` TUI page (keeping `/cost` as an alias) with non-blocking
+  background refresh (`r`), Unicode/ASCII progress bars, balances, and
+  weekly/monthly totals. (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`).
 
 ### Changed
 

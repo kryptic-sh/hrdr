@@ -34,6 +34,7 @@ impl super::App {
             // the TUI's notice popup, so the command is handled here like
             // `/background`.
             "errors" => self.errors_cmd(),
+            "usage" => self.usage_cmd(),
             "mode" => self.mode_cmd(arg),
             "acp" => self.acp_cmd(arg),
             // help, clear, model, tools, diff, rename, thinking,
@@ -89,6 +90,373 @@ impl super::App {
             &records,
             hrdr_app::error_log::opened_log(),
         )));
+    }
+
+    /// `/usage` (alias `/cost`): open the unified usage page immediately with
+    /// the current session summary and any cached provider snapshots, then kick
+    /// off a non-blocking background refresh across all connected providers.
+    pub(super) fn usage_cmd(&mut self) {
+        self.provider_usage_loading = true;
+        let text = self.render_usage_page();
+        self.popup = Some(NoticePopup::usage(text));
+        self.spawn_provider_usage_refresh();
+    }
+
+    /// Trigger a fresh non-blocking background refresh of connected provider
+    /// usage/quota/balance snapshots (invoked by `/usage`, `/cost`, or pressing
+    /// `r` while the `/usage` page is open).
+    pub(super) fn refresh_provider_usage(&mut self) {
+        self.provider_usage_loading = true;
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.kind == PopupKind::Usage)
+        {
+            let text = self.render_usage_page();
+            if let Some(popup) = &mut self.popup {
+                popup.text = text;
+            }
+        }
+        self.spawn_provider_usage_refresh();
+    }
+
+    fn spawn_provider_usage_refresh(&self) {
+        let cfg = self.cfg.clone();
+        let live_oauth_rate_limits = self.live_oauth_rate_limits();
+        let acp_tiers = self.collect_live_acp_tiers();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let snapshots = hrdr_app::collect_connected_provider_usage(
+                &cfg,
+                live_oauth_rate_limits.as_ref(),
+                &acp_tiers,
+            )
+            .await;
+            let _ = tx.send(TurnMsg::ProviderUsageRefreshed(snapshots)).await;
+        });
+    }
+
+    fn is_oauth_provider(&self, provider: &str) -> bool {
+        let canonical = hrdr_agent::ProviderName::new(provider);
+        provider.eq_ignore_ascii_case("chatgpt")
+            || hrdr_agent::resolve_provider_in(&self.cfg.providers, canonical.as_str())
+                .is_some_and(|r| r.kind == hrdr_agent::ResolvedProviderKind::ChatGptOAuth)
+    }
+
+    fn live_oauth_rate_limits(&self) -> Option<hrdr_agent::RateLimits> {
+        let active = self.panes.active_pane();
+        if self.is_oauth_provider(active.provider())
+            && let Some(rl) = active.state().usage.rate_limits
+        {
+            return Some(rl);
+        }
+        let main = self.panes.main();
+        if self.is_oauth_provider(main.provider())
+            && let Some(rl) = main.state().usage.rate_limits
+        {
+            return Some(rl);
+        }
+        for sub in self.panes.subs() {
+            if self.is_oauth_provider(sub.provider())
+                && let Some(rl) = sub.state().usage.rate_limits
+            {
+                return Some(rl);
+            }
+        }
+        None
+    }
+
+    fn collect_live_acp_tiers(&self) -> std::collections::BTreeMap<String, String> {
+        let mut tiers = std::collections::BTreeMap::new();
+        let mut probe_pane = |pane: &hrdr_app::Pane| {
+            if let Some(agent) = self.agent_for(pane.id)
+                && let Ok(guard) = agent.try_lock()
+                && let Some(tier) = guard.acp_tier()
+            {
+                let canonical = hrdr_agent::ProviderName::new(pane.provider())
+                    .as_str()
+                    .to_string();
+                tiers.insert(canonical, tier);
+            }
+        };
+        probe_pane(self.panes.main());
+        for sub in self.panes.subs() {
+            probe_pane(sub);
+        }
+        tiers
+    }
+
+    /// Look up the cached [`hrdr_app::ProviderUsageSnapshot`] for `provider`
+    /// (matching by canonical provider name).
+    pub(crate) fn provider_usage_for(
+        &self,
+        provider: &str,
+    ) -> Option<&hrdr_app::ProviderUsageSnapshot> {
+        let needle = hrdr_agent::ProviderName::new(provider);
+        self.provider_usage
+            .iter()
+            .find(|snap| hrdr_agent::ProviderName::new(&snap.provider).as_str() == needle.as_str())
+    }
+
+    /// The quota buckets for the **currently focused pane's provider**, used by
+    /// the hudr status bar and custom `statusline_command` JSON payload.
+    ///
+    /// Prefers the focused pane's own live `rate_limits`, falling back to any
+    /// cached `ProviderBilling::Subscription` snapshot for that same provider.
+    /// Never leaks another provider's quota onto a focused sub-agent.
+    pub(crate) fn focused_provider_quota(
+        &self,
+    ) -> Option<std::collections::BTreeMap<String, hrdr_app::QuotaBucket>> {
+        let pane = self.panes.active_pane();
+        if let Some(live) = pane
+            .state()
+            .usage
+            .rate_limits
+            .as_ref()
+            .and_then(hrdr_app::quota_from_rate_limits)
+        {
+            return Some(live);
+        }
+        let snap = self.provider_usage_for(pane.provider())?;
+        let hrdr_app::ProviderBilling::Subscription { windows, .. } = &snap.billing else {
+            return None;
+        };
+        if windows.is_empty() {
+            return None;
+        }
+        let now = now_unix_secs();
+        let map: std::collections::BTreeMap<String, hrdr_app::QuotaBucket> = windows
+            .iter()
+            .map(|w| {
+                let remaining_fraction = if w.used_pct.is_finite() {
+                    (1.0 - (w.used_pct / 100.0)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                (
+                    w.label.clone(),
+                    hrdr_app::QuotaBucket {
+                        remaining_fraction,
+                        reset_in_seconds: w.resets_at.map(|r| r.saturating_sub(now)),
+                        disabled: false,
+                    },
+                )
+            })
+            .collect();
+        (!map.is_empty()).then_some(map)
+    }
+
+    /// Compact provider quota/balance/tier badge for the **currently focused
+    /// pane's provider**, rendered on the native status bar.
+    pub(crate) fn focused_provider_usage_badge(&self) -> Option<String> {
+        let pane = self.panes.active_pane();
+        if let Some(snap) = self.provider_usage_for(pane.provider()) {
+            match &snap.billing {
+                hrdr_app::ProviderBilling::Subscription { tier, windows } => {
+                    if !windows.is_empty() {
+                        let summary = windows
+                            .iter()
+                            .take(2)
+                            .map(|w| {
+                                let pct = if w.used_pct.is_finite() {
+                                    w.used_pct.clamp(0.0, 100.0)
+                                } else {
+                                    0.0
+                                };
+                                format!("{} {:.0}%", w.label, pct)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        return Some(match tier.as_deref().filter(|t| !t.trim().is_empty()) {
+                            Some(t) => format!("{t} · {summary}"),
+                            None => summary,
+                        });
+                    }
+                    if let Some(t) = tier.as_deref().filter(|t| !t.trim().is_empty()) {
+                        return Some(t.to_string());
+                    }
+                }
+                hrdr_app::ProviderBilling::Prepaid { balances } => {
+                    if let Some(b) = balances
+                        .iter()
+                        .find(|b| b.is_available)
+                        .or_else(|| balances.first())
+                    {
+                        return Some(if b.currency.eq_ignore_ascii_case("USD") {
+                            format!("bal ${:.2}", b.total)
+                        } else {
+                            format!("bal {:.2} {}", b.total, b.currency)
+                        });
+                    }
+                }
+                hrdr_app::ProviderBilling::Acp { tier } => {
+                    if let Some(t) = tier.as_deref().filter(|t| !t.trim().is_empty()) {
+                        return Some(t.to_string());
+                    }
+                }
+                hrdr_app::ProviderBilling::Metered => {}
+            }
+        }
+        let live = pane
+            .state()
+            .usage
+            .rate_limits
+            .as_ref()
+            .and_then(hrdr_app::quota_from_rate_limits)?;
+        let (name, bucket) = live
+            .iter()
+            .min_by(|(_, a), (_, b)| a.remaining_fraction.total_cmp(&b.remaining_fraction))?;
+        let used_pct = (1.0 - bucket.remaining_fraction).clamp(0.0, 1.0) * 100.0;
+        Some(format!("{name} {used_pct:.0}%"))
+    }
+
+    /// Render the unified `/usage` page text (first line `"Usage"` is the page
+    /// heading read by `popup_title_and_body`).
+    pub(crate) fn render_usage_page(&self) -> String {
+        let ascii = self.glyphs.is_ascii();
+        let now = now_unix_secs();
+        let mut lines = vec!["Usage".to_string()];
+
+        // ── Current session summary ──────────────────────────────────────────
+        lines.push("Session".to_string());
+        let active = self.panes.active_pane();
+        let active_usage = &active.state().usage;
+        let focus_label = if self.panes.active().is_main() {
+            "main".to_string()
+        } else {
+            active.title().to_string()
+        };
+        lines.push(format!(
+            "  focused ({focus_label}): {}://{}",
+            active.provider(),
+            active.model()
+        ));
+        lines.push(format!("  {}", format_session_tokens_line(active_usage)));
+        lines.push(format!("  {}", format_context_line(active_usage)));
+
+        let subs = self.panes.subs();
+        if !subs.is_empty() {
+            lines.push(format!("  sub-agents ({}):", subs.len()));
+            for sub in subs {
+                let u = &sub.state().usage;
+                let mut row = format!(
+                    "    {} ({}://{}) · ↑{} ↓{}",
+                    sub.title(),
+                    sub.provider(),
+                    sub.model(),
+                    hrdr_app::fmt_count(u.tokens_in),
+                    hrdr_app::fmt_count(u.tokens_out),
+                );
+                if let Some(w) = u.context_window.filter(|&w| w > 0) {
+                    let pct = ((u.ctx_used() as f64 / w as f64) * 100.0).clamp(0.0, 100.0);
+                    row.push_str(&format!(
+                        " · ctx {}/{} ({:.0}%)",
+                        hrdr_app::fmt_count(u.ctx_used()),
+                        hrdr_app::fmt_count(w as usize),
+                        pct
+                    ));
+                }
+                if u.cost_usd > 0.0 {
+                    row.push_str(&format!(
+                        " · est. {}",
+                        hrdr_app::fmt_cost_maybe_partial(u.cost_usd, u.cost_partial)
+                    ));
+                }
+                lines.push(row);
+            }
+        }
+
+        // ── Connected providers ──────────────────────────────────────────────
+        lines.push(String::new());
+        if self.provider_usage_loading {
+            lines.push("Connected providers  (refreshing provider usage…)".to_string());
+        } else {
+            lines.push("Connected providers".to_string());
+        }
+
+        if self.provider_usage.is_empty() {
+            if !self.provider_usage_loading {
+                lines.push("  (no connected providers reported)".to_string());
+            }
+        } else {
+            for snap in &self.provider_usage {
+                let auth_label = match snap.auth_kind {
+                    hrdr_app::ProviderAuthKind::OAuth => "oauth",
+                    hrdr_app::ProviderAuthKind::ApiKey => "api-key",
+                    hrdr_app::ProviderAuthKind::Acp => "acp",
+                    hrdr_app::ProviderAuthKind::Local => "local",
+                };
+                let tier_badge = match &snap.billing {
+                    hrdr_app::ProviderBilling::Subscription { tier, .. }
+                    | hrdr_app::ProviderBilling::Acp { tier } => {
+                        tier.as_deref().filter(|t| !t.trim().is_empty())
+                    }
+                    _ => None,
+                };
+                let mut header = format!("  {} ({auth_label})", snap.provider);
+                if let Some(tier) = tier_badge {
+                    header.push_str(&format!(" · {tier}"));
+                }
+                lines.push(header);
+
+                match &snap.billing {
+                    hrdr_app::ProviderBilling::Subscription { windows, .. } => {
+                        if windows.is_empty() && snap.error.is_none() {
+                            lines.push("    no active quota windows reported".to_string());
+                        }
+                        for w in windows {
+                            let pct = if w.used_pct.is_finite() {
+                                w.used_pct.clamp(0.0, 100.0)
+                            } else {
+                                0.0
+                            };
+                            let bar = format_progress_bar(pct, ascii);
+                            let mut row = format!("    {:<14} {bar} {:>3.0}%", w.label, pct);
+                            if let Some(resets_at) = w.resets_at {
+                                row.push_str(&format!(
+                                    "  (resets in {})",
+                                    format_reset_countdown(resets_at, now)
+                                ));
+                            }
+                            lines.push(row);
+                        }
+                        if has_period_activity(&snap.weekly) || has_period_activity(&snap.monthly) {
+                            lines.push(format!("    {}", format_period_totals("7d", &snap.weekly)));
+                            lines.push(format!(
+                                "    {}",
+                                format_period_totals("30d", &snap.monthly)
+                            ));
+                        }
+                    }
+                    hrdr_app::ProviderBilling::Prepaid { balances } => {
+                        if balances.is_empty() && snap.error.is_none() {
+                            lines.push("    balance: unavailable".to_string());
+                        }
+                        for b in balances {
+                            lines.push(format!("    balance: {}", format_prepaid_balance(b)));
+                        }
+                        lines.push(format!("    {}", format_period_totals("7d", &snap.weekly)));
+                        lines.push(format!(
+                            "    {}",
+                            format_period_totals("30d", &snap.monthly)
+                        ));
+                    }
+                    hrdr_app::ProviderBilling::Metered | hrdr_app::ProviderBilling::Acp { .. } => {
+                        lines.push(format!("    {}", format_period_totals("7d", &snap.weekly)));
+                        lines.push(format!(
+                            "    {}",
+                            format_period_totals("30d", &snap.monthly)
+                        ));
+                    }
+                }
+
+                if let Some(err) = snap.error.as_deref().filter(|e| !e.trim().is_empty()) {
+                    lines.push(format!("    error: {err}"));
+                }
+            }
+        }
+
+        lines.join("\n")
     }
 
     /// `/mode [mode_id]`: list available ACP modes (marking the active one) or
@@ -421,9 +789,20 @@ impl super::App {
     pub(super) fn popup_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Esc => self.popup = None,
             KeyCode::Char('c') if ctrl => self.popup = None,
+            KeyCode::Char('r')
+                if !ctrl
+                    && !alt
+                    && self
+                        .popup
+                        .as_ref()
+                        .is_some_and(|p| p.kind == PopupKind::Usage) =>
+            {
+                self.refresh_provider_usage();
+            }
             KeyCode::Up => {
                 if let Some(p) = &mut self.popup {
                     p.scroll = p.scroll.saturating_sub(1);
@@ -525,6 +904,169 @@ impl super::App {
         }
     }
     // These read *the conversation on screen*, like every other command.
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn format_session_tokens_line(u: &hrdr_app::SessionUsage) -> String {
+    let mut line = format!(
+        "session tokens: ↑{} input · ↓{} output",
+        u.tokens_in, u.tokens_out
+    );
+    if let Some(rate) = u.cache_hit_rate() {
+        line.push_str(&format!(
+            " · prompt cache: {:.0}% read ({}), {} written",
+            rate * 100.0,
+            hrdr_app::fmt_count(u.cache_read_tokens),
+            hrdr_app::fmt_count(u.cache_write_tokens)
+        ));
+    }
+    if u.cost_usd > 0.0 {
+        let s = hrdr_app::fmt_cost_maybe_partial(u.cost_usd, u.cost_partial);
+        line.push_str(&format!(" · est. {s}"));
+    }
+    line
+}
+
+fn format_context_line(u: &hrdr_app::SessionUsage) -> String {
+    match u.context_window {
+        Some(w) if w > 0 => {
+            let pct = ((u.ctx_used() as f64 / w as f64) * 100.0).clamp(0.0, 100.0);
+            format!(
+                "context: {} / {} ({:.0}%)",
+                hrdr_app::fmt_count(u.ctx_used()),
+                hrdr_app::fmt_count(w as usize),
+                pct
+            )
+        }
+        _ => format!("context: {}", hrdr_app::fmt_count(u.ctx_used())),
+    }
+}
+
+fn format_progress_bar(used_pct: f64, ascii: bool) -> String {
+    const BAR_WIDTH: usize = 10;
+    let clamped = if used_pct.is_finite() {
+        used_pct.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let filled = ((clamped / 100.0) * BAR_WIDTH as f64).round() as usize;
+    let filled = filled.min(BAR_WIDTH);
+    let empty = BAR_WIDTH - filled;
+    let (fill_ch, empty_ch) = if ascii { ('#', '.') } else { ('█', '░') };
+    let mut bar = String::with_capacity(BAR_WIDTH * 4 + 2);
+    bar.push('[');
+    for _ in 0..filled {
+        bar.push(fill_ch);
+    }
+    for _ in 0..empty {
+        bar.push(empty_ch);
+    }
+    bar.push(']');
+    bar
+}
+
+fn format_reset_countdown(resets_at: u64, now: u64) -> String {
+    let rem = resets_at.saturating_sub(now);
+    if rem == 0 {
+        return "now".to_string();
+    }
+    if rem >= 86_400 {
+        let d = rem / 86_400;
+        let h = (rem % 86_400) / 3600;
+        if h > 0 {
+            format!("{d}d {h}h")
+        } else {
+            format!("{d}d")
+        }
+    } else if rem >= 3600 {
+        let h = rem / 3600;
+        let m = (rem % 3600) / 60;
+        if m > 0 {
+            format!("{h}h {m}m")
+        } else {
+            format!("{h}h")
+        }
+    } else if rem >= 60 {
+        format!("{}m", rem / 60)
+    } else {
+        format!("{rem}s")
+    }
+}
+
+fn format_currency_amount(amount: f64, currency: &str) -> String {
+    if currency.eq_ignore_ascii_case("USD") {
+        format!("${amount:.2}")
+    } else {
+        format!("{amount:.2} {currency}")
+    }
+}
+
+fn format_prepaid_balance(b: &hrdr_app::PrepaidBalance) -> String {
+    let mut out = if b.currency.eq_ignore_ascii_case("USD") {
+        format!("${:.2} USD", b.total)
+    } else {
+        format!("{:.2} {}", b.total, b.currency)
+    };
+    let mut parts = Vec::new();
+    if let Some(granted) = b.granted {
+        parts.push(format!(
+            "granted {}",
+            format_currency_amount(granted, &b.currency)
+        ));
+    }
+    if let Some(topped_up) = b.topped_up {
+        parts.push(format!(
+            "topped-up {}",
+            format_currency_amount(topped_up, &b.currency)
+        ));
+    }
+    if !parts.is_empty() {
+        out.push_str(&format!(" ({})", parts.join(" · ")));
+    }
+    if !b.is_available {
+        out.push_str(" [unavailable]");
+    }
+    out
+}
+
+fn has_period_activity(p: &hrdr_app::PeriodTotals) -> bool {
+    p.requests > 0
+        || p.cost_usd > 0.0
+        || p.input_tokens > 0
+        || p.output_tokens > 0
+        || p.cache_read_tokens > 0
+        || p.cache_write_tokens > 0
+        || p.reasoning_tokens > 0
+}
+
+fn format_period_totals(label: &str, p: &hrdr_app::PeriodTotals) -> String {
+    let cost = if p.cost_usd.is_finite() && p.cost_usd > 0.0 {
+        format!("${:.2}", p.cost_usd)
+    } else {
+        "$0.00".to_string()
+    };
+    let mut out = format!(
+        "{label}: {cost} · ↑{} ↓{}",
+        hrdr_app::fmt_count(p.input_tokens as usize),
+        hrdr_app::fmt_count(p.output_tokens as usize),
+    );
+    if p.cache_read_tokens > 0 {
+        out.push_str(&format!(
+            " · cache {}",
+            hrdr_app::fmt_count(p.cache_read_tokens as usize)
+        ));
+    }
+    if p.requests > 0 {
+        let noun = if p.requests == 1 { "req" } else { "reqs" };
+        out.push_str(&format!(" ({} {noun})", p.requests));
+    }
+    out
 }
 
 /// Tips appended to the shared `/help` body (TUI-specific). The input
