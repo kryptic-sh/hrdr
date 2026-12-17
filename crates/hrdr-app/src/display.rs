@@ -1,251 +1,40 @@
 //! Terminal capability detection: which glyph set and colour depth the UI
-//! should draw with, and the config spellings for forcing either.
+//! should draw with, and the config-string helpers for parsing hrdr's
+//! `glyph_mode` and `color` spellings.
 //!
-//! Both resolutions are pure functions over an injected environment, so the
-//! detection rules are testable without touching the process environment and
-//! without a terminal query. ratatui has none, and crossterm's
-//! `available_color_count()` is not one: it reads `COLORTERM` then `TERM` and
-//! never `NO_COLOR` or `WT_SESSION`, so it cannot answer what this module has
-//! to.
-//!
-//! The colour rules restate hudr's resolver (`hudr::theme::resolve_color_mode`)
-//! rather than call it: `hrdr-app` does not depend on hudr, the answer has to
-//! distinguish [`ColorDepth::Ansi16`] — a depth hudr's own `ColorMode` has no
-//! spelling for (it offers `auto`, `always`, `256` and `never`) — and two
-//! detection rules differ on purpose. hudr's truecolour `TERM` list has no
-//! `-direct` (this one does), and `WT_SESSION` is read through the UTF-8-only
-//! helper here where hudr reads the raw `OsString`. The embedded status bar
-//! keeps using hudr's resolver; this one decides the frame.
-//!
-//! # Glyph rules (`auto`, first match)
-//!
-//! 1. `TERM=dumb` → ASCII.
-//! 2. The first non-empty of `LC_ALL`, `LC_CTYPE`, `LANG` names a codeset after
-//!    `.` and before `@`, case-insensitively `utf8` / `utf-8` → Unicode; any
-//!    other codeset, or no codeset at all (`C`, `POSIX`, `en_US`) → ASCII.
-//! 3. None of the three is set → `TERM=linux` → ASCII, otherwise Unicode.
-//!
-//! # Colour rules (`auto`, first match)
-//!
-//! 1. `NO_COLOR` set and non-empty → [`ColorDepth::None`].
-//! 2. `TERM=dumb` → None.
-//! 3. Truecolour is advertised (`COLORTERM=truecolor`/`24bit`, a non-empty
-//!    `WT_SESSION`, or a `TERM` naming truecolour, `-direct` or a known
-//!    truecolour terminal) → [`ColorDepth::TrueColor`].
-//! 4. `TERM` contains `256color` → [`ColorDepth::Ansi256`].
-//! 5. Otherwise → [`ColorDepth::Ansi16`].
-//!
-//! An explicit mode wins over all of it, including `NO_COLOR`: a user who asked
-//! for colour gets colour.
+//! The capability types and their pure environment resolvers (`resolve` /
+//! `resolve_with`) come from [`capr`]. `hrdr-app` re-exports them and provides
+//! lenient config-string parsers ([`parse_glyph_mode`], [`parse_color_mode`])
+//! that delegate to `capr`'s [`FromStr`](std::str::FromStr) implementations and
+//! fall back to `Auto` on absent or unrecognized values so
+//! [`UiConfig::validate`](crate::UiConfig::validate) can emit a startup warning
+//! instead of failing to launch.
 
-use std::ffi::OsString;
+pub use capr::{ColorDepth, ColorMode, GlyphMode, Glyphs};
 
-/// Configured glyph policy: `auto` (detect), or a forced glyph set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GlyphMode {
-    /// Detect from the locale, falling back to `TERM`.
-    #[default]
-    Auto,
-    /// Strict ASCII.
-    Ascii,
-    /// The usual Unicode box drawing, spinners and marks.
-    Unicode,
+/// Parse a configured `glyph_mode` string via [`GlyphMode`]'s
+/// [`FromStr`](std::str::FromStr); absent or unrecognized values fall back to
+/// [`GlyphMode::Auto`], and [`UiConfig::validate`](crate::UiConfig::validate)
+/// warns about typos.
+pub fn parse_glyph_mode(s: Option<&str>) -> GlyphMode {
+    s.and_then(|raw| raw.parse().ok())
+        .unwrap_or(GlyphMode::Auto)
 }
 
-impl GlyphMode {
-    /// Resolve from a config string; anything unrecognized (incl. `None`) is
-    /// `Auto` — the default, and [`UiConfig::validate`] warns about the typo.
-    ///
-    /// [`UiConfig::validate`]: crate::UiConfig::validate
-    pub fn from_config(s: Option<&str>) -> Self {
-        match s.map(|x| x.trim().to_ascii_lowercase()).as_deref() {
-            Some("unicode") => Self::Unicode,
-            Some("ascii") => Self::Ascii,
-            _ => Self::Auto,
-        }
-    }
-
-    /// The glyph set to draw with, read from the live process environment.
-    pub fn resolve(self) -> Glyphs {
-        self.resolve_with(|key| std::env::var_os(key))
-    }
-
-    /// [`Self::resolve`]'s decision, apart from where its inputs come from.
-    pub fn resolve_with(self, env: impl Fn(&str) -> Option<OsString>) -> Glyphs {
-        match self {
-            Self::Unicode => Glyphs::Unicode,
-            Self::Ascii => Glyphs::Ascii,
-            Self::Auto => {
-                let term = env_nonempty(&env, "TERM");
-                if term
-                    .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case("dumb"))
-                {
-                    return Glyphs::Ascii;
-                }
-                // The locale precedence POSIX defines: the first one that is
-                // set (non-empty) decides, and the ones after it are not read.
-                let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
-                    .iter()
-                    .find_map(|key| env_nonempty(&env, key));
-                match locale {
-                    Some(locale) => {
-                        if codeset_is_utf8(&locale) {
-                            Glyphs::Unicode
-                        } else {
-                            Glyphs::Ascii
-                        }
-                    }
-                    // No locale at all: the console case. `TERM=linux` is the
-                    // VT, which may or may not have a UTF-8 font loaded; without
-                    // a locale to say, assume the ASCII one.
-                    None => {
-                        if term
-                            .as_deref()
-                            .is_some_and(|t| t.eq_ignore_ascii_case("linux"))
-                        {
-                            Glyphs::Ascii
-                        } else {
-                            Glyphs::Unicode
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A resolved glyph set — `GlyphMode::Auto` already decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Glyphs {
-    /// Unicode box drawing, spinners and marks.
-    Unicode,
-    /// Strict ASCII replacements for every rune the frame draws, the trust
-    /// prompt's own screen included.
-    Ascii,
-}
-
-impl Glyphs {
-    /// Whether the UI must draw the ASCII set.
-    pub fn is_ascii(self) -> bool {
-        matches!(self, Self::Ascii)
-    }
-}
-
-/// Configured colour policy: `auto` (detect), or a forced depth.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ColorMode {
-    /// Detect from `NO_COLOR`, `COLORTERM`, `WT_SESSION` and `TERM`.
-    #[default]
-    Auto,
-    /// Truecolour, whatever the environment says.
-    Always,
-    /// The xterm 256-colour palette.
-    Ansi256,
-    /// The base 16 ANSI colours.
-    Ansi16,
-    /// No colour at all; modifiers (bold, reverse, underline) remain.
-    Never,
-}
-
-impl ColorMode {
-    /// Resolve from a config string; anything unrecognized (incl. `None`) is
-    /// `Auto` — the default, and [`UiConfig::validate`] warns about the typo.
-    ///
-    /// [`UiConfig::validate`]: crate::UiConfig::validate
-    pub fn from_config(s: Option<&str>) -> Self {
-        match s.map(|x| x.trim().to_ascii_lowercase()).as_deref() {
-            Some("always") => Self::Always,
-            Some("256") => Self::Ansi256,
-            Some("16") => Self::Ansi16,
-            Some("never") => Self::Never,
-            _ => Self::Auto,
-        }
-    }
-
-    /// The colour depth to draw with, read from the live process environment.
-    pub fn resolve(self) -> ColorDepth {
-        self.resolve_with(|key| std::env::var_os(key))
-    }
-
-    /// [`Self::resolve`]'s decision, apart from where its inputs come from.
-    pub fn resolve_with(self, env: impl Fn(&str) -> Option<OsString>) -> ColorDepth {
-        match self {
-            Self::Always => ColorDepth::TrueColor,
-            Self::Ansi256 => ColorDepth::Ansi256,
-            Self::Ansi16 => ColorDepth::Ansi16,
-            Self::Never => ColorDepth::None,
-            Self::Auto => {
-                // no-color.org: a variable set to any non-empty value disables
-                // colour. Checked on the raw OsString, so a non-UTF-8 value
-                // still counts as set.
-                if env("NO_COLOR").is_some_and(|value| !value.is_empty()) {
-                    return ColorDepth::None;
-                }
-                let term = env_nonempty(&env, "TERM").unwrap_or_default();
-                if term.eq_ignore_ascii_case("dumb") {
-                    return ColorDepth::None;
-                }
-                let colorterm = env_nonempty(&env, "COLORTERM").unwrap_or_default();
-                let term_lower = term.to_ascii_lowercase();
-                if colorterm.eq_ignore_ascii_case("truecolor")
-                    || colorterm.eq_ignore_ascii_case("24bit")
-                    || env_nonempty(&env, "WT_SESSION").is_some()
-                    || term_lower.contains("truecolor")
-                    || term_lower.contains("24bit")
-                    || term_lower.contains("-direct")
-                    || term_lower.contains("kitty")
-                    || term_lower.contains("alacritty")
-                    || term_lower.contains("wezterm")
-                    || term_lower.contains("ghostty")
-                {
-                    ColorDepth::TrueColor
-                } else if term_lower.contains("256color") {
-                    ColorDepth::Ansi256
-                } else {
-                    ColorDepth::Ansi16
-                }
-            }
-        }
-    }
-}
-
-/// The colour depth the terminal can take — `ColorMode::Auto` already decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ColorDepth {
-    /// 24-bit RGB.
-    TrueColor,
-    /// The xterm 256-colour palette.
-    Ansi256,
-    /// The base 16 ANSI colours.
-    Ansi16,
-    /// Terminal defaults only; modifiers are still rendered.
-    None,
-}
-
-/// A non-empty, UTF-8 environment value, or `None`. A variable set to the empty
-/// string is treated as unset, as `locale` semantics require.
-fn env_nonempty(env: &dyn Fn(&str) -> Option<OsString>, key: &str) -> Option<String> {
-    env(key)
-        .and_then(|value| value.into_string().ok())
-        .filter(|value| !value.is_empty())
-}
-
-/// Whether a POSIX locale string names a UTF-8 codeset: the part after `.` and
-/// before any `@modifier`, case-insensitively `utf8` / `utf-8`. A locale with
-/// no codeset (`C`, `POSIX`, `en_US`) is not UTF-8.
-fn codeset_is_utf8(locale: &str) -> bool {
-    let Some((_, rest)) = locale.split_once('.') else {
-        return false;
-    };
-    let codeset = rest.split('@').next().unwrap_or(rest);
-    codeset.eq_ignore_ascii_case("utf8") || codeset.eq_ignore_ascii_case("utf-8")
+/// Parse a configured `color` string via [`ColorMode`]'s
+/// [`FromStr`](std::str::FromStr); absent or unrecognized values fall back to
+/// [`ColorMode::Auto`], and [`UiConfig::validate`](crate::UiConfig::validate)
+/// warns about typos.
+pub fn parse_color_mode(s: Option<&str>) -> ColorMode {
+    s.and_then(|raw| raw.parse().ok())
+        .unwrap_or(ColorMode::Auto)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::ffi::OsString;
 
     /// A pure `resolve_with` environment built from `(name, value)` pairs. A
     /// name absent from the list is unset.
@@ -272,7 +61,14 @@ mod tests {
 
     #[test]
     fn glyph_auto_reads_the_locale_codeset() {
-        for locale in ["en_US.UTF-8", "en_US.utf8", "C.UTF-8", "de_DE.utf-8@euro"] {
+        for locale in [
+            "en_US.UTF-8",
+            "en_US.utf8",
+            "C.UTF-8",
+            "de_DE.utf-8@euro",
+            "UTF-8",
+            "utf8",
+        ] {
             assert_eq!(
                 GlyphMode::Auto.resolve_with(env(&[("LANG", locale)])),
                 Glyphs::Unicode,
@@ -310,7 +106,7 @@ mod tests {
         );
         // Without LC_ALL, LC_CTYPE outranks LANG.
         assert_eq!(
-            GlyphMode::Auto.resolve_with(env(&[("LC_CTYPE", "C"), ("LANG", "en_US.UTF-8"),])),
+            GlyphMode::Auto.resolve_with(env(&[("LC_CTYPE", "C"), ("LANG", "en_US.UTF-8")])),
             Glyphs::Ascii
         );
     }
@@ -329,12 +125,14 @@ mod tests {
     }
 
     #[test]
-    fn glyph_auto_falls_back_to_term_when_no_locale_is_set() {
-        assert_eq!(
-            GlyphMode::Auto.resolve_with(env(&[("TERM", "linux")])),
-            Glyphs::Ascii,
-            "the console without a locale gets ASCII"
-        );
+    fn glyph_auto_checks_dumb_linux_and_numbered_vt_before_locale() {
+        for term in ["dumb", "linux", "vt100", "vt220", "vt100-am"] {
+            assert_eq!(
+                GlyphMode::Auto.resolve_with(env(&[("TERM", term), ("LC_ALL", "en_US.UTF-8")])),
+                Glyphs::Ascii,
+                "TERM={term} is checked before the locale"
+            );
+        }
         assert_eq!(
             GlyphMode::Auto.resolve_with(env(&[("TERM", "xterm-256color")])),
             Glyphs::Unicode
@@ -343,20 +141,6 @@ mod tests {
             GlyphMode::Auto.resolve_with(env(&[])),
             Glyphs::Unicode,
             "nothing to say otherwise: the modern default"
-        );
-        // A UTF-8 locale on TERM=linux is a working console font.
-        assert_eq!(
-            GlyphMode::Auto.resolve_with(env(&[("TERM", "linux"), ("LANG", "en_US.UTF-8"),])),
-            Glyphs::Unicode
-        );
-    }
-
-    #[test]
-    fn dumb_term_is_ascii_whatever_the_locale() {
-        assert_eq!(
-            GlyphMode::Auto.resolve_with(env(&[("TERM", "dumb"), ("LC_ALL", "en_US.UTF-8"),])),
-            Glyphs::Ascii,
-            "TERM=dumb is checked before the locale"
         );
     }
 
@@ -367,12 +151,12 @@ mod tests {
             ("unicode", GlyphMode::Unicode),
             ("ascii", GlyphMode::Ascii),
         ] {
-            assert_eq!(GlyphMode::from_config(Some(s)), mode, "{s}");
+            assert_eq!(parse_glyph_mode(Some(s)), mode, "{s}");
         }
-        assert_eq!(GlyphMode::from_config(None), GlyphMode::Auto);
-        assert_eq!(GlyphMode::from_config(Some(" ASCII ")), GlyphMode::Ascii);
+        assert_eq!(parse_glyph_mode(None), GlyphMode::Auto);
+        assert_eq!(parse_glyph_mode(Some(" ASCII ")), GlyphMode::Ascii);
         assert_eq!(
-            GlyphMode::from_config(Some("ansii")),
+            parse_glyph_mode(Some("ansii")),
             GlyphMode::Auto,
             "a typo falls back to detection; validate() warns"
         );
@@ -400,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn color_auto_honours_no_color_and_dumb() {
+    fn color_auto_honours_no_color_dumb_and_numbered_vt() {
         let utf8_truecolor = [("COLORTERM", "truecolor"), ("TERM", "xterm-256color")];
         let mut pairs = utf8_truecolor.to_vec();
         pairs.push(("NO_COLOR", "1"));
@@ -421,9 +205,14 @@ mod tests {
             ColorDepth::None
         );
         assert_eq!(
-            ColorMode::Auto.resolve_with(env(&[("TERM", "dumb"), ("WT_SESSION", "abc"),])),
+            ColorMode::Auto.resolve_with(env(&[("TERM", "dumb"), ("WT_SESSION", "abc")])),
             ColorDepth::None,
             "TERM=dumb is checked before truecolour hints"
+        );
+        assert_eq!(
+            ColorMode::Auto.resolve_with(env(&[("TERM", "vt100"), ("COLORTERM", "truecolor")])),
+            ColorDepth::None,
+            "numbered DEC VT is checked before truecolour hints"
         );
     }
 
@@ -440,6 +229,11 @@ mod tests {
             vec![("TERM", "alacritty")],
             vec![("TERM", "wezterm")],
             vec![("TERM", "xterm-ghostty")],
+            vec![("TERM", "foot")],
+            vec![("TERM_PROGRAM", "iTerm.app")],
+            vec![("TERM_PROGRAM", "WezTerm")],
+            vec![("TERM_PROGRAM", "ghostty")],
+            vec![("TERM_PROGRAM", "vscode")],
         ] {
             assert_eq!(
                 ColorMode::Auto.resolve_with(env(&pairs)),
@@ -450,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn color_auto_detects_256_and_defaults_to_16() {
+    fn color_auto_detects_256_and_16() {
         assert_eq!(
             ColorMode::Auto.resolve_with(env(&[("TERM", "xterm-256color")])),
             ColorDepth::Ansi256
@@ -460,13 +254,17 @@ mod tests {
             ColorDepth::Ansi256
         );
         assert_eq!(
-            ColorMode::Auto.resolve_with(env(&[("TERM", "xterm")])),
+            ColorMode::Auto.resolve_with(env(&[])),
+            ColorDepth::Ansi256,
+            "unset TERM (e.g. Windows consoles) defaults to 256 colours"
+        );
+        assert_eq!(
+            ColorMode::Auto.resolve_with(env(&[("TERM", "linux")])),
             ColorDepth::Ansi16
         );
         assert_eq!(
-            ColorMode::Auto.resolve_with(env(&[])),
-            ColorDepth::Ansi16,
-            "no TERM at all is the conservative base-16 assumption"
+            ColorMode::Auto.resolve_with(env(&[("TERM", "xterm")])),
+            ColorDepth::Ansi16
         );
         // `COLORTERM` is a hint only in its two truecolour spellings; any other
         // value leaves the decision to `TERM`.
@@ -497,12 +295,12 @@ mod tests {
             ("16", ColorMode::Ansi16),
             ("never", ColorMode::Never),
         ] {
-            assert_eq!(ColorMode::from_config(Some(s)), mode, "{s}");
+            assert_eq!(parse_color_mode(Some(s)), mode, "{s}");
         }
-        assert_eq!(ColorMode::from_config(None), ColorMode::Auto);
-        assert_eq!(ColorMode::from_config(Some(" ALWAYS ")), ColorMode::Always);
+        assert_eq!(parse_color_mode(None), ColorMode::Auto);
+        assert_eq!(parse_color_mode(Some(" ALWAYS ")), ColorMode::Always);
         assert_eq!(
-            ColorMode::from_config(Some("truecolor")),
+            parse_color_mode(Some("truecolor")),
             ColorMode::Auto,
             "a typo falls back to detection; validate() warns"
         );

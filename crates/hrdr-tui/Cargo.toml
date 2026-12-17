@@ -18,6 +18,7 @@ hjkl-holler-tui.workspace = true
 hjkl-markdown.workspace = true
 hjkl-markdown-tui.workspace = true
 anyhow.workspace = true
+capr = { workspace = true, features = ["ratatui"] }
 tokio.workspace = true
 futures-util.workspace = true
 crossterm.workspace = true

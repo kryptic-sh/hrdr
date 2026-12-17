@@ -17625,11 +17625,12 @@ async fn color_never_resets_every_cell() {
 }
 
 fn is_base16(color: Color) -> bool {
-    !matches!(color, Color::Rgb(..) | Color::Indexed(16..))
+    !matches!(color, Color::Rgb(..) | Color::Indexed(..))
 }
 
 /// At 16 colours no RGB or 256-colour index survives — hudr's own 256-colour
-/// bar included — while the theme's RGB is quantized rather than reset.
+/// bar included — while the theme's RGB is quantized to named base-16 colours
+/// rather than reset.
 #[tokio::test]
 async fn color_16_maps_every_cell_to_a_base_16_colour() {
     let mut h = Harness::build_with_ui(
@@ -17664,8 +17665,8 @@ async fn color_16_maps_every_cell_to_a_base_16_colour() {
         frame
             .content
             .iter()
-            .any(|cell| matches!(cell.fg, Color::Indexed(0..=15))),
-        "the theme's RGB was quantized, not merely reset"
+            .any(|cell| is_base16(cell.fg) && cell.fg != Color::Reset),
+        "the theme's RGB was quantized to named base-16 colours, not merely reset"
     );
 }
 

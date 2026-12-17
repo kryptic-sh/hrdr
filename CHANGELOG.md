@@ -88,6 +88,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Adopt `capr` 0.1 for terminal glyph and colour capability detection and
+  frame sanitization.** Replaced the duplicate `GlyphMode`/`Glyphs`/`ColorMode`/
+  `ColorDepth` resolvers in `crates/hrdr-app/src/display.rs` and the ASCII glyph
+  table and colour quantizers in `crates/hrdr-tui/src/glyphs.rs` with `capr`
+  (`sanitize_glyphs`, `map_colors`, `map_color`), keeping hrdr's config/env/CLI
+  spellings (`glyph_mode`/`color`, `HRDR_GLYPH_MODE`/`HRDR_COLOR`,
+  `--glyph-mode`/`--color`, `UiConfig::validate` warnings) and passing hrdr's
+  spinner frames (`⠹ ⢸ ⣰ ⣤ ⣆ ⡇ ⠏ ⠛`) and `/usage` empty-bar shade (`░` → `.`) as
+  `extra` overrides. Behaviour changes inherited from `capr`: `Ansi16` now emits
+  named ratatui colours (`Gray`/`DarkGray`/`White` for 7/8/15) rather than
+  `Color::Indexed(n)`; `Ansi256` uses tmux's `colour_find_rgb` quantiser rather
+  than hudr's `rgb_to_ansi256`; `map_colors` also lowers `underline_color`; and
+  `auto` detection now checks numbered DEC VTs (`vt100`, `vt220`, etc.) and
+  `TERM=linux` before locale (giving ASCII), accepts bare `UTF-8`/`utf8`
+  codesets as Unicode, defaults unset `TERM` to `Ansi256`, and recognizes
+  `TERM=foot` and `TERM_PROGRAM` (`iTerm.app`, `WezTerm`, `ghostty`, `vscode`)
+  as truecolour hints. (`crates/hrdr-app`, `crates/hrdr-tui`).
 - **Instant TUI startup & tail-first session resume (Plan 16).** Moved startup
   MCP server connection (`connect_mcp`), recursive file-watcher registration
   (`arm_file_watcher`), custom command/skill discovery (`discover_commands`,

@@ -1,45 +1,44 @@
 //! The final pass over a drawn frame: the ASCII glyph substitution and the
-//! colour-depth mapping.
+//! colour-depth mapping, delegated to [`capr`].
 //!
 //! Everything the UI draws ends up in one [`Buffer`] — theme colours, syntect's
 //! token styles, the splash's own RGB trail, a custom status line's ANSI, and
 //! hudr's embedded bar. So one pass over that buffer is the single authority on
 //! what reaches a terminal that cannot take the rich forms. It runs as the last
-//! statement of [`crate::ui::draw`], after the selection has read the real cells
-//! into the clipboard.
+//! statement of [`crate::ui::draw`] (after the selection has read the real cells
+//! into the clipboard) and of the trust prompt's draw.
 //!
 //! # Glyphs
 //!
-//! The runes hrdr draws are mapped one cell to one ASCII cell. A wide rune
-//! (`🔑`) replaces the symbol its first cell holds and leaves the continuation
-//! cell alone, so the layout and the click rects never shift. Braille, box
-//! drawing and block elements cover more than the inventory names, so those
-//! ranges are mapped too; anything else non-ASCII becomes `?`, except a grapheme
-//! of several scalars that keeps its base when that base is ASCII. The literals in
-//! the source stay Unicode — this pass rewrites them at draw time, which keeps
-//! one table instead of hundreds of call sites and keeps the tests that assert
-//! on the Unicode literals honest.
+//! [`capr::sanitize_glyphs`] rewrites every non-ASCII cell using `capr`'s base
+//! table and Unicode block ranges, with [`EXTRA`] supplying hrdr's spinner
+//! frames and the `/usage` progress-bar shade (`░` → `.`). A wide rune (`🔑`)
+//! becomes its replacement plus a space across the two cells it occupied, so
+//! the layout and click rects never shift. The literals in the source stay
+//! Unicode — this pass rewrites them at draw time.
 //!
 //! # Colour
 //!
-//! Foreground and background are mapped independently and modifiers are left
-//! untouched, so bold, reverse and underline still read on a monochrome frame:
-//! [`ColorDepth::Ansi256`] quantizes an [`Color::Rgb`] with hudr's own
-//! `rgb_to_ansi256`; [`ColorDepth::Ansi16`] maps an `Rgb` and any `Indexed` above
-//! the base 16 to the nearest xterm base-16 entry; [`ColorDepth::None`] resets
-//! both. Named colours and [`Color::Reset`] already mean a base ANSI value and
-//! pass through every depth except `None`.
+//! [`capr::map_colors`] maps foreground, background and underline colour
+//! independently while leaving modifiers untouched, so bold, reverse and
+//! underline still read on a monochrome frame: [`ColorDepth::Ansi256`]
+//! quantizes [`ratatui::style::Color::Rgb`] with tmux's `colour_find_rgb`
+//! (`capr::nearest_256`); [`ColorDepth::Ansi16`] maps `Rgb` and `Indexed` to
+//! named base-16 ratatui colours; [`ColorDepth::None`] resets colours to
+//! [`ratatui::style::Color::Reset`].
 
 use hrdr_app::{ColorDepth, Glyphs};
 use ratatui::buffer::Buffer;
-use ratatui::style::Color;
 
-/// The 1:1 replacements for the runes hrdr draws itself, and for the ones a
-/// tool's own output text carries into the transcript (`↳`).
+/// hrdr-specific ASCII replacements checked before [`capr`]'s shared table.
 ///
-/// The braille frames cycle through `| / - \` in the spinner's own order, so the
-/// animation survives the fallback even though the pass sees one cell at a time.
-const REPLACEMENTS: &[(char, &str)] = &[
+/// - hrdr's 8-frame braille spinner (`⠹ ⢸ ⣰ ⣤ ⣆ ⡇ ⠏ ⠛`) cycles through
+///   `| / - \` in its own order (`capr`'s `BASE` maps the 10-frame dots spinner
+///   with `⠹`/`⠏` replaced differently, and its braille range maps the rest to
+///   `|`).
+/// - The light shade `░` maps to `.` so `/usage` progress bars distinguish
+///   filled (`█` → `#`) from empty (`░` → `.`).
+pub(crate) const EXTRA: &[(char, &str)] = &[
     ('⠹', "|"),
     ('⢸', "/"),
     ('⣰', "-"),
@@ -48,234 +47,40 @@ const REPLACEMENTS: &[(char, &str)] = &[
     ('⡇', "/"),
     ('⠏', "-"),
     ('⠛', "\\"),
-    ('✓', "+"),
-    ('✗', "x"),
-    ('○', "o"),
-    ('●', "o"),
-    ('▾', "v"),
-    ('▸', ">"),
-    ('↑', "^"),
-    ('↓', "v"),
-    ('←', "<"),
-    ('→', ">"),
-    ('↳', ">"),
-    ('×', "x"),
-    ('…', "~"),
-    ('·', "|"),
-    ('—', "-"),
-    ('–', "-"),
-    ('⋮', ":"),
-    ('▌', "|"),
-    ('│', "|"),
-    ('┃', "|"),
-    ('█', "#"),
-    ('•', "*"),
-    ('🔑', "*"),
-    ('⚠', "!"),
-    ('❯', ">"),
-    ('🤖', "*"),
-    // Drawn text from outside this crate's chrome: the cost floor in `/status`
-    // and `/cost`, the paused mark in the goal list, and the minus in a config
-    // warning.
-    ('≥', ">"),
-    ('⏸', "|"),
-    ('−', "-"),
-    // The terminal title is an OSC string, never a frame cell, but hudr's own
-    // bar can still emit these and the title's runes cost nothing to name.
-    ('✅', "+"),
-    ('❓', "?"),
-    ('💤', "z"),
-    ('⏳', "~"),
+    ('░', "."),
 ];
 
-/// Every rune the ASCII pass maps, for the frame test that scans for survivors.
-///
-/// Derived from [`REPLACEMENTS`] rather than copied, so a mapping added to the
-/// table can never leave the scan blind to the rune it maps; the extra entries
-/// are one representative per mapped range (braille, box drawing, block
-/// elements), which [`range_symbol`] covers beyond the table.
+/// Every rune the ASCII pass is expected to map, for the e2e frame test that
+/// scans for survivors.
 #[cfg(test)]
 pub(crate) fn inventory() -> Vec<char> {
-    REPLACEMENTS
+    EXTRA
         .iter()
         .map(|(rune, _)| *rune)
         .chain([
+            '✓', '✗', '○', '●', '▾', '▸', '↑', '↓', '←', '→', '↳', '×', '…', '·', '—', '–', '⋮',
+            '▌', '│', '┃', '█', '•', '🔑', '⚠', '❯', '🤖', '≥', '⏸', '−', '✅', '❓', '💤', '⏳',
             '⠿', '─', '┌', '┐', '└', '┘', '├', '┤', '┬', '┴', '┼', '═', '║', '╔', '╗', '╚', '╝',
-            '▀', '▄', '▐', '░', '▒', '▓',
+            '▀', '▄', '▐', '▒', '▓',
         ])
         .collect()
 }
 
-/// The xterm base-16 palette, in index order.
-const XTERM_BASE16: [(u8, u8, u8); 16] = [
-    (0x00, 0x00, 0x00),
-    (0x80, 0x00, 0x00),
-    (0x00, 0x80, 0x00),
-    (0x80, 0x80, 0x00),
-    (0x00, 0x00, 0x80),
-    (0x80, 0x00, 0x80),
-    (0x00, 0x80, 0x80),
-    (0xc0, 0xc0, 0xc0),
-    (0x80, 0x80, 0x80),
-    (0xff, 0x00, 0x00),
-    (0x00, 0xff, 0x00),
-    (0xff, 0xff, 0x00),
-    (0x00, 0x00, 0xff),
-    (0xff, 0x00, 0xff),
-    (0x00, 0xff, 0xff),
-    (0xff, 0xff, 0xff),
-];
-
 /// Map `buf` for the resolved glyph set and colour depth. The Unicode plus
-/// truecolour default is a no-op: it returns before touching a cell, so the
-/// rich frame is byte-for-byte what it would have been.
+/// truecolour default is a no-op: neither pass touches a cell, so the rich
+/// frame is byte-for-byte what it would have been.
 pub(crate) fn sanitize(buf: &mut Buffer, glyphs: Glyphs, depth: ColorDepth) {
-    if glyphs == Glyphs::Unicode && depth == ColorDepth::TrueColor {
-        return;
-    }
-    let ascii = glyphs.is_ascii();
-    // Reused for every borrowed replacement (a decomposed grapheme keeps its
-    // own base letter), so the pass allocates once rather than per cell.
-    let mut mapped = String::new();
-    for cell in &mut buf.content {
-        if ascii && !cell.symbol().is_ascii() {
-            mapped.clear();
-            mapped.push_str(ascii_symbol(cell.symbol()));
-            cell.set_symbol(&mapped);
-        }
-        match depth {
-            ColorDepth::TrueColor => {}
-            ColorDepth::Ansi256 => {
-                cell.fg = ansi256(cell.fg);
-                cell.bg = ansi256(cell.bg);
-            }
-            ColorDepth::Ansi16 => {
-                cell.fg = quantize16(cell.fg);
-                cell.bg = quantize16(cell.bg);
-            }
-            ColorDepth::None => {
-                cell.fg = Color::Reset;
-                cell.bg = Color::Reset;
-            }
-        }
-    }
-}
-
-/// One cell's ASCII replacement: the inventory's exact entry, the base letter of
-/// a decomposed grapheme, then the range rules, then `?` for a rune the pass
-/// does not know.
-fn ascii_symbol(symbol: &str) -> &str {
-    let mut chars = symbol.chars();
-    let Some(first) = chars.next() else {
-        return "?";
-    };
-    if let Some((_, replacement)) = REPLACEMENTS.iter().find(|(rune, _)| *rune == first) {
-        return replacement;
-    }
-    // A grapheme of more than one scalar (an emoji plus its variation selector, a
-    // decomposed `e` plus its accent) keeps its base when that base is ASCII: the
-    // rest is zero-width and dropping it is what makes the cell ASCII. A
-    // non-ASCII base has no one-cell substitution, so `?` says what it is.
-    if chars.next().is_some() {
-        return if first.is_ascii() {
-            &symbol[..first.len_utf8()]
-        } else {
-            "?"
-        };
-    }
-    range_symbol(first)
-}
-
-/// The range rules for braille, box drawing and block elements. Everything the
-/// inventory names exactly is already handled by [`REPLACEMENTS`]; these cover
-/// the rest of the block, so a rune added to the source tomorrow is still ASCII.
-fn range_symbol(c: char) -> &'static str {
-    match c {
-        '\u{2800}'..='\u{28ff}' => "|",
-        '\u{2500}'..='\u{257f}' => match c {
-            '─' | '━' | '═' => "-",
-            '│' | '┃' | '║' => "|",
-            _ => "+",
-        },
-        '\u{2580}'..='\u{259f}' => match c {
-            '▌' | '▐' => "|",
-            '░' => ".",
-            _ => "#",
-        },
-        _ => "?",
-    }
-}
-
-/// The xterm 256-colour quantizer, for an [`Color::Rgb`] only: an existing index
-/// is already a palette entry and is kept. hudr's `rgb_to_ansi256` is the one
-/// quantizer hrdr uses elsewhere, and it skips the theme-owned base-16 slots.
-fn ansi256(color: Color) -> Color {
-    match color {
-        Color::Rgb(r, g, b) => Color::Indexed(hudr::theme::rgb_to_ansi256(r, g, b)),
-        other => other,
-    }
-}
-
-/// The nearest xterm base-16 entry for a colour, by squared sRGB distance.
-///
-/// An [`Color::Rgb`] is decoded directly; an [`Color::Indexed`] above the base
-/// 16 is decoded through the xterm palette first, so hudr's own 256-colour bar
-/// lands on a base colour like the theme's RGB does. Named colours and
-/// [`Color::Reset`] already mean a base ANSI value and pass through.
-fn quantize16(color: Color) -> Color {
-    match color {
-        Color::Rgb(r, g, b) => Color::Indexed(nearest_base16(r, g, b)),
-        Color::Indexed(index) if index > 15 => {
-            let (r, g, b) = xterm_rgb(index);
-            Color::Indexed(nearest_base16(r, g, b))
-        }
-        other => other,
-    }
-}
-
-/// The RGB the xterm palette assigns to a cube or grayscale `index`: `16..=231`
-/// is the 6x6x6 colour cube, `232..=255` the 24-step grayscale ramp. The caller
-/// keeps an index inside the base 16 as it is, so those are never decoded here.
-fn xterm_rgb(index: u8) -> (u8, u8, u8) {
-    debug_assert!(index > 15, "a base-16 index is not decoded here");
-    const CUBE: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
-    match index {
-        16..=231 => {
-            let n = usize::from(index - 16);
-            (CUBE[n / 36], CUBE[(n / 6) % 6], CUBE[n % 6])
-        }
-        _ => {
-            let gray = 8 + 10 * (index - 232);
-            (gray, gray, gray)
-        }
-    }
-}
-
-/// The index of the base-16 entry closest to `(r, g, b)` by squared sRGB
-/// distance; a tie keeps the lower index.
-fn nearest_base16(r: u8, g: u8, b: u8) -> u8 {
-    let sq = |a: u8, b: u8| {
-        let d = u32::from(a.abs_diff(b));
-        d * d
-    };
-    let mut best = 0u8;
-    let mut best_distance = u32::MAX;
-    for (index, (pr, pg, pb)) in XTERM_BASE16.iter().enumerate() {
-        let distance = sq(r, *pr) + sq(g, *pg) + sq(b, *pb);
-        if distance < best_distance {
-            best_distance = distance;
-            best = index as u8;
-        }
-    }
-    best
+    capr::sanitize_glyphs(buf, glyphs, EXTRA);
+    capr::map_colors(buf, depth);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::layout::{Position, Rect};
-    use ratatui::style::{Modifier, Style};
+    use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::{Line, Span};
+    use unicode_width::UnicodeWidthStr;
 
     /// A one-row buffer whose cells exercise the whole pass: the inventory's
     /// own runes, a wide rune with its continuation cell, a range-only rune, and
@@ -307,11 +112,15 @@ mod tests {
         buf.content.iter().map(|cell| cell.symbol()).collect()
     }
 
+    fn ascii_symbol(symbol: &str) -> String {
+        capr::sanitize_symbol(symbol, Glyphs::Ascii, EXTRA).into_owned()
+    }
+
     #[test]
-    fn the_ascii_table_is_one_cell_of_ascii_per_rune() {
+    fn the_extra_table_is_one_cell_of_ascii_per_rune() {
         let mut seen = std::collections::HashSet::new();
-        for &(rune, ascii) in REPLACEMENTS {
-            assert!(seen.insert(rune), "{rune} appears twice in the table");
+        for &(rune, ascii) in EXTRA {
+            assert!(seen.insert(rune), "{rune} appears twice in EXTRA");
             assert!(!rune.is_ascii(), "{rune} is already ASCII");
             assert_eq!(
                 ascii.chars().count(),
@@ -327,12 +136,71 @@ mod tests {
         }
     }
 
-    /// The frame scan is derived from the replacement table, so a rune added to
-    /// one cannot be missing from the other.
+    /// Every rune hrdr draws maps to the same ASCII replacement it had before
+    /// `capr` adoption (with wide runes padded to their cell width).
+    #[test]
+    fn every_hrdr_rune_maps_to_expected_ascii() {
+        const EXPECTED: &[(char, &str)] = &[
+            ('⠹', "|"),
+            ('⢸', "/"),
+            ('⣰', "-"),
+            ('⣤', "\\"),
+            ('⣆', "|"),
+            ('⡇', "/"),
+            ('⠏', "-"),
+            ('⠛', "\\"),
+            ('✓', "+"),
+            ('✗', "x"),
+            ('○', "o"),
+            ('●', "o"),
+            ('▾', "v"),
+            ('▸', ">"),
+            ('↑', "^"),
+            ('↓', "v"),
+            ('←', "<"),
+            ('→', ">"),
+            ('↳', ">"),
+            ('×', "x"),
+            ('…', "~"),
+            ('·', "|"),
+            ('—', "-"),
+            ('–', "-"),
+            ('⋮', ":"),
+            ('▌', "|"),
+            ('│', "|"),
+            ('┃', "|"),
+            ('█', "#"),
+            ('░', "."),
+            ('•', "*"),
+            ('🔑', "* "),
+            ('⚠', "!"),
+            ('❯', ">"),
+            ('🤖', "* "),
+            ('≥', ">"),
+            ('⏸', "|"),
+            ('−', "-"),
+            ('✅', "+ "),
+            ('❓', "? "),
+            ('💤', "z "),
+            ('⏳', "~ "),
+        ];
+        for &(rune, expected) in EXPECTED {
+            let symbol = rune.to_string();
+            let mapped = ascii_symbol(&symbol);
+            assert_eq!(mapped, expected, "{rune:?} mapped unexpectedly");
+            assert_eq!(
+                mapped.len(),
+                symbol.width(),
+                "{rune:?} must preserve display width"
+            );
+        }
+    }
+
+    /// The frame scan covers every `EXTRA` mapping and tool-output runes.
     #[test]
     fn the_scan_covers_every_mapping() {
         let covered = inventory();
-        for &(rune, ascii) in REPLACEMENTS {
+        for &(rune, ascii) in EXTRA {
             assert!(
                 covered.contains(&rune),
                 "{rune:?} maps to {ascii:?} but the frame scan would not look for it"
@@ -344,13 +212,13 @@ mod tests {
         );
     }
 
-    /// Every rune the frame scan looks for has a mapping: the table's own, and
-    /// the range rules' representatives.
+    /// Every rune the frame scan looks for has an ASCII mapping.
     #[test]
     fn every_scanned_rune_has_a_mapping() {
         for rune in inventory() {
             let symbol = rune.to_string();
             let mapped = ascii_symbol(&symbol);
+            assert!(mapped.is_ascii(), "{rune:?} did not map to ASCII");
             assert_ne!(mapped, symbol, "{rune:?} is in the scan but has no mapping");
         }
     }
@@ -365,9 +233,14 @@ mod tests {
         assert_eq!(ascii_symbol("╭"), "+");
         assert_eq!(ascii_symbol("▀"), "#");
         assert_eq!(ascii_symbol("▐"), "|");
+        assert_eq!(ascii_symbol("░"), ".");
         assert_eq!(ascii_symbol("é"), "?", "an unmapped non-ASCII rune");
-        assert_eq!(ascii_symbol("日本語"), "?", "a multi-scalar symbol");
-        assert_eq!(ascii_symbol(""), "?");
+        assert_eq!(
+            ascii_symbol("日本語"),
+            "??????",
+            "wide unmapped scalars preserve cell width"
+        );
+        assert_eq!(ascii_symbol(""), "");
     }
 
     /// A grapheme of more than one scalar keeps an ASCII base: NFD `e` plus a
@@ -376,7 +249,11 @@ mod tests {
     #[test]
     fn a_decomposed_grapheme_keeps_its_ascii_base() {
         assert_eq!(ascii_symbol("e\u{301}"), "e", "NFD e-acute");
-        assert_eq!(ascii_symbol("\u{301}"), "?", "a bare combining mark");
+        assert_eq!(
+            ascii_symbol("\u{301}"),
+            "",
+            "a bare combining mark is zero-width"
+        );
         assert_eq!(
             ascii_symbol("é"),
             "?",
@@ -405,7 +282,7 @@ mod tests {
         assert_eq!(
             buf.cell(Position::new(3, 0)).unwrap().symbol(),
             " ",
-            "the wide rune's continuation cell is untouched, so the geometry holds"
+            "the wide rune's continuation cell is a space, so the geometry holds"
         );
         assert_eq!(
             buf.cell(Position::new(5, 0)).unwrap().symbol(),
@@ -436,10 +313,7 @@ mod tests {
         sanitize(&mut buf, Glyphs::Unicode, ColorDepth::Ansi256);
 
         let first = buf.cell(Position::new(0, 0)).unwrap();
-        assert_eq!(
-            first.fg,
-            Color::Indexed(hudr::theme::rgb_to_ansi256(255, 0, 0))
-        );
+        assert_eq!(first.fg, Color::Indexed(capr::nearest_256(255, 0, 0)));
         assert_eq!(
             buf.cell(Position::new(1, 0)).unwrap().fg,
             Color::Indexed(196),
@@ -447,7 +321,7 @@ mod tests {
         );
         assert_eq!(
             buf.cell(Position::new(2, 0)).unwrap().bg,
-            Color::Indexed(hudr::theme::rgb_to_ansi256(0, 128, 255))
+            Color::Indexed(capr::nearest_256(0, 128, 255))
         );
         assert_eq!(
             buf.cell(Position::new(0, 0)).unwrap().symbol(),
@@ -463,23 +337,23 @@ mod tests {
 
         assert_eq!(
             buf.cell(Position::new(0, 0)).unwrap().fg,
-            Color::Indexed(9),
+            Color::LightRed,
             "pure red is the base-16 bright red"
         );
         assert_eq!(
             buf.cell(Position::new(1, 0)).unwrap().fg,
-            Color::Indexed(9),
+            Color::LightRed,
             "index 196 decodes to red and lands on the same base entry"
         );
         assert_eq!(
             buf.cell(Position::new(4, 0)).unwrap().fg,
-            Color::Indexed(15),
+            Color::White,
             "pure white is the base-16 bright white"
         );
         assert_eq!(
             buf.cell(Position::new(5, 0)).unwrap().fg,
-            Color::Indexed(9),
-            "an index already inside 0..=15 is kept"
+            Color::LightRed,
+            "base-16 index 9 maps to its named colour"
         );
     }
 
@@ -510,29 +384,21 @@ mod tests {
     }
 
     #[test]
-    fn quantize16_picks_the_nearest_base_entry_and_keeps_the_rest() {
-        assert_eq!(quantize16(Color::Rgb(255, 255, 255)), Color::Indexed(15));
-        assert_eq!(quantize16(Color::Rgb(255, 0, 0)), Color::Indexed(9));
-        assert_eq!(quantize16(Color::Rgb(0, 0, 0)), Color::Indexed(0));
-        assert_eq!(quantize16(Color::Rgb(128, 0, 0)), Color::Indexed(1));
-        assert_eq!(quantize16(Color::Indexed(196)), Color::Indexed(9));
+    fn map_color_ansi16_picks_named_base_colours_and_keeps_the_rest() {
+        let q16 = |c| capr::map_color(c, ColorDepth::Ansi16);
+        assert_eq!(q16(Color::Rgb(255, 255, 255)), Color::White);
+        assert_eq!(q16(Color::Rgb(255, 0, 0)), Color::LightRed);
+        assert_eq!(q16(Color::Rgb(0, 0, 0)), Color::Black);
+        assert_eq!(q16(Color::Rgb(128, 0, 0)), Color::Red);
+        assert_eq!(q16(Color::Indexed(196)), Color::LightRed);
         assert_eq!(
-            quantize16(Color::Indexed(232)),
-            Color::Indexed(0),
+            q16(Color::Indexed(232)),
+            Color::Black,
             "the grayscale ramp's first entry is nearest to black"
         );
-        assert_eq!(quantize16(Color::Indexed(9)), Color::Indexed(9));
-        assert_eq!(quantize16(Color::Reset), Color::Reset);
-        assert_eq!(quantize16(Color::Red), Color::Red);
-    }
-
-    #[test]
-    fn xterm_rgb_decodes_the_cube_and_the_gray_ramp() {
-        assert_eq!(xterm_rgb(16), (0, 0, 0));
-        assert_eq!(xterm_rgb(196), (255, 0, 0));
-        assert_eq!(xterm_rgb(231), (255, 255, 255));
-        assert_eq!(xterm_rgb(232), (8, 8, 8));
-        assert_eq!(xterm_rgb(255), (238, 238, 238));
+        assert_eq!(q16(Color::Indexed(9)), Color::LightRed);
+        assert_eq!(q16(Color::Reset), Color::Reset);
+        assert_eq!(q16(Color::Red), Color::Red);
     }
 
     /// The frame the assertions below run on: rendered by ratatui into a
@@ -597,7 +463,7 @@ mod tests {
         let (r, g, b) = theme_rgb(crate::theme::Theme::default().assistant);
         assert_eq!(
             cell_of(&buf, "A").fg,
-            Color::Indexed(hudr::theme::rgb_to_ansi256(r, g, b)),
+            Color::Indexed(capr::nearest_256(r, g, b)),
         );
         assert_eq!(
             cell_of(&buf, "A").modifier,
@@ -632,34 +498,27 @@ mod tests {
         let buf = rendered_frame(ColorDepth::Ansi16);
         assert_eq!(
             cell_of(&buf, "W").fg,
-            Color::Indexed(15),
+            Color::White,
             "pure white is base-16 bright white"
         );
         assert_eq!(
             cell_of(&buf, "r").fg,
-            Color::Indexed(9),
+            Color::LightRed,
             "pure red is base-16 bright red"
         );
         for cell in &buf.content {
             assert!(
-                !matches!(cell.fg, Color::Rgb(..)) && !matches!(cell.bg, Color::Rgb(..)),
-                "no RGB survives at 16: {cell:?}"
+                !matches!(cell.fg, Color::Rgb(..) | Color::Indexed(..))
+                    && !matches!(cell.bg, Color::Rgb(..) | Color::Indexed(..)),
+                "only named base-16 or Reset colours survive at 16: {cell:?}"
             );
-            for color in [cell.fg, cell.bg] {
-                if let Color::Indexed(index) = color {
-                    assert!(
-                        index <= 15,
-                        "every index is inside the terminal's base palette: {cell:?}"
-                    );
-                }
-            }
         }
         assert_eq!(cell_of(&buf, "A").modifier, Modifier::BOLD);
         assert_eq!(cell_of(&buf, "u").modifier, Modifier::UNDERLINED);
         assert_eq!(
             cell_of(&buf, "h").fg,
-            Color::Indexed(9),
-            "hudr's 196 decodes to red and lands on a base-16 entry"
+            Color::LightRed,
+            "hudr's 196 decodes to red and lands on a base-16 named colour"
         );
         assert_eq!(cell_of(&buf, "h").modifier, Modifier::BOLD);
     }

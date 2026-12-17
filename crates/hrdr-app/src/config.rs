@@ -19,7 +19,9 @@
 
 use hrdr_agent::parse_env_bool;
 
-use crate::display::{ColorDepth, ColorMode, GlyphMode, Glyphs};
+use crate::display::{
+    ColorDepth, ColorMode, GlyphMode, Glyphs, parse_color_mode, parse_glyph_mode,
+};
 
 /// Default lifetime (in turns) a completed TODO item stays visible before it's
 /// pruned: the turn it finishes plus four more.
@@ -270,14 +272,14 @@ impl UiConfig {
     /// The glyph set the TUI should draw with, resolved against the live
     /// environment. An explicit `glyph_mode` ignores it entirely.
     pub fn glyphs(&self) -> Glyphs {
-        GlyphMode::from_config(self.glyph_mode.as_deref()).resolve()
+        parse_glyph_mode(self.glyph_mode.as_deref()).resolve()
     }
 
     /// The colour depth the TUI should draw with, resolved against the live
     /// environment. An explicit `color` ignores it entirely (including
     /// `NO_COLOR`, which a user asking for colour overrides).
     pub fn color_depth(&self) -> ColorDepth {
-        ColorMode::from_config(self.color.as_deref()).resolve()
+        parse_color_mode(self.color.as_deref()).resolve()
     }
 
     /// Set the TODO panel's page size, clamped to at least one row: a zero page
@@ -330,20 +332,22 @@ impl UiConfig {
             &["nerd", "unicode", "ascii"],
             "nerd, unicode, ascii",
         );
-        check(
-            &mut warnings,
-            "glyph_mode",
-            self.glyph_mode.as_deref(),
-            &["auto", "unicode", "ascii"],
-            "auto, unicode, ascii",
-        );
-        check(
-            &mut warnings,
-            "color",
-            self.color.as_deref(),
-            &["auto", "always", "256", "16", "never"],
-            "auto, always, 256, 16, never",
-        );
+        if let Some(raw) = self.glyph_mode.as_deref()
+            && raw.parse::<GlyphMode>().is_err()
+        {
+            warnings.push(format!(
+                "glyph_mode = \"{raw}\" is not a known value (valid: auto, unicode, ascii); \
+                 using the default"
+            ));
+        }
+        if let Some(raw) = self.color.as_deref()
+            && raw.parse::<ColorMode>().is_err()
+        {
+            warnings.push(format!(
+                "color = \"{raw}\" is not a known value (valid: auto, always, 256, 16, never); \
+                 using the default"
+            ));
+        }
         check(
             &mut warnings,
             "statusbar",
@@ -606,7 +610,7 @@ mod tests {
             assert_eq!(cfg.color.as_deref(), Some("16"), "{text}");
             assert_eq!(cfg.statusbar.as_deref(), Some("wrap"), "{text}");
             assert_eq!(
-                ColorMode::from_config(cfg.color.as_deref()),
+                parse_color_mode(cfg.color.as_deref()),
                 ColorMode::Ansi16,
                 "{text}"
             );
@@ -617,24 +621,18 @@ mod tests {
         let fc: UiFileConfig = toml::from_str("color = 256").unwrap();
         let mut cfg = UiConfig::default();
         cfg.apply_file(fc);
-        assert_eq!(
-            ColorMode::from_config(cfg.color.as_deref()),
-            ColorMode::Ansi256
-        );
+        assert_eq!(parse_color_mode(cfg.color.as_deref()), ColorMode::Ansi256);
         let fc: UiFileConfig = toml::from_str("color = \"always\"").unwrap();
         let mut cfg = UiConfig::default();
         cfg.apply_file(fc);
-        assert_eq!(
-            ColorMode::from_config(cfg.color.as_deref()),
-            ColorMode::Always
-        );
+        assert_eq!(parse_color_mode(cfg.color.as_deref()), ColorMode::Always);
 
         // A file without `color` still loads: the field stays optional.
         let fc: UiFileConfig = toml::from_str("glyph_mode = \"ascii\"").unwrap();
         let mut cfg = UiConfig::default();
         cfg.apply_file(fc);
         assert_eq!(cfg.color, None);
-        assert_eq!(ColorMode::from_config(None), ColorMode::Auto);
+        assert_eq!(parse_color_mode(None), ColorMode::Auto);
 
         // The agent reads the same bytes and must keep accepting them: one
         // config.toml, two readers.

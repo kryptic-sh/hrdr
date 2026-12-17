@@ -1083,42 +1083,6 @@ live here:
   and close any coverage gap with a rerun rather than treating a cancelled job
   as a pass.
 
-- **Adopt `capr` 0.1 for glyphs and colour.** The shared kryptic-sh crate, not a
-  new design: its README names hrdr an intended adopter, and hjkl (`capr` with
-  the `ratatui` feature, `render.rs` calling `sanitize_glyphs` as the last draw
-  step) and tmxr (`sanitize_symbol`, `nearest_16`, `nearest_256` per cell, with
-  `auto` resolved per client and re-resolved on reattach) already depend on it.
-  Replace `crates/hrdr-app/src/display.rs` (`GlyphMode`, `Glyphs`, `ColorMode`,
-  `ColorDepth` and both `resolve_with`s) and `crates/hrdr-tui/src/glyphs.rs`
-  (the 1:1 table, the braille/box/block ranges, `quantize16`, `xterm_rgb`,
-  `sanitize`), plus the `ui::draw` and `trust_prompt` call sites. Keep hrdr's
-  own spellings — `glyph_mode`/`color`, `HRDR_GLYPH_MODE`/`HRDR_COLOR`,
-  `--glyph-mode`/`--color`, and `flag > env > config > auto` — parsing through
-  capr's `FromStr` in hjkl's `glyph_mode::pick` shape, and keep
-  `UiConfig::validate`'s warning for a bad value instead of capr's silent
-  `Auto`. hrdr's runes that capr's table does not know go in capr's `extra`
-  slice: hrdr's spinner frames (`⠹ ⢸ ⣰ ⣤ ⣆ ⡇ ⠏ ⠛`) must, because capr's `BASE`
-  maps the common dots spinner with `⠹`/`⠏` replaced differently, while
-  `🤖 ⏳ ↳ ≥ ⏸ −` are already in `BASE` (read from capr 0.1's `src/ascii.rs`).
-  Diff every rune in `glyphs.rs`'s table against capr and pass the remainder as
-  `extra`, so the ASCII frame stays byte-identical;
-  `ascii_mode_removes_every_inventory_rune_and_keeps_the_geometry`, the e2e scan
-  over `glyphs::inventory()`, is that guard. `map_colors`/`map_color` replace
-  `sanitize`'s colour arm: capr's `None` keeps modifiers as hrdr's does, and
-  also maps `underline_color`, which hrdr leaves alone — confirm that is wanted.
-  Two differences need a changelog line: at `Ansi16` capr yields a named colour
-  (`Gray`/`DarkGray`/`White` for 7/8/15) rather than `Color::Indexed(n)`, and
-  its 256 quantiser is tmux's `colour_find_rgb`, not hudr's `rgb_to_ansi256`.
-  Add it with `cargo add capr@0.1 -p hrdr-tui --features ratatui` (and
-  `-p hrdr-app` without the feature if the resolvers move there), delete the
-  duplicates, and move the existing tests to the new seam rather than dropping
-  them: the detection matrix, table-is-ASCII, the sanitizer in both directions,
-  the rendered-frame colour tests and the hudr `Indexed` case. capr's rules then
-  decide `auto`, so its changes (a numbered VT and `TERM=linux` giving ASCII
-  before the locale, a bare `UTF-8` codeset giving Unicode, an unset `TERM`
-  giving `Ansi256`, the new `foot`/`TERM_PROGRAM` truecolour hints) each need a
-  changelog line too.
-
 ## Deferred 2026-08-05
 
 - **Todo panel cut off 1 row at the bottom when following — probed on the resume
