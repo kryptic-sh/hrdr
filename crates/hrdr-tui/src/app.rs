@@ -727,8 +727,8 @@ pub(crate) struct App {
     pub(crate) repaint: bool,
     /// Config kept for mid-session provider resolution (the `/model` picker).
     cfg: AgentConfig,
-    /// CLI values that outrank a config reload — see [`hrdr_agent::LaunchOverrides`].
-    launch_overrides: hrdr_agent::LaunchOverrides,
+    /// CLI values that outrank a config reload — see [`hrdr_app::LaunchOverrides`].
+    launch_overrides: hrdr_app::LaunchOverrides,
     /// Whether the user explicitly passed `--model` on the CLI. When `true`,
     /// startup `auto_resume` keeps the CLI-specified model instead of adopting
     /// the resumed session's saved model; manual `/resume` still adopts it.
@@ -1369,7 +1369,7 @@ impl App {
             // The first frame is drawn from scratch, so nothing needs clearing.
             repaint: false,
             cfg,
-            launch_overrides: hrdr_agent::LaunchOverrides::default(),
+            launch_overrides: hrdr_app::LaunchOverrides::default(),
             explicit_model,
             defer_startup_io,
             auto_resume_generation: 0,
@@ -1517,7 +1517,7 @@ impl App {
 
     /// Carry the launch command line's explicit overrides into every later
     /// config reload; a flag the user typed outranks the file's value.
-    pub(crate) fn set_launch_overrides(&mut self, overrides: hrdr_agent::LaunchOverrides) {
+    pub(crate) fn set_launch_overrides(&mut self, overrides: hrdr_app::LaunchOverrides) {
         self.launch_overrides = overrides;
     }
 
@@ -3646,6 +3646,11 @@ impl App {
     /// Apply the live-changeable settings from a (config, ui-config) pair. Does
     /// NOT touch the model/provider/endpoint (those are session-scoped).
     fn apply_runtime_config(&mut self, cfg: &AgentConfig, ui: &hrdr_app::UiConfig) {
+        // Re-layer explicit CLI UI flags onto the freshly loaded `UiConfig`
+        // before applying any display or status-line setting, so a config edit
+        // or `/reload` never silently replaces a launch flag.
+        let mut ui = ui.clone();
+        self.launch_overrides.ui.apply(&mut ui);
         self.theme = Theme::load(ui.theme.as_deref());
         self.dir = display_dir_with_style(&self.dir_cwd, cfg.unix_style_paths);
         if self.cfg.unix_style_paths != cfg.unix_style_paths {
@@ -3739,7 +3744,7 @@ impl App {
         self.hudr_bar.reset();
         self.status_line
             .reconfigure(ui.statusline_command.clone(), ui.statusline_interval_secs);
-        self.icon_mode = icon_mode_for(ui, self.glyphs);
+        self.icon_mode = icon_mode_for(&ui, self.glyphs);
         if let Some(t) = cfg.temperature {
             self.with_agent(|a| a.set_temperature(Some(t)));
         }
@@ -3775,7 +3780,7 @@ impl App {
             Ok(mut cfg) => {
                 // A CLI flag is an explicit choice for this run: a config edit
                 // reloads the file's values but must not replace one.
-                self.launch_overrides.apply(&mut cfg);
+                self.launch_overrides.agent.apply(&mut cfg);
                 self.apply_runtime_config(&cfg, &hrdr_app::UiConfig::load());
                 self.cfg = cfg;
                 self.acp_model_cache.clear();
@@ -5514,6 +5519,114 @@ mod tests {
             app.registry.command_retention_window(),
             std::time::Duration::MAX,
             "`0` means never prune the row, through the same reload"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_runtime_config_reload_preserves_cli_ui_overrides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = AgentConfig {
+            model: "local://test-model".parse().unwrap(),
+            cwd: tmp.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::None,
+            ..Default::default()
+        };
+        let ui_overrides = hrdr_app::UiLaunchOverrides {
+            bell: Some(false),
+            thinking: Some(true),
+            icons: Some("ascii".to_string()),
+            glyph_mode: Some("ascii".to_string()),
+            color: Some("16".to_string()),
+            statusbar: Some("wrap".to_string()),
+            statusbar_renderer: Some("native".to_string()),
+            statusline_command: Some("my-cli-bar".to_string()),
+            statusline_interval_secs: Some(7),
+            todo_ttl: Some(2),
+            todo_panel_max_items: Some(3),
+            ..Default::default()
+        };
+        let mut startup_ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            ..Default::default()
+        };
+        ui_overrides.apply(&mut startup_ui);
+        let mut app = App::new(cfg.clone(), startup_ui, "logo").unwrap();
+        app.set_launch_overrides(hrdr_app::LaunchOverrides {
+            ui: ui_overrides,
+            ..Default::default()
+        });
+
+        // Reload a `UiConfig` that contradicts every CLI override.
+        let reloaded_ui = hrdr_app::UiConfig {
+            bell: true,
+            thinking: false,
+            icons: Some("nerd".to_string()),
+            glyph_mode: Some("unicode".to_string()),
+            color: Some("always".to_string()),
+            statusbar: Some("none".to_string()),
+            statusbar_renderer: Some("hudr".to_string()),
+            statusline_command: Some("file-bar".to_string()),
+            statusline_interval_secs: 30,
+            todo_ttl: 99,
+            todo_panel_max_items: 12,
+            ..Default::default()
+        };
+        app.apply_runtime_config(&cfg, &reloaded_ui);
+
+        assert!(!app.bell, "--no-bell must survive reload");
+        assert!(app.thinking, "--thinking must survive reload");
+        assert_eq!(app.todo_ttl, 2, "--todo-ttl must survive reload");
+        assert_eq!(
+            app.todo_panel_max_items, 3,
+            "--todo-panel-max-items must survive reload"
+        );
+        assert_eq!(app.statusbar_mode, hrdr_app::StatusBarMode::Wrap);
+        assert_eq!(app.statusbar_renderer, hrdr_app::StatusBarRenderer::Native);
+        assert_eq!(app.status_line.command(), Some("my-cli-bar"));
+        assert_eq!(
+            app.status_line.interval(),
+            std::time::Duration::from_secs(7)
+        );
+        assert_eq!(app.glyphs, hrdr_app::Glyphs::Ascii);
+        assert_eq!(app.color_depth, hrdr_app::ColorDepth::Ansi16);
+        assert_eq!(app.icon_mode, hjkl_icons::IconMode::Ascii);
+    }
+
+    #[tokio::test]
+    async fn a_runtime_config_reload_preserves_an_empty_statusline_command_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = AgentConfig {
+            model: "local://test-model".parse().unwrap(),
+            cwd: tmp.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::None,
+            ..Default::default()
+        };
+        let ui_overrides = hrdr_app::UiLaunchOverrides {
+            statusline_command: Some(String::new()),
+            ..Default::default()
+        };
+        let mut startup_ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            statusline_command: Some("hudr".to_string()),
+            ..Default::default()
+        };
+        ui_overrides.apply(&mut startup_ui);
+        let mut app = App::new(cfg.clone(), startup_ui, "logo").unwrap();
+        assert!(!app.status_line.active());
+        app.set_launch_overrides(hrdr_app::LaunchOverrides {
+            ui: ui_overrides,
+            ..Default::default()
+        });
+
+        let reloaded_ui = hrdr_app::UiConfig {
+            statusline_command: Some("hudr".to_string()),
+            ..Default::default()
+        };
+        app.apply_runtime_config(&cfg, &reloaded_ui);
+
+        assert!(
+            !app.status_line.active(),
+            "`--statusline-command ''` must keep the built-in bar after reload"
         );
     }
 

@@ -557,6 +557,77 @@ async fn a_config_reload_applies_the_hudr_table() {
     assert_ne!(after, before);
 }
 
+/// A full `/reload` (`apply_config_reload`) reads `config.toml` from disk via
+/// `UiConfig::load()` and re-applies CLI UI overrides on top: CLI flags keep
+/// winning while non-overridden settings from the edited file still take
+/// effect.
+#[tokio::test]
+async fn a_config_reload_from_disk_preserves_cli_ui_and_statusline_overrides() {
+    let mut h = Harness::new(vec![]).await;
+    let overrides = hrdr_app::UiLaunchOverrides {
+        bell: Some(false),
+        todo_ttl: Some(3),
+        todo_panel_max_items: Some(2),
+        statusbar_renderer: Some("native".to_string()),
+        statusline_command: Some("cli-statusline".to_string()),
+        statusline_interval_secs: Some(9),
+        ..Default::default()
+    };
+    h.app.set_launch_overrides(hrdr_app::LaunchOverrides {
+        ui: overrides,
+        ..Default::default()
+    });
+
+    let cfg_path = hrdr_agent::config_file_path().expect("isolated config path");
+    if let Some(parent) = cfg_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(
+        &cfg_path,
+        r#"
+bell = true
+thinking = true
+todo_ttl = 42
+todo_panel_max_items = 15
+statusbar_renderer = "hudr"
+statusline_command = "file-statusline"
+statusline_interval_secs = 25
+"#,
+    )
+    .unwrap();
+
+    h.app.apply_config_reload(true);
+
+    assert!(!h.app.bell, "--no-bell outranks config.toml on reload");
+    assert_eq!(
+        h.app.todo_ttl, 3,
+        "--todo-ttl outranks config.toml on reload"
+    );
+    assert_eq!(
+        h.app.todo_panel_max_items, 2,
+        "--todo-panel-max-items outranks config.toml on reload"
+    );
+    assert_eq!(
+        h.app.statusbar_renderer,
+        hrdr_app::StatusBarRenderer::Native,
+        "--statusbar-renderer outranks config.toml on reload"
+    );
+    assert_eq!(
+        h.app.status_line.command(),
+        Some("cli-statusline"),
+        "--statusline-command outranks config.toml on reload"
+    );
+    assert_eq!(
+        h.app.status_line.interval(),
+        std::time::Duration::from_secs(9),
+        "--statusline-interval-secs outranks config.toml on reload"
+    );
+    assert!(
+        h.app.thinking,
+        "non-overridden UI settings from config.toml still reload"
+    );
+}
+
 /// The row is re-rendered when the payload or the width moves: a changed token
 /// count reaches hudr's segments, and a narrower row truncates what it can show.
 #[tokio::test]

@@ -99,6 +99,16 @@ impl StatusLine {
         self.command.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn command(&self) -> Option<&str> {
+        self.command.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn interval(&self) -> Duration {
+        self.interval
+    }
+
     /// The line to paint, once a run has produced one. `None` means the native
     /// bar draws the row.
     pub(crate) fn line(&self) -> Option<&[Span<'static>]> {

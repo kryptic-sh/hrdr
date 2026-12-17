@@ -439,8 +439,33 @@ impl RetentionCliArgs {
     }
 }
 
-/// Apply the UI flags onto `ui`, and return any warnings about the values they
-/// carry.
+/// Capture every CLI display/UI flag into [`hrdr_app::UiLaunchOverrides`] so
+/// startup and runtime config reloads apply the exact same set through
+/// [`hrdr_app::UiLaunchOverrides::apply`].
+fn ui_launch_overrides(cli: &Cli) -> hrdr_app::UiLaunchOverrides {
+    hrdr_app::UiLaunchOverrides {
+        vim_mode: cli.vim.then_some(true),
+        theme: cli.theme.clone(),
+        auto_resume: cli.no_auto_resume.then_some(false),
+        bell: cli.no_bell.then_some(false),
+        thinking: cli.thinking.then_some(true),
+        icons: cli.icons.clone(),
+        glyph_mode: cli.glyph_mode.clone(),
+        color: cli.color.clone(),
+        statusbar: cli.statusbar.clone(),
+        statusbar_renderer: cli.statusbar_renderer.clone(),
+        // An empty command clears the config file's value: `--statusline-command ''`
+        // is how you get the built-in bar back without editing the file.
+        statusline_command: cli.statusline_command.clone(),
+        statusline_interval_secs: cli.statusline_interval_secs,
+        todo_ttl: cli.todo_ttl,
+        todo_panel_max_items: cli.todo_panel_max_items,
+    }
+}
+
+/// Apply the UI flags onto `ui`, returning the captured launch overrides (to
+/// preserve them across config hot-reloads) alongside any warnings about the
+/// values they carry.
 ///
 /// Every display knob lives in [`hrdr_app::UiConfig`], not `AgentConfig`, and a
 /// flag lands *after* `UiConfig::load_diagnosed`, whose `validate` has already
@@ -449,51 +474,12 @@ impl RetentionCliArgs {
 /// `config_warnings`, which reaches the headless paths' stderr; the TUI's
 /// startup notice validates the flag-applied `UiConfig` it is already handed
 /// (`hrdr_app::startup_config_warning`), so a flag's typo is reported there too.
-fn apply_ui_flags(ui: &mut hrdr_app::UiConfig, cli: &Cli) -> Vec<String> {
-    if cli.vim {
-        ui.vim_mode = true;
-    }
-    if let Some(t) = &cli.theme {
-        ui.theme = Some(t.clone());
-    }
-    if cli.no_auto_resume {
-        ui.auto_resume = false;
-    }
-    if cli.no_bell {
-        ui.bell = false;
-    }
-    if cli.thinking {
-        ui.thinking = true;
-    }
-    if let Some(i) = &cli.icons {
-        ui.icons = Some(i.clone());
-    }
-    if let Some(g) = &cli.glyph_mode {
-        ui.glyph_mode = Some(g.clone());
-    }
-    if let Some(c) = &cli.color {
-        ui.color = Some(c.clone());
-    }
-    if let Some(s) = &cli.statusbar {
-        ui.statusbar = Some(s.clone());
-    }
-    if let Some(s) = &cli.statusbar_renderer {
-        ui.statusbar_renderer = Some(s.clone());
-    }
-    // An empty command clears the config file's value: `--statusline-command ''`
-    // is how you get the built-in bar back without editing the file.
-    if let Some(s) = &cli.statusline_command {
-        ui.set_statusline_command(s.clone());
-    }
-    if let Some(n) = cli.statusline_interval_secs {
-        ui.statusline_interval_secs = n;
-    }
-    if let Some(n) = cli.todo_ttl {
-        ui.todo_ttl = n;
-    }
-    if let Some(n) = cli.todo_panel_max_items {
-        ui.set_todo_panel_max_items(n);
-    }
+fn apply_ui_flags(
+    ui: &mut hrdr_app::UiConfig,
+    cli: &Cli,
+) -> (hrdr_app::UiLaunchOverrides, Vec<String>) {
+    let overrides = ui_launch_overrides(cli);
+    overrides.apply(ui);
     // `from_config` trims and lowercases; `validate` accepts the same
     // spellings, so an uppercase flag is silent and only a real typo warns.
     //
@@ -505,15 +491,16 @@ fn apply_ui_flags(ui: &mut hrdr_app::UiConfig, cli: &Cli) -> Vec<String> {
     // one hole that leaves is a validated setting with no flag of its own, which
     // would be checked from the loaded value here and has to be cleared below
     // when it appears.
-    hrdr_app::UiConfig {
-        icons: cli.icons.clone(),
-        glyph_mode: cli.glyph_mode.clone(),
-        color: cli.color.clone(),
-        statusbar: cli.statusbar.clone(),
-        statusbar_renderer: cli.statusbar_renderer.clone(),
+    let warnings = hrdr_app::UiConfig {
+        icons: overrides.icons.clone(),
+        glyph_mode: overrides.glyph_mode.clone(),
+        color: overrides.color.clone(),
+        statusbar: overrides.statusbar.clone(),
+        statusbar_renderer: overrides.statusbar_renderer.clone(),
         ..ui.clone()
     }
-    .validate()
+    .validate();
+    (overrides, warnings)
 }
 
 /// Shells `--completions` can generate for: clap_complete's five core shells
@@ -1023,7 +1010,8 @@ async fn main() -> Result<()> {
     // loader's warnings here: `validate` ran before any flag existed, so nothing
     // else would report them. This reaches the headless paths' stderr; the TUI's
     // startup notice validates the same flag-applied config, so it warns too.
-    config_warnings.extend(apply_ui_flags(&mut ui, &cli));
+    let (ui_overrides, ui_flag_warnings) = apply_ui_flags(&mut ui, &cli);
+    config_warnings.extend(ui_flag_warnings);
 
     // ── The identity edge ───────────────────────────────────────────────────
     // config.toml, the environment and the CLI each name the model with ONE key —
@@ -1105,10 +1093,13 @@ async fn main() -> Result<()> {
     let remote_provider = p.remote;
 
     config.model = identity;
-    let mut launch_overrides = hrdr_agent::LaunchOverrides::default();
+    let mut launch_overrides = hrdr_app::LaunchOverrides {
+        ui: ui_overrides,
+        ..Default::default()
+    };
     if let Some(e) = cli.effort {
         config.effort = Some(e);
-        launch_overrides.effort = config.effort.clone();
+        launch_overrides.agent.effort = config.effort.clone();
     }
     if let Some(m) = cli.subagent_model {
         config.subagent_model = Some(
@@ -1142,7 +1133,7 @@ async fn main() -> Result<()> {
         match hrdr_agent::parse_toggle_or_num(b) {
             Some(b) => {
                 config.auto_compact = b;
-                launch_overrides.auto_compact = Some(b);
+                launch_overrides.agent.auto_compact = Some(b);
             }
             // A mistyped `--auto-compact` is never dropped silently — the
             // failure mode is compaction left ON for a user who meant to
@@ -1174,7 +1165,7 @@ async fn main() -> Result<()> {
                     ),
                     _ => {
                         config.auto_compact_size = Some(size);
-                        launch_overrides.auto_compact_size = Some(size);
+                        launch_overrides.agent.auto_compact_size = Some(size);
                     }
                 }
             }
@@ -1185,7 +1176,7 @@ async fn main() -> Result<()> {
     }
     if let Some(n) = cli.compaction_reserved {
         config.compaction_reserved = n;
-        launch_overrides.compaction_reserved = Some(n);
+        launch_overrides.agent.compaction_reserved = Some(n);
     }
     if let Some(n) = cli.max_readonly_subagents {
         config.max_readonly_subagents = n;
@@ -2090,10 +2081,13 @@ mod cli_tests {
             "256",
         ]);
         let mut ui = hrdr_app::UiConfig::default();
-        let warnings = apply_ui_flags(&mut ui, &cli);
+        let (overrides, warnings) = apply_ui_flags(&mut ui, &cli);
         assert_eq!(ui.icons.as_deref(), Some("unicode"));
         assert_eq!(ui.glyph_mode.as_deref(), Some("ascii"));
         assert_eq!(ui.color.as_deref(), Some("256"));
+        assert_eq!(overrides.icons.as_deref(), Some("unicode"));
+        assert_eq!(overrides.glyph_mode.as_deref(), Some("ascii"));
+        assert_eq!(overrides.color.as_deref(), Some("256"));
         assert!(warnings.is_empty(), "{warnings:?}");
 
         // Omitted flags leave the configured value alone.
@@ -2103,7 +2097,9 @@ mod cli_tests {
             color: Some("16".to_string()),
             ..Default::default()
         };
-        assert!(apply_ui_flags(&mut ui, &cli).is_empty());
+        let (overrides, warnings) = apply_ui_flags(&mut ui, &cli);
+        assert!(warnings.is_empty());
+        assert_eq!(overrides, hrdr_app::UiLaunchOverrides::default());
         assert_eq!(ui.glyph_mode.as_deref(), Some("ascii"));
         assert_eq!(ui.color.as_deref(), Some("16"));
 
@@ -2112,7 +2108,7 @@ mod cli_tests {
         // (it resolves to `auto`, as documented).
         let cli = Cli::parse_from(["hrdr", "--glyph-mode", "ansii"]);
         let mut ui = hrdr_app::UiConfig::default();
-        let warnings = apply_ui_flags(&mut ui, &cli);
+        let (_, warnings) = apply_ui_flags(&mut ui, &cli);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             warnings[0].contains("glyph_mode")
@@ -2140,7 +2136,7 @@ mod cli_tests {
         assert_eq!(loading_typos.len(), 5, "{loading_typos:?}");
         let cli = Cli::parse_from(["hrdr"]);
         assert!(
-            apply_ui_flags(&mut ui, &cli).is_empty(),
+            apply_ui_flags(&mut ui, &cli).1.is_empty(),
             "the loader's own warnings must not be repeated"
         );
     }
@@ -2626,14 +2622,16 @@ mod retention_cli_tests {
         assert!(cli.thinking);
         let mut ui = UiConfig::default();
         assert!(!ui.thinking);
-        super::apply_ui_flags(&mut ui, &cli);
+        let (overrides, _) = super::apply_ui_flags(&mut ui, &cli);
         assert!(ui.thinking);
+        assert_eq!(overrides.thinking, Some(true));
 
         let cli = Cli::try_parse_from(["hrdr"]).unwrap();
         assert!(!cli.thinking);
         let mut ui = UiConfig::default();
-        super::apply_ui_flags(&mut ui, &cli);
+        let (overrides, _) = super::apply_ui_flags(&mut ui, &cli);
         assert!(!ui.thinking);
+        assert_eq!(overrides.thinking, None);
     }
 
     #[tokio::test]

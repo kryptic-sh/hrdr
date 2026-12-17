@@ -1106,18 +1106,6 @@ live here:
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
 
-- **A config hot-reload drops UI flags given on the command line.** When
-  `App::apply_runtime_config` rereads `UiConfig::load()`, a `--todo-ttl`,
-  `--bell` or `--todo-panel-max-items` override is replaced by whatever the file
-  and environment say, because `LaunchOverrides` carries agent settings only.
-  Pre-existing for the older flags and newly inherited by the panel cap; fix by
-  carrying the UI overrides through the same mechanism (or documenting that CLI
-  display flags are start-up only). The custom status line's own flags
-  (`--statusline-command`, `--statusline-interval-secs`, `--statusbar-renderer`)
-  inherit the same gap: `apply_runtime_config` calls `StatusLine::reconfigure`
-  with the freshly loaded `UiConfig`, so a hot reload drops a command or a
-  renderer given on the command line.
-
 - **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-02 and
   2026-12-03.** Repeated `main` runs ended red with macOS jobs `cancelled`
   rather than failed, with no code failure reported and all non-cancelled jobs

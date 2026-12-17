@@ -117,6 +117,89 @@ impl Default for UiConfig {
     }
 }
 
+/// Launch-time UI values that outrank a config reload. Mirrors
+/// [`hrdr_agent::LaunchOverrides`] for [`UiConfig`]: a CLI flag is an explicit
+/// choice for this run, so editing `config.toml` or running `/reload` must not
+/// silently replace it. Startup and hot-reload both go through
+/// [`UiLaunchOverrides::apply`], keeping a single source of truth.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiLaunchOverrides {
+    pub vim_mode: Option<bool>,
+    pub theme: Option<String>,
+    pub auto_resume: Option<bool>,
+    pub bell: Option<bool>,
+    pub thinking: Option<bool>,
+    pub icons: Option<String>,
+    pub glyph_mode: Option<String>,
+    pub color: Option<String>,
+    pub statusbar: Option<String>,
+    pub statusbar_renderer: Option<String>,
+    /// Raw value passed to `--statusline-command`. An empty or blank string
+    /// explicitly clears any file/env command via
+    /// [`UiConfig::set_statusline_command`], so `Some("")` outranks a
+    /// configured command on reload too.
+    pub statusline_command: Option<String>,
+    pub statusline_interval_secs: Option<u64>,
+    pub todo_ttl: Option<u64>,
+    pub todo_panel_max_items: Option<u16>,
+}
+
+impl UiLaunchOverrides {
+    /// Layer the launch flags onto a [`UiConfig`] (both at startup and after a
+    /// config reload).
+    pub fn apply(&self, ui: &mut UiConfig) {
+        if let Some(vim) = self.vim_mode {
+            ui.vim_mode = vim;
+        }
+        if let Some(t) = &self.theme {
+            ui.theme = Some(t.clone());
+        }
+        if let Some(auto_resume) = self.auto_resume {
+            ui.auto_resume = auto_resume;
+        }
+        if let Some(bell) = self.bell {
+            ui.bell = bell;
+        }
+        if let Some(thinking) = self.thinking {
+            ui.thinking = thinking;
+        }
+        if let Some(i) = &self.icons {
+            ui.icons = Some(i.clone());
+        }
+        if let Some(g) = &self.glyph_mode {
+            ui.glyph_mode = Some(g.clone());
+        }
+        if let Some(c) = &self.color {
+            ui.color = Some(c.clone());
+        }
+        if let Some(s) = &self.statusbar {
+            ui.statusbar = Some(s.clone());
+        }
+        if let Some(s) = &self.statusbar_renderer {
+            ui.statusbar_renderer = Some(s.clone());
+        }
+        if let Some(s) = &self.statusline_command {
+            ui.set_statusline_command(s.clone());
+        }
+        if let Some(n) = self.statusline_interval_secs {
+            ui.statusline_interval_secs = n;
+        }
+        if let Some(n) = self.todo_ttl {
+            ui.todo_ttl = n;
+        }
+        if let Some(n) = self.todo_panel_max_items {
+            ui.set_todo_panel_max_items(n);
+        }
+    }
+}
+
+/// Combined launch-time overrides (agent + UI) that outrank a config reload.
+#[derive(Debug, Clone, Default)]
+pub struct LaunchOverrides {
+    pub agent: hrdr_agent::LaunchOverrides,
+    pub ui: UiLaunchOverrides,
+}
+
 /// Subset of config.toml the UI layer parses; all fields optional. Unknown
 /// keys (the agent's) are ignored, and vice versa — both layers read the same
 /// file leniently.
@@ -1027,5 +1110,77 @@ mod tests {
         ] {
             assert_eq!(StatusBarMode::from_config(Some(m.as_config_str())), m);
         }
+    }
+
+    #[test]
+    fn ui_launch_overrides_apply_only_set_fields_and_enforce_invariants() {
+        let mut ui = UiConfig {
+            vim_mode: false,
+            theme: Some("file-theme".to_string()),
+            icons: Some("nerd".to_string()),
+            glyph_mode: Some("unicode".to_string()),
+            color: Some("always".to_string()),
+            statusbar: Some("wrap".to_string()),
+            statusbar_renderer: Some("hudr".to_string()),
+            statusline_command: Some("hudr".to_string()),
+            statusline_interval_secs: 5,
+            bell: true,
+            thinking: false,
+            auto_resume: true,
+            todo_ttl: 12,
+            todo_panel_max_items: 9,
+            ..Default::default()
+        };
+
+        // Empty overrides leave every field untouched.
+        UiLaunchOverrides::default().apply(&mut ui);
+        assert_eq!(ui.theme.as_deref(), Some("file-theme"));
+        assert_eq!(ui.statusline_command.as_deref(), Some("hudr"));
+        assert_eq!(ui.todo_ttl, 12);
+        assert_eq!(ui.todo_panel_max_items, 9);
+
+        let overrides = UiLaunchOverrides {
+            vim_mode: Some(true),
+            theme: Some("cli-theme".to_string()),
+            auto_resume: Some(false),
+            bell: Some(false),
+            thinking: Some(true),
+            icons: Some("ascii".to_string()),
+            glyph_mode: Some("ascii".to_string()),
+            color: Some("16".to_string()),
+            statusbar: Some("none".to_string()),
+            statusbar_renderer: Some("native".to_string()),
+            statusline_command: Some("custom-bar".to_string()),
+            statusline_interval_secs: Some(0),
+            todo_ttl: Some(2),
+            todo_panel_max_items: Some(0),
+        };
+        overrides.apply(&mut ui);
+
+        assert!(ui.vim_mode);
+        assert_eq!(ui.theme.as_deref(), Some("cli-theme"));
+        assert!(!ui.auto_resume);
+        assert!(!ui.bell);
+        assert!(ui.thinking);
+        assert_eq!(ui.icons.as_deref(), Some("ascii"));
+        assert_eq!(ui.glyph_mode.as_deref(), Some("ascii"));
+        assert_eq!(ui.color.as_deref(), Some("16"));
+        assert_eq!(ui.statusbar.as_deref(), Some("none"));
+        assert_eq!(ui.statusbar_renderer.as_deref(), Some("native"));
+        assert_eq!(ui.statusline_command.as_deref(), Some("custom-bar"));
+        assert_eq!(ui.statusline_interval_secs, 0);
+        assert_eq!(ui.todo_ttl, 2);
+        assert_eq!(
+            ui.todo_panel_max_items, 1,
+            "zero panel cap clamps to the floor of 1"
+        );
+
+        // An empty `--statusline-command ''` clears a configured command.
+        let clear = UiLaunchOverrides {
+            statusline_command: Some("   ".to_string()),
+            ..Default::default()
+        };
+        clear.apply(&mut ui);
+        assert_eq!(ui.statusline_command, None);
     }
 }

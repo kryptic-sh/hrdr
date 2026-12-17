@@ -243,7 +243,7 @@ pub async fn run(
     logo: &'static str,
     command: Option<String>,
     refused: Option<RefusedDefault>,
-    launch_overrides: hrdr_agent::LaunchOverrides,
+    launch_overrides: hrdr_app::LaunchOverrides,
     explicit_model: bool,
 ) -> Result<()> {
     // Install a panic hook that restores the terminal to its normal state
@@ -670,7 +670,7 @@ mod color_policy_tests {
             "",
             None,
             None,
-            hrdr_agent::LaunchOverrides::default(),
+            hrdr_app::LaunchOverrides::default(),
             false,
         )
         .await;

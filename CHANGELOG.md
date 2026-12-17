@@ -77,6 +77,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **CLI UI and status-line overrides preserved across config hot-reloads.**
+  Added `hrdr_app::UiLaunchOverrides` and combined `hrdr_app::LaunchOverrides`
+  (pairing agent and UI overrides) so startup (`apply_ui_flags`) and
+  `App::apply_runtime_config` / `/reload` apply CLI display and status-line
+  flags (`--todo-ttl`, `--todo-panel-max-items`, `--no-bell`, `--thinking`,
+  `--theme`, `--icons`, `--glyph-mode`, `--color`, `--statusbar`,
+  `--statusbar-renderer`, `--statusline-command`, `--statusline-interval-secs`,
+  `--vim`, `--no-auto-resume`) through one shared `UiLaunchOverrides::apply`
+  path instead of letting reloaded `config.toml` values overwrite them.
+  (`crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
 - **`App::await_saves` save-result tracking and graceful-exit error reporting.**
   Replaced the shared `Notify` wakeup with per-save oneshot result channels and
   generation-tagged `TurnMsg::SaveDone` messages so `await_saves` always waits
