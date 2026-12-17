@@ -33,7 +33,7 @@ shell-words = "1"
 # CI pipeline configs, for the verification gate (src/gate.rs). Every provider
 # worth reading — GitHub Actions, GitLab, CircleCI, Azure, Drone — writes YAML,
 # so one parse covers them all.
-serde_yaml_ng.workspace = true
+serde-saphyr.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Linux sandbox backend: a filesystem ruleset the shell child applies to

@@ -533,7 +533,17 @@ struct RawCommand {
 /// depth, so a provider we have never heard of works too as long as it spells
 /// the key one of the handful of ways anyone does.
 fn commands_in_yaml(text: &str) -> Vec<RawCommand> {
-    let Ok(doc) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text) else {
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins,
+        strict_booleans: true,
+        null_as_string: true,
+        with_snippet: false,
+        budget: serde_saphyr::budget! {
+            max_depth: 64,
+            max_documents: 1,
+        },
+    };
+    let Ok(doc) = serde_saphyr::from_str_with_options::<serde_json::Value>(text, options) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -547,12 +557,12 @@ fn commands_in_yaml(text: &str) -> Vec<RawCommand> {
 /// past one level of mapping, because `run: {name: …, command: …}` puts a
 /// *label* next to the command.
 fn collect_commands(
-    value: &serde_yaml_ng::Value,
+    value: &serde_json::Value,
     under_command: bool,
     inherited_oses: &[GateOs],
     out: &mut Vec<RawCommand>,
 ) {
-    use serde_yaml_ng::Value;
+    use serde_json::Value;
     match value {
         Value::String(s) => {
             if under_command {
@@ -562,12 +572,12 @@ fn collect_commands(
                 });
             }
         }
-        Value::Sequence(items) => {
+        Value::Array(items) => {
             for item in items {
                 collect_commands(item, under_command, inherited_oses, out);
             }
         }
-        Value::Mapping(map) => {
+        Value::Object(map) => {
             let local_oses = detect_mapping_oses(map);
             let effective_oses = if local_oses.is_empty() {
                 inherited_oses
@@ -575,7 +585,7 @@ fn collect_commands(
                 &local_oses
             };
             for (k, v) in map {
-                let key = k.as_str().unwrap_or_default().to_ascii_lowercase();
+                let key = k.to_ascii_lowercase();
                 collect_commands(v, is_command_key(&key), effective_oses, out);
             }
         }
@@ -585,15 +595,15 @@ fn collect_commands(
 
 /// Inspect OS-bearing keys on `map` (`runs-on`, `os`, `vmImage`, `pool`,
 /// `macos`) and return the sorted, deduplicated OSes declared at this level.
-fn detect_mapping_oses(map: &serde_yaml_ng::Mapping) -> Vec<GateOs> {
-    use serde_yaml_ng::Value;
+fn detect_mapping_oses(map: &serde_json::Map<String, serde_json::Value>) -> Vec<GateOs> {
+    use serde_json::Value;
     let mut out = Vec::new();
     for (k, v) in map {
-        let key = k.as_str().unwrap_or_default().to_ascii_lowercase();
+        let key = k.to_ascii_lowercase();
         match key.as_str() {
             "runs-on" | "os" | "vmimage" => extract_oses_from_value(v, Some(map), &mut out),
             "pool" => match v {
-                Value::Mapping(pool_map) => {
+                Value::Object(pool_map) => {
                     if let Some(vm) = lookup_ci_key(pool_map, "vmimage") {
                         extract_oses_from_value(vm, Some(map), &mut out);
                     }
@@ -604,7 +614,7 @@ fn detect_mapping_oses(map: &serde_yaml_ng::Mapping) -> Vec<GateOs> {
                 _ => extract_oses_from_value(v, Some(map), &mut out),
             },
             "macos" => {
-                if let Value::Mapping(m) = v
+                if let Value::Object(m) = v
                     && lookup_ci_key(m, "xcode").is_some()
                 {
                     out.push(GateOs::MacOs);
@@ -622,11 +632,11 @@ fn detect_mapping_oses(map: &serde_yaml_ng::Mapping) -> Vec<GateOs> {
 /// matrix.<var> }}` references against the enclosing mapping's
 /// `strategy.matrix` when `enclosing` is `Some`.
 fn extract_oses_from_value(
-    value: &serde_yaml_ng::Value,
-    enclosing: Option<&serde_yaml_ng::Mapping>,
+    value: &serde_json::Value,
+    enclosing: Option<&serde_json::Map<String, serde_json::Value>>,
     out: &mut Vec<GateOs>,
 ) {
-    use serde_yaml_ng::Value;
+    use serde_json::Value;
     match value {
         Value::String(s) => {
             if let Some(var) = matrix_var_name(s) {
@@ -637,7 +647,7 @@ fn extract_oses_from_value(
                 extract_oses_from_str(s, out);
             }
         }
-        Value::Sequence(items) => {
+        Value::Array(items) => {
             for item in items {
                 extract_oses_from_value(item, enclosing, out);
             }
@@ -657,12 +667,16 @@ fn matrix_var_name(s: &str) -> Option<&str> {
 
 /// Resolve `matrix.<var>` from sibling `strategy.matrix` (both
 /// `strategy.matrix.<var>` and `strategy.matrix.include[*].<var>`).
-fn resolve_matrix_var(job_map: &serde_yaml_ng::Mapping, var: &str, out: &mut Vec<GateOs>) {
-    use serde_yaml_ng::Value;
-    let Some(Value::Mapping(strategy)) = lookup_ci_key(job_map, "strategy") else {
+fn resolve_matrix_var(
+    job_map: &serde_json::Map<String, serde_json::Value>,
+    var: &str,
+    out: &mut Vec<GateOs>,
+) {
+    use serde_json::Value;
+    let Some(Value::Object(strategy)) = lookup_ci_key(job_map, "strategy") else {
         return;
     };
-    let Some(Value::Mapping(matrix)) = lookup_ci_key(strategy, "matrix") else {
+    let Some(Value::Object(matrix)) = lookup_ci_key(strategy, "matrix") else {
         return;
     };
     let parts: Vec<&str> = var.split('.').collect();
@@ -671,9 +685,9 @@ fn resolve_matrix_var(job_map: &serde_yaml_ng::Mapping, var: &str, out: &mut Vec
     for val in vals {
         extract_oses_from_value(val, None, out);
     }
-    if let Some(Value::Sequence(includes)) = lookup_ci_key(matrix, "include") {
+    if let Some(Value::Array(includes)) = lookup_ci_key(matrix, "include") {
         for item in includes {
-            if let Value::Mapping(inc_map) = item {
+            if let Value::Object(inc_map) = item {
                 let mut inc_vals = Vec::new();
                 collect_dotted_values(inc_map, &parts, &mut inc_vals);
                 for val in inc_vals {
@@ -685,20 +699,17 @@ fn resolve_matrix_var(job_map: &serde_yaml_ng::Mapping, var: &str, out: &mut Vec
 }
 
 fn lookup_ci_key<'a>(
-    map: &'a serde_yaml_ng::Mapping,
+    map: &'a serde_json::Map<String, serde_json::Value>,
     want: &str,
-) -> Option<&'a serde_yaml_ng::Value> {
-    map.iter().find_map(|(k, v)| {
-        k.as_str()
-            .filter(|s| s.eq_ignore_ascii_case(want))
-            .map(|_| v)
-    })
+) -> Option<&'a serde_json::Value> {
+    map.iter()
+        .find_map(|(k, v)| k.eq_ignore_ascii_case(want).then_some(v))
 }
 
 fn collect_dotted_values<'a>(
-    map: &'a serde_yaml_ng::Mapping,
+    map: &'a serde_json::Map<String, serde_json::Value>,
     parts: &[&str],
-    out: &mut Vec<&'a serde_yaml_ng::Value>,
+    out: &mut Vec<&'a serde_json::Value>,
 ) {
     let Some((&first, rest)) = parts.split_first() else {
         return;
@@ -710,18 +721,18 @@ fn collect_dotted_values<'a>(
 }
 
 fn collect_dotted_from_value<'a>(
-    value: &'a serde_yaml_ng::Value,
+    value: &'a serde_json::Value,
     rest: &[&str],
-    out: &mut Vec<&'a serde_yaml_ng::Value>,
+    out: &mut Vec<&'a serde_json::Value>,
 ) {
-    use serde_yaml_ng::Value;
+    use serde_json::Value;
     if rest.is_empty() {
         out.push(value);
         return;
     }
     match value {
-        Value::Mapping(m) => collect_dotted_values(m, rest, out),
-        Value::Sequence(items) => {
+        Value::Object(m) => collect_dotted_values(m, rest, out),
+        Value::Array(items) => {
             for item in items {
                 collect_dotted_from_value(item, rest, out);
             }

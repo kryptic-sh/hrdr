@@ -299,7 +299,7 @@ impl Default for Frontmatter {
 }
 
 /// Extract the frontmatter fields from a fence's text via real YAML parsing
-/// (`serde_yaml_ng`), rather than the old line-by-line `key: value` scan —
+/// (`serde-saphyr`), rather than the old line-by-line `key: value` scan —
 /// which silently dropped anything YAML-legal but not on a single line:
 /// prettier wraps a long `description:` onto a continuation line, and block
 /// scalars (`description: >` / `|`) or list-form `args:`
@@ -312,7 +312,12 @@ impl Default for Frontmatter {
 /// way, and the caller falls back to a stem-derived name with empty
 /// description/args.
 fn parse_frontmatter(fm: &str) -> Frontmatter {
-    let Ok(serde_yaml_ng::Value::Mapping(map)) = serde_yaml_ng::from_str(fm) else {
+    let options = serde_saphyr::options! {
+        strict_booleans: true,
+        with_snippet: false,
+    };
+    let Ok(serde_json::Value::Object(map)) = serde_saphyr::from_str_with_options(fm, options)
+    else {
         return Frontmatter::default();
     };
     let scalar = |key: &str| -> Option<String> {
@@ -327,7 +332,7 @@ fn parse_frontmatter(fm: &str) -> Frontmatter {
     // (`args: staging, production`) instead splits on commas, matching the
     // old flat-parser's comma-separated form.
     let args = match map.get("args") {
-        Some(serde_yaml_ng::Value::Sequence(seq)) => seq
+        Some(serde_json::Value::Array(seq)) => seq
             .iter()
             .filter_map(scalar_to_string)
             .filter(|v| !v.is_empty())
@@ -346,7 +351,7 @@ fn parse_frontmatter(fm: &str) -> Frontmatter {
     // leaves the command model-invocable: failing open here costs a menu entry the
     // author may not have wanted, while failing closed would silently hide a
     // command and look like the feature is broken.
-    let model_invocable = map.get("model_invocable") != Some(&serde_yaml_ng::Value::Bool(false));
+    let model_invocable = map.get("model_invocable") != Some(&serde_json::Value::Bool(false));
     Frontmatter {
         name,
         description,
@@ -356,13 +361,13 @@ fn parse_frontmatter(fm: &str) -> Frontmatter {
 }
 
 /// Stringify a YAML scalar (string/number/bool), trimmed. `None` for `Null`
-/// or a non-scalar (sequence/mapping/tagged) — those aren't valid values for
+/// or a non-scalar (sequence/mapping) — those aren't valid values for
 /// `name`/`description`/a single `args` element, nor for a `tools:` list item.
-pub(crate) fn scalar_to_string(v: &serde_yaml_ng::Value) -> Option<String> {
+pub(crate) fn scalar_to_string(v: &serde_json::Value) -> Option<String> {
     match v {
-        serde_yaml_ng::Value::String(s) => Some(s.trim().to_string()),
-        serde_yaml_ng::Value::Number(n) => Some(n.to_string()),
-        serde_yaml_ng::Value::Bool(b) => Some(b.to_string()),
+        serde_json::Value::String(s) => Some(s.trim().to_string()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
         _ => None,
     }
 }
@@ -746,7 +751,7 @@ mod tests {
     }
 
     /// Block scalars — folded (`>`) and literal (`|`) — are real YAML that the
-    /// old flat parser never understood; `serde_yaml_ng` handles them for
+    /// old flat parser never understood; `serde-saphyr` handles them for
     /// free.
     #[test]
     fn block_scalar_descriptions_parse() {
@@ -1333,6 +1338,21 @@ mod tests {
                 .unwrap()
                 .model_invocable
         );
+    }
+
+    /// YAML 1.2 Core Schema: only `true` and `false` are booleans, so unquoted
+    /// YAML 1.1 boolean words like `on`/`off` in `args` stay plain strings and
+    /// `model_invocable: no` does not opt out.
+    #[test]
+    fn yaml_1_1_boolean_words_stay_plain_strings_in_frontmatter() {
+        let cmd = parse_command_file(
+            "---\nargs: [on, off]\nmodel_invocable: no\n---\nBody.",
+            "toggle",
+            "src",
+        )
+        .unwrap();
+        assert_eq!(cmd.args, vec!["on".to_string(), "off".to_string()]);
+        assert!(cmd.model_invocable, "only literal `false` opts out");
     }
 
     /// An unknown name is an error that names what *is* available — the model

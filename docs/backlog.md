@@ -29,12 +29,7 @@ Conventions:
 Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
 tagged on `d6eedc2`):
 
-1. **Dependency cleanup (clear remaining `deny.toml` RUSTSEC ignore):**
-   - Replace `serde_yaml_ng` → pure-Rust `serde-saphyr` (keep `gate.rs`
-     recursion/byte caps and strict frontmatter) and drop the
-     `RUSTSEC-2024-0449` ignore in `deny.toml`
-     ([details](#replacing-serde_yaml_ng-with-serde-saphyr--decided-2026-12-18)).
-2. **Quick UX & safety wins:**
+1. **Quick UX & safety wins:**
    - **Built-in `/grill-me [topic]` slash command** (in `SLASH_COMMANDS` and
      `HELP_GROUPS`, like `/init`): explores the codebase first, interviews one
      question at a time with a `(Recommended)` option using `ask` (existing
@@ -53,7 +48,7 @@ tagged on `d6eedc2`):
      ([04-background-panel.md](plan/04-background-panel.md)): live-refreshing
      `/background <id>` popup, `F3` / keyboard selection in the `/background`
      list, and session-wide commands (including sub-agent commands).
-3. **Core UX & provider features:**
+2. **Core UX & provider features:**
    - **Vim mode UX:** start and return after submit in Insert mode; draw mode
      indicator + `showcmd` in the status bar; `Alt+Enter` submits from Insert;
      `Ctrl+C` in Insert acts as `Esc` (without losing draft); vim-default
@@ -68,7 +63,7 @@ tagged on `d6eedc2`):
      SSE, `thoughtSignature`, `thinkingConfig`, `inlineData`) for direct Google
      AI Studio keys
      ([details](#session-coordination-and-queued-work--2026-10-08)).
-4. **Major architecture migration:**
+3. **Major architecture migration:**
    - **Terminal migration to `ttyr 0.3`**
      ([details](#terminal-migration-to-ttyr--requested-2026-12-11)).
 
@@ -812,17 +807,6 @@ On 2026-10-14 `cargo update` took every compatible release and
 `generic-array` 0.14.7 and `psm` 0.1.24 behind latest; neither appears in
 `cargo tree --target all`, so they are lockfile entries held by upstream pins
 with nothing to do here.
-
-## Replacing `serde_yaml_ng` with `serde-saphyr` — decided 2026-12-18
-
-The scheduled `cargo-deny` run began failing on RUSTSEC-2024-0449:
-`unsafe-libyaml` is unmaintained. It is an "unmaintained" advisory, not a
-vulnerability, and it reaches us only through `serde_yaml_ng` 0.10.0, which is
-still its newest release. `deny.toml` currently ignores it with a reason.
-**Decision (2026-12-18):** replace `serde_yaml_ng` with pure-Rust `serde-saphyr`
-(removing the C-transpiled `unsafe` code), keeping `gate.rs`'s recursion and
-byte caps and the strict-frontmatter behaviour (`parse_frontmatter`), and drop
-the `RUSTSEC-2024-0449` ignore from `deny.toml`.
 
 ## Compaction rewrite
 

@@ -3,7 +3,7 @@
 //! well as hrdr's own (`.hrdr/agents/`).
 //!
 //! Each file is Markdown with a YAML frontmatter block, parsed via
-//! `serde_yaml_ng` (matching `hrdr-app`'s command parser); the body is the
+//! `serde-saphyr` (matching `hrdr-agent`'s command parser); the body is the
 //! agent's system prompt. We map the flat frontmatter fields we understand
 //! (name/description/model/tools/knobs) into [`FmValue`]s; a nested mapping
 //! (e.g. opencode's per-tool boolean `tools:` map) has no representation
@@ -290,7 +290,7 @@ pub fn parse_agent_file(text: &str, filename_stem: &str) -> Result<Option<Subage
     }))
 }
 
-/// A frontmatter value, converted from a parsed [`serde_yaml_ng::Value`]: a
+/// A frontmatter value, converted from a parsed [`serde_json::Value`]: a
 /// scalar, or a list. A YAML mapping value (e.g. opencode's per-tool boolean
 /// `tools:` map) has no representation here — see [`fm_value_from_yaml`].
 #[derive(Debug, Clone)]
@@ -352,8 +352,8 @@ fn agent_model_spec(raw: &str) -> Result<crate::ModelSpec, crate::ModelRefError>
 ///
 /// Shared by `hrdr-agent`'s agent-file frontmatter (which further parses the
 /// returned frontmatter text as YAML via `split_frontmatter`) and
-/// `hrdr-app`'s command files (which parse it as YAML too, via its own
-/// `serde_yaml_ng` call) — the fence-splitting itself, including two
+/// `hrdr-agent`'s command files (which parse it as YAML too, via its own
+/// `serde-saphyr` call) — the fence-splitting itself, including two
 /// independently-fixed CRLF bugs, used to be duplicated between the two.
 pub fn split_fence(text: &str) -> Option<(&str, &str)> {
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -397,7 +397,7 @@ fn find_closing_fence(s: &str) -> Option<usize> {
 }
 
 /// Split `text` into (frontmatter map, body). A leading `---` … `---` fence is
-/// the frontmatter, parsed as real YAML via `serde_yaml_ng`; without a fence
+/// the frontmatter, parsed as real YAML via `serde-saphyr`; without a fence
 /// at all, the whole text is the body and the frontmatter is empty — that's
 /// `split_fence` returning `None`, not a YAML error, so a plain prompt file
 /// with no frontmatter still loads exactly as before.
@@ -414,16 +414,19 @@ fn split_frontmatter(text: &str) -> Result<(std::collections::HashMap<String, Fm
     let Some((fm_text, body)) = split_fence(text) else {
         return Ok((std::collections::HashMap::new(), text));
     };
-    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(fm_text)
+    let options = serde_saphyr::options! {
+        strict_booleans: true,
+        with_snippet: false,
+    };
+    let value: serde_json::Value = serde_saphyr::from_str_with_options(fm_text, options)
         .map_err(|e| InvalidYamlFrontmatter(format!("invalid YAML: {e}")))?;
-    let serde_yaml_ng::Value::Mapping(mapping) = value else {
+    let serde_json::Value::Object(mapping) = value else {
         return Err(InvalidYamlFrontmatter("frontmatter is not a YAML mapping".to_string()).into());
     };
     let mut map = std::collections::HashMap::new();
-    for (k, v) in mapping {
-        // A non-string key can't name a frontmatter field we understand.
-        if let (Some(key), Some(value)) = (k.as_str(), fm_value_from_yaml(v)) {
-            map.insert(key.to_string(), value);
+    for (key, v) in mapping {
+        if let Some(value) = fm_value_from_yaml(v) {
+            map.insert(key, value);
         }
     }
     Ok((map, body))
@@ -460,19 +463,18 @@ impl std::error::Error for InvalidYamlFrontmatter {}
 /// - A mapping (e.g. opencode's nested boolean `tools:` map) → `None`, so the
 ///   key is omitted entirely — nested maps aren't represented, matching
 ///   today's behavior. The file still loads; only that one key is dropped.
-fn fm_value_from_yaml(v: serde_yaml_ng::Value) -> Option<FmValue> {
+fn fm_value_from_yaml(v: serde_json::Value) -> Option<FmValue> {
     match v {
-        serde_yaml_ng::Value::String(s) => Some(FmValue::Scalar(s.trim().to_string())),
-        serde_yaml_ng::Value::Number(n) => Some(FmValue::Scalar(n.to_string())),
-        serde_yaml_ng::Value::Bool(b) => Some(FmValue::Scalar(b.to_string())),
-        serde_yaml_ng::Value::Null => Some(FmValue::Scalar(String::new())),
-        serde_yaml_ng::Value::Sequence(seq) => Some(FmValue::List(
+        serde_json::Value::String(s) => Some(FmValue::Scalar(s.trim().to_string())),
+        serde_json::Value::Number(n) => Some(FmValue::Scalar(n.to_string())),
+        serde_json::Value::Bool(b) => Some(FmValue::Scalar(b.to_string())),
+        serde_json::Value::Null => Some(FmValue::Scalar(String::new())),
+        serde_json::Value::Array(seq) => Some(FmValue::List(
             seq.iter()
                 .filter_map(crate::commands::scalar_to_string)
                 .collect(),
         )),
-        serde_yaml_ng::Value::Mapping(_) => None,
-        _ => None,
+        serde_json::Value::Object(_) => None,
     }
 }
 
@@ -757,7 +759,7 @@ mod tests {
         // The body is non-empty, so `prompt:` (frontmatter) is not surfaced as
         // the profile's prompt — but it must still parse to the folded value
         // rather than the literal ">", which we check via the parsing seam
-        // directly (real YAML, via `serde_yaml_ng`, handles this for free).
+        // directly (real YAML, via `serde-saphyr`, handles this for free).
         let (map, _) =
             split_frontmatter("---\nprompt: >\n  Folded one.\n  Folded two.\n---\nbody\n").unwrap();
         assert_eq!(

@@ -275,8 +275,12 @@ pub fn parse_skill_file(
     let (fm, body) = crate::split_fence(text).ok_or_else(|| {
         "missing YAML frontmatter (`name` and `description` are required)".to_string()
     })?;
-    let serde_yaml_ng::Value::Mapping(map) =
-        serde_yaml_ng::from_str(fm).map_err(|e| format!("invalid YAML frontmatter: {e}"))?
+    let options = serde_saphyr::options! {
+        strict_booleans: true,
+        with_snippet: false,
+    };
+    let serde_json::Value::Object(map) = serde_saphyr::from_str_with_options(fm, options)
+        .map_err(|e| format!("invalid YAML frontmatter: {e}"))?
     else {
         return Err("frontmatter is not a YAML mapping".to_string());
     };
@@ -310,13 +314,10 @@ pub fn parse_skill_file(
     }
 
     let metadata = match map.get("metadata") {
-        Some(serde_yaml_ng::Value::Mapping(m)) => m
+        Some(serde_json::Value::Object(m)) => m
             .iter()
             .filter_map(|(k, v)| {
-                Some((
-                    crate::commands::scalar_to_string(k)?,
-                    crate::commands::scalar_to_string(v)?,
-                ))
+                Some((k.trim().to_string(), crate::commands::scalar_to_string(v)?))
             })
             .collect(),
         _ => BTreeMap::new(),
@@ -639,6 +640,22 @@ mod tests {
         );
         let max_name = "n".repeat(MAX_NAME_LEN);
         assert!(parse(&max_name, &skill_md(&max_name, "d", "B.")).is_ok());
+    }
+
+    /// Invalid YAML frontmatter yields a concise single-line reason (no
+    /// multi-line snippet block) so it fits single-line pickers and logs.
+    #[test]
+    fn invalid_yaml_frontmatter_error_is_single_line() {
+        let err = parse(
+            "broken",
+            "---\nname: broken\ndescription: repo: note\n---\nBody.",
+        )
+        .unwrap_err();
+        assert!(err.contains("invalid YAML frontmatter:"), "{err}");
+        assert!(
+            !err.contains('\n'),
+            "error reason must be a single line: {err:?}"
+        );
     }
 
     /// The name rule, directly: the shapes the regex accepts and the ones it

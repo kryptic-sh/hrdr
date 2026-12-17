@@ -66,7 +66,6 @@ hrdr-test-support.workspace = true
 # lay out but not that the *program* starts: raw mode, the alternate screen, the
 # panic hook, the terminal restore. Those are exactly the parts that break per-OS.
 portable-pty = "0.9"
-serde_yaml_ng.workspace = true
 tempfile.workspace = true
 # The `log` bridge the subscriber installs at runtime, so the tests can drive a
 # dependency-style record through it.

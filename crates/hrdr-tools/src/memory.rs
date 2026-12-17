@@ -27,7 +27,7 @@
 //! session start; the memories themselves stay in their files until viewed or
 //! searched.
 //!
-//! Frontmatter is strict YAML, parsed and emitted with `serde_yaml_ng`, so a
+//! Frontmatter is strict YAML, parsed and emitted with `serde-saphyr`, so a
 //! `description` holding a `: `, a quote or a newline survives the round trip.
 //! Frontmatter the parser rejects — an unquoted `description: repo: note`, or a
 //! `---` that never closes — is an **error**, never a silent empty memory: `view`
@@ -477,7 +477,7 @@ struct ParsedFrontmatter {
 }
 
 /// Read `name`/`description`/`type` out of a frontmatter block with strict YAML
-/// parsing (`serde_yaml_ng`), so a `description` that needed quoting — one
+/// parsing (`serde-saphyr`), so a `description` that needed quoting — one
 /// holding a `: `, a newline, or leading/trailing quote characters — comes back
 /// as the value that was written rather than as its first line.
 ///
@@ -485,7 +485,7 @@ struct ParsedFrontmatter {
 /// closing one**, which is a single YAML document: `---` is YAML's own
 /// document-start marker, so the parser accepts it and — the reason it is passed
 /// in rather than stripped — counts lines from the top of the FILE. The
-/// `at line L column C` in a returned error therefore points at the line the
+/// `at line L, column C` in a returned error therefore points at the line the
 /// user has to edit.
 ///
 /// Errors rather than salvaging what it can. Salvage would have to guess at the
@@ -504,12 +504,19 @@ struct ParsedFrontmatter {
 /// is accepted as "no fields set", not an error: it claims nothing, so there is
 /// nothing to be wrong about.
 fn parse_frontmatter(doc: &str) -> Result<ParsedFrontmatter, String> {
-    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(doc).map_err(|e| {
-        format!("frontmatter is not valid YAML: {e} (line/column count from the top of the file)")
-    })?;
+    let options = serde_saphyr::options! {
+        strict_booleans: true,
+        with_snippet: false,
+    };
+    let value: serde_json::Value =
+        serde_saphyr::from_str_with_options(doc, options).map_err(|e| {
+            format!(
+                "frontmatter is not valid YAML: {e} (line/column count from the top of the file)"
+            )
+        })?;
     let map = match value {
-        serde_yaml_ng::Value::Mapping(map) => map,
-        serde_yaml_ng::Value::Null => serde_yaml_ng::Mapping::new(),
+        serde_json::Value::Object(map) => map,
+        serde_json::Value::Null => serde_json::Map::new(),
         other => {
             return Err(format!(
                 "frontmatter must be a YAML mapping of `key: value` lines, found {}",
@@ -527,31 +534,30 @@ fn parse_frontmatter(doc: &str) -> Result<ParsedFrontmatter, String> {
 
 /// The name of a YAML value's kind, for the error naming what was found where a
 /// mapping was required.
-fn yaml_kind(v: &serde_yaml_ng::Value) -> &'static str {
+fn yaml_kind(v: &serde_json::Value) -> &'static str {
     match v {
-        serde_yaml_ng::Value::Null => "null",
-        serde_yaml_ng::Value::Bool(_) => "a boolean",
-        serde_yaml_ng::Value::Number(_) => "a number",
-        serde_yaml_ng::Value::String(_) => "a plain string",
-        serde_yaml_ng::Value::Sequence(_) => "a list",
-        serde_yaml_ng::Value::Mapping(_) => "a mapping",
-        serde_yaml_ng::Value::Tagged(_) => "a tagged value",
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "a boolean",
+        serde_json::Value::Number(_) => "a number",
+        serde_json::Value::String(_) => "a plain string",
+        serde_json::Value::Array(_) => "a list",
+        serde_json::Value::Object(_) => "a mapping",
     }
 }
 
 /// Stringify a YAML scalar (string/number/bool) exactly as parsed. `None` for
-/// `Null` or a non-scalar (sequence/mapping/tagged), none of which is a usable
+/// `Null` or a non-scalar (sequence/mapping), none of which is a usable
 /// `name`, `description` or `type`.
 ///
 /// Deliberately not trimmed: the parser has already applied YAML's own rules
 /// (a plain scalar arrives without its surrounding spaces, a quoted one keeps
 /// what it quoted), and trimming on top would change a value the emitter is
 /// about to write back — breaking the round trip [`backup_if_drifted`] checks.
-fn scalar_to_string(v: &serde_yaml_ng::Value) -> Option<String> {
+fn scalar_to_string(v: &serde_json::Value) -> Option<String> {
     match v {
-        serde_yaml_ng::Value::String(s) => Some(s.clone()),
-        serde_yaml_ng::Value::Number(n) => Some(n.to_string()),
-        serde_yaml_ng::Value::Bool(b) => Some(b.to_string()),
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
         _ => None,
     }
 }
@@ -625,7 +631,7 @@ fn parse_memory(content: &str, stem: &str) -> Result<Memory, String> {
 }
 
 /// The frontmatter block as it is written back out. A `#[derive(Serialize)]`
-/// struct rather than a [`serde_yaml_ng::Mapping`] because serde emits a
+/// struct rather than a map because serde emits a
 /// struct's fields in declaration order, so the field order here IS the file
 /// order — nothing at the call site can reorder it, and there is no insertion
 /// sequence to keep in step with it.
@@ -645,7 +651,7 @@ struct Frontmatter<'a> {
 /// or edge quote characters, or an empty one, is written in a form that reads
 /// back as itself.
 fn emit_memory(mem: &Memory) -> String {
-    let frontmatter = serde_yaml_ng::to_string(&Frontmatter {
+    let frontmatter = serde_saphyr::to_string(&Frontmatter {
         name: &mem.name,
         description: &mem.description,
         mem_type: mem.mem_type.as_str(),
@@ -2269,13 +2275,13 @@ mod tests {
     ];
 
     /// The reason strictness has teeth, pinned by a test rather than by a comment:
-    /// `serde_yaml_ng` — the library that decides — really does reject the
+    /// `serde-saphyr` — the library that decides — really does reject the
     /// unquoted form, and really does accept the quoted one the emitter writes.
     #[test]
-    fn serde_yaml_ng_rejects_the_unquoted_colon_form() {
+    fn serde_saphyr_rejects_the_unquoted_colon_form() {
         for description in UNQUOTED_COLON_DESCRIPTIONS {
             let fm = format!("name: note\ndescription: {description}\ntype: project");
-            let err = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&fm)
+            let err = serde_saphyr::from_str::<serde_json::Value>(&fm)
                 .err()
                 .unwrap_or_else(|| panic!("expected a YAML scanner error for: {fm}"));
             assert!(
@@ -2295,7 +2301,7 @@ mod tests {
             let inner = emitted
                 .trim_start_matches("---\n")
                 .trim_end_matches("---\n");
-            serde_yaml_ng::from_str::<serde_yaml_ng::Value>(inner)
+            serde_saphyr::from_str::<serde_json::Value>(inner)
                 .unwrap_or_else(|e| panic!("emitted frontmatter must be valid YAML: {e}\n{inner}"));
         }
     }
@@ -2323,7 +2329,7 @@ mod tests {
                     .find(": ")
                     .expect("the fixtures carry a `: ` mid-value");
             assert!(
-                err.contains(&format!("at line 3 column {}", bad_colon + 1)),
+                err.contains(&format!("at line 3, column {}", bad_colon + 1)),
                 "the location must point at the file's own line/column: {err}"
             );
         }
@@ -2398,7 +2404,7 @@ mod tests {
         let err = format!("{err}");
         assert!(err.contains("handwritten.md"), "names the file: {err}");
         assert!(err.contains("mapping values are not allowed"), "{err}");
-        assert!(err.contains("at line 3 column"), "{err}");
+        assert!(err.contains("at line 3, column"), "{err}");
     }
 
     /// `edit` refuses the same file — an edit re-emits the whole memory, so
