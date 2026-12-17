@@ -8634,7 +8634,7 @@ async fn reserve_session_id_defers_the_first_write_off_thread() {
         .clone()
         .expect("the id is claimed synchronously");
     // The write is off-thread; wait for it to land before reading the file.
-    h.app.await_saves().await;
+    h.app.await_saves().await.expect("saves should succeed");
     let loaded = hrdr_app::Session::load(&h.app.current_cwd(), &id, true)
         .expect("session file written after the deferred save");
     assert_eq!(
@@ -10440,7 +10440,10 @@ async fn quitting_mid_turn_autosaves_the_in_progress_transcript() {
     // cancelled turn (which releases the agent lock), then the graceful-exit
     // save, which writes the clean-shutdown marker to disk.
     h.app.reap_cancelled_turn().await;
-    h.app.save_on_graceful_exit().await;
+    h.app
+        .save_on_graceful_exit()
+        .await
+        .expect("graceful exit save should succeed");
 
     let id = h
         .app
@@ -11586,7 +11589,7 @@ async fn esc_cancels_a_running_user_shell_command() {
     // Cancelling still autosaves the session (the old path reserved an id up
     // front; the detached path mints it on the autosave instead).
     h.app.autosave();
-    h.app.await_saves().await;
+    h.app.await_saves().await.expect("saves should succeed");
     assert!(
         h.app.state().id.is_some(),
         "a cancelled !command still leaves a saved session"

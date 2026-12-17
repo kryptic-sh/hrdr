@@ -315,8 +315,10 @@ pub(crate) enum TurnMsg {
     MessagingRetry,
     /// An off-thread session save finished: `Ok(path)` once the snapshot is
     /// atomically on disk, or the error. Sent by the save task spawned by
-    /// [`App::enqueue_save`]; the coalescer's in-flight flag clears here.
+    /// [`App::enqueue_save`]; `seq` tags the generation so a message drained
+    /// after [`App::await_saves`] already consumed that save is ignored.
     SaveDone {
+        seq: u64,
         result: Result<String, String>,
     },
     /// Out-of-band system line (e.g. async `/models` result).
@@ -646,10 +648,18 @@ pub(crate) struct App {
     /// Whether a session-save task is currently writing (serialize + atomic
     /// fs write, both off the UI thread).
     save_in_flight: bool,
-    /// Wakes the quit flush ([`Self::await_saves`]) when a save task posts its
-    /// `SaveDone`. The save writes the file BEFORE notifying, so waking is the
-    /// durability signal.
-    save_done: Arc<tokio::sync::Notify>,
+    /// Monotonic counter incremented for each spawned save task, paired with
+    /// [`TurnMsg::SaveDone::seq`] so a `SaveDone` drained after
+    /// [`Self::await_saves`] already consumed that save is ignored.
+    save_gen: u64,
+    /// Per-task result channel for the currently in-flight save, awaited by
+    /// [`Self::await_saves`]. Unlike a `Notify`, each spawned save gets its own
+    /// oneshot so an earlier completion can never leave a stale permit behind,
+    /// and the caller observes whether the write actually succeeded.
+    save_done_rx: Option<tokio::sync::oneshot::Receiver<Result<String, String>>>,
+    /// Session-save failures observed during [`Self::save_on_graceful_exit`],
+    /// printed to stderr once the terminal leaves the alt screen.
+    pub(crate) exit_save_errors: Vec<String>,
     /// The open-lock for the session currently loaded, if any. Held for the whole
     /// time this session is active so a second hrdr instance can't resume the same
     /// session and silently clobber our turns (last-writer-wins). Set when a
@@ -1333,7 +1343,9 @@ impl App {
             pending_full: false,
             round_cursor: None,
             save_in_flight: false,
-            save_done: Arc::new(tokio::sync::Notify::new()),
+            save_gen: 0,
+            save_done_rx: None,
+            exit_save_errors: Vec::new(),
             active_lock: None,
             pending_reservation: None,
             editor,
@@ -4682,8 +4694,8 @@ impl App {
                 }
                 self.invalidate_transcript_view();
             }
-            TurnMsg::SaveDone { result } => {
-                self.on_save_done(result);
+            TurnMsg::SaveDone { seq, result } => {
+                self.on_save_done(seq, result);
             }
             TurnMsg::Identity(id, reference, base_url, window, report) => {
                 // The agent has taken it; the chrome may now say so.
@@ -6150,7 +6162,7 @@ mod tests {
             }
         }
         app.autosave();
-        app.await_saves().await;
+        app.await_saves().await.expect("autosave should succeed");
         assert!(!app.state().turn_in_progress);
         assert!(app.state().active_background_tasks.is_empty());
     }
@@ -6179,7 +6191,9 @@ mod tests {
         }
         let msgs = vec![hrdr_agent::Message::user("watch ci")];
         app.persist_mid_turn(&msgs);
-        app.await_saves().await;
+        app.await_saves()
+            .await
+            .expect("mid-turn save should succeed");
         assert!(
             !app.state().clean_shutdown,
             "a live session is not shut down"
@@ -6196,7 +6210,10 @@ mod tests {
                 ..Default::default()
             });
 
-        app.save_on_graceful_exit().await;
+        app.save_on_graceful_exit()
+            .await
+            .expect("graceful exit save should succeed");
+        assert!(app.exit_save_errors.is_empty());
 
         assert!(app.state().clean_shutdown);
         assert!(app.state().active_background_tasks.is_empty());
@@ -6206,30 +6223,8 @@ mod tests {
         );
         let id = app.state().id.clone().expect("the session was saved");
         let path = hrdr_app::session_file_path(&app.current_cwd(), &id);
-        // The marker write is off-thread; wait for it to land rather than
-        // assuming `await_saves` means the file is visible. Polling for the
-        // file's existence alone is not enough: under CI load it starts
-        // existing before its JSON is complete, and the read races the write
-        // (the CI leak-guard run caught that). Wait on the value the asserts
-        // below want instead, keeping the wait bounded; a genuine save failure
-        // still fails below with the last read error.
-        let mut on_disk = None;
-        let mut last_error = None;
-        for _ in 0..100 {
-            match hrdr_app::Session::load_path(&path, app.unix_style_paths()) {
-                Ok(session) if session.state.clean_shutdown => {
-                    on_disk = Some(session);
-                    break;
-                }
-                Ok(_) => {}
-                Err(err) => last_error = Some(err),
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        let on_disk = on_disk.unwrap_or_else(|| match last_error {
-            Some(err) => panic!("the graceful save never became readable: {err:#}"),
-            None => panic!("the graceful save never recorded the clean shutdown marker"),
-        });
+        let on_disk = hrdr_app::Session::load_path(&path, app.unix_style_paths())
+            .expect("the graceful save is readable on disk right after save_on_graceful_exit");
         assert!(on_disk.state.clean_shutdown, "the marker is in the file");
         assert!(on_disk.state.active_background_tasks.is_empty());
         assert!(
@@ -6257,6 +6252,92 @@ mod tests {
                 .messages
                 .iter()
                 .all(|m| m.origin != hrdr_agent::MessageOrigin::Nudge)
+        );
+    }
+
+    #[tokio::test]
+    async fn await_saves_returns_ok_when_queued_saves_succeed() {
+        let _data_home = super::e2e::isolated_data_home();
+        let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+        app.persist_mid_turn(&[hrdr_agent::Message::user("first snapshot")]);
+        app.persist_mid_turn(&[hrdr_agent::Message::user("second snapshot")]);
+
+        app.await_saves()
+            .await
+            .expect("all queued saves should succeed");
+
+        assert!(!app.save_in_flight);
+        assert!(app.pending_save.is_none());
+        assert!(app.session_save_error.is_none());
+
+        let id = app.state().id.clone().expect("session id was assigned");
+        let path = hrdr_app::session_file_path(&app.current_cwd(), &id);
+        let on_disk = hrdr_app::Session::load_path(&path, app.unix_style_paths())
+            .expect("the saved session is immediately readable after await_saves");
+        assert_eq!(
+            on_disk
+                .state
+                .messages
+                .last()
+                .and_then(|m| m.content.as_deref()),
+            Some("second snapshot")
+        );
+    }
+
+    #[tokio::test]
+    async fn await_saves_surfaces_errors_when_queued_saves_fail() {
+        let _data_home = super::e2e::isolated_data_home();
+        let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+        let cwd = app.current_cwd();
+        let id = "unwritable-save-target";
+        app.state_mut().id = Some(id.into());
+        let path = hrdr_app::session_file_path(&cwd, id);
+        std::fs::create_dir_all(&path).unwrap();
+
+        app.persist_mid_turn(&[hrdr_agent::Message::user("first attempt")]);
+        assert!(app.save_in_flight);
+        app.persist_mid_turn(&[hrdr_agent::Message::user("second attempt")]);
+        assert!(app.pending_save.is_some());
+
+        let errors = app
+            .await_saves()
+            .await
+            .expect_err("failed queued saves must be surfaced");
+        assert_eq!(
+            errors.len(),
+            2,
+            "both the in-flight and promoted pending save failed: {errors:?}"
+        );
+        assert!(!app.save_in_flight);
+        assert!(app.pending_save.is_none());
+        assert!(app.session_save_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn graceful_exit_reports_a_failed_clean_shutdown_marker_write() {
+        let _data_home = super::e2e::isolated_data_home();
+        let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+        let msgs = vec![hrdr_agent::Message::user("save before failure")];
+        app.persist_mid_turn(&msgs);
+        app.await_saves()
+            .await
+            .expect("initial save should succeed");
+
+        let id = app.state().id.clone().expect("session id was assigned");
+        let path = hrdr_app::session_file_path(&app.current_cwd(), &id);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+
+        let errors = app
+            .save_on_graceful_exit()
+            .await
+            .expect_err("graceful exit must report failed marker write");
+        assert_eq!(app.exit_save_errors, errors);
+        assert!(
+            errors
+                .iter()
+                .any(|err| err.contains("clean-shutdown marker")),
+            "expected clean-shutdown marker failure in {errors:?}"
         );
     }
 

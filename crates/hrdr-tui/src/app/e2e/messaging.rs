@@ -12,7 +12,7 @@ use hrdr_tools::local_ipc::{SessionDescriptor, UserDirectory};
 /// Start the app's messaging for its (freshly reserved) session.
 async fn started(h: &mut Harness, name: &str) -> String {
     h.app.reserve_session_id(name);
-    h.app.await_saves().await;
+    h.app.await_saves().await.expect("saves should succeed");
     h.app.sync_messaging();
     h.wait_for("messaging start", |msg| {
         matches!(msg, TurnMsg::MessagingStarted(..))
@@ -234,7 +234,7 @@ async fn a_new_session_keeps_its_registration_and_queued_peer_when_it_gets_an_id
     assert_eq!(h.app.messaging.pending(), 1);
 
     h.app.reserve_session_id("named by its first message");
-    h.app.await_saves().await;
+    h.app.await_saves().await.expect("saves should succeed");
     let id = h.app.state().id.clone().unwrap();
     h.app.sync_messaging();
     h.wait_for("the rename", |msg| {
@@ -388,7 +388,7 @@ async fn disabled_messaging_never_registers_the_session() {
     let mut h = Harness::new(vec![]).await;
     h.app.messaging = super::super::messaging::MessagingState::new(false);
     h.app.reserve_session_id("hidden session");
-    h.app.await_saves().await;
+    h.app.await_saves().await.expect("saves should succeed");
     h.app.sync_messaging();
     assert!(!h.app.messaging.is_active());
     assert!(!h.app.messaging.is_starting());
@@ -629,7 +629,7 @@ async fn a_tool_called_while_messaging_starts_waits_for_it() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     h.app.reserve_session_id("racing session");
-    h.app.await_saves().await;
+    h.app.await_saves().await.expect("saves should succeed");
     h.app.sync_messaging();
     let sessions = SessionsTool {
         view: h.app.messaging.view(),
@@ -1155,7 +1155,7 @@ async fn an_authenticated_peer_rename_renames_an_auto_named_session_without_waki
         h.app.toasts.last_body(),
         Some("session renamed to 'coordinated worker' by peer orchestrator")
     );
-    h.app.await_saves().await;
+    h.app.await_saves().await.expect("saves should succeed");
     sender.close().await;
 }
 

@@ -75,6 +75,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   backfills older history via `TurnMsg::TranscriptBackfill` without shifting the
   user's viewport. (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`).
 
+### Fixed
+
+- **`App::await_saves` save-result tracking and graceful-exit error reporting.**
+  Replaced the shared `Notify` wakeup with per-save oneshot result channels and
+  generation-tagged `TurnMsg::SaveDone` messages so `await_saves` always waits
+  for every in-flight and pending save to finish without stale wakeups, consumes
+  each save outcome (`Result<(), Vec<String>>`), and surfaces failed final saves
+  and clean-shutdown marker writes on stderr after restoring the terminal on
+  graceful exit. (`crates/hrdr-tui`).
+
 ## [0.28.0] - 2026-12-16
 
 ### Breaking

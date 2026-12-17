@@ -321,6 +321,7 @@ pub async fn run(
     drop(terminal);
     drop(_guard);
     report_undelivered_peer_messages(&app);
+    report_exit_save_errors(&app);
     Ok(())
 }
 
@@ -535,6 +536,15 @@ fn report_undelivered_peer_messages(app: &App) {
     let undelivered = app.messaging.undelivered_on_exit;
     if undelivered > 0 {
         eprintln!("hrdr: {undelivered} peer message(s) were not delivered before exit");
+    }
+}
+
+/// Report any session-save failures from the graceful-exit flush on the
+/// restored terminal so a failed final save or clean-shutdown marker write is
+/// never lost silently behind the closed alt screen.
+fn report_exit_save_errors(app: &App) {
+    for error in &app.exit_save_errors {
+        eprintln!("hrdr: {error}");
     }
 }
 

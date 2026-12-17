@@ -353,7 +353,7 @@ pub(crate) async fn run_loop(
             // background work this process was running and records the clean
             // shutdown, so a later resume does not report it as lost to a crash.
             app.reap_cancelled_turn().await;
-            app.save_on_graceful_exit().await;
+            let _ = app.save_on_graceful_exit().await;
             // `session_end` hooks run after the final save, awaited (each
             // hook's timeout bounds the wait) — a spawned task would be
             // killed when the process exits right after.

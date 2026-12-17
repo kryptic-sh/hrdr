@@ -628,6 +628,14 @@ impl super::App {
     /// cancelled turn, and right before the app quits — so the visible user
     /// message + any partial reply from a turn that never finished isn't lost.
     pub(crate) fn autosave(&mut self) {
+        let _ = self.autosave_checked();
+    }
+
+    /// Persist the conversation, returning an error if the synchronous
+    /// first-save mint/write path fails. Off-thread writes enqueue a save task
+    /// whose outcome is observed through [`Self::on_save_done`] or
+    /// [`Self::await_saves`].
+    fn autosave_checked(&mut self) -> Result<(), String> {
         // A running turn holds the agent lock; skip this save rather than block
         // the UI thread (the next one will catch up).
         let Some((msgs, cwd, acp_session)) = self.agent.try_lock().ok().map(|a| {
@@ -637,13 +645,14 @@ impl super::App {
                 a.acp_session_binding(),
             )
         }) else {
-            return;
+            return Ok(());
         };
         if self.sync_and_enqueue_turn_save(msgs, cwd, acp_session) {
-            return;
+            return Ok(());
         }
         // No id yet: mint + write synchronously, unchanged.
         let saved = hrdr_app::save_session(self.state(), self.unix_style_paths());
+        let err = saved.as_ref().err().map(ToString::to_string);
         if let Some(mut o) = self.record_session_save(saved) {
             // Hold the freshly-minted session's open-lock, if this was the mint.
             if let Some(lock) = o.open_lock.take() {
@@ -658,6 +667,10 @@ impl super::App {
             self.state_mut().id = Some(o.id);
             self.refresh_subagent_dir();
             self.note_full_save();
+        }
+        match err {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
@@ -791,9 +804,12 @@ impl super::App {
             tail,
         } = plan;
         self.round_cursor = Some(next);
+        self.save_gen = self.save_gen.wrapping_add(1);
+        let seq = self.save_gen;
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         self.save_in_flight = true;
+        self.save_done_rx = Some(done_rx);
         let tx = self.tx.clone();
-        let save_done = self.save_done.clone();
         let unix_style_paths = self.unix_style_paths();
         let fresh = cursor.written == cursor.base;
         tokio::spawn(async move {
@@ -806,12 +822,9 @@ impl super::App {
                 &tail,
                 unix_style_paths,
             );
-            let _ = tx
-                .send(TurnMsg::SaveDone {
-                    result: res.map(|()| id).map_err(|e| e.to_string()),
-                })
-                .await;
-            save_done.notify_one();
+            let result = res.map(|()| id).map_err(|e| e.to_string());
+            let _ = done_tx.send(result.clone());
+            let _ = tx.send(TurnMsg::SaveDone { seq, result }).await;
         });
     }
 
@@ -841,24 +854,24 @@ impl super::App {
         // A full save puts the whole history in the `.json` and drops the
         // journal: the next round starts a fresh one on top of it.
         self.round_cursor = Some(RoundCursor::after_full_save(&id, &snapshot.messages));
+        self.save_gen = self.save_gen.wrapping_add(1);
+        let seq = self.save_gen;
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         self.save_in_flight = true;
+        self.save_done_rx = Some(done_rx);
         let tx = self.tx.clone();
-        let save_done = self.save_done.clone();
         let unix_style_paths = self.unix_style_paths();
         tokio::spawn(async move {
-            // `_reservation` is dropped when the task ends — after the write
-            // attempt, whatever its outcome. On success `Session::save` already
-            // removed the lock; on failure the drop cleans it up.
-            let _reservation = reservation;
+            // Drop `reservation` after the write attempt and before signaling
+            // completion, so on failure the `.id.lock` cleanup has already
+            // happened by the time `await_saves` returns.
             let res = hrdr_app::Session::new(snapshot.persisted()).save(&id, unix_style_paths);
-            let _ = tx
-                .send(TurnMsg::SaveDone {
-                    result: res
-                        .map(|p| p.display().to_string())
-                        .map_err(|e| e.to_string()),
-                })
-                .await;
-            save_done.notify_one();
+            drop(reservation);
+            let result = res
+                .map(|p| p.display().to_string())
+                .map_err(|e| e.to_string());
+            let _ = done_tx.send(result.clone());
+            let _ = tx.send(TurnMsg::SaveDone { seq, result }).await;
         });
     }
 
@@ -866,7 +879,15 @@ impl super::App {
     /// exactly as the sync path does, and write the newest pending snapshot
     /// next. The snapshot captured at enqueue time is what was written, so a
     /// `/rename`/`/clear` that landed since cannot have interleaved with it.
-    pub(super) fn on_save_done(&mut self, result: Result<String, String>) {
+    pub(super) fn on_save_done(&mut self, seq: u64, result: Result<String, String>) {
+        if !self.save_in_flight || seq != self.save_gen {
+            return;
+        }
+        self.save_done_rx = None;
+        self.finish_save(result);
+    }
+
+    fn finish_save(&mut self, result: Result<String, String>) {
         self.save_in_flight = false;
         match result {
             Ok(_) => self.session_save_error = None,
@@ -896,17 +917,38 @@ impl super::App {
     }
 
     /// Wait for every save the coalescer has queued (in-flight or pending) to
-    /// land. The quit path calls this after its final `autosave`: the process
-    /// must not exit before the last snapshot reaches disk.
+    /// land, consuming each task's result and updating the coalescer state.
     ///
-    /// Each save posts its `SaveDone` and notifies; the wait reflects the
-    /// completion itself (clear the in-flight flag, promote the pending
-    /// snapshot) rather than draining the channel.
-    pub(crate) async fn await_saves(&mut self) {
-        while self.save_in_flight || self.pending_save.is_some() {
-            self.save_done.notified().await;
-            self.save_in_flight = false;
-            self.promote_pending_save();
+    /// Each save task gets its own oneshot channel so an earlier save can never
+    /// leave a stale wakeup behind. Returns `Err` with the error message(s) of
+    /// any save that failed.
+    pub(crate) async fn await_saves(&mut self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        loop {
+            if let Some(done_rx) = self.save_done_rx.take() {
+                let result = match done_rx.await {
+                    Ok(result) => result,
+                    Err(_) => Err("session save task terminated unexpectedly".to_string()),
+                };
+                if let Err(ref error) = result {
+                    errors.push(error.clone());
+                }
+                self.finish_save(result);
+            } else if self.pending_save.is_some() {
+                self.save_in_flight = false;
+                self.promote_pending_save();
+                if self.save_done_rx.is_none() {
+                    break;
+                }
+            } else {
+                self.save_in_flight = false;
+                break;
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
         }
     }
 
@@ -920,18 +962,36 @@ impl super::App {
     /// lands on the LAST write, after the abort has emptied the background
     /// list, because every normal save clears it again — a turn save after the
     /// marker would put `false` back on disk.
-    pub(crate) async fn save_on_graceful_exit(&mut self) {
+    ///
+    /// Any failed save (including a failed clean-shutdown marker write) is
+    /// recorded in [`Self::exit_save_errors`] for [`crate::run`] to print after
+    /// restoring the terminal, and returned as `Err`.
+    pub(crate) async fn save_on_graceful_exit(&mut self) -> Result<(), Vec<String>> {
+        self.exit_save_errors.clear();
         // The agent's own history, cwd and lists live only in its lock, and the
         // quit path is the last chance to write them. The quit path reaped a
         // cancelled turn first, so the lock should be free; if something still
         // holds it this save skips rather than blocking the exit.
-        self.autosave();
-        self.await_saves().await;
+        if let Err(err) = self.autosave_checked() {
+            self.exit_save_errors
+                .push(format!("session save on exit failed: {err}"));
+        }
+        if let Err(errs) = self.await_saves().await {
+            for err in errs {
+                self.exit_save_errors
+                    .push(format!("session save on exit failed: {err}"));
+            }
+        }
         // The exit is deliberate: stop the background work it is about to end,
         // instead of leaving it to die with the process.
         self.with_agent(|agent| agent.abort_background_tasks());
         if self.state().id.is_none() {
-            return; // nothing was ever saved, so there is no file to mark
+            // nothing was ever saved, so there is no file to mark
+            return if self.exit_save_errors.is_empty() {
+                Ok(())
+            } else {
+                Err(self.exit_save_errors.clone())
+            };
         }
         let state = self.state_mut();
         state.clean_shutdown = true;
@@ -939,7 +999,18 @@ impl super::App {
         // The abort just emptied the live registry; the file says the same.
         state.active_background_tasks.clear();
         self.enqueue_save();
-        self.await_saves().await;
+        if let Err(errs) = self.await_saves().await {
+            for err in errs {
+                self.exit_save_errors.push(format!(
+                    "failed to write clean-shutdown marker on exit: {err}"
+                ));
+            }
+        }
+        if self.exit_save_errors.is_empty() {
+            Ok(())
+        } else {
+            Err(self.exit_save_errors.clone())
+        }
     }
 
     /// Restore a resolved session (the shared `/resume` command calls this via

@@ -1053,14 +1053,6 @@ live here:
   should always retry a degraded server, and if so when (per edit, per idle
   window, or behind a `/lsp restart`).
 
-- **`await_saves` ignores whether a save succeeded.** It waits on a `Notify`,
-  not on `TurnMsg::SaveDone`'s result, so a final save that fails (a lock
-  contention, a full disk) leaves no file and the quit proceeds as if it had
-  written one; a test that loads the file straight after can even race the write
-  (the CI leak-guard run caught the graceful-exit test doing exactly that, now
-  polling in the test). Make `await_saves` consume the results and have the
-  graceful exit report a failed marker write.
-
 - **hudr's in-process status line** — [plan 05](plan/05-statusline-usage.md)
   shipped 2026-12-12: the custom command (`statusline_command` /
   `statusline_interval_secs`), and hudr's renderer as the default status row
