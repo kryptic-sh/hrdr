@@ -319,6 +319,23 @@ pub struct SessionSetModelParams {
     pub model_id: String,
 }
 
+/// Parameters for `session/set_mode`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSetModeParams {
+    pub session_id: String,
+    pub mode_id: String,
+}
+
+/// One slash command advertised by an ACP server via `available_commands_update`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpCommandInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 /// Content block used in `session/prompt` requests and streaming update chunks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -426,6 +443,8 @@ pub enum SessionUpdate {
         status: Option<String>,
         #[serde(default)]
         raw_input: Option<Value>,
+        #[serde(default)]
+        locations: Vec<Value>,
     },
     #[serde(rename_all = "camelCase")]
     ToolCallUpdate {
@@ -438,6 +457,8 @@ pub enum SessionUpdate {
         raw_output: Option<Value>,
         #[serde(default)]
         content: Option<Value>,
+        #[serde(default)]
+        locations: Vec<Value>,
     },
     #[serde(rename_all = "camelCase")]
     Plan {
@@ -448,6 +469,11 @@ pub enum SessionUpdate {
     CurrentModeUpdate {
         #[serde(default)]
         current_mode_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    AvailableCommandsUpdate {
+        #[serde(default)]
+        available_commands: Vec<AcpCommandInfo>,
     },
     #[serde(rename_all = "camelCase")]
     UsageUpdate {

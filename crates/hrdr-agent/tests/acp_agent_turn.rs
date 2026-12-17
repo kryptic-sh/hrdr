@@ -1231,3 +1231,261 @@ async fn acp_agent_passes_hrdr_mcp_bridge_user_mcp_servers_and_antigravity_promp
     );
     server.await.expect("server task clean");
 }
+
+#[tokio::test]
+async fn acp_agent_syncs_plan_commands_modes_tool_diffs_and_set_mode() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        let init = read_json_line(&mut server_in).await.expect("initialize");
+        assert_eq!(init["method"], "initialize");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {},
+                    "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+                }
+            }),
+        )
+        .await;
+
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-parity",
+                    "models": {
+                        "currentModelId": "model-a",
+                        "availableModels": [
+                            { "modelId": "model-a", "name": "Model A" }
+                        ]
+                    },
+                    "modes": {
+                        "currentModeId": "default",
+                        "availableModes": [
+                            { "id": "default", "name": "Default" },
+                            { "id": "auto", "name": "Auto" },
+                            { "id": "plan", "name": "Plan" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+
+        // Emit Plan -> populates native TODOs.
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-parity",
+                    "update": {
+                        "sessionUpdate": "plan",
+                        "entries": [
+                            { "content": "Read file", "status": "completed" },
+                            { "content": "Apply patch", "status": "in_progress" },
+                            { "content": "Verify", "status": "pending" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        // Emit AvailableCommandsUpdate -> populates acp_available_commands().
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-parity",
+                    "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            { "name": "compact", "description": "Compact context" },
+                            { "name": "plan", "description": "Enter planning mode" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        // Emit CurrentModeUpdate -> updates acp_modes().current_mode_id.
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-parity",
+                    "update": {
+                        "sessionUpdate": "current_mode_update",
+                        "currentModeId": "auto"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        // Emit ToolCall with locations fallback and ToolCallUpdate with diff content.
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-parity",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-diff",
+                        "title": "Edit",
+                        "locations": [{ "path": "src/app.rs", "line": 7 }]
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-parity",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "tc-diff",
+                        "status": "completed",
+                        "content": [{
+                            "type": "diff",
+                            "path": "src/app.rs",
+                            "oldText": "old line\n",
+                            "newText": "new line\n"
+                        }]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-parity",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Done." }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+
+        // Expect session/set_mode after the turn.
+        let set_mode = read_json_line(&mut server_in)
+            .await
+            .expect("session/set_mode");
+        assert_eq!(set_mode["method"], "session/set_mode");
+        assert_eq!(set_mode["params"]["sessionId"], "sess-parity");
+        assert_eq!(set_mode["params"]["modeId"], "plan");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": set_mode["id"],
+                "result": {}
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("run parity test")));
+    let mut events = Vec::new();
+    agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect("ACP parity turn succeeds");
+
+    // 1. Plan populated agent.todos() and emitted TodoUpdated.
+    let todos = agent.todos().lock().unwrap().clone();
+    assert_eq!(todos.len(), 3);
+    assert_eq!(todos[0].content, "Read file");
+    assert_eq!(todos[0].status, "completed");
+    assert_eq!(todos[1].content, "Apply patch");
+    assert_eq!(todos[1].status, "in_progress");
+    assert_eq!(todos[2].content, "Verify");
+    assert_eq!(todos[2].status, "pending");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TodoUpdated(list) if list.len() == 3))
+    );
+
+    // 2. AvailableCommandsUpdate populated acp_available_commands().
+    let cmds = agent.acp_available_commands();
+    assert_eq!(cmds.len(), 2);
+    assert_eq!(cmds[0].name, "compact");
+    assert_eq!(cmds[1].name, "plan");
+
+    // 3. CurrentModeUpdate updated acp_modes().
+    let modes = agent.acp_modes().expect("modes state present");
+    assert_eq!(modes.current_mode_id.as_deref(), Some("auto"));
+    assert_eq!(modes.available_modes.len(), 3);
+
+    // 4. ToolCall locations fallback and ToolCallUpdate diff rendering.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolStart { id, args, .. } if id == "tc-diff" && args == "src/app.rs:7"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolEnd { id, result, ok: true, .. }
+            if id == "tc-diff"
+                && result.contains("--- a/src/app.rs")
+                && result.contains("-old line")
+                && result.contains("+new line")
+    )));
+
+    // 5. set_acp_mode sends session/set_mode and updates local mode state.
+    agent
+        .set_acp_mode("plan")
+        .await
+        .expect("set_acp_mode succeeds");
+    assert_eq!(
+        agent.acp_modes().and_then(|m| m.current_mode_id),
+        Some("plan".to_string())
+    );
+
+    server.await.expect("server task clean");
+}

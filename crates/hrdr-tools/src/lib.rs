@@ -69,7 +69,7 @@ pub use tools::{
     FindTool, GoalTool, GrepTool, LsTool, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS, ReadTool, ReplaceTool,
     Shell, ShellTool, StartedBackgroundCommand, TodoTool, TreeTool, WriteTool,
     available_shell_tools, redact_secret_diffs, start_background_command, start_user_command,
-    todo_is_blocked, waits_on_running_watch, watch_dependents_note,
+    todo_is_blocked, unified_diff, waits_on_running_watch, watch_dependents_note,
 };
 pub use verification::{CheckKind, Scope, VerificationLedger};
 pub use web::{WebFetchTool, WebSearchTool};

@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Native-feeling ACP integration (Plan 15).** Added persistent ACP session
+  resume (`PersistedAcpSession` in `SessionState`, `session/resume` and
+  `session/load` with clean fallback to `session/new`), an in-process loopback
+  HTTP MCP bridge (`AcpMcpBridge`) exposing `hrdr`'s peer-messaging and
+  `AgentRegistry` sub-agent tools plus user `[[mcp]]` server forwarding and
+  Antigravity `_meta.antigravity.systemPrompt.append` hints, and TUI parity:
+  `SessionUpdate::Plan` syncing into the native TODO panel, `/mode` and
+  `session/set_mode` mode switching, `/acp` and `available_commands_update`
+  slash-command forwarding, and unified diff + `locations` rendering on ACP tool
+  cards. (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`).
+
 ## [0.28.0] - 2026-12-16
 
 ### Breaking

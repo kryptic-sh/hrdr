@@ -1460,7 +1460,7 @@ impl Agent {
                         )
                         .await
                     {
-                        Ok(loaded) => Some((saved.session_id, loaded.models)),
+                        Ok(loaded) => Some((saved.session_id, loaded.models, loaded.modes)),
                         Err(acp::AcpError::Rpc(err)) => {
                             on_event(AgentEvent::Notice(format!(
                                 "ACP session/resume failed for `{}` ({err}); starting a fresh session",
@@ -1482,7 +1482,7 @@ impl Agent {
                         )
                         .await
                     {
-                        Ok(loaded) => Some((saved.session_id, loaded.models)),
+                        Ok(loaded) => Some((saved.session_id, loaded.models, loaded.modes)),
                         Err(acp::AcpError::Rpc(err)) => {
                             on_event(AgentEvent::Notice(format!(
                                 "ACP session/load failed for `{}` ({err}); starting a fresh session",
@@ -1502,13 +1502,13 @@ impl Agent {
             Some(_) | None => None,
         };
 
-        let (session_id, models) = match resumed {
-            Some((session_id, models)) => (session_id, models),
+        let (session_id, models, modes) = match resumed {
+            Some((session_id, models, modes)) => (session_id, models, modes),
             None => {
                 let created = client
                     .session_new_with_options(&self.ctx.cwd, mcp_servers, session_new_meta)
                     .await?;
-                (created.session_id, created.models)
+                (created.session_id, created.models, created.modes)
             }
         };
 
@@ -1528,6 +1528,8 @@ impl Agent {
             client: Arc::clone(&client),
             session_id: session_id.clone(),
             model_id,
+            modes,
+            available_commands: Vec::new(),
             _mcp_bridge: mcp_bridge,
         });
         Ok((client, session_id))
@@ -1571,6 +1573,7 @@ impl Agent {
         let (client, session_id) = self.ensure_acp_session(spec, on_event).await?;
         let auto_approve = self.sandbox_mode == hrdr_tools::SandboxMode::None;
         let ask_queue = self.ctx.ask.clone();
+        let todos_arc = Arc::clone(&self.ctx.todos);
 
         let mut cancel_guard = acp::session::AcpCancelGuard {
             client: Arc::clone(&client),
@@ -1585,6 +1588,8 @@ impl Agent {
         let mut latest_context_window: Option<u32> = None;
         let mut latest_used_tokens: Option<u32> = None;
         let mut latest_turn_usage: Option<acp::AcpUsage> = None;
+        let mut latest_mode_id: Option<String> = None;
+        let mut latest_available_commands: Option<Vec<acp::AcpCommandInfo>> = None;
 
         let prompt_result = client
             .session_prompt(
@@ -1615,19 +1620,23 @@ impl Agent {
                         kind,
                         status,
                         raw_input,
+                        locations,
                     } => {
                         first_payload.get_or_insert_with(std::time::Instant::now);
                         let name = title
                             .filter(|s| !s.trim().is_empty())
                             .or_else(|| kind.filter(|s| !s.trim().is_empty()))
                             .unwrap_or_else(|| "tool".to_string());
-                        let args = raw_input
+                        let mut args = raw_input
                             .filter(|v| !v.is_null())
                             .map(|v| match v {
                                 serde_json::Value::String(s) => s,
                                 other => other.to_string(),
                             })
                             .unwrap_or_default();
+                        if args.trim().is_empty() {
+                            args = acp::session::format_acp_locations(&locations);
+                        }
 
                         let state = if let Some(existing) =
                             tool_states.iter_mut().find(|t| t.id == tool_call_id)
@@ -1672,6 +1681,7 @@ impl Agent {
                         status,
                         raw_output,
                         content,
+                        locations,
                     } => {
                         first_payload.get_or_insert_with(std::time::Instant::now);
                         let state = if let Some(existing) =
@@ -1699,7 +1709,7 @@ impl Agent {
                             on_event(AgentEvent::ToolStart {
                                 id: tool_call_id.clone(),
                                 name: state.name.clone(),
-                                args: String::new(),
+                                args: acp::session::format_acp_locations(&locations),
                             });
                         }
 
@@ -1740,10 +1750,26 @@ impl Agent {
                             latest_turn_usage = Some(turn_usage);
                         }
                     }
+                    acp::SessionUpdate::Plan { entries } => {
+                        let todos = acp::session::acp_plan_entries_to_todos(&entries);
+                        {
+                            let mut guard = todos_arc
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            *guard = todos.clone();
+                        }
+                        on_event(AgentEvent::TodoUpdated(todos));
+                    }
+                    acp::SessionUpdate::CurrentModeUpdate { current_mode_id } => {
+                        if !current_mode_id.trim().is_empty() {
+                            latest_mode_id = Some(current_mode_id);
+                        }
+                    }
+                    acp::SessionUpdate::AvailableCommandsUpdate { available_commands } => {
+                        latest_available_commands = Some(available_commands);
+                    }
                     acp::SessionUpdate::AgentMessageChunk { .. }
                     | acp::SessionUpdate::AgentThoughtChunk { .. }
-                    | acp::SessionUpdate::Plan { .. }
-                    | acp::SessionUpdate::CurrentModeUpdate { .. }
                     | acp::SessionUpdate::Unknown => {}
                 },
                 |params| {
@@ -1763,6 +1789,23 @@ impl Agent {
                 return Err(err.into());
             }
         };
+
+        if let Some(session) = self.acp_session.as_mut() {
+            if let Some(mode_id) = latest_mode_id {
+                match &mut session.modes {
+                    Some(modes) => modes.current_mode_id = Some(mode_id),
+                    None => {
+                        session.modes = Some(acp::SessionModeState {
+                            current_mode_id: Some(mode_id),
+                            available_modes: Vec::new(),
+                        });
+                    }
+                }
+            }
+            if let Some(commands) = latest_available_commands {
+                session.available_commands = commands;
+            }
+        }
 
         // Ensure every started tool call is settled so UIs never leave a
         // spinner running after the turn completes.

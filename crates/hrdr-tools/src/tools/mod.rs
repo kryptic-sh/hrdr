@@ -145,7 +145,7 @@ pub use shell::{
 };
 pub use todo::{TodoTool, todo_is_blocked, waits_on_running_watch, watch_dependents_note};
 pub use tree::TreeTool;
-pub use write::WriteTool;
+pub use write::{WriteTool, unified_diff};
 
 #[cfg(test)]
 mod tests {

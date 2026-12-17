@@ -1799,6 +1799,8 @@ mod tests {
             "/background",
             "/errors",
             "/log",
+            "/mode",
+            "/acp",
         ];
 
         for (name, _) in crate::SLASH_COMMANDS {

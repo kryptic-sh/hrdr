@@ -34,6 +34,8 @@ impl super::App {
             // the TUI's notice popup, so the command is handled here like
             // `/background`.
             "errors" => self.errors_cmd(),
+            "mode" => self.mode_cmd(arg),
+            "acp" => self.acp_cmd(arg),
             // help, clear, model, tools, diff, rename, thinking,
             // sessions, resume, export → shared dispatcher (TuiHost overrides
             // route /diff to the colored EntryKind::Diff rendering).
@@ -87,6 +89,156 @@ impl super::App {
             &records,
             hrdr_app::error_log::opened_log(),
         )));
+    }
+
+    /// `/mode [mode_id]`: list available ACP modes (marking the active one) or
+    /// switch the active ACP session mode via `session/set_mode`.
+    pub(super) fn mode_cmd(&mut self, arg: &str) {
+        if !self.panes.active().is_main() {
+            self.system("switch to the main pane to use /mode".to_string());
+            return;
+        }
+        if self.running() {
+            self.toasts
+                .warn("wait for the current turn to finish before switching ACP mode");
+            return;
+        }
+        let Ok(agent_guard) = self.agent.try_lock() else {
+            self.toasts.warn("agent is busy — try again in a moment");
+            return;
+        };
+        if !agent_guard.is_acp() {
+            drop(agent_guard);
+            self.system("`/mode` is only available when using an ACP provider".to_string());
+            return;
+        }
+        if arg.is_empty() {
+            let modes = agent_guard.acp_modes();
+            drop(agent_guard);
+            match modes {
+                None => {
+                    self.system(
+                        "no ACP modes advertised yet (send a message first to start the ACP session)"
+                            .to_string(),
+                    );
+                }
+                Some(state) if state.available_modes.is_empty() => {
+                    if let Some(cur) = state.current_mode_id {
+                        self.system(format!("ACP mode: {cur} (no other modes advertised)"));
+                    } else {
+                        self.system("no ACP modes advertised by this provider".to_string());
+                    }
+                }
+                Some(state) => {
+                    let mut lines = vec!["ACP modes (switch with /mode <id>):".to_string()];
+                    for mode in &state.available_modes {
+                        let active = state.current_mode_id.as_deref() == Some(mode.id.as_str());
+                        let marker = if active { "*" } else { " " };
+                        let mut line = format!("{marker} {}", mode.id);
+                        if !mode.name.is_empty() && mode.name != mode.id {
+                            line.push_str(&format!(" — {}", mode.name));
+                        }
+                        if let Some(desc) =
+                            mode.description.as_deref().filter(|d| !d.trim().is_empty())
+                        {
+                            line.push_str(&format!(": {}", desc.trim()));
+                        }
+                        lines.push(line);
+                    }
+                    self.system(lines.join("\n"));
+                }
+            }
+            return;
+        }
+        drop(agent_guard);
+        let mode_id = arg.to_string();
+        let agent = std::sync::Arc::clone(&self.agent);
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = agent.lock().await.set_acp_mode(&mode_id).await;
+            let msg = match result {
+                Ok(()) => format!("ACP mode set to `{mode_id}`"),
+                Err(err) => format!("failed to set ACP mode `{mode_id}`: {err}"),
+            };
+            let _ = tx.send(TurnMsg::System(msg)).await;
+        });
+    }
+
+    /// `/acp <command...>`: explicitly forward an ACP-native slash command as a
+    /// turn prompt (or list advertised ACP commands when invoked bare).
+    pub(super) fn acp_cmd(&mut self, arg: &str) {
+        if !self.panes.active().is_main() {
+            self.system("switch to the main pane to use /acp".to_string());
+            return;
+        }
+        let (is_acp, available) = match self.agent.try_lock() {
+            Ok(agent) => (agent.is_acp(), agent.acp_available_commands()),
+            Err(_) => {
+                // While a turn is running the agent lock is held; allow queuing
+                // an explicit `/acp <cmd>` only when non-empty.
+                if arg.is_empty() {
+                    self.toasts.warn("agent is busy — try again in a moment");
+                    return;
+                }
+                (true, Vec::new())
+            }
+        };
+        if !is_acp {
+            self.system("`/acp` is only available when using an ACP provider".to_string());
+            return;
+        }
+        if arg.is_empty() {
+            if available.is_empty() {
+                self.system(
+                    "usage: /acp <command>  (forwards a slash command to the active ACP provider)"
+                        .to_string(),
+                );
+            } else {
+                let mut lines =
+                    vec!["ACP commands (forward with /acp <cmd> or /<cmd>):".to_string()];
+                for cmd in &available {
+                    let name = cmd.name.trim_start_matches('/');
+                    if cmd.description.trim().is_empty() {
+                        lines.push(format!("  /{name}"));
+                    } else {
+                        lines.push(format!("  /{name} — {}", cmd.description.trim()));
+                    }
+                }
+                self.system(lines.join("\n"));
+            }
+            return;
+        }
+        let forwarded = if arg.starts_with('/') {
+            arg.to_string()
+        } else {
+            format!("/{arg}")
+        };
+        if self.running() || self.compacting() {
+            let (steer, inlined) = self.steer_for_main(forwarded);
+            self.queue_main(steer, &inlined);
+        } else {
+            self.spawn_turn(forwarded);
+        }
+    }
+
+    /// Whether `first_token` (e.g. `"/plan"`) matches a slash command advertised
+    /// by the active ACP session via `available_commands_update`.
+    pub(super) fn is_acp_available_command(&self, first_token: &str) -> bool {
+        let needle = first_token.trim_start_matches('/');
+        if needle.is_empty() {
+            return false;
+        }
+        let Ok(agent) = self.agent.try_lock() else {
+            return false;
+        };
+        if !agent.is_acp() {
+            return false;
+        }
+        agent.acp_available_commands().iter().any(|cmd| {
+            cmd.name
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case(needle)
+        })
     }
 
     /// Open background command `id`'s snapshot detail — a click on its panel row.

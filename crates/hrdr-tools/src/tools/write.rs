@@ -125,7 +125,7 @@ fn diff_headers(path: &str) -> (String, String) {
 }
 
 /// A unified diff of `old` → `new` for `path`, or empty if unchanged.
-pub(crate) fn unified_diff(path: &str, old: &str, new: &str) -> String {
+pub fn unified_diff(path: &str, old: &str, new: &str) -> String {
     if old == new {
         return String::new();
     }

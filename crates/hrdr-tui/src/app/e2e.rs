@@ -14487,17 +14487,20 @@ async fn completion_popup_caps_at_five_rows_and_scrolls() {
     assert!(screen.contains("/new"), "canonical /new listed:\n{screen}");
 
     // Moving the selection past the window slides it: the sixth command shows
-    // only after stepping the selection down to it.
+    // only after stepping the selection down to it. Match as a whitespace-
+    // delimited token so a prefix command (e.g. `/mode` vs `/model`) does not
+    // false-match as a substring.
     let sixth = hrdr_app::slash_completions("/")[5].0;
+    let has_cmd = |s: &str, cmd: &str| s.split_whitespace().any(|tok| tok == cmd);
     assert!(
-        !h.render().contains(sixth),
+        !has_cmd(&h.render(), sixth),
         "sixth command hidden initially"
     );
     for _ in 0..6 {
         h.press(KeyCode::Down);
     }
     assert!(
-        h.render().contains(sixth),
+        has_cmd(&h.render(), sixth),
         "window slid to keep the selection visible"
     );
 }

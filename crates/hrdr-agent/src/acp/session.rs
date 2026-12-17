@@ -12,8 +12,8 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{
-    AcpClient, AcpServerSpec, ContentBlock, PermissionOption, PermissionOptionKind,
-    PermissionOutcome, PermissionRequestParams,
+    AcpClient, AcpCommandInfo, AcpServerSpec, ContentBlock, PermissionOption, PermissionOptionKind,
+    PermissionOutcome, PermissionRequestParams, SessionModeState,
 };
 
 /// Live ACP subprocess session owned by an [`crate::Agent`].
@@ -27,6 +27,8 @@ pub(crate) struct AcpSession {
     pub(crate) client: Arc<AcpClient>,
     pub(crate) session_id: String,
     pub(crate) model_id: Option<String>,
+    pub(crate) modes: Option<SessionModeState>,
+    pub(crate) available_commands: Vec<AcpCommandInfo>,
     pub(crate) _mcp_bridge: Option<super::mcp_bridge::AcpMcpBridge>,
 }
 
@@ -191,7 +193,7 @@ pub(crate) async fn resolve_acp_permission(
 }
 
 /// Extract displayable text from an ACP `tool_call_update`'s `rawOutput` or
-/// `content` fields.
+/// `content` fields, rendering `type: "diff"` entries as unified diffs.
 pub(crate) fn format_acp_tool_output(
     raw_output: Option<&Value>,
     content: Option<&Value>,
@@ -213,6 +215,21 @@ pub(crate) fn format_acp_tool_output(
     if let Some(items) = content.as_array() {
         let mut parts = Vec::new();
         for item in items {
+            if item.get("type").and_then(Value::as_str) == Some("diff") {
+                let path = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("file");
+                let old_text = item.get("oldText").and_then(Value::as_str).unwrap_or("");
+                let new_text = item.get("newText").and_then(Value::as_str).unwrap_or("");
+                let diff = hrdr_tools::unified_diff(path, old_text, new_text);
+                if !diff.is_empty() {
+                    parts.push(diff.trim_end_matches('\n').to_string());
+                }
+                continue;
+            }
             if let Some(text) = item
                 .pointer("/content/text")
                 .or_else(|| item.get("text"))
@@ -227,4 +244,128 @@ pub(crate) fn format_acp_tool_output(
         }
     }
     content.to_string()
+}
+
+/// Format file path(s) from an ACP tool call's `locations` array for display in
+/// native tool cards when `rawInput` is absent or empty.
+pub(crate) fn format_acp_locations(locations: &[Value]) -> String {
+    let mut paths = Vec::new();
+    for loc in locations {
+        if let Some(path) = loc
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(line) = loc.get("line").and_then(Value::as_u64) {
+                paths.push(format!("{path}:{line}"));
+            } else {
+                paths.push(path.to_string());
+            }
+        }
+    }
+    paths.join(", ")
+}
+
+/// Convert ACP `SessionUpdate::Plan` entries into `hrdr` [`hrdr_tools::TodoItem`]s.
+pub(crate) fn acp_plan_entries_to_todos(entries: &[Value]) -> Vec<hrdr_tools::TodoItem> {
+    let mut todos = Vec::new();
+    for entry in entries {
+        let Some(content) = entry
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let status = match entry.get("status").and_then(Value::as_str) {
+            Some("in_progress") => "in_progress",
+            Some("completed") => "completed",
+            Some("cancelled") => "cancelled",
+            _ => "pending",
+        };
+        let id = (todos.len() as u64) + 1;
+        todos.push(hrdr_tools::TodoItem {
+            content: content.to_string(),
+            id,
+            status: status.to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        });
+    }
+    todos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn format_acp_tool_output_renders_diff_content_block_with_path() {
+        let content = json!([
+            {
+                "type": "diff",
+                "path": "src/lib.rs",
+                "oldText": "fn greet() {\n    println!(\"old\");\n}\n",
+                "newText": "fn greet() {\n    println!(\"new\");\n}\n"
+            }
+        ]);
+        let rendered = format_acp_tool_output(None, Some(&content));
+        assert!(rendered.contains("--- a/src/lib.rs"), "{rendered}");
+        assert!(rendered.contains("+++ b/src/lib.rs"), "{rendered}");
+        assert!(rendered.contains("-    println!(\"old\");"), "{rendered}");
+        assert!(rendered.contains("+    println!(\"new\");"), "{rendered}");
+    }
+
+    #[test]
+    fn format_acp_tool_output_renders_nested_and_plain_text_content_blocks() {
+        let content = json!([
+            {
+                "type": "content",
+                "content": { "type": "text", "text": "first line" }
+            },
+            {
+                "text": "second line"
+            }
+        ]);
+        assert_eq!(
+            format_acp_tool_output(None, Some(&content)),
+            "first line\nsecond line"
+        );
+    }
+
+    #[test]
+    fn format_acp_locations_joins_paths_and_optional_lines() {
+        let locations = vec![
+            json!({ "path": "src/main.rs", "line": 12 }),
+            json!({ "path": "README.md" }),
+            json!({ "path": "   " }),
+        ];
+        assert_eq!(
+            format_acp_locations(&locations),
+            "src/main.rs:12, README.md"
+        );
+    }
+
+    #[test]
+    fn acp_plan_entries_convert_to_numbered_todo_items() {
+        let entries = vec![
+            json!({ "content": "Inspect code", "status": "completed" }),
+            json!({ "content": "Edit handler", "status": "in_progress" }),
+            json!({ "content": "Run checks", "status": "pending" }),
+            json!({ "content": "   ", "status": "pending" }),
+        ];
+        let todos = acp_plan_entries_to_todos(&entries);
+        assert_eq!(todos.len(), 3);
+        assert_eq!(todos[0].id, 1);
+        assert_eq!(todos[0].content, "Inspect code");
+        assert_eq!(todos[0].status, "completed");
+        assert_eq!(todos[1].id, 2);
+        assert_eq!(todos[1].status, "in_progress");
+        assert_eq!(todos[2].id, 3);
+        assert_eq!(todos[2].status, "pending");
+    }
 }

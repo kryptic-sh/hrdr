@@ -1873,6 +1873,7 @@ impl App {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-')
                 && !is_known_command(first)
+                && !self.is_acp_available_command(first)
             {
                 self.editor.set_content("");
                 self.scroll_offset = 0;

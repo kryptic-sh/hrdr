@@ -28,13 +28,14 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 pub use protocol::{
-    ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpError, AcpModeInfo, AcpModelInfo, AcpProbeResult,
-    AcpServerSpec, AcpUsage, AgentInfo, ClientInfo, ContentBlock, DEFAULT_ACP_INIT_TIMEOUT,
-    DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams, InitializeResult, JsonRpcError, PermissionOption,
-    PermissionOptionKind, PermissionOutcome, PermissionRequestParams, PermissionResponse,
-    SessionCancelParams, SessionLoadParams, SessionLoadResult, SessionModeState, SessionModelState,
-    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
-    SessionResumeParams, SessionSetModelParams, SessionUpdate, SessionUpdateNotification,
+    ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpCommandInfo, AcpError, AcpModeInfo, AcpModelInfo,
+    AcpProbeResult, AcpServerSpec, AcpUsage, AgentInfo, ClientInfo, ContentBlock,
+    DEFAULT_ACP_INIT_TIMEOUT, DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams, InitializeResult,
+    JsonRpcError, PermissionOption, PermissionOptionKind, PermissionOutcome,
+    PermissionRequestParams, PermissionResponse, SessionCancelParams, SessionLoadParams,
+    SessionLoadResult, SessionModeState, SessionModelState, SessionNewParams, SessionNewResult,
+    SessionPromptParams, SessionPromptResult, SessionResumeParams, SessionSetModeParams,
+    SessionSetModelParams, SessionUpdate, SessionUpdateNotification,
 };
 
 type BoxWriter = Box<dyn AsyncWrite + Unpin + Send>;
@@ -288,6 +289,16 @@ impl AcpClient {
             model_id: model_id.to_string(),
         };
         let _: Value = self.call("session/set_model", &params).await?;
+        Ok(())
+    }
+
+    /// Select the active mode for an existing ACP session.
+    pub async fn session_set_mode(&self, session_id: &str, mode_id: &str) -> Result<(), AcpError> {
+        let params = SessionSetModeParams {
+            session_id: session_id.to_string(),
+            mode_id: mode_id.to_string(),
+        };
+        let _: Value = self.call("session/set_mode", &params).await?;
         Ok(())
     }
 
@@ -1895,5 +1906,79 @@ mod tests {
 
         client.shutdown().await;
         server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn session_set_mode_sends_camel_case_params_and_succeeds() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+
+        let server = tokio::spawn(async move {
+            let req = read_json_line(&mut server_in).await.expect("set_mode req");
+            assert_eq!(req["method"], "session/set_mode");
+            assert_eq!(req["params"]["sessionId"], "sess-mode");
+            assert_eq!(req["params"]["modeId"], "plan");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": {}
+                }),
+            )
+            .await;
+        });
+
+        client
+            .session_set_mode("sess-mode", "plan")
+            .await
+            .expect("session_set_mode succeeds");
+
+        client.shutdown().await;
+        server.await.expect("server task");
+    }
+
+    #[test]
+    fn available_commands_update_deserializes_commands_and_locations() {
+        let note: SessionUpdateNotification = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [
+                    { "name": "compact", "description": "Compact context" },
+                    { "name": "plan" }
+                ]
+            }
+        }))
+        .expect("deserialize available_commands_update");
+        assert_eq!(
+            note.update,
+            SessionUpdate::AvailableCommandsUpdate {
+                available_commands: vec![
+                    AcpCommandInfo {
+                        name: "compact".to_string(),
+                        description: "Compact context".to_string(),
+                    },
+                    AcpCommandInfo {
+                        name: "plan".to_string(),
+                        description: String::new(),
+                    },
+                ],
+            }
+        );
+
+        let tool_note: SessionUpdateNotification = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-loc",
+                "title": "Edit file",
+                "locations": [{ "path": "src/main.rs", "line": 42 }]
+            }
+        }))
+        .expect("deserialize tool_call with locations");
+        assert!(matches!(
+            tool_note.update,
+            SessionUpdate::ToolCall { ref locations, .. } if locations.len() == 1
+        ));
     }
 }

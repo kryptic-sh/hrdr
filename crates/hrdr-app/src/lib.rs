@@ -85,6 +85,8 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/resume", "resume a session (picker, or id/name)"),
     ("/rename", "rename the current session"),
     ("/model", "browse & switch model/provider (picker)"),
+    ("/mode", "list or switch ACP session mode"),
+    ("/acp", "forward a slash command to the active ACP provider"),
     ("/login", "set up a provider + API key (wizard)"),
     ("/theme", "switch theme (picker, name/path, reset)"),
     ("/cwd", "show or change working directory"),
@@ -142,7 +144,7 @@ pub const HELP_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Model & sampling",
-        &["/model", "/login", "/temp", "/effort"],
+        &["/model", "/mode", "/acp", "/login", "/temp", "/effort"],
     ),
     (
         "Files & context",

@@ -1736,6 +1736,72 @@ impl Agent {
         self.pending_acp_resume.clone()
     }
 
+    /// Whether this agent's active provider is an ACP server.
+    pub fn is_acp(&self) -> bool {
+        self.resolved.is_acp()
+    }
+
+    /// Return the active ACP session's advertised modes and current mode id, or
+    /// `None` when no live ACP session is open or the server reported no modes.
+    pub fn acp_modes(&self) -> Option<acp::SessionModeState> {
+        self.acp_session.as_ref().and_then(|s| s.modes.clone())
+    }
+
+    /// Return the slash commands advertised by the active ACP session via
+    /// `available_commands_update`.
+    pub fn acp_available_commands(&self) -> Vec<acp::AcpCommandInfo> {
+        self.acp_session
+            .as_ref()
+            .map(|s| s.available_commands.clone())
+            .unwrap_or_default()
+    }
+
+    /// Switch the active ACP session's mode via `session/set_mode`.
+    ///
+    /// Returns an error if the agent is not on an ACP provider, no live ACP
+    /// session has been started yet, or the requested mode is not in the
+    /// server's advertised `available_modes` (when advertised).
+    pub async fn set_acp_mode(&mut self, mode_id: &str) -> Result<()> {
+        let mode_id = mode_id.trim();
+        if mode_id.is_empty() {
+            bail!("ACP mode id cannot be empty");
+        }
+        if !self.resolved.is_acp() {
+            bail!("current provider is not an ACP provider");
+        }
+        let Some(session) = self.acp_session.as_mut() else {
+            bail!("no active ACP session yet (send a message first to start the session)");
+        };
+        if let Some(modes) = &session.modes
+            && !modes.available_modes.is_empty()
+            && !modes.available_modes.iter().any(|m| m.id == mode_id)
+        {
+            let available: Vec<&str> = modes
+                .available_modes
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect();
+            bail!(
+                "unknown ACP mode `{mode_id}` (available: {})",
+                available.join(", ")
+            );
+        }
+        session
+            .client
+            .session_set_mode(&session.session_id, mode_id)
+            .await?;
+        match &mut session.modes {
+            Some(modes) => modes.current_mode_id = Some(mode_id.to_string()),
+            None => {
+                session.modes = Some(acp::SessionModeState {
+                    current_mode_id: Some(mode_id.to_string()),
+                    available_modes: Vec::new(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Set how long a completed TODO lingers before ageing out (a frontend may
     /// carry the user's preference for this).
     pub fn set_todo_ttl(&mut self, ttl: u64) {

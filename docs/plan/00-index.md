@@ -67,11 +67,13 @@ phase file says what is intended, in what order, and what is still open; the
   per-focused-agent status bar metrics, and `/usage` TUI page (keeping `/cost`
   as an alias) showing subscription progress bars, prepaid API balances (e.g.
   DeepSeek), and weekly/monthly metered API spend across all connected providers
-- [15 — Native-feeling ACP integration](15-acp-native-integration.md) — planned
-  (2026-12-16) — in-process `hrdr` MCP bridge (`session/new.mcpServers` for peer
-  messaging, `AgentRegistry` sub-agents, and `[[mcp]]` forwarding),
-  `session/load` resume, `Plan` → TODO panel sync, `session/set_mode`, and ACP
-  slash command / diff parity
+- 15 — Native-feeling ACP integration — shipped 2026-12-17 — persistent ACP
+  session resume (`PersistedAcpSession`, `session/resume` / `session/load` with
+  `session/new` fallback), in-process loopback HTTP MCP bridge (`AcpMcpBridge`
+  exposing peer messaging and `AgentRegistry` sub-agents, `[[mcp]]` forwarding,
+  and Antigravity `systemPrompt.append`), and TUI parity (`Plan` → TODO panel,
+  `/mode` + `session/set_mode`, `/acp` + `available_commands_update` slash
+  command forwarding, and unified tool diffs + `locations`)
 - [16 — Instant TUI startup & tail-first session resume](16-startup-performance.md)
   — planned (2026-12-16) — move `connect_mcp`, `arm_file_watcher`,
   `discover_commands`/`discover_skills`, catalog/syntax warming, and
