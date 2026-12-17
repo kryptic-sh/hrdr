@@ -19790,11 +19790,23 @@ async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_
     let mut h = Harness::new(vec![
         MockReply::Text("remote ok".to_string()),
         MockReply::ToolCall {
-            name: "shell".to_string(),
-            args: serde_json::json!({"command": "sleep 30"}).to_string(),
+            name: "slow_marker".to_string(),
+            args: "{}".to_string(),
         },
     ])
     .await;
+    let marker = h._tmp.path().join("remote-cancel-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker,
+                delay: Duration::from_secs(30),
+            })),
+        "the test tool is registered on the main agent"
+    );
 
     // 1. Unconfigured `/remote-control status` and `/remote-control on` stay off.
     h.submit("/remote-control status").await;
@@ -19815,6 +19827,7 @@ async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_
         auto_connect: false,
     };
 
+    let (send_prompt_tx, send_prompt_rx) = tokio::sync::oneshot::channel::<()>();
     let (got_text_tx, got_text_rx) = tokio::sync::oneshot::channel::<String>();
     let (send_cancel_tx, send_cancel_rx) = tokio::sync::oneshot::channel::<()>();
     let (cancel_ack_tx, cancel_ack_rx) = tokio::sync::oneshot::channel::<bool>();
@@ -19835,6 +19848,20 @@ async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_
             HubFrame::Register(reg) => reg.session_id,
             other => panic!("expected Register frame, got {other:?}"),
         };
+
+        // Wait until the test finishes `/remote-control status` before sending
+        // the hub Prompt command, draining any incoming frames until then.
+        let mut send_prompt_rx = send_prompt_rx;
+        loop {
+            tokio::select! {
+                _ = &mut send_prompt_rx => break,
+                frame = stream.read_frame(Duration::from_secs(10)) => {
+                    if let Ok(HubFrame::Register(reg)) = frame {
+                        session_id = reg.session_id;
+                    }
+                }
+            }
+        }
 
         // Send verified Prompt command.
         let prompt_cmd = SignedHubCommand::new_signed(
@@ -19936,7 +19963,9 @@ async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_
 
     h.submit("/remote-control status").await;
 
-    // 4. Pump the TUI event loop so the hub's Prompt command executes and finishes.
+    // 4. Signal the mock hub to send Prompt, then pump the TUI event loop so
+    //    the hub's Prompt command executes and finishes.
+    let _ = send_prompt_tx.send(());
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let msg = h.rx.recv().await.expect("turn channel open");
@@ -19969,7 +19998,7 @@ async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_
     // 5. Launch a long-running tool turn, then cancel it via verified HubCommand::Cancel.
     h.type_str("run long sleep");
     h.press(KeyCode::Enter);
-    h.await_tool_start("shell").await;
+    h.await_tool_start("slow_marker").await;
     assert!(h.app.running());
 
     let _ = send_cancel_tx.send(());
