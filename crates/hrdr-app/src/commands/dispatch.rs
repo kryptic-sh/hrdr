@@ -443,6 +443,19 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             host.info("/init — exploring the project to write AGENTS.md…".to_string());
             host.send_prompt(INIT_PROMPT.to_string(), false);
         }
+        "grill-me" => {
+            if host.is_busy() {
+                host.info(busy_guard("/grill-me"));
+                return true;
+            }
+            let notice = if arg.is_empty() {
+                "/grill-me — starting design interview…".to_string()
+            } else {
+                format!("/grill-me — starting design interview on {arg}…")
+            };
+            host.info(notice);
+            host.send_prompt(grill_me_prompt(&arg), false);
+        }
         "goal" => {
             // Frontend-local subcommands first, so they work while a turn runs.
             match arg.to_ascii_lowercase().as_str() {
@@ -789,6 +802,47 @@ Do this:
 
 Prefer real commands, paths, and specifics over generic advice. Keep it tight. \
 When finished, give a one-line summary of what you wrote.";
+
+/// Base instruction sent to the model by `/grill-me` to run a structured
+/// design interview before any implementation begins.
+pub const GRILL_ME_PROMPT: &str = "\
+Interview me relentlessly about every aspect of this plan or design until we reach \
+a shared understanding. Walk down each branch of the design tree — decisions, scope, \
+edge cases, trade-offs, and failure modes — resolving dependencies between choices \
+one by one.
+
+Follow these rules:
+1. Explore the codebase first: if a question can be answered by reading existing \
+   files, tests, config, or git history, look it up with your read-only tools \
+   instead of asking me.
+2. Ask ONE question at a time. Never batch multiple questions into a single turn.
+3. Offer a concise recommended answer first, prefixed with `(Recommended)`, whenever \
+   there is a clear default or best option.
+4. Use the `ask` tool when it is available (single-choice options; the UI adds a \
+   freeform \"Chat about this\" option automatically). If `ask` is unavailable \
+   (for example `ask_user = false` or a provider without `ask`), fall back to \
+   asking one plain numbered question at a time in chat.
+5. Do not write code, edit files, or run mutating commands during the interview.
+6. Once every open branch is resolved, stop asking questions and present a clear, \
+   structured summary of all agreed decisions, trade-offs, and open follow-ups.";
+
+/// Instruction sent to the model by `/grill-me [topic]`.
+pub fn grill_me_prompt(topic: &str) -> String {
+    let topic = topic.trim();
+    if topic.is_empty() {
+        format!(
+            "{GRILL_ME_PROMPT}\n\n\
+             Focus on the plan or design from the current conversation. If no topic \
+             has been established yet, ask me first what I want to design or decide."
+        )
+    } else {
+        format!(
+            "{GRILL_ME_PROMPT}\n\n\
+             Topic to grill me on:\n\n\
+             ```text\n{topic}\n```"
+        )
+    }
+}
 
 /// Instruction sent to the model by `/goal <description>`.
 fn goal_prompt(description: &str) -> String {
@@ -1969,6 +2023,85 @@ mod tests {
             host.queued_compactions.len(),
             1,
             "a busy /compact is queued for after the turn"
+        );
+    }
+
+    #[test]
+    fn grill_me_without_topic_sends_hidden_interview_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+
+        assert!(dispatch(&mut host, "/grill-me"));
+        assert_eq!(host.info_log.len(), 1);
+        assert!(
+            host.info_log[0].contains("/grill-me") && host.info_log[0].contains("design interview"),
+            "{:?}",
+            host.info_log
+        );
+        assert_eq!(host.prompts.len(), 1);
+        let (prompt, show_as_user) = &host.prompts[0];
+        assert!(!show_as_user, "/grill-me prompt must be hidden like /init");
+        assert!(prompt.contains(GRILL_ME_PROMPT), "{prompt}");
+        assert!(prompt.contains("current conversation"), "{prompt}");
+        assert!(!prompt.contains("Topic to grill me on:"), "{prompt}");
+    }
+
+    #[test]
+    fn grill_me_with_topic_embeds_topic_in_prompt_and_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+
+        assert!(dispatch(&mut host, "/grill-me   vim mode keybindings  "));
+        assert_eq!(host.info_log.len(), 1);
+        assert!(
+            host.info_log[0].contains("/grill-me")
+                && host.info_log[0].contains("vim mode keybindings"),
+            "{:?}",
+            host.info_log
+        );
+        assert_eq!(host.prompts.len(), 1);
+        let (prompt, show_as_user) = &host.prompts[0];
+        assert!(!show_as_user, "/grill-me prompt must be hidden like /init");
+        assert!(prompt.contains(GRILL_ME_PROMPT), "{prompt}");
+        assert!(prompt.contains("Topic to grill me on:"), "{prompt}");
+        assert!(prompt.contains("vim mode keybindings"), "{prompt}");
+    }
+
+    #[test]
+    fn grill_me_with_whitespace_only_topic_takes_no_topic_path() {
+        assert_eq!(grill_me_prompt("  \t "), grill_me_prompt(""));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+
+        assert!(dispatch(&mut host, "/grill-me   "));
+        assert_eq!(
+            host.info_log,
+            vec!["/grill-me — starting design interview…"]
+        );
+        assert_eq!(host.prompts.len(), 1);
+        let (prompt, show_as_user) = &host.prompts[0];
+        assert!(!show_as_user, "/grill-me prompt must be hidden like /init");
+        assert_eq!(prompt, &grill_me_prompt(""));
+    }
+
+    #[test]
+    fn grill_me_while_busy_refuses_without_sending_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+        host.busy = true;
+
+        assert!(dispatch(&mut host, "/grill-me auth redesign"));
+        assert!(
+            host.prompts.is_empty(),
+            "a busy session must not send the /grill-me prompt"
+        );
+        assert!(
+            host.info_log
+                .iter()
+                .any(|l| l.contains("can't /grill-me while a turn is running")),
+            "{:?}",
+            host.info_log
         );
     }
 

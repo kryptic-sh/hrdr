@@ -115,6 +115,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "show model reasoning blocks (on|off; bare toggles)",
     ),
     ("/init", "analyze the project and write an AGENTS.md"),
+    ("/grill-me", "interview me on a plan or design ([topic])"),
     ("/goal", "set a goal (bare lists; pause, resume, clear)"),
     ("/statusbar", "set status bar (none|truncate|wrap)"),
     ("/background", "list background commands, or one's output"),
@@ -177,6 +178,7 @@ pub const HELP_GROUPS: &[(&str, &[&str])] = &[
         "Files & context",
         &[
             "/init",
+            "/grill-me",
             "/goal",
             "/cwd",
             "/tools",

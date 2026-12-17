@@ -30,13 +30,6 @@ Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
 tagged on `d6eedc2`):
 
 1. **Quick UX & safety wins:**
-   - **Built-in `/grill-me [topic]` slash command** (in `SLASH_COMMANDS` and
-     `HELP_GROUPS`, like `/init`): explores the codebase first, interviews one
-     question at a time with a `(Recommended)` option using `ask` (existing
-     single-choice `1..=9` + `"Chat about this"` as-is; `multi_select` is an
-     optional future follow-up), falls back to plain numbered questions when
-     `ask_user = false` or on ACP providers without `ask`, and summarizes agreed
-     decisions at the end.
    - **Fail-closed blocking hooks:** blocking `pre_tool` / `user_prompt` hooks
      fail closed on timeout, spawn failure, or crash (block with a clear error
      instead of fail-open with a note; [details](#known-behaviour-to-revisit)).
