@@ -46,6 +46,48 @@ pub fn open_latest_session_for_cwd(
     }
 }
 
+/// Result tuple returned by [`open_latest_session_for_cwd_tail_first`]: the
+/// session id, loaded session (with its newest turns), held open-lock, and an
+/// optional [`crate::BackfillSpec`] for the skipped older transcript prefix.
+pub type TailFirstSessionOpen = (
+    String,
+    Session,
+    crate::SessionLock,
+    Option<crate::BackfillSpec>,
+);
+
+/// Tail-first counterpart to [`open_latest_session_for_cwd`]: opens the most
+/// recent resumable session for `cwd` under its open-lock, decoding only the
+/// newest `target_turns` turns synchronously when an uncompressed sibling
+/// `.jsonl` exists and returning an optional [`crate::BackfillSpec`] for
+/// background prefix backfilling.
+pub fn open_latest_session_for_cwd_tail_first(
+    cwd: &str,
+    unix_style_paths: bool,
+    target_turns: usize,
+) -> Result<Option<TailFirstSessionOpen>, crate::SessionBusy> {
+    let cur = hrdr_agent::cwd_slug(cwd);
+    let Some(meta) = crate::list_sessions(unix_style_paths)
+        .into_iter()
+        .find(|m| hrdr_agent::cwd_slug(&m.cwd) == cur)
+    else {
+        return Ok(None);
+    };
+    match Session::open_path_tail_first(&meta.path, unix_style_paths, target_turns) {
+        Ok((session, lock, backfill)) => {
+            if session.state.messages.len() > 1 {
+                Ok(Some((meta.id, session, lock, backfill)))
+            } else {
+                // Not worth resuming — release the lock we just took.
+                drop(lock);
+                Ok(None)
+            }
+        }
+        Err(crate::OpenError::Busy { pid, started }) => Err(crate::SessionBusy { pid, started }),
+        Err(crate::OpenError::Load(_)) => Ok(None),
+    }
+}
+
 /// Every saved session as a display string, newest first, each row tagged with
 /// its cwd — the text fallback for frontends without the `/resume` picker
 /// modal. Returns a friendly empty-state message when there are none.

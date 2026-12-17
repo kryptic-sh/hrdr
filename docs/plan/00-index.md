@@ -74,8 +74,11 @@ phase file says what is intended, in what order, and what is still open; the
   and Antigravity `systemPrompt.append`), and TUI parity (`Plan` → TODO panel,
   `/mode` + `session/set_mode`, `/acp` + `available_commands_update` slash
   command forwarding, and unified tool diffs + `locations`)
-- [16 — Instant TUI startup & tail-first session resume](16-startup-performance.md)
-  — planned (2026-12-16) — move `connect_mcp`, `arm_file_watcher`,
-  `discover_commands`/`discover_skills`, catalog/syntax warming, and
-  `auto_resume_latest` off the pre-first-frame path into async background tasks,
-  with reverse tail-first transcript loading and viewport-preserving backfill
+- 16 — Instant TUI startup & tail-first session resume — shipped 2026-12-17 —
+  deferred `connect_mcp`, `arm_file_watcher`, and
+  `discover_commands`/`discover_skills` off the pre-first-frame path via
+  `TurnMsg` background tasks, async `auto_resume_latest` with race-safe
+  generation cancellation and preserved explicit `--model`, and tail-first
+  reverse JSONL transcript reading (`read_transcript_tail` /
+  `read_transcript_prefix`, `open_latest_session_for_cwd_tail_first`) with
+  viewport-preserving `TurnMsg::TranscriptBackfill`

@@ -721,6 +721,127 @@ fn text_lines(path: &Path) -> Option<impl Iterator<Item = String>> {
     ))
 }
 
+/// Default number of newest turns decoded synchronously on a tail-first
+/// session resume before older history is backfilled in the background.
+pub const DEFAULT_TAIL_RESUME_TURNS: usize = 8;
+
+/// Chunk size used when scanning a JSONL transcript backward from EOF for
+/// `Record::Start` turn boundaries.
+const REVERSE_READ_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Result of a tail-first transcript read: the folded entries for the newest
+/// turns plus the exact byte offset where the skipped older prefix ends (`0`
+/// when the entire file was already folded).
+#[derive(Debug, Clone)]
+pub struct TailTranscriptLoad {
+    pub entries: Vec<crate::Entry>,
+    pub prefix_end_offset: u64,
+}
+
+fn is_start_record_line(line: &[u8]) -> bool {
+    if line.is_empty() {
+        return false;
+    }
+    let Ok(s) = std::str::from_utf8(line) else {
+        return false;
+    };
+    // Fast pre-filter before full JSON deserialization: every `Record::Start`
+    // carries `"t":"start"` (or `"t": "start"`).
+    if !s.contains("\"start\"") {
+        return false;
+    }
+    matches!(serde_json::from_str::<Record>(s), Ok(Record::Start { .. }))
+}
+
+/// Read the newest `target_turns` turns from an uncompressed `.jsonl`
+/// transcript by scanning backward in `REVERSE_READ_CHUNK_BYTES` chunks for
+/// `Record::Start` boundaries, then folding `prefix_end_offset..file_len`
+/// through the same [`crate::apply_event`] reducer as `read_transcript`.
+///
+/// When fewer than `target_turns` `Start` records exist (or none are found),
+/// `prefix_end_offset` is `0` and the entire file is folded.
+pub fn read_transcript_tail(
+    path: &Path,
+    target_turns: usize,
+) -> std::io::Result<TailTranscriptLoad> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len == 0 {
+        return Ok(TailTranscriptLoad {
+            entries: Vec::new(),
+            prefix_end_offset: 0,
+        });
+    }
+    if target_turns == 0 {
+        return Ok(TailTranscriptLoad {
+            entries: Vec::new(),
+            prefix_end_offset: file_len,
+        });
+    }
+
+    let mut pos = file_len;
+    let mut carry: Vec<u8> = Vec::new();
+    let mut found_starts = 0usize;
+    let mut tail_start_offset: Option<u64> = None;
+
+    'chunks: while pos > 0 {
+        let chunk_start = pos.saturating_sub(REVERSE_READ_CHUNK_BYTES as u64);
+        let chunk_len = (pos - chunk_start) as usize;
+        let mut buf = vec![0u8; chunk_len];
+        file.seek(SeekFrom::Start(chunk_start))?;
+        file.read_exact(&mut buf)?;
+        if !carry.is_empty() {
+            buf.extend_from_slice(&carry);
+            carry.clear();
+        }
+
+        let mut line_end = buf.len();
+        for i in (0..buf.len()).rev() {
+            if buf[i] == b'\n' {
+                let line_start = i + 1;
+                if is_start_record_line(&buf[line_start..line_end]) {
+                    found_starts += 1;
+                    if found_starts >= target_turns {
+                        tail_start_offset = Some(chunk_start + line_start as u64);
+                        break 'chunks;
+                    }
+                }
+                line_end = i;
+            }
+        }
+
+        if chunk_start == 0 {
+            break;
+        }
+        if line_end as u64 > crate::session::MAX_SESSION_FILE_BYTES {
+            break;
+        }
+        carry.extend_from_slice(&buf[..line_end]);
+        pos = chunk_start;
+    }
+
+    let prefix_end_offset = tail_start_offset.unwrap_or(0);
+    file.seek(SeekFrom::Start(prefix_end_offset))?;
+    let lines = text_lines_from_reader(file, crate::session::MAX_SESSION_FILE_BYTES);
+    let (entries, _) = fold_lines(lines);
+    Ok(TailTranscriptLoad {
+        entries,
+        prefix_end_offset,
+    })
+}
+
+/// Read and fold only the byte prefix `0..end_offset` of an uncompressed
+/// `.jsonl` transcript through the same reducer as `read_transcript`.
+pub fn read_transcript_prefix(path: &Path, end_offset: u64) -> std::io::Result<Vec<crate::Entry>> {
+    if end_offset == 0 {
+        return Ok(Vec::new());
+    }
+    let file = File::open(path)?;
+    let bounded = file.take(end_offset);
+    let lines = text_lines_from_reader(bounded, crate::session::MAX_SESSION_FILE_BYTES);
+    Ok(fold_lines(lines).0)
+}
+
 /// Read a sub-agent transcript file and fold it into a Vec<Entry> using the
 /// SAME reducer as the main transcript, so the on-disk sub-agent record renders
 /// identically (tool args + results intact). Best-effort: unparsable lines are skipped.
@@ -2014,5 +2135,113 @@ mod tests {
             &transcript[0].kind,
             crate::EntryKind::Notice(s) if s == "[peer DM task#1 → task#2] check line 42"
         ));
+    }
+
+    #[test]
+    fn tail_first_read_plus_prefix_matches_full_transcript_across_chunk_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long-session.jsonl");
+        let mut log = TranscriptLog::append(&path).unwrap();
+
+        // Write 14 multi-event turns with large payloads so the JSONL spans
+        // multiple 64 KiB reverse-read chunks.
+        let payload = "x".repeat(6_000);
+        for turn in 0..14usize {
+            log.write(&Record::Start {
+                model: "local://test".into(),
+                label: "main".into(),
+                prompt: format!("user prompt turn {turn}"),
+                ts: 1_700_000_000 + turn as u64,
+            });
+            log.write(&Record::Reasoning {
+                text: format!("thinking for turn {turn}: {payload}"),
+            });
+            log.write(&Record::ToolStart {
+                id: format!("call-{turn}"),
+                name: "read_file".into(),
+                args: format!("{{\"path\":\"file_{turn}.rs\"}}"),
+            });
+            log.write(&Record::ToolEnd {
+                id: format!("call-{turn}"),
+                name: "read_file".into(),
+                result: format!("file content {turn}: {payload}"),
+                ok: true,
+            });
+            log.write(&Record::Text {
+                chunk: format!("assistant reply turn {turn}: {payload}"),
+            });
+            log.write(&Record::End {
+                status: EndStatus::Ok,
+                bytes: payload.len(),
+                ts: 1_700_000_100 + turn as u64,
+            });
+        }
+        log.flush();
+        drop(log);
+
+        let file_len = std::fs::metadata(&path).unwrap().len();
+        assert!(
+            file_len > (REVERSE_READ_CHUNK_BYTES as u64) * 2,
+            "fixture must span multiple 64 KiB reverse-read chunks, got {file_len} bytes"
+        );
+
+        let full = read_transcript(&path);
+        let tail = read_transcript_tail(&path, DEFAULT_TAIL_RESUME_TURNS).unwrap();
+        assert!(
+            tail.prefix_end_offset > 0,
+            "expected non-zero prefix offset for 14-turn transcript"
+        );
+        assert!(tail.prefix_end_offset < file_len);
+
+        let prefix = read_transcript_prefix(&path, tail.prefix_end_offset).unwrap();
+        assert!(!prefix.is_empty());
+        assert!(!tail.entries.is_empty());
+
+        let combined_kinds: Vec<_> = prefix
+            .iter()
+            .chain(tail.entries.iter())
+            .map(|e| &e.kind)
+            .collect();
+        let full_kinds: Vec<_> = full.iter().map(|e| &e.kind).collect();
+        assert_eq!(combined_kinds, full_kinds);
+
+        // Verify the tail starts with the 6th turn (turns 6..14 = 8 turns).
+        assert!(matches!(
+            &tail.entries[0].kind,
+            crate::EntryKind::User(s) if s == "user prompt turn 6"
+        ));
+    }
+
+    #[test]
+    fn tail_first_read_on_small_transcript_returns_zero_prefix_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("small-session.jsonl");
+        let mut log = TranscriptLog::append(&path).unwrap();
+
+        for turn in 0..3usize {
+            log.write(&Record::Start {
+                model: "local://test".into(),
+                label: "main".into(),
+                prompt: format!("short prompt {turn}"),
+                ts: 1_700_000_000 + turn as u64,
+            });
+            log.write(&Record::Text {
+                chunk: format!("short reply {turn}"),
+            });
+            log.write(&Record::End {
+                status: EndStatus::Ok,
+                bytes: 16,
+                ts: 1_700_000_010 + turn as u64,
+            });
+        }
+        log.flush();
+        drop(log);
+
+        let full = read_transcript(&path);
+        let tail = read_transcript_tail(&path, DEFAULT_TAIL_RESUME_TURNS).unwrap();
+        assert_eq!(tail.prefix_end_offset, 0);
+        let tail_kinds: Vec<_> = tail.entries.iter().map(|e| &e.kind).collect();
+        let full_kinds: Vec<_> = full.iter().map(|e| &e.kind).collect();
+        assert_eq!(tail_kinds, full_kinds);
     }
 }

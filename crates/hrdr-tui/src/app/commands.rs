@@ -260,6 +260,7 @@ impl super::App {
     /// state. The shared `/clear` command emits the confirmation line.
     pub(super) fn clear_all(&mut self) {
         self.cancel_pending_auto_resume();
+        self.transcript_backfill_generation = self.transcript_backfill_generation.wrapping_add(1);
         // A `/clear` replaces the conversation, so a peer message accepted for
         // it has nowhere to go — and its sender was told `Accepted`. Count the
         // exact peer envelopes drained here and report them after the

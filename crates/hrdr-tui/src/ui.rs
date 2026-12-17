@@ -1334,6 +1334,7 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) -> bool {
     let pending_goto = app.pending_goto.take();
     let pending_entry = app.pending_scroll_entry.take();
     let pending_row = app.pending_scroll_row.take();
+    let skip_growth_pin = std::mem::take(&mut app.skip_scroll_growth_pin);
     let frame = draw_chunks(
         f,
         app,
@@ -1342,6 +1343,7 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) -> bool {
         pending_goto,
         pending_entry,
         pending_row,
+        skip_growth_pin,
     );
 
     // scroll_offset is rows scrolled UP from the bottom; 0 == follow newest. Write
@@ -1369,6 +1371,7 @@ struct TranscriptFrame {
 
 /// Lay the transcript out, place the viewport in it, and paint the rows it lands
 /// on.
+#[allow(clippy::too_many_arguments)]
 fn draw_chunks(
     f: &mut Frame,
     app: &mut App,
@@ -1377,6 +1380,7 @@ fn draw_chunks(
     pending_goto: Option<usize>,
     pending_entry: Option<usize>,
     pending_row: Option<u16>,
+    skip_growth_pin: bool,
 ) -> TranscriptFrame {
     let queued = app.panes.active_pane().pending.clone();
     let assembly = cached_assembly(app, text_area.width, !queued.is_empty());
@@ -1429,7 +1433,7 @@ fn draw_chunks(
     // (following the newest output) is left untouched — it stays pinned to the
     // bottom by design.
     let mut scroll_offset = app.scroll_offset;
-    if scroll_offset > 0 {
+    if scroll_offset > 0 && !skip_growth_pin {
         let grown = max_scroll.saturating_sub(clamp_u16(app.max_scroll));
         scroll_offset = scroll_offset.saturating_add(grown as usize);
     }

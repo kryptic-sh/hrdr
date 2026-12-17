@@ -301,9 +301,13 @@ impl super::App {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let found = tokio::task::spawn_blocking(move || {
-                    hrdr_app::open_latest_session_for_cwd(&cwd, unix_style_paths)
-                        .ok()
-                        .flatten()
+                    hrdr_app::open_latest_session_for_cwd_tail_first(
+                        &cwd,
+                        unix_style_paths,
+                        hrdr_app::DEFAULT_TAIL_RESUME_TURNS,
+                    )
+                    .ok()
+                    .flatten()
                 })
                 .await
                 .ok()
@@ -318,6 +322,38 @@ impl super::App {
         } else {
             self.auto_resume_in_flight = false;
             self.auto_resume_latest();
+        }
+    }
+
+    /// Spawn a background task to decode the skipped older prefix of a
+    /// tail-first resumed transcript and deliver it via
+    /// [`TurnMsg::TranscriptBackfill`].
+    pub(super) fn spawn_transcript_backfill(
+        &mut self,
+        session_id: String,
+        spec: hrdr_app::BackfillSpec,
+    ) {
+        self.transcript_backfill_generation = self.transcript_backfill_generation.wrapping_add(1);
+        let generation = self.transcript_backfill_generation;
+        let tx = self.tx.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let older_entries = tokio::task::spawn_blocking(move || {
+                    hrdr_app::read_transcript_prefix(&spec.path, spec.end_offset)
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
+                if !older_entries.is_empty() {
+                    let _ = tx
+                        .send(TurnMsg::TranscriptBackfill {
+                            generation,
+                            session_id,
+                            older_entries,
+                        })
+                        .await;
+                }
+            });
         }
     }
 
@@ -1035,6 +1071,7 @@ impl super::App {
         let transcript = std::mem::take(&mut state.transcript);
         *self.state_mut() = state;
         self.panes.main_mut().replace_transcript(transcript);
+        self.transcript_backfill_generation = self.transcript_backfill_generation.wrapping_add(1);
         // The run list belongs to the session being adopted, not to this process:
         // the runs of the session just left would otherwise be merged into the
         // adopted file by the next save (their pointers name a dir and stems that

@@ -20,6 +20,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cards. (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-app`,
   `crates/hrdr-tui`).
 
+### Changed
+
+- **Instant TUI startup & tail-first session resume (Plan 16).** Moved startup
+  MCP server connection (`connect_mcp`), recursive file-watcher registration
+  (`arm_file_watcher`), custom command/skill discovery (`discover_commands`,
+  `discover_skills`), and `auto_resume_latest` off the pre-first-frame path into
+  background tasks delivering `TurnMsg` updates with race-safe generation
+  cancellation and preserved explicit `--model`. Added a tail-first reverse
+  JSONL transcript reader (`read_transcript_tail` / `read_transcript_prefix`,
+  `Session::open_path_tail_first`, `open_latest_session_for_cwd_tail_first`)
+  that decodes the newest `DEFAULT_TAIL_RESUME_TURNS` turns immediately and
+  backfills older history via `TurnMsg::TranscriptBackfill` without shifting the
+  user's viewport. (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`).
+
 ## [0.28.0] - 2026-12-16
 
 ### Breaking

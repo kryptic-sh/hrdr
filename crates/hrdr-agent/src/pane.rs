@@ -210,6 +210,18 @@ impl Pane {
         self.record_mutation(TranscriptMutation::changed(0));
     }
 
+    /// Prepend older entries ahead of the current transcript (for background
+    /// backfill after a tail-first session resume). Index shifts make this a
+    /// full invalidation.
+    pub fn prepend_transcript(&mut self, mut older: Vec<Entry>) {
+        if older.is_empty() {
+            return;
+        }
+        older.append(&mut self.state.transcript);
+        self.state.transcript = older;
+        self.record_mutation(TranscriptMutation::changed(0));
+    }
+
     /// This pane's state.
     pub fn state(&self) -> &SessionState {
         &self.state

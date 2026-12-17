@@ -1241,6 +1241,14 @@ fn session_id_from_path(path: &Path) -> Option<String> {
     Some(stem.strip_suffix(".json").unwrap_or(stem).to_string())
 }
 
+/// Byte range of an uncompressed `.jsonl` transcript skipped during a
+/// tail-first open so a frontend can backfill the older prefix asynchronously.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackfillSpec {
+    pub path: PathBuf,
+    pub end_offset: u64,
+}
+
 /// Why [`Session::open_path`] couldn't take ownership of a session.
 #[derive(Debug)]
 pub enum OpenError {
@@ -1695,7 +1703,30 @@ impl Session {
     /// on the metadata length *and* on the bytes actually read (in case the
     /// file grew between the checks).
     pub fn load_path(path: &Path, unix_style_paths: bool) -> Result<Session> {
+        let (session, _) = Self::load_path_inner(path, unix_style_paths, None)?;
+        Ok(session)
+    }
+
+    /// Load a session tail-first: when an uncompressed sibling `<id>.jsonl`
+    /// exists, decode only the newest `target_turns` turns synchronously and
+    /// return a [`BackfillSpec`] for the skipped older prefix (`None` when the
+    /// whole transcript was loaded, or when reading a `.jsonl.zst` or legacy
+    /// embedded transcript).
+    pub fn load_path_tail_first(
+        path: &Path,
+        unix_style_paths: bool,
+        target_turns: usize,
+    ) -> Result<(Session, Option<BackfillSpec>)> {
+        Self::load_path_inner(path, unix_style_paths, Some(target_turns))
+    }
+
+    fn load_path_inner(
+        path: &Path,
+        unix_style_paths: bool,
+        tail_turns: Option<usize>,
+    ) -> Result<(Session, Option<BackfillSpec>)> {
         let mut session = Self::parse_path(path, unix_style_paths)?;
+        let mut backfill = None;
         // The transcript is no longer embedded in the `.json` (see
         // `SessionState::transcript`). Rebuild it from the sibling `<id>.jsonl` —
         // the append-only fold of the agent's event stream — through the SAME
@@ -1706,7 +1737,21 @@ impl Session {
         if let Some(stem) = session.state.id.as_deref() {
             let jsonl = path.with_file_name(format!("{stem}.jsonl"));
             if let Some(resolved) = crate::transcript_log::resolve_transcript_path(&jsonl) {
-                session.state.transcript = crate::transcript_log::read_transcript(&resolved);
+                if let Some(target_turns) = tail_turns
+                    && resolved == jsonl
+                    && let Ok(tail) =
+                        crate::transcript_log::read_transcript_tail(&resolved, target_turns)
+                {
+                    session.state.transcript = tail.entries;
+                    if tail.prefix_end_offset > 0 {
+                        backfill = Some(BackfillSpec {
+                            path: resolved,
+                            end_offset: tail.prefix_end_offset,
+                        });
+                    }
+                } else {
+                    session.state.transcript = crate::transcript_log::read_transcript(&resolved);
+                }
             }
             // The rounds committed since the last full save (see
             // `append_journal`), when the journal extends exactly this file.
@@ -1733,7 +1778,7 @@ impl Session {
         if let Ok(mut cache) = created_cache().lock() {
             cache.insert(path.to_path_buf(), session.created);
         }
-        Ok(session)
+        Ok((session, backfill))
     }
 
     /// Read and parse a session file, and nothing more: no transcript fold, and
@@ -1784,6 +1829,26 @@ impl Session {
             }
             Err(e) => {
                 drop(lock); // release the lock we just took before surfacing the error
+                Err(OpenError::Load(e))
+            }
+        }
+    }
+
+    /// Tail-first counterpart to [`Self::open_path`]: acquires the session's
+    /// open-lock first, then loads the session via [`Self::load_path_tail_first`].
+    pub fn open_path_tail_first(
+        path: &Path,
+        unix_style_paths: bool,
+        target_turns: usize,
+    ) -> Result<(Session, SessionLock, Option<BackfillSpec>), OpenError> {
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let id = session_id_from_path(path).unwrap_or_else(|| "session".to_string());
+        let lock = acquire_existing_open_lock(dir, &id)
+            .map_err(|SessionBusy { pid, started }| OpenError::Busy { pid, started })?;
+        match Self::load_path_tail_first(path, unix_style_paths, target_turns) {
+            Ok((session, backfill)) => Ok((session, lock, backfill)),
+            Err(e) => {
+                drop(lock);
                 Err(OpenError::Load(e))
             }
         }

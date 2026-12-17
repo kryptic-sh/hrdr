@@ -383,7 +383,15 @@ pub(crate) enum TurnMsg {
     /// heap allocation when `None`.
     AutoResumeLoaded {
         generation: u64,
-        loaded: Option<Box<(String, hrdr_app::Session, hrdr_app::SessionLock)>>,
+        loaded: Option<Box<hrdr_app::TailFirstSessionOpen>>,
+    },
+    /// Background prefix backfill for a tail-first resumed session; ignored if
+    /// a newer session/resume generation has superseded it or the active
+    /// session id no longer matches.
+    TranscriptBackfill {
+        generation: u64,
+        session_id: String,
+        older_entries: Vec<hrdr_agent::Entry>,
     },
     /// The config file changed on disk (from the shared watcher).
     ConfigChanged,
@@ -697,6 +705,12 @@ pub(crate) struct App {
     /// whenever a newer startup resume is launched or superseded by user
     /// input, `/new`, `/resume`, fork, or `/cwd`.
     pub(crate) auto_resume_generation: u64,
+    /// Generation counter for background tail-first transcript backfills;
+    /// bumped whenever the main transcript is cleared/replaced or a new
+    /// backfill is spawned, independent of `auto_resume_generation` so a
+    /// follow-up prompt or `/cwd` after adoption does not drop an in-flight
+    /// prefix backfill.
+    pub(crate) transcript_backfill_generation: u64,
     /// True while a background startup `auto_resume` lookup is in flight.
     pub(crate) auto_resume_in_flight: bool,
     /// True when startup `auto_resume` was deferred by `defer_startup_io` and
@@ -888,6 +902,11 @@ pub(crate) struct App {
     /// Transcript scroll offset in raw lines from the natural bottom.
     /// 0 = auto-follow (pin to newest content).
     pub(crate) scroll_offset: usize,
+    /// Suppresses one frame of bottom-growth scroll compensation in
+    /// `ui::draw_chunks` after older history is prepended at the top
+    /// (`TurnMsg::TranscriptBackfill`), so `scroll_offset` (measured from the
+    /// bottom) keeps the exact same visible lines in view with zero jump.
+    pub(crate) skip_scroll_growth_pin: bool,
     /// Height of the transcript area as measured during the last draw; used
     /// by key handlers to compute half-page scroll amounts.
     pub(crate) transcript_height: u16,
@@ -1303,6 +1322,7 @@ impl App {
             explicit_model,
             defer_startup_io,
             auto_resume_generation: 0,
+            transcript_backfill_generation: 0,
             auto_resume_in_flight: false,
             pending_auto_resume: auto_resume && defer_startup_io,
             config_mtime,
@@ -1355,6 +1375,7 @@ impl App {
             turn_handle: None,
             quit_reap: None,
             scroll_offset: 0,
+            skip_scroll_growth_pin: false,
             home_button: None,
             transcript_height: 24,
             scrollback,
@@ -4555,10 +4576,46 @@ impl App {
                     return;
                 }
                 if let Some(loaded) = loaded {
-                    let (id, session, lock) = *loaded;
+                    let (id, session, lock, backfill) = *loaded;
                     self.active_lock = Some(lock);
-                    self.auto_resume_state(session.state, id);
+                    self.auto_resume_state(session.state, id.clone());
+                    if let Some(spec) = backfill
+                        && spec.end_offset > 0
+                    {
+                        self.spawn_transcript_backfill(id, spec);
+                    }
                 }
+            }
+            TurnMsg::TranscriptBackfill {
+                generation,
+                session_id,
+                mut older_entries,
+            } => {
+                if generation != self.transcript_backfill_generation
+                    || self.state().id.as_deref() != Some(session_id.as_str())
+                    || older_entries.is_empty()
+                {
+                    return;
+                }
+                hrdr_agent::settle_restored_entries(&mut older_entries);
+                for entry in &mut older_entries {
+                    entry.refresh_hash();
+                }
+                let prepended_len = older_entries.len();
+                self.panes.main_mut().prepend_transcript(older_entries);
+                // `scroll_offset` is measured from the bottom, so prepending older
+                // history above the viewport keeps the exact same visible lines
+                // in view with zero jump. Only entry-index click/jump targets on
+                // the main pane shift by `prepended_len`.
+                if self.panes.active().is_main() {
+                    self.tool_hits.clear();
+                    self.row_hits.clear();
+                    self.pending_scroll_entry = self
+                        .pending_scroll_entry
+                        .map(|idx| idx.saturating_add(prepended_len));
+                    self.skip_scroll_growth_pin = true;
+                }
+                self.invalidate_transcript_view();
             }
             TurnMsg::SaveDone { result } => {
                 self.on_save_done(result);

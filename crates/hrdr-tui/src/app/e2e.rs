@@ -18921,7 +18921,7 @@ async fn async_auto_resume_adopts_latest_session_and_preserves_explicit_model() 
     term.draw(|f| ui::draw(f, &mut app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
-        screen.contains("resuming session…"),
+        screen.contains("resuming session…") || screen.contains("resuming session~"),
         "in-flight async auto_resume should display the resuming indicator:\n{screen}"
     );
 
@@ -19093,4 +19093,235 @@ async fn async_auto_resume_is_discarded_after_new_session_or_submit() {
     if app.running() {
         app.cancel_turn();
     }
+}
+
+/// Tail-first async `auto_resume` renders the newest turns immediately on
+/// `TurnMsg::AutoResumeLoaded`, then backfills the skipped older prefix via
+/// `TurnMsg::TranscriptBackfill` without shifting `scroll_offset` or jumping
+/// the viewport; a stale backfill arriving after `/new` is discarded.
+#[tokio::test]
+async fn tail_first_async_auto_resume_renders_latest_turns_then_backfills_older_history_without_scroll_jump()
+ {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let cwd_str = cwd.display().to_string();
+
+    let total_turns = hrdr_app::DEFAULT_TAIL_RESUME_TURNS + 4;
+    let mut messages = vec![hrdr_agent::Message::system("sys")];
+    for turn in 0..total_turns {
+        messages.push(hrdr_agent::Message::user(format!("prompt turn {turn:02}")));
+        messages.push(hrdr_agent::Message::assistant(format!(
+            "reply turn {turn:02}\nline two of turn {turn:02}\nline three of turn {turn:02}"
+        )));
+    }
+    let saved = hrdr_app::SessionState {
+        name: "Long History".into(),
+        cwd: cwd_str.clone(),
+        model: "local://test-model".parse().unwrap(),
+        base_url: mock.base_url.clone(),
+        messages,
+        ..Default::default()
+    };
+    let outcome = hrdr_app::save_session(&saved, true).unwrap().unwrap();
+    let saved_id = outcome.id.clone();
+    drop(outcome);
+
+    // Write the sibling `<id>.jsonl` with `total_turns` Start/Text/End turns.
+    let jsonl_path = hrdr_app::session_transcript_path(&cwd_str, &saved_id);
+    let mut jsonl = String::new();
+    for turn in 0..total_turns {
+        let start = serde_json::json!({
+            "t": "start",
+            "model": "local://test-model",
+            "label": "main",
+            "prompt": format!("prompt turn {turn:02}"),
+            "ts": 1_700_000_000u64 + turn as u64,
+        });
+        let text = serde_json::json!({
+            "t": "text",
+            "chunk": format!("reply turn {turn:02}\nline two of turn {turn:02}\nline three of turn {turn:02}"),
+        });
+        let end = serde_json::json!({
+            "t": "end",
+            "status": "ok",
+            "bytes": 64,
+            "ts": 1_700_000_100u64 + turn as u64,
+        });
+        jsonl.push_str(&start.to_string());
+        jsonl.push('\n');
+        jsonl.push_str(&text.to_string());
+        jsonl.push('\n');
+        jsonl.push_str(&end.to_string());
+        jsonl.push('\n');
+    }
+    std::fs::write(&jsonl_path, jsonl).unwrap();
+
+    let config = AgentConfig {
+        base_url: mock.base_url.clone(),
+        model: "local://test-model".parse().unwrap(),
+        cwd,
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: true,
+        ..Default::default()
+    };
+    let mut app = App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap();
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+
+    app.spawn_auto_resume();
+    let loaded_msg = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let msg = rx.recv().await.expect("turn channel closed");
+            match msg {
+                msg @ TurnMsg::AutoResumeLoaded { .. } => return msg,
+                other => app.on_turn_msg(other),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for AutoResumeLoaded");
+
+    app.on_turn_msg(loaded_msg);
+    app.sync_panes();
+
+    // Tail-first phase: only the newest `DEFAULT_TAIL_RESUME_TURNS` turns are
+    // present immediately (turns 4..12), while turns 0..4 have not been
+    // backfilled yet.
+    let initial_users: Vec<String> = app
+        .transcript()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::User(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        initial_users.len(),
+        hrdr_app::DEFAULT_TAIL_RESUME_TURNS,
+        "initial tail-first resume should load only the newest turns: {initial_users:?}"
+    );
+    assert_eq!(initial_users[0], "prompt turn 04");
+    assert_eq!(
+        initial_users.last().map(String::as_str),
+        Some("prompt turn 11")
+    );
+
+    // Render and scroll up 4 rows from the bottom so we can verify viewport
+    // preservation across the backfill.
+    let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    assert!(
+        app.max_scroll >= 4,
+        "expected scrollable tail viewport, got max_scroll={}",
+        app.max_scroll
+    );
+    app.scroll_offset = 4;
+    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    let before_max_scroll = app.max_scroll;
+    let before_rows: Vec<String> = {
+        let buf = term.backend().buffer();
+        let rect = app.transcript_rect;
+        (rect.y..rect.y + rect.h)
+            .map(|y| {
+                (rect.x..rect.x + rect.w)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    };
+
+    // Bumping `auto_resume_generation` after adoption (e.g. submitting a
+    // follow-up prompt or running `/cwd`) must NOT drop an in-flight prefix
+    // backfill for the already-adopted session.
+    app.cancel_pending_auto_resume();
+
+    // Receive and apply the background prefix backfill.
+    let backfill_msg = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let msg = rx.recv().await.expect("turn channel closed");
+            match msg {
+                msg @ TurnMsg::TranscriptBackfill { .. } => return msg,
+                other => app.on_turn_msg(other),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for TranscriptBackfill");
+    let backfill_generation = match &backfill_msg {
+        TurnMsg::TranscriptBackfill { generation, .. } => *generation,
+        _ => unreachable!(),
+    };
+
+    let rev_before = app.transcript_view_revision;
+    app.on_turn_msg(backfill_msg);
+    app.sync_panes();
+    assert!(
+        app.transcript_view_revision > rev_before,
+        "TranscriptBackfill must bump transcript_view_revision"
+    );
+
+    let all_users: Vec<String> = app
+        .transcript()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::User(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(all_users.len(), total_turns);
+    assert_eq!(all_users[0], "prompt turn 00");
+    assert_eq!(all_users[4], "prompt turn 04");
+    assert_eq!(all_users[total_turns - 1], "prompt turn 11");
+
+    // Re-render and verify zero viewport jump: scroll_offset stays 4,
+    // max_scroll grew for the prepended history, and the visible transcript
+    // rows are identical.
+    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    assert_eq!(
+        app.scroll_offset, 4,
+        "backfill must preserve scroll_offset without jumping"
+    );
+    assert!(
+        app.max_scroll > before_max_scroll,
+        "backfill must increase max_scroll (before={before_max_scroll}, after={})",
+        app.max_scroll
+    );
+    let after_rows: Vec<String> = {
+        let buf = term.backend().buffer();
+        let rect = app.transcript_rect;
+        (rect.y..rect.y + rect.h)
+            .map(|y| {
+                (rect.x..rect.x + rect.w)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    };
+    assert_eq!(
+        after_rows, before_rows,
+        "visible transcript rows must not shift when older history is backfilled"
+    );
+
+    // Stale backfill arriving after `/new` (`clear_all`) must be discarded.
+    app.clear_all();
+    let fresh_len = app.transcript().len();
+    app.on_turn_msg(TurnMsg::TranscriptBackfill {
+        generation: backfill_generation,
+        session_id: saved_id,
+        older_entries: vec![Entry::user("stale older turn")],
+    });
+    assert_eq!(
+        app.transcript().len(),
+        fresh_len,
+        "stale TranscriptBackfill after /new must be discarded"
+    );
+    assert!(
+        !app.transcript()
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::User(s) if s == "stale older turn"))
+    );
 }
