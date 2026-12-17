@@ -20,6 +20,7 @@
 extern crate hrdr_test_support;
 
 mod headless_messaging;
+mod hub_cli;
 mod logging;
 mod peer_cli;
 
@@ -578,6 +579,9 @@ enum Command {
     /// List available models, as `provider://model`, across every provider this
     /// machine is set up for.
     Models,
+    /// Run the central remote-control hub server (`Noise IK` node listener +
+    /// HTTP/SSE client API).
+    Hub(hub_cli::HubArgs),
     /// Cross-harness peer messaging helpers and stdio MCP adapter (internal).
     #[command(name = "__peer", hide = true)]
     Peer(peer_cli::PeerArgs),
@@ -974,8 +978,11 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Cross-harness peer messaging subcommands (`hrdr __peer ...`) operate on
-    // the local IPC bus / remote peer transport without LLM provider setup.
+    // Central remote-control hub (`hrdr hub`) and cross-harness peer messaging
+    // subcommands (`hrdr __peer ...`) run without LLM provider setup.
+    if let Some(Command::Hub(args)) = cli.command {
+        return hub_cli::run(args).await;
+    }
     if let Some(Command::Peer(args)) = cli.command {
         return peer_cli::run(args).await;
     }
@@ -1348,7 +1355,9 @@ async fn main() -> Result<()> {
             run_headless(config, prompt.join(" "), json, quiet).await
         }
         Some(Command::Models) => list_models(config).await,
-        Some(Command::Peer(_)) => unreachable!("handled before provider setup"),
+        Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
+            unreachable!("handled before provider setup")
+        }
         // Trailing words are a command for the TUI to run at startup — the same
         // line the input box would take. Joined, so `hrdr /model gpt-5` and
         // `hrdr "/model gpt-5"` mean the same thing.

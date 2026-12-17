@@ -1,0 +1,1850 @@
+//! Central remote-control hub server (`hrdr hub`): Noise IK node listener,
+//! multi-machine session registry with bounded replay ring buffers, and
+//! HTTP/1.1 + SSE client API.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rand::RngExt as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{interval, timeout};
+
+use super::client::HUB_IO_DEADLINE;
+use super::protocol::{
+    HubCapabilities, HubCommand, HubEvent, HubEventEnvelope, HubFrame, HubRunState,
+    HubSessionRegistration, SignedHubCommand, noise_accept_node, read_hub_frame_unbounded,
+    write_hub_frame,
+};
+use crate::messaging::identity::{InstallKey, NoiseKeypair, fingerprint_from_bytes, unix_now_secs};
+use crate::messaging::peers::{PeerConfig, decode_noise_public_key};
+
+/// Default TCP address for inbound Noise IK node connections.
+pub const DEFAULT_HUB_LISTEN_ADDR: &str = "127.0.0.1:45850";
+
+/// Default TCP address for the hub HTTP/1.1 + SSE client API.
+pub const DEFAULT_HUB_HTTP_LISTEN_ADDR: &str = "127.0.0.1:45851";
+
+/// Maximum number of recent [`HubEventEnvelope`]s retained per session for SSE
+/// catch-up replay.
+pub const HUB_SERVER_REPLAY_CAPACITY: usize = 500;
+
+/// Maximum number of disconnected (`offline`) sessions retained in the registry
+/// before evicting the oldest offline entry.
+pub const HUB_MAX_OFFLINE_SESSIONS: usize = 128;
+
+/// Capacity of each session's live [`broadcast`] channel for SSE subscribers.
+pub const HUB_BROADCAST_CAPACITY: usize = 256;
+
+/// Interval between SSE keepalive comments (`: keepalive\n\n`).
+pub const HUB_SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Maximum time an HTTP command endpoint waits for a node's `CommandAck`.
+pub const HUB_COMMAND_ACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Maximum HTTP request header block size in bytes.
+const HUB_HTTP_HEADER_MAX_BYTES: usize = 16 * 1024;
+
+/// Maximum HTTP request body size in bytes.
+const HUB_HTTP_BODY_MAX_BYTES: usize = 1024 * 1024;
+
+/// Maximum time to wait for an HTTP client to finish sending request headers or body.
+const HUB_HTTP_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Maximum time allowed for a connecting node to finish the Noise IK handshake.
+const HUB_NODE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Client authentication mode for the hub's HTTP/SSE API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubHttpAuth {
+    /// Require `Authorization: Bearer <token>` or `?token=<token>` (for browser
+    /// `EventSource` SSE streams), verified in constant time.
+    Bearer(String),
+    /// Trust Tailscale's reverse-proxy identity header (`Tailscale-User-Login`),
+    /// optionally restricted to a specific Tailscale login. Intended for
+    /// loopback behind `tailscale serve`.
+    Tailscale { allowed_user: Option<String> },
+}
+
+/// Configuration for starting a [`HubServer`].
+#[derive(Debug, Clone)]
+pub struct HubServerConfig {
+    /// TCP address for inbound Noise IK node connections.
+    pub node_listen_addr: SocketAddr,
+    /// TCP address for the HTTP/1.1 + SSE client API.
+    pub http_listen_addr: SocketAddr,
+    /// Client authentication mode for the HTTP/SSE API.
+    pub http_auth: HubHttpAuth,
+    /// Optional allowlist of remote node Noise static key fingerprints
+    /// (`sha256:<hex>` of the node's 32-byte X25519 Noise static public key).
+    /// When `Some`, nodes not in this set are refused during Noise IK handshake.
+    pub allowed_node_fingerprints: Option<HashSet<String>>,
+}
+
+impl HubServerConfig {
+    /// Build a [`HubServerConfig`] with no node allowlist restriction.
+    pub fn new(
+        node_listen_addr: SocketAddr,
+        http_listen_addr: SocketAddr,
+        http_auth: HubHttpAuth,
+    ) -> Self {
+        Self {
+            node_listen_addr,
+            http_listen_addr,
+            http_auth,
+            allowed_node_fingerprints: None,
+        }
+    }
+
+    /// Populate `allowed_node_fingerprints` from paired `[[peers]]` entries
+    /// whose `noise_public_key` decodes cleanly.
+    pub fn allow_peers(&mut self, peers: &[PeerConfig]) {
+        let set = self
+            .allowed_node_fingerprints
+            .get_or_insert_with(HashSet::new);
+        for peer in peers {
+            if let Ok(Some(noise_pk)) = peer.decode_noise_public_key() {
+                set.insert(fingerprint_from_bytes(&noise_pk));
+            }
+        }
+    }
+}
+
+/// Parse a node allowlist entry given as either a `sha256:<64-hex>` Noise key
+/// fingerprint or a base64-encoded 32-byte X25519 Noise static public key.
+pub fn parse_node_allow_entry(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed.strip_prefix("sha256:") {
+        if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(format!("sha256:{}", hex.to_ascii_lowercase()));
+        }
+        return Err(format!(
+            "invalid sha256 fingerprint {trimmed:?}: expected 64 hex characters after sha256:"
+        ));
+    }
+    let noise_pk = decode_noise_public_key(trimmed)?;
+    Ok(fingerprint_from_bytes(&noise_pk))
+}
+
+/// Generate a cryptographically random 32-byte hex bearer token (64 hex chars).
+pub fn generate_hub_bearer_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill(&mut bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in bytes {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn generate_request_id() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill(&mut bytes);
+    let mut hex = String::with_capacity(32);
+    for byte in bytes {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Public session snapshot returned by `GET /api/sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubSessionSummary {
+    pub session_id: String,
+    pub session_name: String,
+    pub machine: String,
+    pub cwd: String,
+    pub provider: String,
+    pub model: String,
+    pub run_state: HubRunState,
+    pub connected: bool,
+    pub last_seen_ts: u64,
+    pub capabilities: HubCapabilities,
+    pub event_count: usize,
+}
+
+/// Response returned by command dispatch endpoints (`POST /api/sessions/:id/...`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubCommandAckResponse {
+    pub request_id: String,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+struct HubSessionRecord {
+    registration: HubSessionRegistration,
+    #[allow(dead_code)]
+    node_fingerprint: String,
+    connected: bool,
+    last_seen_ts: u64,
+    connection_id: u64,
+    replay: VecDeque<HubEventEnvelope>,
+    events_tx: broadcast::Sender<HubEventEnvelope>,
+    command_tx: Option<mpsc::UnboundedSender<SignedHubCommand>>,
+}
+
+impl HubSessionRecord {
+    fn summary(&self) -> HubSessionSummary {
+        HubSessionSummary {
+            session_id: self.registration.session_id.clone(),
+            session_name: self.registration.session_name.clone(),
+            machine: self.registration.machine.clone(),
+            cwd: self.registration.cwd.clone(),
+            provider: self.registration.provider.clone(),
+            model: self.registration.model.clone(),
+            run_state: self.registration.run_state,
+            connected: self.connected,
+            last_seen_ts: self.last_seen_ts,
+            capabilities: self.registration.capabilities,
+            event_count: self.replay.len(),
+        }
+    }
+}
+
+struct PendingAck {
+    connection_id: u64,
+    tx: oneshot::Sender<HubCommandAckResponse>,
+}
+
+struct HubServerState {
+    install_key: InstallKey,
+    hub_noise_keypair: NoiseKeypair,
+    http_auth: HubHttpAuth,
+    allowed_node_fingerprints: Option<HashSet<String>>,
+    sessions: Mutex<HashMap<String, HubSessionRecord>>,
+    pending_acks: Mutex<HashMap<String, PendingAck>>,
+    next_connection_id: AtomicU64,
+}
+
+impl HubServerState {
+    fn register_session(
+        &self,
+        reg: HubSessionRegistration,
+        node_fingerprint: &str,
+        connection_id: u64,
+        command_tx: mpsc::UnboundedSender<SignedHubCommand>,
+    ) {
+        let now = unix_now_secs();
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(existing) = sessions.get_mut(&reg.session_id) {
+            existing.registration = reg;
+            existing.node_fingerprint = node_fingerprint.to_string();
+            existing.connected = true;
+            existing.last_seen_ts = now;
+            existing.connection_id = connection_id;
+            existing.command_tx = Some(command_tx);
+        } else {
+            let (events_tx, _) = broadcast::channel(HUB_BROADCAST_CAPACITY);
+            let session_id = reg.session_id.clone();
+            sessions.insert(
+                session_id,
+                HubSessionRecord {
+                    registration: reg,
+                    node_fingerprint: node_fingerprint.to_string(),
+                    connected: true,
+                    last_seen_ts: now,
+                    connection_id,
+                    replay: VecDeque::with_capacity(HUB_SERVER_REPLAY_CAPACITY),
+                    events_tx,
+                    command_tx: Some(command_tx),
+                },
+            );
+        }
+    }
+
+    fn record_heartbeat(&self, session_id: &str, run_state: HubRunState, connection_id: u64) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(record) = sessions.get_mut(session_id)
+            && record.connection_id == connection_id
+        {
+            record.registration.run_state = run_state;
+            record.last_seen_ts = unix_now_secs();
+        }
+    }
+
+    fn record_event(&self, env: HubEventEnvelope, connection_id: u64) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(record) = sessions.get_mut(&env.session_id)
+            && record.connection_id == connection_id
+        {
+            record.last_seen_ts = unix_now_secs();
+            if let HubEvent::StatusUpdate { run_state, .. } = &env.event {
+                record.registration.run_state = *run_state;
+            }
+            // Deduplicate replayed events if the node reconnects and resends its buffer.
+            if record
+                .replay
+                .iter()
+                .any(|existing| existing.seq == env.seq && existing.ts == env.ts)
+            {
+                return;
+            }
+            if record.replay.len() >= HUB_SERVER_REPLAY_CAPACITY {
+                record.replay.pop_front();
+            }
+            record.replay.push_back(env.clone());
+            let _ = record.events_tx.send(env);
+        }
+    }
+
+    fn resolve_ack(&self, request_id: String, ok: bool, error: Option<String>, connection_id: u64) {
+        let pending = {
+            let mut map = self.pending_acks.lock().unwrap();
+            if map
+                .get(&request_id)
+                .is_some_and(|entry| entry.connection_id == connection_id)
+            {
+                map.remove(&request_id)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = pending {
+            let _ = entry.tx.send(HubCommandAckResponse {
+                request_id,
+                ok,
+                error,
+            });
+        }
+    }
+
+    fn mark_connection_offline(&self, session_id: &str, connection_id: u64) {
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            if let Some(record) = sessions.get_mut(session_id)
+                && record.connection_id == connection_id
+            {
+                record.connected = false;
+                record.registration.run_state = HubRunState::Offline;
+                record.command_tx = None;
+                record.last_seen_ts = unix_now_secs();
+            }
+            evict_excess_offline_sessions(&mut sessions);
+        }
+
+        // Fail any in-flight command acks awaiting this disconnected link immediately.
+        let mut pending = self.pending_acks.lock().unwrap();
+        pending.retain(|_, entry| entry.connection_id != connection_id);
+    }
+
+    fn list_sessions(&self) -> Vec<HubSessionSummary> {
+        let sessions = self.sessions.lock().unwrap();
+        let mut summaries: Vec<HubSessionSummary> =
+            sessions.values().map(HubSessionRecord::summary).collect();
+        summaries.sort_by(|a, b| {
+            b.connected
+                .cmp(&a.connected)
+                .then_with(|| b.last_seen_ts.cmp(&a.last_seen_ts))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        summaries
+    }
+}
+
+fn evict_excess_offline_sessions(sessions: &mut HashMap<String, HubSessionRecord>) {
+    loop {
+        let offline_count = sessions.values().filter(|r| !r.connected).count();
+        if offline_count <= HUB_MAX_OFFLINE_SESSIONS {
+            break;
+        }
+        let oldest_key = sessions
+            .iter()
+            .filter(|(_, r)| !r.connected)
+            .min_by(|(id_a, a), (id_b, b)| {
+                a.last_seen_ts
+                    .cmp(&b.last_seen_ts)
+                    .then_with(|| id_a.cmp(id_b))
+            })
+            .map(|(id, _)| id.clone());
+        match oldest_key {
+            Some(key) => {
+                sessions.remove(&key);
+            }
+            None => break,
+        }
+    }
+}
+
+struct AbortTaskOnDrop(Option<JoinHandle<()>>);
+
+impl Drop for AbortTaskOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Factory namespace for starting a [`HubServerHandle`].
+pub struct HubServer;
+
+impl HubServer {
+    /// Bind the Noise IK node listener and HTTP/1.1 + SSE client API listener
+    /// and spawn their accept loops.
+    pub async fn start(
+        install_key: InstallKey,
+        config: HubServerConfig,
+    ) -> io::Result<HubServerHandle> {
+        match &config.http_auth {
+            HubHttpAuth::Bearer(tok) if tok.trim().is_empty() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "hub bearer token must not be empty",
+                ));
+            }
+            HubHttpAuth::Tailscale { .. } if !config.http_listen_addr.ip().is_loopback() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "tailscale auth requires a loopback http_listen_addr",
+                ));
+            }
+            _ => {}
+        }
+
+        let node_listener = TcpListener::bind(config.node_listen_addr).await?;
+        let node_addr = node_listener.local_addr()?;
+
+        let http_listener = TcpListener::bind(config.http_listen_addr).await?;
+        let http_addr = http_listener.local_addr()?;
+
+        let hub_fingerprint = install_key.fingerprint();
+        let hub_public_key_b64 = install_key.public_key_b64();
+        let hub_noise_keypair = install_key.noise_keypair();
+        let hub_noise_public_key_b64 = hub_noise_keypair.public_key_b64();
+
+        let state = Arc::new(HubServerState {
+            install_key,
+            hub_noise_keypair,
+            http_auth: config.http_auth,
+            allowed_node_fingerprints: config.allowed_node_fingerprints,
+            sessions: Mutex::new(HashMap::new()),
+            pending_acks: Mutex::new(HashMap::new()),
+            next_connection_id: AtomicU64::new(1),
+        });
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let node_state = Arc::clone(&state);
+        let node_shutdown = shutdown_rx.clone();
+        let node_accept_task = AbortTaskOnDrop(Some(tokio::spawn(async move {
+            node_accept_loop(node_listener, node_state, node_shutdown).await;
+        })));
+
+        let http_state = Arc::clone(&state);
+        let http_shutdown = shutdown_rx;
+        let http_accept_task = AbortTaskOnDrop(Some(tokio::spawn(async move {
+            http_accept_loop(http_listener, http_state, http_shutdown).await;
+        })));
+
+        Ok(HubServerHandle {
+            node_addr,
+            http_addr,
+            hub_fingerprint,
+            hub_public_key_b64,
+            hub_noise_public_key_b64,
+            shutdown_tx,
+            _node_accept_task: node_accept_task,
+            _http_accept_task: http_accept_task,
+        })
+    }
+}
+
+/// Handle to a running [`HubServer`].
+///
+/// Dropping this handle signals shutdown to all active node and HTTP/SSE
+/// connections and aborts both listener accept loops.
+pub struct HubServerHandle {
+    node_addr: SocketAddr,
+    http_addr: SocketAddr,
+    hub_fingerprint: String,
+    hub_public_key_b64: String,
+    hub_noise_public_key_b64: String,
+    shutdown_tx: watch::Sender<bool>,
+    _node_accept_task: AbortTaskOnDrop,
+    _http_accept_task: AbortTaskOnDrop,
+}
+
+impl HubServerHandle {
+    /// Bound socket address of the Noise IK node listener.
+    pub fn node_addr(&self) -> SocketAddr {
+        self.node_addr
+    }
+
+    /// Bound socket address of the HTTP/1.1 + SSE client API listener.
+    pub fn http_addr(&self) -> SocketAddr {
+        self.http_addr
+    }
+
+    /// SHA-256 fingerprint (`sha256:<hex>`) of the hub's Ed25519 [`InstallKey`].
+    pub fn hub_fingerprint(&self) -> &str {
+        &self.hub_fingerprint
+    }
+
+    /// Base64-encoded 32-byte Ed25519 public key of the hub.
+    pub fn hub_public_key_b64(&self) -> &str {
+        &self.hub_public_key_b64
+    }
+
+    /// Base64-encoded 32-byte X25519 Noise static public key of the hub.
+    pub fn hub_noise_public_key_b64(&self) -> &str {
+        &self.hub_noise_public_key_b64
+    }
+}
+
+impl Drop for HubServerHandle {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Noise IK node listener
+// ---------------------------------------------------------------------------
+
+async fn node_accept_loop(
+    listener: TcpListener,
+    state: Arc<HubServerState>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            accepted = listener.accept() => {
+                let Ok((stream, _peer)) = accepted else {
+                    continue;
+                };
+                let _ = stream.set_nodelay(true);
+                let conn_state = Arc::clone(&state);
+                let conn_shutdown = shutdown_rx.clone();
+                tokio::spawn(async move {
+                    handle_node_connection(stream, conn_state, conn_shutdown).await;
+                });
+            }
+        }
+    }
+}
+
+async fn handle_node_connection(
+    stream: TcpStream,
+    state: Arc<HubServerState>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let allowed = state.allowed_node_fingerprints.as_ref();
+    let Ok((noise_stream, remote_static)) = noise_accept_node(
+        stream,
+        &state.hub_noise_keypair,
+        |remote_pk| match allowed {
+            None => true,
+            Some(set) => set.contains(&fingerprint_from_bytes(remote_pk)),
+        },
+        HUB_NODE_HANDSHAKE_TIMEOUT,
+    )
+    .await
+    else {
+        return;
+    };
+
+    let node_fingerprint = fingerprint_from_bytes(&remote_static);
+    let connection_id = state.next_connection_id.fetch_add(1, Ordering::Relaxed);
+    let (mut reader, mut writer) = noise_stream.into_split();
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SignedHubCommand>();
+
+    // Dedicated writer task so outbound commands never cancel in-flight reads.
+    let mut writer_shutdown = shutdown_rx.clone();
+    let writer_guard = AbortTaskOnDrop(Some(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = writer_shutdown.changed() => {
+                    if *writer_shutdown.borrow() {
+                        break;
+                    }
+                }
+                maybe_cmd = cmd_rx.recv() => {
+                    let Some(cmd) = maybe_cmd else {
+                        break;
+                    };
+                    if write_hub_frame(&mut writer, &HubFrame::Command(cmd), HUB_IO_DEADLINE)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    })));
+
+    let mut active_session_id: Option<String> = None;
+
+    loop {
+        let frame = tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            res = read_hub_frame_unbounded(&mut reader) => match res {
+                Ok(frame) => frame,
+                Err(_) => break,
+            },
+        };
+
+        match frame {
+            HubFrame::Register(reg) => {
+                if reg.session_id.trim().is_empty() {
+                    continue;
+                }
+                let sid = reg.session_id.clone();
+                if let Some(prev_sid) = active_session_id.as_deref()
+                    && prev_sid != sid
+                {
+                    state.mark_connection_offline(prev_sid, connection_id);
+                }
+                state.register_session(reg, &node_fingerprint, connection_id, cmd_tx.clone());
+                active_session_id = Some(sid);
+            }
+            HubFrame::Heartbeat {
+                session_id,
+                run_state,
+                ts: _,
+            } => {
+                state.record_heartbeat(&session_id, run_state, connection_id);
+            }
+            HubFrame::Event(env) => {
+                state.record_event(env, connection_id);
+            }
+            HubFrame::CommandAck {
+                request_id,
+                ok,
+                error,
+            } => {
+                state.resolve_ack(request_id, ok, error, connection_id);
+            }
+            HubFrame::Command(_) => {
+                // Nodes do not issue hub commands; ignore defensively.
+            }
+        }
+    }
+
+    drop(writer_guard);
+    if let Some(sid) = active_session_id {
+        state.mark_connection_offline(&sid, connection_id);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP/1.1 + SSE API listener
+// ---------------------------------------------------------------------------
+
+async fn http_accept_loop(
+    listener: TcpListener,
+    state: Arc<HubServerState>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            accepted = listener.accept() => {
+                let Ok((stream, _peer)) = accepted else {
+                    continue;
+                };
+                let _ = stream.set_nodelay(true);
+                let conn_state = Arc::clone(&state);
+                let conn_shutdown = shutdown_rx.clone();
+                tokio::spawn(async move {
+                    let _ = handle_http_connection(stream, conn_state, conn_shutdown).await;
+                });
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptRequest {
+    text: String,
+    #[serde(default)]
+    steer: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskReplyRequest {
+    #[serde(default)]
+    option: Option<usize>,
+    #[serde(default)]
+    chat_about_it: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalReplyRequest {
+    approved: bool,
+}
+
+enum Route {
+    Health,
+    Sessions,
+    SessionStream {
+        session_id: String,
+    },
+    SessionPrompt {
+        session_id: String,
+    },
+    SessionCancel {
+        session_id: String,
+    },
+    SessionAsk {
+        session_id: String,
+        request_id: String,
+    },
+    SessionApproval {
+        session_id: String,
+        request_id: String,
+    },
+}
+
+fn match_route(path: &str) -> Result<Option<Route>, ()> {
+    if path == "/api/health" {
+        return Ok(Some(Route::Health));
+    }
+    if path == "/api/sessions" {
+        return Ok(Some(Route::Sessions));
+    }
+    let Some(rest) = path.strip_prefix("/api/sessions/") else {
+        return Ok(None);
+    };
+    let segments: Vec<&str> = rest.split('/').collect();
+    match segments.as_slice() {
+        [raw_id, "stream"] if !raw_id.is_empty() => Ok(Some(Route::SessionStream {
+            session_id: percent_decode(raw_id)?,
+        })),
+        [raw_id, "prompt"] if !raw_id.is_empty() => Ok(Some(Route::SessionPrompt {
+            session_id: percent_decode(raw_id)?,
+        })),
+        [raw_id, "cancel"] if !raw_id.is_empty() => Ok(Some(Route::SessionCancel {
+            session_id: percent_decode(raw_id)?,
+        })),
+        [raw_id, "ask", raw_req] if !raw_id.is_empty() && !raw_req.is_empty() => {
+            Ok(Some(Route::SessionAsk {
+                session_id: percent_decode(raw_id)?,
+                request_id: percent_decode(raw_req)?,
+            }))
+        }
+        [raw_id, "approval", raw_req] if !raw_id.is_empty() && !raw_req.is_empty() => {
+            Ok(Some(Route::SessionApproval {
+                session_id: percent_decode(raw_id)?,
+                request_id: percent_decode(raw_req)?,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+async fn handle_http_connection(
+    mut stream: TcpStream,
+    state: Arc<HubServerState>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 4096];
+
+    let header_end = match timeout(HUB_HTTP_READ_TIMEOUT, async {
+        loop {
+            if let Some(pos) = find_header_end(&buf) {
+                if pos + 4 > HUB_HTTP_HEADER_MAX_BYTES {
+                    return Ok(None);
+                }
+                return Ok(Some(pos));
+            }
+            if buf.len() > HUB_HTTP_HEADER_MAX_BYTES {
+                return Ok(None);
+            }
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "eof before headers",
+                ));
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+    })
+    .await
+    {
+        Ok(Ok(Some(pos))) => pos,
+        Ok(Ok(None)) => {
+            send_json_error(
+                &mut stream,
+                431,
+                "Request Header Fields Too Large",
+                "request headers exceed size limit",
+            )
+            .await?;
+            return Ok(());
+        }
+        Ok(Err(_)) | Err(_) => return Ok(()),
+    };
+
+    let Ok(header_text) = std::str::from_utf8(&buf[..header_end]) else {
+        send_json_error(&mut stream, 400, "Bad Request", "invalid utf-8 headers").await?;
+        return Ok(());
+    };
+
+    let mut lines = header_text.split("\r\n");
+    let Some(request_line) = lines.next() else {
+        send_json_error(&mut stream, 400, "Bad Request", "missing request line").await?;
+        return Ok(());
+    };
+    let mut req_parts = request_line.split_whitespace();
+    let (Some(method), Some(raw_target), Some(_version)) =
+        (req_parts.next(), req_parts.next(), req_parts.next())
+    else {
+        send_json_error(&mut stream, 400, "Bad Request", "malformed request line").await?;
+        return Ok(());
+    };
+
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (raw_target, None),
+    };
+
+    let mut authorization: Option<&str> = None;
+    let mut tailscale_user_login: Option<&str> = None;
+    let mut content_length: Option<usize> = None;
+    let mut has_transfer_encoding = false;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value);
+            } else if name.eq_ignore_ascii_case("tailscale-user-login") {
+                tailscale_user_login = Some(value);
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                has_transfer_encoding = true;
+            } else if name.eq_ignore_ascii_case("content-length") {
+                let Ok(len) = value.parse::<usize>() else {
+                    send_json_error(&mut stream, 400, "Bad Request", "invalid Content-Length")
+                        .await?;
+                    return Ok(());
+                };
+                if let Some(prev) = content_length
+                    && prev != len
+                {
+                    send_json_error(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        "conflicting Content-Length headers",
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                content_length = Some(len);
+            }
+        }
+    }
+
+    if has_transfer_encoding {
+        send_json_error(
+            &mut stream,
+            501,
+            "Not Implemented",
+            "Transfer-Encoding is not supported",
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let route = match match_route(path) {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            send_json_error(&mut stream, 404, "Not Found", "not found").await?;
+            return Ok(());
+        }
+        Err(()) => {
+            send_json_error(&mut stream, 400, "Bad Request", "invalid percent-encoding").await?;
+            return Ok(());
+        }
+    };
+
+    // `/api/health` is intentionally lightweight and unauthenticated (no secrets/sessions).
+    if matches!(route, Route::Health) {
+        if method != "GET" {
+            send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed").await?;
+            return Ok(());
+        }
+        send_json_response(&mut stream, 200, "OK", &json!({ "ok": true })).await?;
+        return Ok(());
+    }
+
+    let query_token = query.and_then(|q| extract_query_param(q, "token"));
+    if !is_http_authorized(
+        &state.http_auth,
+        authorization,
+        query_token.as_deref(),
+        tailscale_user_login,
+    ) {
+        send_json_error(&mut stream, 401, "Unauthorized", "unauthorized").await?;
+        return Ok(());
+    }
+
+    let expected_method = match route {
+        Route::Health | Route::Sessions | Route::SessionStream { .. } => "GET",
+        Route::SessionPrompt { .. }
+        | Route::SessionCancel { .. }
+        | Route::SessionAsk { .. }
+        | Route::SessionApproval { .. } => "POST",
+    };
+    if method != expected_method {
+        send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed").await?;
+        return Ok(());
+    }
+
+    let body = if method == "POST" {
+        let content_len = content_length.unwrap_or(0);
+        if content_len > HUB_HTTP_BODY_MAX_BYTES {
+            send_json_error(
+                &mut stream,
+                413,
+                "Payload Too Large",
+                "request body exceeds size limit",
+            )
+            .await?;
+            return Ok(());
+        }
+        let body_start = header_end + 4;
+        let mut body = buf[body_start..].to_vec();
+        if body.len() > content_len {
+            body.truncate(content_len);
+        }
+        let read_res = timeout(HUB_HTTP_READ_TIMEOUT, async {
+            while body.len() < content_len {
+                let remaining = content_len - body.len();
+                let to_read = remaining.min(chunk.len());
+                let n = stream.read(&mut chunk[..to_read]).await?;
+                if n == 0 {
+                    return Ok(false);
+                }
+                body.extend_from_slice(&chunk[..n]);
+            }
+            Ok::<bool, io::Error>(true)
+        })
+        .await;
+        match read_res {
+            Ok(Ok(true)) => body,
+            _ => {
+                send_json_error(&mut stream, 400, "Bad Request", "incomplete request body").await?;
+                return Ok(());
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    match route {
+        Route::Health => unreachable!("handled above"),
+        Route::Sessions => {
+            let summaries = state.list_sessions();
+            let value = serde_json::to_value(&summaries)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            send_json_response(&mut stream, 200, "OK", &value).await
+        }
+        Route::SessionStream { session_id } => {
+            serve_sse_stream(&mut stream, &state, &session_id, shutdown_rx).await
+        }
+        Route::SessionPrompt { session_id } => {
+            let req: PromptRequest = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(err) => {
+                    return send_json_error(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!("invalid prompt body: {err}"),
+                    )
+                    .await;
+                }
+            };
+            if req.text.trim().is_empty() {
+                return send_json_error(&mut stream, 400, "Bad Request", "text must not be empty")
+                    .await;
+            }
+            let cmd = if req.steer {
+                HubCommand::Steer { text: req.text }
+            } else {
+                HubCommand::Prompt { text: req.text }
+            };
+            dispatch_http_command(&mut stream, &state, &session_id, cmd).await
+        }
+        Route::SessionCancel { session_id } => {
+            dispatch_http_command(&mut stream, &state, &session_id, HubCommand::Cancel).await
+        }
+        Route::SessionAsk {
+            session_id,
+            request_id,
+        } => {
+            let req: AskReplyRequest = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(err) => {
+                    return send_json_error(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!("invalid ask reply body: {err}"),
+                    )
+                    .await;
+                }
+            };
+            let cmd = HubCommand::AskReply {
+                request_id,
+                option: req.option,
+                chat_about_it: req.chat_about_it,
+            };
+            dispatch_http_command(&mut stream, &state, &session_id, cmd).await
+        }
+        Route::SessionApproval {
+            session_id,
+            request_id,
+        } => {
+            let req: ApprovalReplyRequest = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(err) => {
+                    return send_json_error(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!("invalid approval reply body: {err}"),
+                    )
+                    .await;
+                }
+            };
+            let cmd = HubCommand::ApprovalReply {
+                request_id,
+                approved: req.approved,
+            };
+            dispatch_http_command(&mut stream, &state, &session_id, cmd).await
+        }
+    }
+}
+
+async fn serve_sse_stream(
+    stream: &mut TcpStream,
+    state: &HubServerState,
+    session_id: &str,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> io::Result<()> {
+    // Subscribe BEFORE snapshotting the replay ring buffer so no live event is
+    // missed in the gap between replay and broadcast streaming.
+    let snapshot_and_rx = {
+        let sessions = state.sessions.lock().unwrap();
+        sessions.get(session_id).map(|record| {
+            let rx = record.events_tx.subscribe();
+            let snapshot: Vec<HubEventEnvelope> = record.replay.iter().cloned().collect();
+            (snapshot, rx)
+        })
+    };
+    let Some((replay_snapshot, mut events_rx)) = snapshot_and_rx else {
+        send_json_error(stream, 404, "Not Found", "session not found").await?;
+        return Ok(());
+    };
+
+    let head = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: text/event-stream\r\n",
+        "Cache-Control: no-cache\r\n",
+        "Connection: close\r\n",
+        "X-Accel-Buffering: no\r\n",
+        "\r\n",
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.flush().await?;
+
+    let mut last_sent_seq: Option<u64> = None;
+    for env in replay_snapshot {
+        write_sse_event(stream, &env).await?;
+        last_sent_seq = Some(env.seq);
+    }
+
+    let mut keepalive = interval(HUB_SSE_KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Skip immediate first tick.
+    keepalive.tick().await;
+
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = keepalive.tick() => {
+                stream.write_all(b": keepalive\n\n").await?;
+                stream.flush().await?;
+            }
+            received = events_rx.recv() => match received {
+                Ok(env) => {
+                    if last_sent_seq.is_some_and(|seq| env.seq <= seq) {
+                        continue;
+                    }
+                    write_sse_event(stream, &env).await?;
+                    last_sent_seq = Some(env.seq);
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let note = format!(": lagged {skipped}\n\n");
+                    stream.write_all(note.as_bytes()).await?;
+                    stream.flush().await?;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn write_sse_event(stream: &mut TcpStream, env: &HubEventEnvelope) -> io::Result<()> {
+    let data = serde_json::to_string(env)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let frame = format!("id: {}\nevent: message\ndata: {data}\n\n", env.seq);
+    stream.write_all(frame.as_bytes()).await?;
+    stream.flush().await
+}
+
+async fn dispatch_http_command(
+    stream: &mut TcpStream,
+    state: &HubServerState,
+    session_id: &str,
+    command: HubCommand,
+) -> io::Result<()> {
+    let target = {
+        let sessions = state.sessions.lock().unwrap();
+        match sessions.get(session_id) {
+            None => Err((404, "Not Found", "session not found")),
+            Some(record) if !record.connected => Err((409, "Conflict", "session is offline")),
+            Some(record) => match record.command_tx.clone() {
+                Some(tx) => Ok((tx, record.connection_id)),
+                None => Err((409, "Conflict", "session is offline")),
+            },
+        }
+    };
+    let (cmd_tx, connection_id) = match target {
+        Ok(pair) => pair,
+        Err((status, reason, message)) => {
+            return send_json_error(stream, status, reason, message).await;
+        }
+    };
+
+    let request_id = generate_request_id();
+    let signed = SignedHubCommand::new_signed(
+        &state.install_key,
+        request_id.clone(),
+        unix_now_secs(),
+        session_id.to_string(),
+        command,
+    );
+
+    let (ack_tx, ack_rx) = oneshot::channel();
+    state.pending_acks.lock().unwrap().insert(
+        request_id.clone(),
+        PendingAck {
+            connection_id,
+            tx: ack_tx,
+        },
+    );
+
+    if cmd_tx.send(signed).is_err() {
+        state.pending_acks.lock().unwrap().remove(&request_id);
+        return send_json_error(stream, 409, "Conflict", "session is offline").await;
+    }
+
+    match timeout(HUB_COMMAND_ACK_TIMEOUT, ack_rx).await {
+        Ok(Ok(ack)) => {
+            let body = serde_json::to_value(&ack)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            send_json_response(stream, 200, "OK", &body).await
+        }
+        Ok(Err(_)) => {
+            state.pending_acks.lock().unwrap().remove(&request_id);
+            send_json_error(
+                stream,
+                409,
+                "Conflict",
+                "session disconnected before acknowledging command",
+            )
+            .await
+        }
+        Err(_) => {
+            state.pending_acks.lock().unwrap().remove(&request_id);
+            send_json_error(
+                stream,
+                504,
+                "Gateway Timeout",
+                "timed out waiting for session command acknowledgement",
+            )
+            .await
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Auth & HTTP helpers
+// ---------------------------------------------------------------------------
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_http_authorized(
+    auth: &HubHttpAuth,
+    authorization_header: Option<&str>,
+    query_token: Option<&str>,
+    tailscale_user_login: Option<&str>,
+) -> bool {
+    match auth {
+        HubHttpAuth::Bearer(expected) => {
+            if expected.is_empty() {
+                return false;
+            }
+            if let Some(value) = authorization_header
+                && let Some((scheme, provided)) = value.trim().split_once(' ')
+                && scheme.eq_ignore_ascii_case("bearer")
+            {
+                let provided = provided.trim();
+                if !provided.is_empty()
+                    && constant_time_eq(provided.as_bytes(), expected.as_bytes())
+                {
+                    return true;
+                }
+            }
+            if let Some(provided) = query_token
+                && !provided.is_empty()
+                && constant_time_eq(provided.as_bytes(), expected.as_bytes())
+            {
+                return true;
+            }
+            false
+        }
+        HubHttpAuth::Tailscale { allowed_user } => {
+            let Some(login) = tailscale_user_login
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return false;
+            };
+            match allowed_user.as_deref() {
+                None => true,
+                Some(expected) => constant_time_eq(login.as_bytes(), expected.as_bytes()),
+            }
+        }
+    }
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn extract_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+        {
+            return percent_decode(v).ok();
+        }
+    }
+    None
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> Result<String, ()> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(());
+            }
+            let hi = hex_nibble(bytes[i + 1]).ok_or(())?;
+            let lo = hex_nibble(bytes[i + 2]).ok_or(())?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+async fn send_json_error(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    message: &str,
+) -> io::Result<()> {
+    send_json_response(stream, status, reason, &json!({ "error": message })).await
+}
+
+async fn send_json_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    body: &Value,
+) -> io::Result<()> {
+    let bytes =
+        serde_json::to_vec(body).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(&bytes).await?;
+    stream.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncBufReadExt;
+    use tokio::time::sleep;
+
+    use super::*;
+    use crate::hub::client::{HubClient, HubClientConfig, HubConnectionStatus};
+
+    fn http_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build reqwest client")
+    }
+
+    fn loopback_addr() -> SocketAddr {
+        "127.0.0.1:0".parse().unwrap()
+    }
+
+    fn sample_registration(session_id: &str) -> HubSessionRegistration {
+        HubSessionRegistration {
+            session_id: session_id.to_string(),
+            session_name: "demo-session".to_string(),
+            machine: "devbox".to_string(),
+            cwd: "/tmp/demo".to_string(),
+            provider: "openai".to_string(),
+            model: "gpt-5".to_string(),
+            run_state: HubRunState::Idle,
+            capabilities: HubCapabilities::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn hub_server_registers_node_streams_sse_replay_and_dispatches_signed_prompt_and_cancel()
+    {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let token = generate_hub_bearer_token();
+
+        let server = HubServer::start(
+            hub_key,
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start hub server");
+
+        let client_cfg = HubClientConfig {
+            addr: server.node_addr().to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+        let mut node = HubClient::start(node_key, client_cfg, sample_registration("sess-e2e"));
+
+        // Wait until the outbound Noise IK client connects and registers.
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if node.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("node should connect to hub");
+
+        // Emit one event BEFORE opening SSE so it must arrive via replay.
+        node.send_event(HubEvent::TextDelta {
+            text: "replayed chunk".to_string(),
+        });
+
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+
+        // Poll GET /api/sessions until the session and its replayed event are visible.
+        let sessions = timeout(Duration::from_secs(5), async {
+            loop {
+                let resp = http
+                    .get(format!("{base_url}/api/sessions"))
+                    .header("Authorization", format!("Bearer {token}"))
+                    .send()
+                    .await
+                    .expect("GET /api/sessions");
+                assert_eq!(resp.status().as_u16(), 200);
+                let list: Vec<HubSessionSummary> = resp.json().await.expect("sessions json");
+                if let Some(first) = list.first()
+                    && first.session_id == "sess-e2e"
+                    && first.connected
+                    && first.event_count >= 1
+                {
+                    break list;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("registered session should appear in /api/sessions");
+
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].machine, "devbox");
+        assert_eq!(sessions[0].run_state, HubRunState::Idle);
+        assert_eq!(sessions[0].event_count, 1);
+
+        // Open raw TCP SSE stream using `?token=` query auth (just like browser EventSource).
+        let mut sse_stream = TcpStream::connect(server.http_addr())
+            .await
+            .expect("connect sse");
+        let sse_req = format!(
+            "GET /api/sessions/sess-e2e/stream?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        );
+        sse_stream
+            .write_all(sse_req.as_bytes())
+            .await
+            .expect("write sse request");
+        sse_stream.flush().await.expect("flush sse request");
+
+        let mut sse_reader = tokio::io::BufReader::new(sse_stream);
+        // Read response status + headers.
+        let mut status_line = String::new();
+        sse_reader
+            .read_line(&mut status_line)
+            .await
+            .expect("read status line");
+        assert!(status_line.starts_with("HTTP/1.1 200 OK"), "{status_line}");
+        let mut content_type = String::new();
+        loop {
+            let mut line = String::new();
+            sse_reader.read_line(&mut line).await.expect("read header");
+            if line == "\r\n" || line == "\n" || line.is_empty() {
+                break;
+            }
+            if line.to_ascii_lowercase().starts_with("content-type:") {
+                content_type = line;
+            }
+        }
+        assert!(
+            content_type.contains("text/event-stream"),
+            "expected text/event-stream, got {content_type:?}"
+        );
+
+        // Read first SSE event (replayed seq 1).
+        async fn read_next_sse_envelope(
+            reader: &mut tokio::io::BufReader<TcpStream>,
+        ) -> HubEventEnvelope {
+            let mut data_line = None;
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).await.expect("read sse line");
+                assert!(n > 0, "unexpected EOF on SSE stream");
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if let Some(json_str) = trimmed.strip_prefix("data: ") {
+                    data_line = Some(json_str.to_string());
+                } else if trimmed.is_empty()
+                    && let Some(raw) = data_line.take()
+                {
+                    return serde_json::from_str(&raw).expect("valid HubEventEnvelope JSON");
+                }
+            }
+        }
+
+        let replayed = timeout(
+            Duration::from_secs(5),
+            read_next_sse_envelope(&mut sse_reader),
+        )
+        .await
+        .expect("receive replayed SSE event");
+        assert_eq!(replayed.seq, 1);
+        assert_eq!(
+            replayed.event,
+            HubEvent::TextDelta {
+                text: "replayed chunk".to_string()
+            }
+        );
+
+        // Emit a second live event while SSE is open and verify it streams live.
+        node.send_event(HubEvent::TextDelta {
+            text: "live chunk".to_string(),
+        });
+        let live = timeout(
+            Duration::from_secs(5),
+            read_next_sse_envelope(&mut sse_reader),
+        )
+        .await
+        .expect("receive live SSE event");
+        assert_eq!(live.seq, 2);
+        assert_eq!(
+            live.event,
+            HubEvent::TextDelta {
+                text: "live chunk".to_string()
+            }
+        );
+
+        // Dispatch POST /api/sessions/sess-e2e/prompt -> verified command + 200 OK ack.
+        let prompt_resp = http
+            .post(format!("{base_url}/api/sessions/sess-e2e/prompt"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "run cargo test", "steer": false }))
+            .send()
+            .await
+            .expect("POST prompt");
+        assert_eq!(prompt_resp.status().as_u16(), 200);
+        let prompt_ack: HubCommandAckResponse = prompt_resp.json().await.expect("prompt ack json");
+        assert!(prompt_ack.ok);
+        assert_eq!(prompt_ack.error, None);
+
+        let received_prompt = timeout(Duration::from_secs(5), node.recv_command())
+            .await
+            .expect("node receives prompt command")
+            .expect("command channel open");
+        assert_eq!(received_prompt.request_id, prompt_ack.request_id);
+        assert_eq!(
+            received_prompt.command,
+            HubCommand::Prompt {
+                text: "run cargo test".to_string()
+            }
+        );
+
+        // Dispatch POST /api/sessions/sess-e2e/cancel -> verified command + 200 OK ack.
+        let cancel_resp = http
+            .post(format!("{base_url}/api/sessions/sess-e2e/cancel"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("POST cancel");
+        assert_eq!(cancel_resp.status().as_u16(), 200);
+        let cancel_ack: HubCommandAckResponse = cancel_resp.json().await.expect("cancel ack json");
+        assert!(cancel_ack.ok);
+
+        let received_cancel = timeout(Duration::from_secs(5), node.recv_command())
+            .await
+            .expect("node receives cancel command")
+            .expect("command channel open");
+        assert_eq!(received_cancel.request_id, cancel_ack.request_id);
+        assert_eq!(received_cancel.command, HubCommand::Cancel);
+
+        // Disconnect the node and verify the session stays visible as `offline`
+        // with its last replay snapshot intact, and prompt returns 409 Conflict.
+        drop(node);
+
+        let offline_sessions = timeout(Duration::from_secs(5), async {
+            loop {
+                let resp = http
+                    .get(format!("{base_url}/api/sessions"))
+                    .header("Authorization", format!("Bearer {token}"))
+                    .send()
+                    .await
+                    .expect("GET /api/sessions after disconnect");
+                let list: Vec<HubSessionSummary> = resp.json().await.expect("sessions json");
+                if let Some(first) = list.first()
+                    && !first.connected
+                    && first.run_state == HubRunState::Offline
+                {
+                    break list;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("disconnected session should remain visible as offline");
+
+        assert_eq!(offline_sessions.len(), 1);
+        assert_eq!(offline_sessions[0].session_id, "sess-e2e");
+        assert!(!offline_sessions[0].connected);
+        assert_eq!(offline_sessions[0].run_state, HubRunState::Offline);
+        assert_eq!(offline_sessions[0].event_count, 2);
+
+        let conflict_resp = http
+            .post(format!("{base_url}/api/sessions/sess-e2e/prompt"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "still there?", "steer": false }))
+            .send()
+            .await
+            .expect("POST prompt to offline session");
+        assert_eq!(conflict_resp.status().as_u16(), 409);
+
+        let missing_resp = http
+            .post(format!("{base_url}/api/sessions/unknown-session/cancel"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("POST cancel to unknown session");
+        assert_eq!(missing_resp.status().as_u16(), 404);
+    }
+
+    #[tokio::test]
+    async fn hub_http_api_enforces_bearer_and_tailscale_auth() {
+        let http = http_client();
+
+        // 1. Bearer token mode.
+        let token = generate_hub_bearer_token();
+        let bearer_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start bearer hub");
+        let bearer_base = format!("http://{}", bearer_hub.http_addr());
+
+        // /api/health is lightweight and unauthenticated.
+        let health = http
+            .get(format!("{bearer_base}/api/health"))
+            .send()
+            .await
+            .expect("GET /api/health");
+        assert_eq!(health.status().as_u16(), 200);
+        let health_json: Value = health.json().await.expect("health json");
+        assert_eq!(health_json, json!({ "ok": true }));
+
+        // Missing token -> 401.
+        let missing = http
+            .get(format!("{bearer_base}/api/sessions"))
+            .send()
+            .await
+            .expect("missing bearer");
+        assert_eq!(missing.status().as_u16(), 401);
+
+        // Wrong token -> 401.
+        let wrong = http
+            .get(format!("{bearer_base}/api/sessions"))
+            .header("Authorization", "Bearer deadbeef")
+            .send()
+            .await
+            .expect("wrong bearer");
+        assert_eq!(wrong.status().as_u16(), 401);
+
+        // Valid Authorization header -> 200.
+        let ok_header = http
+            .get(format!("{bearer_base}/api/sessions"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("valid bearer header");
+        assert_eq!(ok_header.status().as_u16(), 200);
+
+        // Valid ?token= query param -> 200.
+        let ok_query = http
+            .get(format!("{bearer_base}/api/sessions?token={token}"))
+            .send()
+            .await
+            .expect("valid bearer query");
+        assert_eq!(ok_query.status().as_u16(), 200);
+
+        drop(bearer_hub);
+
+        // 2. Tailscale identity header mode with allowed_user.
+        let ts_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Tailscale {
+                    allowed_user: Some("alice@example.com".to_string()),
+                },
+            ),
+        )
+        .await
+        .expect("start tailscale hub");
+        let ts_base = format!("http://{}", ts_hub.http_addr());
+
+        // Missing Tailscale-User-Login -> 401.
+        let ts_missing = http
+            .get(format!("{ts_base}/api/sessions"))
+            .send()
+            .await
+            .expect("missing tailscale header");
+        assert_eq!(ts_missing.status().as_u16(), 401);
+
+        // Wrong Tailscale-User-Login -> 401.
+        let ts_wrong = http
+            .get(format!("{ts_base}/api/sessions"))
+            .header("Tailscale-User-Login", "mallory@example.com")
+            .send()
+            .await
+            .expect("wrong tailscale user");
+        assert_eq!(ts_wrong.status().as_u16(), 401);
+
+        // Matching Tailscale-User-Login -> 200.
+        let ts_ok = http
+            .get(format!("{ts_base}/api/sessions"))
+            .header("Tailscale-User-Login", "alice@example.com")
+            .send()
+            .await
+            .expect("valid tailscale user");
+        assert_eq!(ts_ok.status().as_u16(), 200);
+    }
+
+    #[tokio::test]
+    async fn hub_server_rejects_empty_bearer_token_and_non_loopback_tailscale_auth() {
+        assert!(!is_http_authorized(
+            &HubHttpAuth::Bearer(String::new()),
+            Some("Bearer "),
+            Some(""),
+            None
+        ));
+
+        let empty_err = match HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer("   ".to_string()),
+            ),
+        )
+        .await
+        {
+            Ok(_) => panic!("empty bearer token must be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(empty_err.kind(), io::ErrorKind::InvalidInput);
+
+        let non_loopback: SocketAddr = "0.0.0.0:0".parse().unwrap();
+        let ts_err = match HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                non_loopback,
+                HubHttpAuth::Tailscale { allowed_user: None },
+            ),
+        )
+        .await
+        {
+            Ok(_) => panic!("non-loopback tailscale auth must be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(ts_err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn hub_server_enforces_allowed_node_fingerprints_allowlist() {
+        let hub_key = InstallKey::generate();
+        let allowed_node_key = InstallKey::generate();
+        let unpinned_node_key = InstallKey::generate();
+        let allowed_fp = fingerprint_from_bytes(&allowed_node_key.noise_keypair().public);
+        let token = generate_hub_bearer_token();
+
+        let mut cfg = HubServerConfig::new(
+            loopback_addr(),
+            loopback_addr(),
+            HubHttpAuth::Bearer(token.clone()),
+        );
+        cfg.allowed_node_fingerprints = Some(HashSet::from([allowed_fp]));
+
+        let server = HubServer::start(hub_key, cfg)
+            .await
+            .expect("start allowlisted hub server");
+
+        let client_cfg = HubClientConfig {
+            addr: server.node_addr().to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+
+        // Pinned node connects cleanly.
+        let allowed_client = HubClient::start(
+            allowed_node_key,
+            client_cfg.clone(),
+            sample_registration("sess-allowed"),
+        );
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if allowed_client.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("pinned node should connect");
+
+        // Unpinned node is refused during Noise IK handshake.
+        let unpinned_client = HubClient::start(
+            unpinned_node_key,
+            client_cfg,
+            sample_registration("sess-unpinned"),
+        );
+        timeout(Duration::from_secs(5), async {
+            loop {
+                match unpinned_client.status() {
+                    HubConnectionStatus::Reconnecting { attempt, .. } if attempt >= 1 => break,
+                    HubConnectionStatus::Connected => {
+                        panic!("unpinned node must never connect to allowlisted hub")
+                    }
+                    _ => sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("unpinned node should be rejected and enter reconnecting");
+
+        let http = http_client();
+        let resp = http
+            .get(format!("http://{}/api/sessions", server.http_addr()))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("GET /api/sessions");
+        assert_eq!(resp.status().as_u16(), 200);
+        let sessions: Vec<HubSessionSummary> = resp.json().await.expect("sessions json");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "sess-allowed");
+    }
+}
