@@ -8317,6 +8317,14 @@ mod recorded_default_tests {
         main_mailbox
     }
 
+    fn short_ipc_root() -> tempfile::TempDir {
+        #[cfg(unix)]
+        let root = tempfile::tempdir_in("/tmp");
+        #[cfg(windows)]
+        let root = tempfile::tempdir();
+        root.unwrap()
+    }
+
     async fn start_test_messaging(
         ipc_root: &std::path::Path,
         session_id: &str,
@@ -8343,7 +8351,7 @@ mod recorded_default_tests {
     async fn ungranted_subagent_cannot_list_or_message_cross_session_peers() {
         use hrdr_tools::Tool;
 
-        let ipc_root = tempfile::tempdir().unwrap();
+        let ipc_root = short_ipc_root();
         let (rt_a, _mb_a) =
             start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
         let (rt_b, mb_b) =
@@ -8406,7 +8414,7 @@ mod recorded_default_tests {
     async fn granted_subagent_lists_and_messages_cross_session_peer_with_real_agent_identity() {
         use hrdr_tools::Tool;
 
-        let ipc_root = tempfile::tempdir().unwrap();
+        let ipc_root = short_ipc_root();
         let (rt_a, _mb_a) =
             start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
         let (rt_b, mb_b) =
@@ -8499,7 +8507,7 @@ mod recorded_default_tests {
     #[tokio::test]
     async fn cross_session_peer_can_reply_directly_to_granted_subagent_and_refuses_ungranted_or_missing()
      {
-        let ipc_root = tempfile::tempdir().unwrap();
+        let ipc_root = short_ipc_root();
         let (rt_a, mb_a) =
             start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
         let (rt_b, _mb_b) =
@@ -8680,7 +8688,7 @@ mod recorded_default_tests {
     #[tokio::test]
     async fn inbound_cross_session_message_wakes_retained_subagent_and_refuses_attachment_transfer_to_ungranted_or_missing()
      {
-        let ipc_root = tempfile::tempdir().unwrap();
+        let ipc_root = short_ipc_root();
         let (rt_a, mb_a) =
             start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
         let (rt_b, _mb_b) =

@@ -632,9 +632,17 @@ mod tests {
         key
     }
 
+    fn short_ipc_root() -> tempfile::TempDir {
+        #[cfg(unix)]
+        let root = tempfile::tempdir_in("/tmp");
+        #[cfg(windows)]
+        let root = tempfile::tempdir();
+        root.unwrap()
+    }
+
     #[tokio::test]
     async fn main_session_message_tool_targets_granted_subagent_and_refuses_ungranted() {
-        let ipc_root = tempfile::tempdir().unwrap();
+        let ipc_root = short_ipc_root();
         let dir_a = UserDirectory::open_in(ipc_root.path()).unwrap();
         let dir_b = UserDirectory::open_in(ipc_root.path()).unwrap();
 
