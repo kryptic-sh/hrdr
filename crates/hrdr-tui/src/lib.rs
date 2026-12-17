@@ -277,7 +277,7 @@ pub async fn run(
     let retention_schedule = retention_schedule_from_config(&config);
     let retention_policy = config.retention_policy();
 
-    let mut app = App::new_with_explicit_model(config, ui, logo, explicit_model)?;
+    let mut app = App::new_with_options(config, ui, logo, explicit_model, true)?;
     // Spawned after the App so the pass can ask its registry which transcripts
     // this process still holds: a retained run's `End` frame is not final, and a
     // steered stretch appends after it. The worker re-reads the registry every
@@ -303,7 +303,8 @@ pub async fn run(
     // say why, then put the user in front of the picker. The startup line runs after,
     // because the picker it may be waiting on is already up.
     apply_refused_default(&mut app, refused);
-    app.connect_mcp().await;
+    app.spawn_connect_mcp();
+    app.spawn_discover_extensions();
     // Before the first frame, and only on the path that paints one: an explicit
     // `color = "always"` must win over the `NO_COLOR` crossterm memoised, and
     // `never` must close the gate. After the terminal is entered and after every

@@ -235,24 +235,63 @@ impl super::App {
     /// a pure read (`Access`) cannot. Invalidation is lazy (one walk on the
     /// next `@`), so a false positive is free. Dropping the previous watcher
     /// stops it; `None` when no watcher could be established.
+    ///
+    /// Runs recursive registration on a background blocking task when
+    /// `defer_startup_io` is enabled and inside a Tokio runtime so large
+    /// working trees never stall the UI thread; stale completions from an
+    /// earlier directory are discarded by generation. Falls back to synchronous
+    /// registration when deferred startup I/O is disabled or outside Tokio.
     pub(super) fn arm_file_watcher(&mut self, dir: &std::path::Path) {
-        use notify::{RecursiveMode, Watcher};
+        self.file_watcher_generation = self.file_watcher_generation.wrapping_add(1);
+        self.file_watcher = None;
+        let generation = self.file_watcher_generation;
         let tx = self.tx.clone();
-        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let dirty = match res {
-                Ok(ev) => !matches!(ev.kind, notify::EventKind::Access(_)),
-                // A watcher error (e.g. a watch-limit hit) means events may be
-                // missed — err towards invalidating.
-                Err(_) => true,
-            };
-            if dirty {
-                let _ = tx.try_send(super::TurnMsg::FileIndexDirty);
-            }
-        })
-        .ok()
-        .and_then(|mut w| w.watch(dir, RecursiveMode::Recursive).ok().map(|()| w));
-        self.file_watcher = watcher;
+        if self.defer_startup_io
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let dir = dir.to_path_buf();
+            let watcher_tx = tx.clone();
+            handle.spawn(async move {
+                let watcher =
+                    tokio::task::spawn_blocking(move || build_file_watcher(&dir, watcher_tx))
+                        .await
+                        .ok()
+                        .flatten();
+                if let Some(watcher) = watcher {
+                    let _ = tx
+                        .send(super::TurnMsg::FileWatcherReady {
+                            generation,
+                            watcher: Box::new(watcher),
+                        })
+                        .await;
+                }
+            });
+        } else {
+            self.file_watcher = build_file_watcher(dir, tx);
+        }
     }
+}
+
+/// Build and register a recursive [`notify::RecommendedWatcher`] on `dir`
+/// forwarding non-access filesystem events as [`super::TurnMsg::FileIndexDirty`].
+fn build_file_watcher(
+    dir: &std::path::Path,
+    tx: tokio::sync::mpsc::Sender<super::TurnMsg>,
+) -> Option<notify::RecommendedWatcher> {
+    use notify::{RecursiveMode, Watcher};
+    notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let dirty = match res {
+            Ok(ev) => !matches!(ev.kind, notify::EventKind::Access(_)),
+            // A watcher error (e.g. a watch-limit hit) means events may be
+            // missed — err towards invalidating.
+            Err(_) => true,
+        };
+        if dirty {
+            let _ = tx.try_send(super::TurnMsg::FileIndexDirty);
+        }
+    })
+    .ok()
+    .and_then(|mut w| w.watch(dir, RecursiveMode::Recursive).ok().map(|()| w))
 }
 
 /// If `input` is a slash command whose argument is a file path (`/edit`,

@@ -360,6 +360,23 @@ pub(crate) enum TurnMsg {
     /// external edits, a `git pull`, the agent's own writes). The `@file`
     /// index is stale; the frontend invalidates it.
     FileIndexDirty,
+    /// A background [`notify::RecommendedWatcher`] finished recursive
+    /// registration for the cwd at `generation`; ignored if a newer
+    /// [`App::arm_file_watcher`] call has since superseded it.
+    FileWatcherReady {
+        generation: u64,
+        watcher: Box<notify::RecommendedWatcher>,
+    },
+    /// Startup MCP server connection finished; each string is a human-readable
+    /// status line from [`hrdr_agent::Agent::connect_mcp`].
+    McpConnected(Vec<String>),
+    /// Background command and skill discovery finished for `generation`;
+    /// ignored if a newer discovery, `/cwd`, or `/reload` has superseded it.
+    ExtensionsDiscovered {
+        generation: u64,
+        commands: Vec<hrdr_app::Command>,
+        skills: hrdr_app::DiscoveredSkills,
+    },
     /// The config file changed on disk (from the shared watcher).
     ConfigChanged,
     /// A status-line command run finished, under the generation it started with:
@@ -663,6 +680,11 @@ pub(crate) struct App {
     /// startup `auto_resume` keeps the CLI-specified model instead of adopting
     /// the resumed session's saved model; manual `/resume` still adopts it.
     explicit_model: bool,
+    /// Whether slow startup I/O (extension discovery, recursive file-watcher
+    /// registration) is deferred off the UI thread. Enabled in production
+    /// (`hrdr_tui::run`) and disabled in unit/e2e harnesses unless a test opts
+    /// in, so tests do not observe unexpected background messages on `rx`.
+    pub(crate) defer_startup_io: bool,
     /// Last-seen mtime of the config file, for hot-reload polling.
     config_mtime: Option<SystemTime>,
     /// Last-seen byte length of the config file, paired with `config_mtime` so
@@ -711,6 +733,10 @@ pub(crate) struct App {
     /// invalidate the `@file` index. `None` when no watcher could be
     /// established — completion then refreshes only on cwd changes.
     file_watcher: Option<notify::RecommendedWatcher>,
+    /// Monotonic generation for async file-watcher setup. Bumped on every
+    /// [`Self::arm_file_watcher`] call so a watcher finishing for an earlier
+    /// directory is dropped instead of replacing the current one.
+    file_watcher_generation: u64,
     /// Show every tool result in full (`/verbose on`); per-entry expansion
     /// overrides this for individual tool groups. Reasoning blocks are
     /// controlled separately by [`Self::thinking`].
@@ -786,6 +812,10 @@ pub(crate) struct App {
     /// `:name` namespace, refreshed alongside `commands`. The invalid ones ride
     /// along because the `/commands` picker shows them with their reason.
     pub(crate) skills: hrdr_app::DiscoveredSkills,
+    /// Monotonic generation for command/skill discovery. Bumped on every
+    /// `/cwd`, `/reload`, or background discovery kickoff so a late startup
+    /// scan never overwrites a newer directory's or reload's set.
+    extensions_generation: u64,
     /// Memoized completion popup: the last editor content + generation that
     /// [`active_completions`](Self::active_completions) was computed for, and
     /// its result. Without this, a frame that draws with an unchanged input
@@ -1050,11 +1080,22 @@ impl App {
         Self::new_with_explicit_model(config, ui, logo, false)
     }
 
+    #[cfg(test)]
     pub(crate) fn new_with_explicit_model(
+        config: AgentConfig,
+        ui: hrdr_app::UiConfig,
+        logo: &'static str,
+        explicit_model: bool,
+    ) -> Result<Self> {
+        Self::new_with_options(config, ui, logo, explicit_model, false)
+    }
+
+    pub(crate) fn new_with_options(
         mut config: AgentConfig,
         ui: hrdr_app::UiConfig,
         logo: &'static str,
         explicit_model: bool,
+        defer_startup_io: bool,
     ) -> Result<Self> {
         // A new app starts a distinct set of panes but shares this thread's render
         // caches with the prior instance (notably in in-process test/preview hosts).
@@ -1191,6 +1232,14 @@ impl App {
             },
             ..Default::default()
         };
+        let (commands, skills) = if defer_startup_io {
+            (Vec::new(), hrdr_app::DiscoveredSkills::default())
+        } else {
+            (
+                hrdr_app::discover_commands(&cwd_for_commands, project_instructions),
+                hrdr_app::discover_skills(&cwd_for_commands, project_instructions),
+            )
+        };
         let (config_mtime, config_len) = current_config_stamp();
         let mut app = Self {
             agent: Arc::new(tokio::sync::Mutex::new(agent)),
@@ -1235,6 +1284,7 @@ impl App {
             cfg,
             launch_overrides: hrdr_agent::LaunchOverrides::default(),
             explicit_model,
+            defer_startup_io,
             config_mtime,
             config_len,
             clipboard: Clipboard::new().ok(),
@@ -1248,6 +1298,7 @@ impl App {
             file_index_building: false,
             file_index_dirty: false,
             file_watcher: None,
+            file_watcher_generation: 0,
             verbose: false,
             thinking,
             pending_edit: None,
@@ -1270,8 +1321,9 @@ impl App {
             next_login_id: 0,
             browser_login_task: None,
             user_shell: None,
-            commands: hrdr_app::discover_commands(&cwd_for_commands, project_instructions),
-            skills: hrdr_app::discover_skills(&cwd_for_commands, project_instructions),
+            commands,
+            skills,
+            extensions_generation: 0,
             completion_cache: None,
             completion_generation: 0,
             project_instructions,
@@ -2824,9 +2876,46 @@ impl App {
     /// completion never serves a stale set — the callers are `cwd_changed`,
     /// `apply_cwd` and `reload_cmd`.
     fn rediscover(&mut self, cwd: &std::path::Path) {
+        self.extensions_generation = self.extensions_generation.wrapping_add(1);
         self.commands = hrdr_app::discover_commands(cwd, self.project_instructions);
         self.skills = hrdr_app::discover_skills(cwd, self.project_instructions);
+        self.completion_cache = None;
         self.bump_completion_generation();
+    }
+
+    /// Discover `:command` templates and `SKILL.md` bundles for the current
+    /// working directory on a background blocking task, delivering the result
+    /// via [`TurnMsg::ExtensionsDiscovered`].
+    pub(crate) fn spawn_discover_extensions(&mut self) {
+        self.extensions_generation = self.extensions_generation.wrapping_add(1);
+        let generation = self.extensions_generation;
+        let cwd = self.dir_cwd.clone();
+        let project_instructions = self.project_instructions;
+        let tx = self.tx.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let discovered = tokio::task::spawn_blocking(move || {
+                    let commands = hrdr_app::discover_commands(&cwd, project_instructions);
+                    let skills = hrdr_app::discover_skills(&cwd, project_instructions);
+                    (commands, skills)
+                })
+                .await;
+                if let Ok((commands, skills)) = discovered {
+                    let _ = tx
+                        .send(TurnMsg::ExtensionsDiscovered {
+                            generation,
+                            commands,
+                            skills,
+                        })
+                        .await;
+                }
+            });
+        } else {
+            self.commands = hrdr_app::discover_commands(&cwd, project_instructions);
+            self.skills = hrdr_app::discover_skills(&cwd, project_instructions);
+            self.completion_cache = None;
+            self.bump_completion_generation();
+        }
     }
 
     /// Interrupt whatever [`Self::in_flight`] reports, and say whether there was
@@ -4036,12 +4125,27 @@ impl App {
         }
     }
 
-    /// Connect the configured MCP servers (once, at startup), showing a status
-    /// line per server. Their tools join the set the model is offered.
-    pub(crate) async fn connect_mcp(&mut self) {
-        let notices = self.agent.lock().await.connect_mcp().await;
-        for n in notices {
-            self.push_entry(Entry::system(n));
+    /// Connect the configured MCP servers on a background task, posting their
+    /// status notices back to the UI loop via [`TurnMsg::McpConnected`].
+    /// Skipped when no enabled `[[mcp]]` servers are configured.
+    pub(crate) fn spawn_connect_mcp(&self) {
+        if self.cfg.mcp.iter().all(|c| c.disabled) {
+            return;
+        }
+        let agent = self.agent.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let notices = agent.lock().await.connect_mcp().await;
+            if !notices.is_empty() {
+                let _ = tx.send(TurnMsg::McpConnected(notices)).await;
+            }
+        });
+    }
+
+    /// Surface the status lines returned by [`hrdr_agent::Agent::connect_mcp`].
+    fn apply_mcp_connect_notices(&mut self, notices: Vec<String>) {
+        for notice in notices {
+            self.push_entry(Entry::system(notice));
         }
     }
 
@@ -4392,6 +4496,27 @@ impl App {
                 }
             }
             TurnMsg::FileIndexDirty => self.on_file_index_dirty(),
+            TurnMsg::FileWatcherReady {
+                generation,
+                watcher,
+            } => {
+                if generation == self.file_watcher_generation {
+                    self.file_watcher = Some(*watcher);
+                }
+            }
+            TurnMsg::McpConnected(notices) => self.apply_mcp_connect_notices(notices),
+            TurnMsg::ExtensionsDiscovered {
+                generation,
+                commands,
+                skills,
+            } => {
+                if generation == self.extensions_generation {
+                    self.commands = commands;
+                    self.skills = skills;
+                    self.completion_cache = None;
+                    self.bump_completion_generation();
+                }
+            }
             TurnMsg::SaveDone { result } => {
                 self.on_save_done(result);
             }

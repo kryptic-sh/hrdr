@@ -18650,3 +18650,197 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
         "stale worker handle must be aborted and removed from bg_handles"
     );
 }
+
+/// A background file-watcher setup finishing for an earlier directory must be
+/// discarded once `/cwd` has bumped `file_watcher_generation`, while the
+/// matching generation installs the new watcher.
+#[tokio::test]
+async fn stale_file_watcher_ready_message_is_discarded_after_cwd_change() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.defer_startup_io = true;
+    let stale_gen = h.app.file_watcher_generation;
+
+    let next_dir = tempfile::tempdir().unwrap();
+    h.app.apply_cwd(next_dir.path().to_path_buf());
+    let current_gen = h.app.file_watcher_generation;
+    assert!(
+        current_gen > stale_gen,
+        "cwd change must advance file_watcher_generation"
+    );
+    assert!(
+        h.app.file_watcher.is_none(),
+        "cwd change drops the previous watcher while the new one arms"
+    );
+
+    let stale_watcher = notify::recommended_watcher(|_| {}).expect("construct dummy watcher");
+    h.app.on_turn_msg(TurnMsg::FileWatcherReady {
+        generation: stale_gen,
+        watcher: Box::new(stale_watcher),
+    });
+    assert!(
+        h.app.file_watcher.is_none(),
+        "stale FileWatcherReady must be discarded"
+    );
+
+    h.wait_for("current file watcher", |m| {
+        matches!(
+            m,
+            TurnMsg::FileWatcherReady { generation, .. } if *generation == current_gen
+        )
+    })
+    .await;
+    assert!(
+        h.app.file_watcher.is_some(),
+        "matching FileWatcherReady installs the new watcher"
+    );
+}
+
+/// Deferred startup leaves `commands` and `skills` empty until
+/// `spawn_discover_extensions` delivers `TurnMsg::ExtensionsDiscovered`,
+/// invalidates the completion cache on arrival, and ignores a stale generation
+/// after a newer directory change.
+#[tokio::test]
+async fn extensions_discovered_populates_commands_and_skills_and_discards_stale_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_path_buf();
+    std::fs::create_dir_all(cwd.join(".hrdr/commands")).unwrap();
+    std::fs::write(
+        cwd.join(".hrdr/commands/hello.md"),
+        "---\ndescription: say hello\n---\nHello!",
+    )
+    .unwrap();
+    let skill_dir = cwd.join(".hrdr/skills/greet");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: greet\ndescription: greet the user\n---\nGreet nicely.",
+    )
+    .unwrap();
+
+    let config = AgentConfig {
+        cwd,
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        ..Default::default()
+    };
+    let mut app = App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap();
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    assert!(
+        app.commands.is_empty(),
+        "deferred startup must not discover commands synchronously"
+    );
+    assert!(
+        app.skills.skills.is_empty(),
+        "deferred startup must not discover skills synchronously"
+    );
+
+    app.spawn_discover_extensions();
+    let first_gen = app.extensions_generation;
+    let before_comp_gen = app.completion_generation;
+    let (generation, commands, skills) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let msg = rx.recv().await.expect("turn channel closed");
+                match msg {
+                    TurnMsg::ExtensionsDiscovered {
+                        generation,
+                        commands,
+                        skills,
+                    } => return (generation, commands, skills),
+                    other => app.on_turn_msg(other),
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for ExtensionsDiscovered");
+    assert_eq!(generation, first_gen);
+    let stale_commands = commands.clone();
+    let stale_skills = skills.clone();
+
+    app.on_turn_msg(TurnMsg::ExtensionsDiscovered {
+        generation,
+        commands,
+        skills,
+    });
+    assert!(
+        app.commands.iter().any(|c| c.name == "hello"),
+        "discovered project command should be populated"
+    );
+    assert!(
+        app.skills.skills.iter().any(|s| s.name == "greet"),
+        "discovered project skill should be populated"
+    );
+    assert!(
+        app.completion_generation > before_comp_gen,
+        "ExtensionsDiscovered must bump completion_generation"
+    );
+    assert!(
+        app.completion_cache.is_none(),
+        "ExtensionsDiscovered must invalidate completion_cache"
+    );
+
+    let other = tempfile::tempdir().unwrap();
+    app.apply_cwd(other.path().to_path_buf());
+    assert!(
+        app.extensions_generation > first_gen,
+        "cwd change must advance extensions_generation"
+    );
+    assert!(!app.commands.iter().any(|c| c.name == "hello"));
+    assert!(!app.skills.skills.iter().any(|s| s.name == "greet"));
+
+    app.on_turn_msg(TurnMsg::ExtensionsDiscovered {
+        generation: first_gen,
+        commands: stale_commands,
+        skills: stale_skills,
+    });
+    assert!(
+        !app.commands.iter().any(|c| c.name == "hello"),
+        "stale ExtensionsDiscovered must not overwrite newer commands"
+    );
+    assert!(
+        !app.skills.skills.iter().any(|s| s.name == "greet"),
+        "stale ExtensionsDiscovered must not overwrite newer skills"
+    );
+}
+
+/// `spawn_connect_mcp` runs MCP server connection on a background task and
+/// delivers the resulting notices through `TurnMsg::McpConnected` without
+/// blocking startup.
+#[tokio::test]
+async fn spawn_connect_mcp_delivers_reports_without_blocking_startup() {
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.mcp.push(hrdr_agent::McpServerConfig {
+            name: "stub".to_string(),
+            command: None,
+            args: Vec::new(),
+            env: std::collections::HashMap::new(),
+            url: None,
+            transport: None,
+            headers: std::collections::HashMap::new(),
+            disabled: false,
+        });
+    })
+    .await;
+
+    h.app.spawn_connect_mcp();
+    assert!(
+        !h.app
+            .transcript()
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::System(s) if s.contains("MCP 'stub'"))),
+        "spawn_connect_mcp must deliver notices asynchronously via TurnMsg"
+    );
+
+    h.wait_for("mcp connected", |m| matches!(m, TurnMsg::McpConnected(_)))
+        .await;
+    assert!(
+        h.app
+            .transcript()
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::System(s) if s.contains("MCP 'stub' skipped"))),
+        "McpConnected notice should be surfaced in the transcript"
+    );
+}
