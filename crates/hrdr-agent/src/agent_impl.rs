@@ -1747,6 +1747,13 @@ impl Agent {
         self.acp_session.as_ref().and_then(|s| s.modes.clone())
     }
 
+    /// Return the plan/tier advertised by the active ACP session's `_meta`
+    /// payload (for example `_meta.antigravity.tier`), or `None` when no live
+    /// ACP session is open or no tier was reported.
+    pub fn acp_tier(&self) -> Option<String> {
+        self.acp_session.as_ref().and_then(|s| s.tier.clone())
+    }
+
     /// Return the slash commands advertised by the active ACP session via
     /// `available_commands_update`.
     pub fn acp_available_commands(&self) -> Vec<acp::AcpCommandInfo> {

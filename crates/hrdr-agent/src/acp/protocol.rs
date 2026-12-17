@@ -281,6 +281,16 @@ pub struct SessionNewResult {
     pub models: Option<SessionModelState>,
     #[serde(default)]
     pub modes: Option<SessionModeState>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
+}
+
+impl SessionNewResult {
+    /// Extract the advertised plan/tier from `_meta.antigravity.tier` (either a
+    /// bare string or an object carrying `name`/`id`).
+    pub fn acp_tier(&self) -> Option<String> {
+        extract_acp_tier(self.meta.as_ref())
+    }
 }
 
 /// Parameters for `session/load`.
@@ -300,6 +310,35 @@ pub struct SessionLoadResult {
     pub models: Option<SessionModelState>,
     #[serde(default)]
     pub modes: Option<SessionModeState>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
+}
+
+impl SessionLoadResult {
+    /// Extract the advertised plan/tier from `_meta.antigravity.tier` (either a
+    /// bare string or an object carrying `name`/`id`).
+    pub fn acp_tier(&self) -> Option<String> {
+        extract_acp_tier(self.meta.as_ref())
+    }
+}
+
+fn extract_acp_tier(meta: Option<&Value>) -> Option<String> {
+    let tier = meta?.pointer("/antigravity/tier")?;
+    if let Some(s) = tier.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    if let Some(obj) = tier.as_object() {
+        for key in ["name", "id"] {
+            if let Some(s) = obj.get(key).and_then(Value::as_str) {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Parameters for `session/resume`.
@@ -569,4 +608,66 @@ pub struct AcpProbeResult {
     pub available_models: Vec<AcpModelInfo>,
     pub current_mode_id: Option<String>,
     pub available_modes: Vec<AcpModeInfo>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn session_results_extract_acp_tier_from_string_or_object_meta() {
+        let string_new: SessionNewResult = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "_meta": {
+                "antigravity": {
+                    "tier": " Ultra "
+                }
+            }
+        }))
+        .expect("deserialize SessionNewResult with string tier");
+        assert_eq!(string_new.acp_tier().as_deref(), Some("Ultra"));
+
+        let object_name_new: SessionNewResult = serde_json::from_value(json!({
+            "sessionId": "sess-2",
+            "_meta": {
+                "antigravity": {
+                    "tier": {
+                        "id": "g1-pro-tier",
+                        "name": "Google AI Pro"
+                    }
+                }
+            }
+        }))
+        .expect("deserialize SessionNewResult with object tier");
+        assert_eq!(object_name_new.acp_tier().as_deref(), Some("Google AI Pro"));
+
+        let object_id_load: SessionLoadResult = serde_json::from_value(json!({
+            "_meta": {
+                "antigravity": {
+                    "tier": {
+                        "name": "   ",
+                        "id": "g1-ultra-tier"
+                    }
+                }
+            }
+        }))
+        .expect("deserialize SessionLoadResult with id fallback");
+        assert_eq!(object_id_load.acp_tier().as_deref(), Some("g1-ultra-tier"));
+
+        let missing: SessionLoadResult =
+            serde_json::from_value(json!({})).expect("deserialize empty SessionLoadResult");
+        assert_eq!(missing.acp_tier(), None);
+
+        let blank: SessionNewResult = serde_json::from_value(json!({
+            "sessionId": "sess-3",
+            "_meta": {
+                "antigravity": {
+                    "tier": "   "
+                }
+            }
+        }))
+        .expect("deserialize blank tier");
+        assert_eq!(blank.acp_tier(), None);
+    }
 }

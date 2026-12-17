@@ -1478,7 +1478,10 @@ impl Agent {
                         )
                         .await
                     {
-                        Ok(loaded) => Some((saved.session_id, loaded.models, loaded.modes)),
+                        Ok(loaded) => {
+                            let tier = loaded.acp_tier();
+                            Some((saved.session_id, loaded.models, loaded.modes, tier))
+                        }
                         Err(acp::AcpError::Rpc(err)) => {
                             on_event(AgentEvent::Notice(format!(
                                 "ACP session/resume failed for `{}` ({err}); starting a fresh session",
@@ -1500,7 +1503,10 @@ impl Agent {
                         )
                         .await
                     {
-                        Ok(loaded) => Some((saved.session_id, loaded.models, loaded.modes)),
+                        Ok(loaded) => {
+                            let tier = loaded.acp_tier();
+                            Some((saved.session_id, loaded.models, loaded.modes, tier))
+                        }
                         Err(acp::AcpError::Rpc(err)) => {
                             on_event(AgentEvent::Notice(format!(
                                 "ACP session/load failed for `{}` ({err}); starting a fresh session",
@@ -1520,13 +1526,14 @@ impl Agent {
             Some(_) | None => None,
         };
 
-        let (session_id, models, modes) = match resumed {
-            Some((session_id, models, modes)) => (session_id, models, modes),
+        let (session_id, models, modes, tier) = match resumed {
+            Some((session_id, models, modes, tier)) => (session_id, models, modes, tier),
             None => {
                 let created = client
                     .session_new_with_options(&self.ctx.cwd, mcp_servers, session_new_meta)
                     .await?;
-                (created.session_id, created.models, created.modes)
+                let tier = created.acp_tier();
+                (created.session_id, created.models, created.modes, tier)
             }
         };
 
@@ -1547,6 +1554,7 @@ impl Agent {
             session_id: session_id.clone(),
             model_id,
             modes,
+            tier,
             available_commands: Vec::new(),
             _mcp_bridge: mcp_bridge,
         });

@@ -65,9 +65,11 @@ pub use hrdr_agent::{
     sweep_sessions_with_policy, sweep_sessions_with_policy_keeping, unique_session_id,
 };
 pub use hrdr_agent::{
-    MONTH_WINDOW_SECS, PeriodTotals, PrepaidBalance, ProviderAuthKind, ProviderBilling,
-    ProviderUsageSnapshot, QuotaWindow, USAGE_LEDGER_MAX_BYTES, UsageLedgerEntry, WEEK_WINDOW_SECS,
-    aggregate_usage_ledger, aggregate_usage_ledger_at, record_usage_ledger_entry,
+    MONTH_WINDOW_SECS, OpenRouterKeyUsage, PROVIDER_USAGE_HTTP_TIMEOUT, PeriodTotals,
+    PrepaidBalance, ProviderAuthKind, ProviderBilling, ProviderUsageSnapshot, QuotaWindow,
+    USAGE_LEDGER_MAX_BYTES, UsageLedgerEntry, WEEK_WINDOW_SECS, aggregate_usage_ledger,
+    aggregate_usage_ledger_at, collect_connected_provider_usage, fetch_deepseek_balance,
+    fetch_openrouter_key_usage, quota_windows_from_rate_limits, record_usage_ledger_entry,
     record_usage_ledger_entry_at, usage_ledger_path,
 };
 pub use hrdr_agent::{Pane, PaneId, PaneSet, PaneStatus, PaneView};

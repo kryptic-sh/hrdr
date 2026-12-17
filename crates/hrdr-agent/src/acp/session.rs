@@ -28,6 +28,7 @@ pub(crate) struct AcpSession {
     pub(crate) session_id: String,
     pub(crate) model_id: Option<String>,
     pub(crate) modes: Option<SessionModeState>,
+    pub(crate) tier: Option<String>,
     pub(crate) available_commands: Vec<AcpCommandInfo>,
     pub(crate) _mcp_bridge: Option<super::mcp_bridge::AcpMcpBridge>,
 }
