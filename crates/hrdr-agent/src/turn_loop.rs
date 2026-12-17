@@ -978,14 +978,23 @@ impl Agent {
             // beats a stale/zero reading, and the overflow-retry path covers any
             // under-estimate.
             let spend = self.account_usage(&acc, tool_tokens).await;
+            let reasoning_tokens = acc.usage.as_ref().and_then(|u| u.reasoning_tokens());
             self.last_prompt_tokens = Some(spend.prompt_tokens);
+            self.record_usage_ledger(
+                spend.prompt_tokens,
+                spend.completion_tokens,
+                spend.cached_prompt_tokens,
+                spend.cache_creation_tokens,
+                reasoning_tokens,
+                spend.cost_usd,
+            );
             on_event(AgentEvent::Usage {
                 prompt_tokens: spend.prompt_tokens,
                 completion_tokens: spend.completion_tokens,
                 decode_ms: decode.as_millis().min(u32::MAX as u128) as u32,
                 cached_prompt_tokens: spend.cached_prompt_tokens,
                 cache_creation_tokens: spend.cache_creation_tokens,
-                reasoning_tokens: acc.usage.as_ref().and_then(|u| u.reasoning_tokens()),
+                reasoning_tokens,
                 cost_usd: spend.cost_usd,
                 session_cost_usd: spend.session_cost_usd,
                 cost_partial: self.session_cost_partial(),
@@ -1335,16 +1344,25 @@ impl Agent {
         // No `tools` went out on this round (see above), so none are in the
         // prompt to account for.
         let spend = self.account_usage(&acc, 0).await;
+        let reasoning_tokens = acc
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.reasoning_tokens());
+        self.record_usage_ledger(
+            spend.prompt_tokens,
+            spend.completion_tokens,
+            spend.cached_prompt_tokens,
+            spend.cache_creation_tokens,
+            reasoning_tokens,
+            spend.cost_usd,
+        );
         on_event(AgentEvent::Usage {
             prompt_tokens: spend.prompt_tokens,
             completion_tokens: spend.completion_tokens,
             decode_ms: decode.as_millis().min(u32::MAX as u128) as u32,
             cached_prompt_tokens: spend.cached_prompt_tokens,
             cache_creation_tokens: spend.cache_creation_tokens,
-            reasoning_tokens: acc
-                .usage
-                .as_ref()
-                .and_then(|usage| usage.reasoning_tokens()),
+            reasoning_tokens,
             cost_usd: spend.cost_usd,
             session_cost_usd: spend.session_cost_usd,
             cost_partial: self.session_cost_partial(),
@@ -1853,6 +1871,14 @@ impl Agent {
         let session_cost = self.session_cost();
 
         self.last_prompt_tokens = Some(prompt_tokens);
+        self.record_usage_ledger(
+            prompt_tokens,
+            completion_tokens,
+            cached_prompt_tokens,
+            cache_creation_tokens,
+            reasoning_tokens,
+            None,
+        );
         on_event(AgentEvent::Usage {
             prompt_tokens,
             completion_tokens,
@@ -1880,6 +1906,50 @@ impl Agent {
         self.reset_park_intent();
         on_event(AgentEvent::TurnDone);
         Ok(())
+    }
+
+    /// Record one completed model call's token and cost delta into the local
+    /// per-provider usage ledger. Zero-token calls are skipped.
+    pub(crate) fn record_usage_ledger(
+        &self,
+        prompt_tokens: u32,
+        completion_tokens: u32,
+        cached_prompt_tokens: Option<u32>,
+        cache_creation_tokens: Option<u32>,
+        reasoning_tokens: Option<u32>,
+        cost_usd: Option<f64>,
+    ) {
+        let input_tokens = u64::from(prompt_tokens);
+        let output_tokens = u64::from(completion_tokens);
+        let cache_read_tokens = u64::from(cached_prompt_tokens.unwrap_or(0));
+        let cache_write_tokens = u64::from(cache_creation_tokens.unwrap_or(0));
+        let reasoning_tokens = u64::from(reasoning_tokens.unwrap_or(0));
+        if input_tokens == 0
+            && output_tokens == 0
+            && cache_read_tokens == 0
+            && cache_write_tokens == 0
+            && reasoning_tokens == 0
+        {
+            return;
+        }
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let entry = crate::UsageLedgerEntry {
+            ts,
+            provider: self.provider_name().to_string(),
+            model: self.model_ref().model().to_string(),
+            cost_usd: cost_usd
+                .filter(|c| c.is_finite() && *c > 0.0)
+                .unwrap_or(0.0),
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+        };
+        crate::record_usage_ledger_entry(&entry);
     }
 
     /// Deliver one queued envelope into the turn: a peer send is framed as

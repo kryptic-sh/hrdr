@@ -1434,13 +1434,22 @@ impl Agent {
         // answered with a tool call is a billed call like any other, and the
         // counters have to see it or they under-report exactly when compaction
         // cost most.
+        let reasoning_tokens = acc.usage.as_ref().and_then(|u| u.reasoning_tokens());
+        self.record_usage_ledger(
+            spend.prompt_tokens,
+            spend.completion_tokens,
+            spend.cached_prompt_tokens,
+            spend.cache_creation_tokens,
+            reasoning_tokens,
+            spend.cost_usd,
+        );
         on_event(AgentEvent::Usage {
             prompt_tokens: spend.prompt_tokens,
             completion_tokens: spend.completion_tokens,
             decode_ms: drained.decode.as_millis().min(u32::MAX as u128) as u32,
             cached_prompt_tokens: spend.cached_prompt_tokens,
             cache_creation_tokens: spend.cache_creation_tokens,
-            reasoning_tokens: acc.usage.as_ref().and_then(|u| u.reasoning_tokens()),
+            reasoning_tokens,
             cost_usd: spend.cost_usd,
             session_cost_usd: spend.session_cost_usd,
             cost_partial: self.session_cost_partial(),

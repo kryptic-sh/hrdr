@@ -64,6 +64,12 @@ pub use hrdr_agent::{
     session_name_from, session_transcript_path, sessions_dir, sweep_sessions,
     sweep_sessions_with_policy, sweep_sessions_with_policy_keeping, unique_session_id,
 };
+pub use hrdr_agent::{
+    MONTH_WINDOW_SECS, PeriodTotals, PrepaidBalance, ProviderAuthKind, ProviderBilling,
+    ProviderUsageSnapshot, QuotaWindow, USAGE_LEDGER_MAX_BYTES, UsageLedgerEntry, WEEK_WINDOW_SECS,
+    aggregate_usage_ledger, aggregate_usage_ledger_at, record_usage_ledger_entry,
+    record_usage_ledger_entry_at, usage_ledger_path,
+};
 pub use hrdr_agent::{Pane, PaneId, PaneSet, PaneStatus, PaneView};
 pub use sessions::*;
 pub use status::*;

@@ -131,6 +131,7 @@ pub use delegation::{
     builtin_subagent_profiles, config_for_agent_profile, in_git_repo, list_provider_models,
     rebuild_restored_agent, resolve_agent_profiles,
 };
+mod provider_usage;
 mod usage;
 pub use config::{
     // Config types
@@ -223,6 +224,12 @@ pub use models::{
     merge_acp_choices, merge_chatgpt_choices, model_choice_haystack, model_choices,
     model_for_provider, model_for_provider_in, model_for_resolved_provider,
     model_for_resolved_provider_in, record_last_model, record_model_use,
+};
+pub use provider_usage::{
+    MONTH_WINDOW_SECS, PeriodTotals, PrepaidBalance, ProviderAuthKind, ProviderBilling,
+    ProviderUsageSnapshot, QuotaWindow, USAGE_LEDGER_MAX_BYTES, UsageLedgerEntry, WEEK_WINDOW_SECS,
+    aggregate_usage_ledger, aggregate_usage_ledger_at, record_usage_ledger_entry,
+    record_usage_ledger_entry_at, usage_ledger_path,
 };
 pub use usage::AgentUsage;
 
