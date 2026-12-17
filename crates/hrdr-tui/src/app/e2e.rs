@@ -18844,3 +18844,253 @@ async fn spawn_connect_mcp_delivers_reports_without_blocking_startup() {
         "McpConnected notice should be surfaced in the transcript"
     );
 }
+
+/// Deferred startup leaves `auto_resume` pending until `spawn_auto_resume`
+/// runs on a background blocking task, renders the `"resuming session…"`
+/// indicator while in flight, adopts the latest session + open-lock on
+/// arrival, and preserves an explicit CLI `--model`.
+#[tokio::test]
+async fn async_auto_resume_adopts_latest_session_and_preserves_explicit_model() {
+    let _data_home = isolated_data_home();
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let cwd_str = cwd.display().to_string();
+
+    let saved = hrdr_app::SessionState {
+        name: "Saved Session".into(),
+        cwd: cwd_str.clone(),
+        model: "deepseek://deepseek-v4-flash".parse().unwrap(),
+        base_url: "https://api.deepseek.com/v1".into(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("earlier question"),
+            hrdr_agent::Message::assistant("earlier answer"),
+        ],
+        transcript: vec![Entry::user("earlier question")],
+        usage: hrdr_app::SessionUsage {
+            context_window: Some(131_072),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let outcome = hrdr_app::save_session(&saved, true).unwrap().unwrap();
+    let saved_id = outcome.id.clone();
+    // Release the save's open-lock so the startup auto-resume can take ownership.
+    drop(outcome);
+
+    let mut config = AgentConfig {
+        cwd,
+        model: "agy://gemini-4-neon-high".parse().unwrap(),
+        context_window: Some(524_288),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    config.providers.insert(
+        "agy".to_string(),
+        hrdr_agent::ProviderConfig {
+            kind: hrdr_agent::ProviderProtocol::Acp,
+            command: Some("nonexistent-fake-agy-binary".to_string()),
+            args: vec!["acp".to_string()],
+            ..Default::default()
+        },
+    );
+    let ui = hrdr_app::UiConfig {
+        auto_resume: true,
+        ..Default::default()
+    };
+    let mut app = App::new_with_options(config, ui, TEST_LOGO, true, true).unwrap();
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+
+    assert!(
+        app.pending_auto_resume,
+        "deferred startup must keep auto_resume pending until spawn_auto_resume"
+    );
+    assert!(!app.auto_resume_in_flight);
+    assert!(
+        app.state().id.is_none(),
+        "deferred startup must not resume synchronously during App::new_with_options"
+    );
+    assert!(app.state().messages.is_empty());
+
+    app.spawn_auto_resume();
+    assert!(!app.pending_auto_resume);
+    assert!(app.auto_resume_in_flight);
+    assert!(app.spinner_live());
+
+    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("resuming session…"),
+        "in-flight async auto_resume should display the resuming indicator:\n{screen}"
+    );
+
+    let loaded_msg = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let msg = rx.recv().await.expect("turn channel closed");
+            match msg {
+                msg @ TurnMsg::AutoResumeLoaded { .. } => return msg,
+                other => app.on_turn_msg(other),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for AutoResumeLoaded");
+
+    app.on_turn_msg(loaded_msg);
+    app.sync_panes();
+
+    assert!(!app.auto_resume_in_flight);
+    assert_eq!(app.state().id.as_deref(), Some(saved_id.as_str()));
+    assert!(
+        app.active_lock.is_some(),
+        "adopted async resume must hold the session open-lock"
+    );
+    assert_eq!(
+        app.state().model.to_string(),
+        "agy://gemini-4-neon-high",
+        "explicit --model must be preserved across async auto_resume"
+    );
+    assert_eq!(app.state().usage.context_window, Some(524_288));
+    assert_eq!(app.state().messages.len(), 3);
+    assert!(
+        app.state()
+            .messages
+            .iter()
+            .any(|m| m.content.as_deref() == Some("earlier question")),
+        "resumed session messages should be restored"
+    );
+    assert!(
+        app.state()
+            .messages
+            .iter()
+            .any(|m| m.content.as_deref() == Some("earlier answer")),
+        "resumed session messages should include earlier assistant reply"
+    );
+    let path = hrdr_app::session_file_path(&cwd_str, &saved_id);
+    assert!(
+        matches!(
+            hrdr_app::Session::open_path(&path, true),
+            Err(hrdr_app::OpenError::Busy { .. })
+        ),
+        "resumed session file must remain locked by the active app"
+    );
+}
+
+/// If the user starts a new session (`/new` / `clear_all`) or submits a prompt
+/// before `TurnMsg::AutoResumeLoaded` arrives, the late resume is discarded
+/// without clobbering the new session, and its `SessionLock` is released so
+/// the session file can be locked again.
+#[tokio::test]
+async fn async_auto_resume_is_discarded_after_new_session_or_submit() {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![MockReply::Text("fresh reply".into())]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let cwd_str = cwd.display().to_string();
+
+    let saved = hrdr_app::SessionState {
+        name: "Old Session".into(),
+        cwd: cwd_str.clone(),
+        model: "local://test-model".parse().unwrap(),
+        base_url: mock.base_url.clone(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("stale prompt"),
+            hrdr_agent::Message::assistant("stale answer"),
+        ],
+        transcript: vec![Entry::user("stale prompt")],
+        ..Default::default()
+    };
+    let outcome = hrdr_app::save_session(&saved, true).unwrap().unwrap();
+    let saved_id = outcome.id.clone();
+    drop(outcome);
+    let path = hrdr_app::session_file_path(&cwd_str, &saved_id);
+
+    let config = AgentConfig {
+        base_url: mock.base_url.clone(),
+        model: "local://test-model".parse().unwrap(),
+        cwd,
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: true,
+        ..Default::default()
+    };
+    let mut app = App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap();
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+
+    // 1. `/new` (`clear_all`) before the in-flight resume arrives.
+    app.spawn_auto_resume();
+    let (generation, loaded) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let msg = rx.recv().await.expect("turn channel closed");
+            match msg {
+                TurnMsg::AutoResumeLoaded { generation, loaded } => return (generation, loaded),
+                other => app.on_turn_msg(other),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for AutoResumeLoaded");
+    assert!(
+        loaded.is_some(),
+        "background auto_resume should have found and locked the saved session"
+    );
+    assert!(
+        matches!(
+            hrdr_app::Session::open_path(&path, true),
+            Err(hrdr_app::OpenError::Busy { .. })
+        ),
+        "in-flight loaded payload holds the session lock before delivery"
+    );
+
+    app.clear_all();
+    assert!(!app.auto_resume_in_flight);
+    app.on_turn_msg(TurnMsg::AutoResumeLoaded { generation, loaded });
+    assert!(
+        app.state().id.is_none(),
+        "stale AutoResumeLoaded after /new must not adopt the old session"
+    );
+    assert!(app.state().messages.is_empty());
+    assert!(app.active_lock.is_none());
+    let (_, lock) = hrdr_app::Session::open_path(&path, true)
+        .expect("discarding stale AutoResumeLoaded must release its SessionLock");
+    drop(lock);
+
+    // 2. Submitting a user prompt before the in-flight resume arrives.
+    app.pending_auto_resume = true;
+    app.spawn_auto_resume();
+    let (gen2, loaded2) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let msg = rx.recv().await.expect("turn channel closed");
+            match msg {
+                TurnMsg::AutoResumeLoaded { generation, loaded } => return (generation, loaded),
+                other => app.on_turn_msg(other),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for second AutoResumeLoaded");
+    assert!(loaded2.is_some());
+
+    app.submit_input("brand new prompt".to_string());
+    assert!(!app.auto_resume_in_flight);
+    app.on_turn_msg(TurnMsg::AutoResumeLoaded {
+        generation: gen2,
+        loaded: loaded2,
+    });
+    assert_ne!(
+        app.state().id.as_deref(),
+        Some(saved_id.as_str()),
+        "stale AutoResumeLoaded after prompt submit must not overwrite the new session"
+    );
+    let (_, lock2) = hrdr_app::Session::open_path(&path, true)
+        .expect("discarding stale AutoResumeLoaded after submit must release its SessionLock");
+    drop(lock2);
+    // Clean up the spawned turn before exiting the test.
+    if app.running() {
+        app.cancel_turn();
+    }
+}

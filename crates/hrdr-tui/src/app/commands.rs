@@ -259,6 +259,7 @@ impl super::App {
     /// history and re-reads `AGENTS.md`; this resets the view + interaction
     /// state. The shared `/clear` command emits the confirmation line.
     pub(super) fn clear_all(&mut self) {
+        self.cancel_pending_auto_resume();
         // A `/clear` replaces the conversation, so a peer message accepted for
         // it has nowhere to go — and its sender was told `Accepted`. Count the
         // exact peer envelopes drained here and report them after the

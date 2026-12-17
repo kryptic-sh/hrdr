@@ -280,6 +280,56 @@ impl super::App {
         }
     }
 
+    /// Launch the deferred startup `auto_resume` lookup on a background
+    /// blocking task, delivering the result via [`TurnMsg::AutoResumeLoaded`].
+    ///
+    /// No-op when `pending_auto_resume` is false (either `auto_resume` is
+    /// disabled, startup ran synchronously, or it was already spawned or
+    /// cancelled). Outside a Tokio runtime, falls back to the synchronous
+    /// [`Self::auto_resume_latest`].
+    pub(crate) fn spawn_auto_resume(&mut self) {
+        if !self.pending_auto_resume {
+            return;
+        }
+        self.pending_auto_resume = false;
+        self.auto_resume_generation = self.auto_resume_generation.wrapping_add(1);
+        self.auto_resume_in_flight = true;
+        let generation = self.auto_resume_generation;
+        let cwd = self.current_cwd();
+        let unix_style_paths = self.unix_style_paths();
+        let tx = self.tx.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let found = tokio::task::spawn_blocking(move || {
+                    hrdr_app::open_latest_session_for_cwd(&cwd, unix_style_paths)
+                        .ok()
+                        .flatten()
+                })
+                .await
+                .ok()
+                .flatten();
+                let _ = tx
+                    .send(TurnMsg::AutoResumeLoaded {
+                        generation,
+                        loaded: found.map(Box::new),
+                    })
+                    .await;
+            });
+        } else {
+            self.auto_resume_in_flight = false;
+            self.auto_resume_latest();
+        }
+    }
+
+    /// Cancel any pending or in-flight startup `auto_resume` so a late
+    /// [`TurnMsg::AutoResumeLoaded`] cannot clobber user input, `/new`,
+    /// an explicit `/resume`/fork, or a `/cwd` change.
+    pub(crate) fn cancel_pending_auto_resume(&mut self) {
+        self.pending_auto_resume = false;
+        self.auto_resume_in_flight = false;
+        self.auto_resume_generation = self.auto_resume_generation.wrapping_add(1);
+    }
+
     /// Open `path`'s session under its open-lock and swap it in as the active
     /// session — the shared body of an **explicit** resume (the `/resume` picker
     /// and the `/resume <arg>` text path). `id` is the file id, shown in messages.
@@ -289,6 +339,7 @@ impl super::App {
     /// the current session and its lock untouched. On success the old lock is
     /// dropped as the new one is stored.
     pub(super) fn resume_locked_path(&mut self, id: String, path: &std::path::Path) {
+        self.cancel_pending_auto_resume();
         match hrdr_app::Session::open_path(path, self.unix_style_paths()) {
             Ok((session, lock)) => {
                 // A running turn holds the agent lock; `apply_session` would
@@ -328,6 +379,7 @@ impl super::App {
     /// turn holds the agent lock and `apply_session` would reject the swap, so
     /// refuse up front rather than mint a fork we can't use.
     pub(super) fn fork_session(&mut self, source_id: String, path: &std::path::Path) {
+        self.cancel_pending_auto_resume();
         if self.running() {
             self.system(hrdr_app::RESUME_BUSY_MSG);
             return;
@@ -858,6 +910,7 @@ impl super::App {
     /// [`hrdr_app::CommandHost::resume`]): adopt its state and follow its
     /// working directory.
     pub(super) fn apply_session(&mut self, id: String, session: hrdr_app::Session) {
+        self.cancel_pending_auto_resume();
         // A running turn holds the agent mutex: the message swap below would
         // silently no-op while the transcript + session id still switched, and
         // the in-flight turn's autosave would then overwrite the resumed

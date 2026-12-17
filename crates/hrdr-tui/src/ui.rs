@@ -2023,6 +2023,17 @@ pub(crate) fn spinner_frame(elapsed: std::time::Duration) -> &'static str {
 /// a continuation row never starts with the `·` separator. A single segment
 /// wider than the terminal still wraps at word boundaries downstream.
 fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
+    if app.auto_resume_in_flight && app.panes.active().is_main() {
+        let frame = spinner_frame(app.header_anchor.elapsed());
+        let style = Style::default().fg(app.theme.warn);
+        let segments = [format!(" {frame} resuming session…")];
+        return Some(
+            pack_loader_segments(&segments, width as usize)
+                .into_iter()
+                .map(|text| Line::from(Span::styled(text, style)))
+                .collect(),
+        );
+    }
     let pane = app.panes.active_pane();
     // The loader is chrome — the status bar already shows the turn live — so
     // in normal mode it stays hidden; `/verbose on` brings it back. The one

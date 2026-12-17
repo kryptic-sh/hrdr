@@ -305,6 +305,7 @@ pub async fn run(
     apply_refused_default(&mut app, refused);
     app.spawn_connect_mcp();
     app.spawn_discover_extensions();
+    app.spawn_auto_resume();
     // Before the first frame, and only on the path that paints one: an explicit
     // `color = "always"` must win over the `NO_COLOR` crossterm memoised, and
     // `never` must close the gate. After the terminal is entered and after every

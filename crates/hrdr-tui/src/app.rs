@@ -377,6 +377,14 @@ pub(crate) enum TurnMsg {
         commands: Vec<hrdr_app::Command>,
         skills: hrdr_app::DiscoveredSkills,
     },
+    /// Background startup `auto_resume` lookup finished for `generation`;
+    /// ignored if a newer generation, active turn, or non-empty session has
+    /// superseded it. Boxed payload keeps `TurnMsg` compact while avoiding a
+    /// heap allocation when `None`.
+    AutoResumeLoaded {
+        generation: u64,
+        loaded: Option<Box<(String, hrdr_app::Session, hrdr_app::SessionLock)>>,
+    },
     /// The config file changed on disk (from the shared watcher).
     ConfigChanged,
     /// A status-line command run finished, under the generation it started with:
@@ -685,6 +693,15 @@ pub(crate) struct App {
     /// (`hrdr_tui::run`) and disabled in unit/e2e harnesses unless a test opts
     /// in, so tests do not observe unexpected background messages on `rx`.
     pub(crate) defer_startup_io: bool,
+    /// Generation counter for background startup `auto_resume` loads; bumped
+    /// whenever a newer startup resume is launched or superseded by user
+    /// input, `/new`, `/resume`, fork, or `/cwd`.
+    pub(crate) auto_resume_generation: u64,
+    /// True while a background startup `auto_resume` lookup is in flight.
+    pub(crate) auto_resume_in_flight: bool,
+    /// True when startup `auto_resume` was deferred by `defer_startup_io` and
+    /// is waiting for [`Self::spawn_auto_resume`] to launch it.
+    pub(crate) pending_auto_resume: bool,
     /// Last-seen mtime of the config file, for hot-reload polling.
     config_mtime: Option<SystemTime>,
     /// Last-seen byte length of the config file, paired with `config_mtime` so
@@ -1285,6 +1302,9 @@ impl App {
             launch_overrides: hrdr_agent::LaunchOverrides::default(),
             explicit_model,
             defer_startup_io,
+            auto_resume_generation: 0,
+            auto_resume_in_flight: false,
+            pending_auto_resume: auto_resume && defer_startup_io,
             config_mtime,
             config_len,
             clipboard: Clipboard::new().ok(),
@@ -1410,7 +1430,7 @@ impl App {
         // invalidates the `@file` completion index instead of leaving the cached
         // snapshot stale forever. Re-armed on every cwd change.
         app.arm_file_watcher(&cwd_for_commands);
-        if auto_resume {
+        if auto_resume && !defer_startup_io {
             app.auto_resume_latest();
         }
         Ok(app)
@@ -1942,6 +1962,7 @@ impl App {
                 self.held_startup_input = Some(input);
                 return Action::None;
             }
+            self.cancel_pending_auto_resume();
             self.editor.set_content("");
             self.scroll_offset = 0; // auto-follow on new submission
             // The input box talks to whichever agent you are looking at. On a
@@ -2815,6 +2836,9 @@ impl App {
         if self.logo_visible {
             return true;
         }
+        if self.auto_resume_in_flight && self.panes.active().is_main() {
+            return true;
+        }
         let pane = self.panes.active_pane();
         // The loader on the visible pane — the one animated element that can be
         // live while the registry reports nothing running: a `/compact` on an
@@ -3527,6 +3551,7 @@ impl App {
     /// common, whether the agent's cwd was set here or the agent itself reported
     /// a change (see [`TuiHost::cwd_changed`](crate::app::commands::TuiHost)).
     fn apply_cwd_view(&mut self, new: &std::path::Path) {
+        self.cancel_pending_auto_resume();
         self.dir_cwd = new.to_path_buf();
         self.dir = display_dir_with_style(new, self.cfg.unix_style_paths);
         self.branch = git_branch(new);
@@ -3952,6 +3977,7 @@ impl App {
     }
 
     fn spawn_turn(&mut self, input: String) {
+        self.cancel_pending_auto_resume();
         // Prepare the outgoing message: expand `@file` mentions and route any
         // `@agent` mention to the matching sub-agent via a delegation directive.
         let (steer, inlined) = self.steer_for_main(input);
@@ -4515,6 +4541,23 @@ impl App {
                     self.skills = skills;
                     self.completion_cache = None;
                     self.bump_completion_generation();
+                }
+            }
+            TurnMsg::AutoResumeLoaded { generation, loaded } => {
+                if generation != self.auto_resume_generation {
+                    drop(loaded);
+                    return;
+                }
+                self.auto_resume_in_flight = false;
+                if self.running() || self.state().id.is_some() || !self.state().messages.is_empty()
+                {
+                    drop(loaded);
+                    return;
+                }
+                if let Some(loaded) = loaded {
+                    let (id, session, lock) = *loaded;
+                    self.active_lock = Some(lock);
+                    self.auto_resume_state(session.state, id);
                 }
             }
             TurnMsg::SaveDone { result } => {
