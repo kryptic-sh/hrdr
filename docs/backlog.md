@@ -59,7 +59,7 @@ by commit SHA, with its exact version as a comment. Since 2026-12-09
 `.github/dependabot.yml` (`github-actions`, weekly on Monday) refreshes the
 `uses:` references (the SHA-pinned third-party actions and the tag-pinned
 `kryptic-sh/actions`). Since the move onto `kryptic-sh/actions` (the CI section
-below) that repository's actions are pinned by exact tag (`v0.6.0`), not by
+below) that repository's actions are pinned by exact tag (`v0.6.3`), not by
 commit, and the Alpine and Arch image digests are the actions' own defaults. The
 packages `aur-bin` installs from Arch's mirrors at run time are not pinned;
 `pacman` checks their signatures. `publish-crates` runs tag-pinned
@@ -69,16 +69,13 @@ reach those secrets.
 
 ## CI and release pipeline
 
-- **`kryptic-sh/actions` follow-ups.** Three items remain after moving
-  `.github/workflows/ci.yml` onto `kryptic-sh/actions@v0.6.0`: `alpine-apk`
-  `v0.6.0` has no `maintainer` input (requested of `kryptic-sh/actions`, not yet
-  filed), so the generated `.apk` has no maintainer field; the macOS and Windows
-  matrix jobs (`clippy`, `test`, `leak-guard`, `smoke`, `build`) still use
-  `setup-rust-toolchain` and can move to `kryptic-sh/actions/rust-setup` once
-  bumped to `v0.6.2+`; and `scripts/ci-changes.sh` still picks two job groups
-  (`rust`, `deps`) with no per-job list checked against `ci-result` (a job added
-  with the wrong group name would read as skipped; left as is until the groups
-  need splitting).
+- **`kryptic-sh/actions` follow-ups.** Two items remain after moving
+  `.github/workflows/ci.yml` onto `kryptic-sh/actions@v0.6.3`: `alpine-apk`
+  `v0.6.3` has no `maintainer` input (requested of `kryptic-sh/actions`, not yet
+  filed), so the generated `.apk` has no maintainer field; and
+  `scripts/ci-changes.sh` still picks two job groups (`rust`, `deps`) with no
+  per-job list checked against `ci-result` (a job added with the wrong group
+  name would read as skipped; left as is until the groups need splitting).
 - **The release environment and its secrets.** The `release` environment exists,
   with a `v*` tag policy and no secrets yet. Until the owner sets them, the jobs
   that use it (`publish-crates`, `aur-bin`, `brew-tap`, `scoop-bucket`) read the
@@ -113,14 +110,6 @@ reach those secrets.
   input only names which crates to publish and in what order, so it cannot
   restore the check; a member that should stay private needs `publish = false`
   before the tag.
-- **A dispatched run on a tag ref still publishes unwatched.** The publish jobs
-  gate on `startsWith(github.ref, 'refs/tags/v')`, not on the event, so a
-  `workflow_dispatch` on a tag ref publishes (a dispatch from a branch publishes
-  nothing). `github-release` refuses to overwrite assets, so a dispatch on an
-  already released tag fails there before anything else publishes.
-  `tag-release-status` still requires `github.event_name == 'push'`, so nothing
-  checks that dispatched run's release jobs. Fix: gate the publish jobs on the
-  event too, or let `tag-release-status` run for `workflow_dispatch` as well.
 
 ---
 
