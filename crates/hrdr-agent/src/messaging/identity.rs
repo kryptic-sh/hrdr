@@ -43,6 +43,9 @@ use crate::store_lock::{StoreKind, StoreLock};
 /// Default media type for peer message bodies.
 pub const DEFAULT_CONTENT_TYPE: &str = "text/markdown";
 
+/// Control media type for peer/remote session rename requests (`{"name": "..."}`).
+pub const CONTENT_TYPE_SESSION_RENAME: &str = "application/vnd.hrdr.session-rename+json";
+
 /// Filename of the machine's persistent Ed25519 install key inside [`crate::config_dir`].
 pub const INSTALL_KEY_FILENAME: &str = "install.key";
 
@@ -128,6 +131,13 @@ pub fn is_valid_text_content_type(content_type: &str) -> bool {
         return false;
     }
     subtype.bytes().all(is_media_token_byte)
+}
+
+/// Returns `true` when `content_type` is an allowed [`SignedEnvelope`] media
+/// type: either a valid `text/*` media type or a supported `hrdr` control media
+/// type (such as [`CONTENT_TYPE_SESSION_RENAME`]).
+pub fn is_allowed_envelope_content_type(content_type: &str) -> bool {
+    is_valid_text_content_type(content_type) || content_type == CONTENT_TYPE_SESSION_RENAME
 }
 
 pub(super) fn is_media_token_byte(b: u8) -> bool {
@@ -592,7 +602,7 @@ impl SessionKey {
             return Err(EnvelopeError::EmptyRequestId);
         }
         let content_type = content_type.into();
-        if !is_valid_text_content_type(&content_type) {
+        if !is_allowed_envelope_content_type(&content_type) {
             return Err(EnvelopeError::InvalidContentType(content_type));
         }
         if !attachments.is_empty() {
@@ -787,7 +797,7 @@ impl ChildKey {
             return Err(EnvelopeError::EmptyRequestId);
         }
         let content_type = content_type.into();
-        if !is_valid_text_content_type(&content_type) {
+        if !is_allowed_envelope_content_type(&content_type) {
             return Err(EnvelopeError::InvalidContentType(content_type));
         }
         if !attachments.is_empty() {
@@ -942,7 +952,7 @@ impl fmt::Display for EnvelopeError {
             Self::InvalidContentType(ct) => {
                 write!(
                     f,
-                    "unsupported envelope content_type {ct:?}; expected text/*"
+                    "unsupported envelope content_type {ct:?}; expected text/* or a supported hrdr control media type"
                 )
             }
             Self::InvalidEncoding(field) => write!(f, "invalid cryptographic encoding in {field}"),
@@ -1022,7 +1032,7 @@ pub fn verify_envelope_with_skew(
     if envelope.request_id.trim().is_empty() {
         return Err(EnvelopeError::EmptyRequestId);
     }
-    if !is_valid_text_content_type(&envelope.content_type) {
+    if !is_allowed_envelope_content_type(&envelope.content_type) {
         return Err(EnvelopeError::InvalidContentType(
             envelope.content_type.clone(),
         ));

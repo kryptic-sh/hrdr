@@ -408,6 +408,7 @@ async fn acp_agent_turn_delivers_peer_message_with_untrusted_peer_framing() {
     mailbox.send(Envelope::peer(PeerMessage {
         sender,
         body: "status check from sibling".to_string(),
+        content_type: hrdr_agent::messaging::DEFAULT_CONTENT_TYPE.into(),
         attachments: Vec::new(),
     }));
 

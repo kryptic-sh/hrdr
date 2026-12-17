@@ -32,7 +32,7 @@ pub(crate) type MessagingView = tokio::sync::watch::Receiver<Option<Arc<Messagin
 /// opens, so a model reply in the session's first moments can race the start.
 const START_WAIT: Duration = Duration::from_secs(5);
 
-async fn running(view: &MessagingView) -> Result<Arc<Messaging>> {
+pub(crate) async fn running(view: &MessagingView) -> Result<Arc<Messaging>> {
     let mut view = view.clone();
     match tokio::time::timeout(START_WAIT, view.wait_for(Option::is_some)).await {
         Ok(Ok(runtime)) => Ok(runtime.clone().expect("waited for a runtime")),
@@ -73,6 +73,46 @@ pub(crate) fn resolve_target(
                 "no running session has session_id {session_id:?} in {cwd:?}; call `session_list` \
                  for the current list"
             ),
+        },
+    }
+}
+
+/// Resolve a local peer session from `found` using any combination of
+/// `session_id` and/or `cwd` (at least one must be `Some`).
+pub(crate) fn resolve_target_optional(
+    found: Discovery,
+    own: &EndpointId,
+    session_id: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<SessionDescriptor> {
+    if let (Some(session_id), Some(cwd)) = (session_id, cwd) {
+        return resolve_target(found, own, session_id, cwd);
+    }
+    let named = |session: &SessionDescriptor| {
+        session.endpoint != *own
+            && session_id.is_none_or(|id| session.session_id == id)
+            && cwd.is_none_or(|dir| session.working_directory == dir)
+    };
+    let desc = match (session_id, cwd) {
+        (Some(id), None) => format!("session_id {id:?}"),
+        (None, Some(dir)) => format!("cwd {dir:?}"),
+        (Some(id), Some(dir)) => format!("session_id {id:?} in {dir:?}"),
+        (None, None) => bail!("at least one of `session_id` or `cwd` must be provided"),
+    };
+    let mut matches = found.live.into_iter().filter(named);
+    match (matches.next(), matches.next()) {
+        (Some(target), None) => Ok(target),
+        (Some(_), Some(_)) => bail!(
+            "more than one running session matches {desc}; specify both `session_id` and `cwd`"
+        ),
+        (None, _) => match found.unreachable.into_iter().find(|(s, _)| named(s)) {
+            Some((_, reason)) => bail!(
+                "the session matching {desc} is registered but did not answer ({reason}); \
+                 nothing was sent"
+            ),
+            None => {
+                bail!("no running session matches {desc}; call `session_list` for the current list")
+            }
         },
     }
 }
@@ -323,18 +363,20 @@ impl Tool for MessageSessionTool {
         }
 
         if let Some(peer_name) = peer {
-            let Some(remote_ctx) = &self.remote else {
-                bail!("remote peer messaging is not configured (`[[peers]]` is empty)");
-            };
-            let Some(peer_cfg) = remote_ctx.peers.iter().find(|p| p.name == peer_name) else {
-                bail!(
-                    "unknown remote peer {peer_name:?}; call `session_list` for the configured peers"
-                );
-            };
-            if !peer_cfg.is_paired() {
-                bail!("remote peer {peer_name:?} is not paired; pair it before sending messages");
-            }
             if !attachments.is_empty() {
+                let Some(remote_ctx) = &self.remote else {
+                    bail!("remote peer messaging is not configured (`[[peers]]` is empty)");
+                };
+                let Some(peer_cfg) = remote_ctx.peers.iter().find(|p| p.name == peer_name) else {
+                    bail!(
+                        "unknown remote peer {peer_name:?}; call `session_list` for the configured peers"
+                    );
+                };
+                if !peer_cfg.is_paired() {
+                    bail!(
+                        "remote peer {peer_name:?} is not paired; pair it before sending messages"
+                    );
+                }
                 let remote_peer = peer_cfg
                     .resolve_remote_peer(REMOTE_RESOLVE_DEADLINE)
                     .await
@@ -362,70 +404,8 @@ impl Tool for MessageSessionTool {
                 })
                 .to_string());
             }
-            let outcome = match peer_cfg.resolve_remote_peer(REMOTE_RESOLVE_DEADLINE).await {
-                Ok(remote_peer) => remote_ctx
-                    .outbox
-                    .send_and_wait(
-                        &remote_ctx.transport,
-                        &remote_peer,
-                        &peer_cfg.name,
-                        &session_id,
-                        message,
-                        None,
-                    )
-                    .await
-                    .map_err(|err| anyhow!("remote outbox delivery failed: {err}"))?,
-                Err(_) => {
-                    let entry = remote_ctx
-                        .outbox
-                        .enqueue_offline(&peer_cfg.name, &session_id, message, None)
-                        .map_err(|err| anyhow!("queuing message in remote outbox failed: {err}"))?;
-                    OutboxDeliveryOutcome::QueuedOffline {
-                        request_id: entry.request_id,
-                        peer_name: entry.peer_name,
-                    }
-                }
-            };
-            return Ok(match outcome {
-                OutboxDeliveryOutcome::Delivered => json!({
-                    "status": "accepted",
-                    "peer": peer_name,
-                    "meaning": "delivered to remote peer and queued for the recipient's agent",
-                })
-                .to_string(),
-                OutboxDeliveryOutcome::QueuedOffline {
-                    request_id,
-                    peer_name,
-                } => json!({
-                    "status": "queued_offline",
-                    "peer": peer_name,
-                    "request_id": request_id,
-                    "meaning": "peer offline — message queued in outbox for retry",
-                })
-                .to_string(),
-                OutboxDeliveryOutcome::Rejected { status } => {
-                    let (status_str, meaning) = match status {
-                        SendStatus::Unauthorized => (
-                            "unauthorized",
-                            "the remote peer refused the message; nothing was delivered and it will not be retried",
-                        ),
-                        SendStatus::SessionChanged => (
-                            "session_changed",
-                            "that remote session was replaced before delivery; nothing was delivered and it will not be retried",
-                        ),
-                        _ => (
-                            "rejected",
-                            "the remote peer refused the message; nothing was delivered",
-                        ),
-                    };
-                    json!({
-                        "status": status_str,
-                        "peer": peer_name,
-                        "meaning": meaning,
-                    })
-                    .to_string()
-                }
-            });
+            return send_remote_text(self.remote.as_ref(), &peer_name, &session_id, message, None)
+                .await;
         }
 
         let runtime = running(&self.view).await?;
@@ -449,7 +429,91 @@ impl Tool for MessageSessionTool {
     }
 }
 
-fn format_send_status(status: SendStatus) -> (&'static str, &'static str) {
+/// Send a signed remote text or control envelope to `session_id` on `peer_name`
+/// via the durable outbox, returning a JSON status string.
+pub(crate) async fn send_remote_text(
+    remote: Option<&RemoteMessaging>,
+    peer_name: &str,
+    session_id: &str,
+    body: String,
+    content_type: Option<&str>,
+) -> Result<String> {
+    let Some(remote_ctx) = remote else {
+        bail!("remote peer messaging is not configured (`[[peers]]` is empty)");
+    };
+    let Some(peer_cfg) = remote_ctx.peers.iter().find(|p| p.name == peer_name) else {
+        bail!("unknown remote peer {peer_name:?}; call `session_list` for the configured peers");
+    };
+    if !peer_cfg.is_paired() {
+        bail!("remote peer {peer_name:?} is not paired; pair it before sending messages");
+    }
+    let outcome = match peer_cfg.resolve_remote_peer(REMOTE_RESOLVE_DEADLINE).await {
+        Ok(remote_peer) => remote_ctx
+            .outbox
+            .send_and_wait(
+                &remote_ctx.transport,
+                &remote_peer,
+                &peer_cfg.name,
+                session_id,
+                body,
+                content_type,
+            )
+            .await
+            .map_err(|err| anyhow!("remote outbox delivery failed: {err}"))?,
+        Err(_) => {
+            let entry = remote_ctx
+                .outbox
+                .enqueue_offline(&peer_cfg.name, session_id, body, content_type)
+                .map_err(|err| anyhow!("queuing message in remote outbox failed: {err}"))?;
+            OutboxDeliveryOutcome::QueuedOffline {
+                request_id: entry.request_id,
+                peer_name: entry.peer_name,
+            }
+        }
+    };
+    Ok(match outcome {
+        OutboxDeliveryOutcome::Delivered => json!({
+            "status": "accepted",
+            "peer": peer_name,
+            "meaning": "delivered to remote peer and queued for the recipient's agent",
+        })
+        .to_string(),
+        OutboxDeliveryOutcome::QueuedOffline {
+            request_id,
+            peer_name,
+        } => json!({
+            "status": "queued_offline",
+            "peer": peer_name,
+            "request_id": request_id,
+            "meaning": "peer offline — message queued in outbox for retry",
+        })
+        .to_string(),
+        OutboxDeliveryOutcome::Rejected { status } => {
+            let (status_str, meaning) = match status {
+                SendStatus::Unauthorized => (
+                    "unauthorized",
+                    "the remote peer refused the message; nothing was delivered and it will not be retried",
+                ),
+                SendStatus::SessionChanged => (
+                    "session_changed",
+                    "that remote session was replaced before delivery; nothing was delivered and it will not be retried",
+                ),
+                _ => (
+                    "rejected",
+                    "the remote peer refused the message; nothing was delivered",
+                ),
+            };
+            json!({
+                "status": status_str,
+                "peer": peer_name,
+                "meaning": meaning,
+            })
+            .to_string()
+        }
+    })
+}
+
+pub(crate) fn format_send_status(status: SendStatus) -> (&'static str, &'static str) {
     match status {
         SendStatus::Accepted => ("accepted", "queued for the recipient's agent"),
         SendStatus::AwaitingAttachments => (

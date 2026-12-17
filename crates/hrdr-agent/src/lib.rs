@@ -6276,6 +6276,7 @@ mod tests {
                 crate::Envelope {
                     from: crate::Origin::Tool(1),
                     body: crate::Steer::plain("deploy the widget service"),
+                    content_type: None,
                     peer_attachments: Vec::new(),
                 },
                 /*opening*/ true,
@@ -6299,6 +6300,7 @@ mod tests {
                 crate::Envelope {
                     from: crate::Origin::Tool(1),
                     body: crate::Steer::plain("deploy the widget service"),
+                    content_type: None,
                     peer_attachments: Vec::new(),
                 },
                 /*opening*/ true,
@@ -7161,6 +7163,7 @@ mod tests {
             crate::Envelope::peer(crate::PeerMessage {
                 sender: peer.clone(),
                 body: "peer one".into(),
+                content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
                 attachments: Vec::new(),
             }),
             crate::Envelope::user(crate::Steer::plain("human two")),

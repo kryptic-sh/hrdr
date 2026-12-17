@@ -845,6 +845,7 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
                 Envelope::peer(PeerMessage {
                     sender: child_identity.clone(),
                     body: "Which schema version should I target?".into(),
+                    content_type: DEFAULT_CONTENT_TYPE.into(),
                     attachments: Vec::new(),
                 }),
             )
@@ -994,6 +995,7 @@ async fn local_ipc_peer_and_in_process_subagent_share_the_same_mailbox_path() {
                 Envelope {
                     from: Origin::Tool(1),
                     body: Steer::plain("subagent report over in-process"),
+                    content_type: None,
                     peer_attachments: Vec::new(),
                 },
             )
@@ -1192,6 +1194,7 @@ async fn messaging_transport_returns_queue_full_when_peer_mailbox_is_full() {
             b.mailbox.send(Envelope::peer(PeerMessage {
                 sender: filler.clone(),
                 body: format!("fill {i}"),
+                content_type: DEFAULT_CONTENT_TYPE.into(),
                 attachments: Vec::new(),
             })),
             SendStatus::Accepted
@@ -1470,6 +1473,9 @@ async fn local_ipc_stamps_machine_and_fingerprint_provenance_from_verified_envel
     let framed = PeerMessage {
         sender: peer,
         body: delivered.body.sent,
+        content_type: delivered
+            .content_type
+            .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_string()),
         attachments: delivered.peer_attachments,
     }
     .framed();
@@ -1541,6 +1547,9 @@ async fn local_ipc_delivers_multi_chunk_binary_attachments_with_integrity_and_de
     let framed = PeerMessage {
         sender: peer,
         body: delivered.body.sent,
+        content_type: delivered
+            .content_type
+            .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_string()),
         attachments: delivered.peer_attachments,
     }
     .framed();

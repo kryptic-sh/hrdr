@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Peer and remote `session_rename`.** Extended `session_rename`
+  (`RenameSessionTool`) with optional `session_id`, `cwd`, and `peer` parameters
+  to send signed `application/vnd.hrdr.session-rename+json`
+  (`CONTENT_TYPE_SESSION_RENAME`) control envelopes over `local_ipc` or paired
+  remote `NetworkTransport` / `Outbox` without bumping the wire protocol. Added
+  shared `sanitize_session_name` and `PeerMessage.content_type` propagation; the
+  receiving TUI applies peer renames directly (updating status bar, terminal
+  title, `local_ipc` registration, and autosave) without waking the model or
+  injecting a peer chat turn, while preserving `named_by_user`-pinned names.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **Native-feeling ACP integration (Plan 15).** Added persistent ACP session
   resume (`PersistedAcpSession` in `SessionState`, `session/resume` and
   `session/load` with clean fallback to `session/new`), an in-process loopback

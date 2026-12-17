@@ -51,7 +51,7 @@ impl Agent {
         mailbox: &Mailbox,
         on_event: &mut F,
     ) -> bool {
-        let pending: Vec<Envelope> = std::iter::from_fn(|| mailbox.try_recv()).collect();
+        let pending: Vec<Envelope> = mailbox.take_all(|envelope| !envelope.is_peer_control());
         // Whether anything was delivered: the turn loop resets its round
         // budget on a steer (see `Agent::run`).
         let delivered = !pending.is_empty();
@@ -260,6 +260,7 @@ impl Agent {
                     Envelope {
                         from: Origin::Tool(id),
                         body: Steer::plain(body),
+                        content_type: None,
                         peer_attachments: Vec::new(),
                     },
                     /*opening*/ false,

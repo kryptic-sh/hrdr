@@ -92,6 +92,7 @@ impl Origin {
 pub struct Envelope {
     pub from: Origin,
     pub body: Steer,
+    pub content_type: Option<String>,
     pub peer_attachments: Vec<crate::PeerAttachment>,
 }
 
@@ -102,6 +103,7 @@ impl Envelope {
         Self {
             from: Origin::User,
             body,
+            content_type: None,
             peer_attachments: Vec::new(),
         }
     }
@@ -111,8 +113,22 @@ impl Envelope {
         Self {
             from: Origin::Peer(message.sender),
             body: Steer::plain(message.body),
+            content_type: Some(message.content_type),
             peer_attachments: message.attachments,
         }
+    }
+
+    /// Whether this envelope is a peer session-rename control message
+    /// (`CONTENT_TYPE_SESSION_RENAME`).
+    pub fn is_session_rename(&self) -> bool {
+        self.from.is_peer()
+            && self.content_type.as_deref() == Some(crate::messaging::CONTENT_TYPE_SESSION_RENAME)
+    }
+
+    /// Whether this envelope is a peer control message handled by the frontend
+    /// rather than injected as a model chat turn.
+    pub fn is_peer_control(&self) -> bool {
+        self.is_session_rename()
     }
 
     /// What this envelope costs the mailbox's byte budget: the queued body's
@@ -298,16 +314,28 @@ impl Mailbox {
         taken
     }
 
-    /// The oldest queued peer envelope's sender and text, without cloning the
-    /// queue.
+    /// Remove and return the oldest queued envelope matching `matches`, leaving
+    /// the rest in order.
+    pub fn take_oldest(&self, mut matches: impl FnMut(&Envelope) -> bool) -> Option<Envelope> {
+        let mut state = self.lock();
+        let index = state.queue.iter().position(&mut matches)?;
+        let envelope = state.queue.remove(index)?;
+        state.bytes -= envelope.len_bytes();
+        Some(envelope)
+    }
+
+    /// The oldest queued non-control peer envelope's sender and text, without
+    /// cloning the queue.
     pub fn first_peer(&self) -> Option<(PeerIdentity, String)> {
-        self.lock()
-            .queue
-            .iter()
-            .find_map(|envelope| match &envelope.from {
+        self.lock().queue.iter().find_map(|envelope| {
+            if envelope.is_peer_control() {
+                return None;
+            }
+            match &envelope.from {
                 Origin::Peer(sender) => Some((sender.clone(), envelope.body.sent.clone())),
                 _ => None,
-            })
+            }
+        })
     }
 }
 
@@ -391,6 +419,7 @@ mod tests {
         Envelope::peer(PeerMessage {
             sender: peer_identity(),
             body: text.into(),
+            content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
             attachments: Vec::new(),
         })
     }
@@ -405,6 +434,7 @@ mod tests {
         Envelope {
             from,
             body: Steer::new("s".repeat(sent), "d".repeat(bytes - sent)),
+            content_type: None,
             peer_attachments: Vec::new(),
         }
     }
@@ -501,6 +531,7 @@ mod tests {
         let at_bound = Envelope {
             from: Origin::User,
             body: Steer::new("s".repeat(half), "d".repeat(MAX_INBOX_BYTES - half)),
+            content_type: None,
             peer_attachments: Vec::new(),
         };
         let mailbox = Mailbox::new();
@@ -510,6 +541,7 @@ mod tests {
         let oversize = Envelope {
             from: Origin::User,
             body: Steer::new("s".repeat(half + 1), "d".repeat(half + 1)),
+            content_type: None,
             peer_attachments: Vec::new(),
         };
         let empty = Mailbox::new();
@@ -539,11 +571,13 @@ mod tests {
         let first = Envelope {
             from: Origin::User,
             body: Steer::plain("first").with_attachments(vec![png(1, "one.png")]),
+            content_type: None,
             peer_attachments: Vec::new(),
         };
         let second = Envelope {
             from: Origin::User,
             body: Steer::plain("second").with_attachments(vec![png(2, "two.png")]),
+            content_type: None,
             peer_attachments: Vec::new(),
         };
         assert_eq!(mailbox.send(first), SendStatus::Accepted);
@@ -595,6 +629,7 @@ mod tests {
             Envelope {
                 from: Origin::Tool(id),
                 body: Steer::plain(text),
+                content_type: None,
                 peer_attachments: Vec::new(),
             }
         }

@@ -521,13 +521,7 @@ push each verified slice to `main` before proceeding to the next slice.
     `thoughtSignature`, effort→`thinkingConfig`, `inlineData`) remains optional
     if direct Gemini Developer API access is wanted. Never reuse consumer OAuth
     (Google Clause 6).
-11. **Allow `session_rename` to rename peer/remote sessions.** Extend
-    `RenameSessionTool` (`session_rename`) so `session_rename({ name })`
-    continues renaming the current session while optional `session_id` (plus
-    optional `cwd` / `peer`) sends a signed rename request over `local_ipc` or
-    `NetworkTransport` to rename another local or paired remote session
-    (enabling an orchestrator session to name the sessions it coordinates).
-12. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
+11. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
     transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
     persist: a client warning and sandbox degradation each emit one
     (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds

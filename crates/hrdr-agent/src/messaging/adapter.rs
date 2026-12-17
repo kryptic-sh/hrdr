@@ -176,10 +176,16 @@ pub fn spawn_codex_wake_forwarder(
                     let Some(envelope) = maybe else {
                         break;
                     };
+                    if envelope.is_peer_control() {
+                        continue;
+                    }
                     if let Origin::Peer(sender) = envelope.from {
                         let message = PeerMessage {
                             sender,
                             body: envelope.body.sent,
+                            content_type: envelope
+                                .content_type
+                                .unwrap_or_else(|| super::DEFAULT_CONTENT_TYPE.to_string()),
                             attachments: envelope.peer_attachments,
                         };
                         if let Err(err) = forward_to_codex(&codex_bin, &thread_id, &message).await {
@@ -407,10 +413,16 @@ pub fn spawn_prompt_boundary_spooler(
                     let Some(envelope) = maybe else {
                         break;
                     };
+                    if envelope.is_peer_control() {
+                        continue;
+                    }
                     if let Origin::Peer(sender) = envelope.from {
                         let message = PeerMessage {
                             sender,
                             body: envelope.body.sent,
+                            content_type: envelope
+                                .content_type
+                                .unwrap_or_else(|| super::DEFAULT_CONTENT_TYPE.to_string()),
                             attachments: envelope.peer_attachments,
                         };
                         if let Err(err) = spool.enqueue(&message) {
@@ -945,10 +957,16 @@ fn tool_drain_inbox(ctx: &McpAdapterContext, args: Value) -> Result<String, Stri
         );
     }
     while let Some(envelope) = ctx.mailbox.try_recv() {
+        if envelope.is_peer_control() {
+            continue;
+        }
         if let Origin::Peer(sender) = envelope.from {
             let message = PeerMessage {
                 sender,
                 body: envelope.body.sent,
+                content_type: envelope
+                    .content_type
+                    .unwrap_or_else(|| super::DEFAULT_CONTENT_TYPE.to_string()),
                 attachments: envelope.peer_attachments,
             };
             framed.push(message.framed());
@@ -1445,6 +1463,7 @@ mod tests {
                 harness: Some(Harness::Hrdr),
             },
             body: body.into(),
+            content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
             attachments: Vec::new(),
         };
 

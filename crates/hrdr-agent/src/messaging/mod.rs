@@ -11,6 +11,7 @@ mod protocol;
 mod tests;
 
 use crate::seam::{Address, AgentId, Envelope, Mailbox, Transport};
+pub use crate::session::sanitize_session_name;
 use crate::{PeerIdentity, PeerMessage};
 pub use adapter::{
     CodexForwarderHandle, DEFAULT_CODEX_BIN, McpAdapterContext, PROMPT_BOUNDARY_SPOOL_CAPACITY,
@@ -33,10 +34,11 @@ pub use discovery::{
 use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
 pub use hrdr_tools::local_ipc::{DeliveryShape, Harness};
 pub use identity::{
-    ChildCertificate, ChildKey, DEDUPE_CAPACITY, DEDUPE_TTL, DEFAULT_CHILD_CERT_TTL_SECS,
-    DEFAULT_CLOCK_SKEW_SECS, DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS, EnvelopeError,
-    INSTALL_KEY_FILENAME, InstallKey, NOISE_KEY_LENGTH, NoiseKeypair, RequestDedupe,
-    SessionCertificate, SessionKey, SignedEnvelope, VerifiedSender, fingerprint_from_bytes,
+    CONTENT_TYPE_SESSION_RENAME, ChildCertificate, ChildKey, DEDUPE_CAPACITY, DEDUPE_TTL,
+    DEFAULT_CHILD_CERT_TTL_SECS, DEFAULT_CLOCK_SKEW_SECS, DEFAULT_CONTENT_TYPE,
+    DEFAULT_SESSION_CERT_TTL_SECS, EnvelopeError, INSTALL_KEY_FILENAME, InstallKey,
+    NOISE_KEY_LENGTH, NoiseKeypair, RequestDedupe, SessionCertificate, SessionKey, SignedEnvelope,
+    VerifiedSender, fingerprint_from_bytes, is_allowed_envelope_content_type,
     is_valid_text_content_type, verify_attachment_chunk, verify_attachment_chunk_with_skew,
     verify_envelope, verify_envelope_with_skew,
 };
@@ -421,7 +423,20 @@ impl Messaging {
     }
 
     pub async fn send(&self, target: &SessionDescriptor, text: String) -> io::Result<SendStatus> {
-        if text.len() > MAX_MESSAGE_BYTES {
+        self.send_with_content_type(target, DEFAULT_CONTENT_TYPE, text)
+            .await
+    }
+
+    /// Send a signed peer envelope with an explicit `content_type` (e.g.
+    /// [`DEFAULT_CONTENT_TYPE`] or [`CONTENT_TYPE_SESSION_RENAME`]) over
+    /// authenticated local IPC.
+    pub async fn send_with_content_type(
+        &self,
+        target: &SessionDescriptor,
+        content_type: &str,
+        body: String,
+    ) -> io::Result<SendStatus> {
+        if body.len() > MAX_MESSAGE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "peer message exceeds byte limit",
@@ -448,12 +463,7 @@ impl Messaging {
             let sender = SessionRef::from(&state.descriptor);
             let envelope = state
                 .session_key
-                .sign_envelope(
-                    target.session_id.clone(),
-                    "main",
-                    DEFAULT_CONTENT_TYPE,
-                    text,
-                )
+                .sign_envelope(target.session_id.clone(), "main", content_type, body)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
             (sender, envelope)
         };
@@ -1042,6 +1052,7 @@ async fn answer(
                     let message = PeerMessage {
                         sender: peer_identity,
                         body: envelope.body,
+                        content_type: envelope.content_type,
                         attachments: Vec::new(),
                     };
                     let status = shared.mailbox.send(Envelope::peer(message));
@@ -1185,6 +1196,7 @@ async fn answer(
                     let message = PeerMessage {
                         sender: peer_identity,
                         body: envelope.body,
+                        content_type: envelope.content_type,
                         attachments: Vec::new(),
                     };
                     let status = shared.mailbox.send(Envelope::peer(message));

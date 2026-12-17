@@ -29,11 +29,24 @@ pub struct PeerAttachment {
     pub path: PathBuf,
 }
 
+fn default_peer_content_type() -> String {
+    crate::messaging::DEFAULT_CONTENT_TYPE.to_string()
+}
+
+fn is_default_peer_content_type(content_type: &str) -> bool {
+    content_type == crate::messaging::DEFAULT_CONTENT_TYPE
+}
+
 /// Text sent by another session's agent. Never interpreted as slash or file input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerMessage {
     pub sender: PeerIdentity,
     pub body: String,
+    #[serde(
+        default = "default_peer_content_type",
+        skip_serializing_if = "is_default_peer_content_type"
+    )]
+    pub content_type: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<PeerAttachment>,
 }
@@ -154,6 +167,7 @@ mod tests {
         let message = PeerMessage {
             sender: sender.clone(),
             body: body.into(),
+            content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
             attachments: Vec::new(),
         };
         let encoded = serde_json::to_string(&message).unwrap();

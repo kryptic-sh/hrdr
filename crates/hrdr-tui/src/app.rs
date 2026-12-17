@@ -1187,7 +1187,12 @@ impl App {
         let session_name = session_name::shared();
         let mut agent = Agent::new(config)?;
         messaging.register_tools(&mut agent);
-        session_name::register_tools(&mut agent, session_name.clone());
+        session_name::register_tools(
+            &mut agent,
+            session_name.clone(),
+            messaging.enabled_view(),
+            messaging.remote_messaging(),
+        );
         let (ask_queue, mut ask_rx) = hrdr_tools::AskQueue::channel();
         agent.set_ask_queue(Some(ask_queue));
         let pending_asks = Arc::new(Mutex::new(std::collections::VecDeque::new()));

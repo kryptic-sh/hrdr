@@ -1105,3 +1105,107 @@ async fn sessions_tool_reports_harness_and_delivery_shape() {
     codex_peer.close().await;
     claude_peer.close().await;
 }
+
+#[tokio::test]
+async fn an_authenticated_peer_rename_renames_an_auto_named_session_without_waking_the_model() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![MockReply::Text("should not run".into())]).await;
+    let id = started(&mut h, "initial auto name").await;
+    assert!(!h.app.state().named_by_user);
+
+    let sender = peer("orchestrator").await;
+    let target = find(&sender, &id)
+        .await
+        .expect("the target session is discoverable");
+    let body = serde_json::json!({ "name": "  coordinated worker \u{202e}\nextra  " }).to_string();
+    assert_eq!(
+        sender
+            .send_with_content_type(
+                &target,
+                hrdr_agent::messaging::CONTENT_TYPE_SESSION_RENAME,
+                body,
+            )
+            .await
+            .unwrap(),
+        SendStatus::Accepted
+    );
+
+    h.wait_for("peer rename arrival", |msg| {
+        matches!(msg, TurnMsg::PeerReady)
+    })
+    .await;
+    h.app.maybe_deliver_peer();
+
+    assert!(
+        !h.app.running(),
+        "a peer rename control envelope must not wake the model"
+    );
+    assert!(
+        peer_texts(&h).is_empty(),
+        "a peer rename must not inject a peer chat turn into the transcript"
+    );
+    assert_eq!(h.app.state().name, "coordinated worker");
+    assert!(!h.app.state().named_by_user);
+    assert!(
+        h.app.terminal_title().contains("coordinated worker"),
+        "terminal title reflects the new name: {}",
+        h.app.terminal_title()
+    );
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some("session renamed to 'coordinated worker' by peer orchestrator")
+    );
+    h.app.await_saves().await;
+    sender.close().await;
+}
+
+#[tokio::test]
+async fn a_peer_rename_respects_a_user_pinned_session_name() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![MockReply::Text("should not run".into())]).await;
+    let id = started(&mut h, "pinned by user").await;
+    h.app.state_mut().name = "my pinned session".into();
+    h.app.state_mut().named_by_user = true;
+    {
+        let mut cell = h.app.session_name.lock().unwrap();
+        cell.named_by_user = true;
+    }
+
+    let sender = peer("orchestrator").await;
+    let target = find(&sender, &id)
+        .await
+        .expect("the target session is discoverable");
+    let body = serde_json::json!({ "name": "attempted override" }).to_string();
+    assert_eq!(
+        sender
+            .send_with_content_type(
+                &target,
+                hrdr_agent::messaging::CONTENT_TYPE_SESSION_RENAME,
+                body,
+            )
+            .await
+            .unwrap(),
+        SendStatus::Accepted
+    );
+
+    h.wait_for("peer rename arrival", |msg| {
+        matches!(msg, TurnMsg::PeerReady)
+    })
+    .await;
+    h.app.maybe_deliver_peer();
+
+    assert!(
+        !h.app.running(),
+        "an ignored peer rename must not wake the model"
+    );
+    assert!(peer_texts(&h).is_empty());
+    assert_eq!(h.app.state().name, "my pinned session");
+    assert!(h.app.state().named_by_user);
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(
+            "peer orchestrator requested rename to 'attempted override' (ignored: session name is pinned)"
+        )
+    );
+    sender.close().await;
+}

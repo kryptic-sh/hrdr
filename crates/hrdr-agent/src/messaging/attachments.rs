@@ -551,6 +551,7 @@ struct PendingAttachment {
 struct PendingTransfer {
     sender: VerifiedSender,
     peer_identity: PeerIdentity,
+    content_type: String,
     body: String,
     created_at: Instant,
     attachments: Vec<PendingAttachment>,
@@ -721,6 +722,7 @@ impl AttachmentAssembler {
             PendingTransfer {
                 sender: verified_sender,
                 peer_identity,
+                content_type: envelope.content_type.clone(),
                 body: envelope.body.clone(),
                 created_at: now,
                 attachments,
@@ -885,6 +887,7 @@ impl AttachmentAssembler {
         Ok(PeerMessage {
             sender: transfer.peer_identity,
             body: transfer.body,
+            content_type: transfer.content_type,
             attachments: peer_attachments,
         })
     }

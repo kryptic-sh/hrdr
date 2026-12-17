@@ -49,7 +49,7 @@ authenticated by the operating system.
 
 ### Agent Tools
 
-Interactive `hrdr` sessions interact with peers through two tools (headless
+Interactive `hrdr` sessions interact with peers through three tools (headless
 `hrdr run` registers in `local_ipc` to receive peer messages mid-task without
 exposing these tools):
 
@@ -69,6 +69,14 @@ exposing these tools):
     recipient's mailbox (waking an idle agent or waiting for a busy agent's next
     turn). If delivery fails ambiguously after transmission, the tool reports an
     unknown outcome so the agent does not blindly resend.
+- **`session_rename`** — renames the current session (`{ name }`), or sends a
+  signed `application/vnd.hrdr.session-rename+json` control request to rename
+  another live local or paired remote session
+  (`{ name, session_id?, cwd?, peer? }`).
+  - Peer/remote rename requests are handled directly by the target TUI without
+    waking its model or injecting a transcript turn.
+  - User-pinned sessions (`/rename`, `/new <name>`) keep their pinned name and
+    display a subtle notice that the peer rename request was ignored.
 
 ### Sub-Agent Collaboration (`agent_peer_access`)
 
@@ -355,9 +363,9 @@ remote TCP):
    - **`ChildCertificate`:** Delegated sub-agents use short-lived Ed25519
      `ChildKey`s certified by their parent's `SessionKey` (1-hour default TTL).
    - **`SignedEnvelope` & `SignedAttachmentChunk`:** Every message body (capped
-     at 64 KiB, `text/*` media type) and every 32 KiB attachment chunk is signed
-     with domain-separated Ed25519 signatures (`hrdr-envelope-v1\0`,
-     `hrdr-attachment-chunk-v1\0`).
+     at 64 KiB, `text/*` or `hrdr` control media type) and every 32 KiB
+     attachment chunk is signed with domain-separated Ed25519 signatures
+     (`hrdr-envelope-v1\0`, `hrdr-attachment-chunk-v1\0`).
 2. **Transport encryption & mutual pinning:**
    - Remote TCP uses `Noise_IK_25519_ChaChaPoly_BLAKE2s` (prologue
      `hrdr-net-v1`) with X25519 static keys derived deterministically from each

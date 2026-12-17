@@ -30,7 +30,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use super::identity::{
-    DEFAULT_CONTENT_TYPE, generate_request_id, is_valid_text_content_type, unix_now_secs,
+    DEFAULT_CONTENT_TYPE, generate_request_id, is_allowed_envelope_content_type, unix_now_secs,
 };
 use super::network::{NetworkTransport, RemotePeer};
 use super::peers::PeerConfig;
@@ -634,11 +634,11 @@ fn validate_entry(entry: &OutboxEntry) -> io::Result<()> {
             "peer message exceeds byte limit",
         ));
     }
-    if !is_valid_text_content_type(&entry.content_type) {
+    if !is_allowed_envelope_content_type(&entry.content_type) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "unsupported message content_type {:?}; expected text/*",
+                "unsupported message content_type {:?}; expected text/* or a supported hrdr control media type",
                 entry.content_type
             ),
         ));

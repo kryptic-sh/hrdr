@@ -2904,6 +2904,42 @@ pub fn default_session_name(cwd: &str) -> String {
         .unwrap_or_else(|| "untitled".to_string())
 }
 
+/// Sanitize a session name to a single line stripped of control characters and
+/// invisible/bidi formatting marks, trimmed, and capped at
+/// [`SESSION_NAME_MAX_CHARS`]. Shared by sender and receiver so local and
+/// peer/remote renames enforce identical rules.
+pub fn sanitize_session_name(raw: &str) -> String {
+    let filtered: String = raw
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{00ad}'
+                        | '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{1bca0}'..='\u{1bca3}'
+                        | '\u{1d173}'..='\u{1d17a}'
+                        | '\u{fff9}'..='\u{fffb}'
+                        | '\u{e0000}'..='\u{e007f}'
+                        | '\u{feff}'
+                )
+        })
+        .collect();
+    // Trim before capping, so leading whitespace cannot swallow the word.
+    filtered
+        .trim()
+        .chars()
+        .take(SESSION_NAME_MAX_CHARS)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

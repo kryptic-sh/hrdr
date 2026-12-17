@@ -1962,6 +1962,7 @@ impl AgentRegistry {
                 let envelope = Envelope::peer(crate::PeerMessage {
                     sender,
                     body: body.clone(),
+                    content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
                     attachments: Vec::new(),
                 });
                 if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
@@ -2262,6 +2263,7 @@ mod tests {
                     harness: None,
                 },
                 body: "from another session".to_string(),
+                content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
                 attachments: Vec::new(),
             }),
         );
@@ -2280,6 +2282,7 @@ mod tests {
             crate::Envelope {
                 from: crate::Origin::Tool(1),
                 body: crate::Steer::plain("a report"),
+                content_type: None,
                 peer_attachments: Vec::new(),
             },
         );
@@ -3731,6 +3734,7 @@ mod tests {
                 harness: None,
             },
             body: body.into(),
+            content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
             attachments: Vec::new(),
         })
     }

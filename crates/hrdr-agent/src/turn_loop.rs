@@ -847,7 +847,7 @@ impl Agent {
         // landed background result), so it skips delivery and proceeds straight
         // to the loop.
         let prompt_start = self.messages.len();
-        let opening = mailbox.try_recv();
+        let opening = mailbox.take_oldest(|envelope| !envelope.is_peer_control());
         if let Some(opening) = opening {
             self.deliver_user_message(opening, /*opening*/ true, &mut on_event)
                 .await?;
@@ -1904,9 +1904,13 @@ impl Agent {
         opening: bool,
         on_event: &mut F,
     ) -> Result<()> {
+        if envelope.is_peer_control() {
+            return Ok(());
+        }
         let Envelope {
             from,
             body: msg,
+            content_type,
             peer_attachments,
         } = envelope;
         // Routing is explicit for every origin rather than "peer vs everything
@@ -1921,6 +1925,8 @@ impl Agent {
                 let text = PeerMessage {
                     sender: sender.clone(),
                     body: msg.sent,
+                    content_type: content_type
+                        .unwrap_or_else(|| crate::messaging::DEFAULT_CONTENT_TYPE.to_string()),
                     attachments: peer_attachments,
                 }
                 .framed();

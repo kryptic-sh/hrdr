@@ -255,6 +255,16 @@ impl MessagingState {
         }));
     }
 
+    /// Subscribe to the live messaging runtime when session messaging is enabled.
+    pub(crate) fn enabled_view(&self) -> Option<super::messaging_tools::MessagingView> {
+        self.enabled.then(|| self.slot.subscribe())
+    }
+
+    /// Clone the remote peer messaging handle when `[[peers]]` is configured.
+    pub(crate) fn remote_messaging(&self) -> Option<RemoteMessaging> {
+        self.remote_messaging.clone()
+    }
+
     fn set_active(&mut self, active: Option<ActiveMessaging>) {
         self.slot
             .send_replace(active.as_ref().map(|active| active.runtime.clone()));
@@ -733,6 +743,56 @@ impl App {
         }
     }
 
+    /// Drain and apply any authenticated peer control envelopes (such as
+    /// `CONTENT_TYPE_SESSION_RENAME`) without waking the model or injecting a
+    /// peer chat turn into the transcript.
+    fn process_peer_control_messages(&mut self) {
+        let controls = self.mailbox.take_all(hrdr_agent::Envelope::is_peer_control);
+        let mut rename_notices = Vec::new();
+        for envelope in controls {
+            if !envelope.is_session_rename() {
+                continue;
+            }
+            let hrdr_agent::Origin::Peer(sender) = &envelope.from else {
+                continue;
+            };
+            let Ok(payload) = serde_json::from_str::<serde_json::Value>(&envelope.body.sent) else {
+                continue;
+            };
+            let Some(raw_name) = payload.get("name").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let name = hrdr_agent::sanitize_session_name(raw_name);
+            if name.is_empty() {
+                continue;
+            }
+            let from = peer_display_label(sender);
+            if self.state().named_by_user {
+                self.system(format!(
+                    "peer {from} requested rename to '{name}' (ignored: session name is pinned)"
+                ));
+                continue;
+            }
+            self.state_mut().name = name.clone();
+            {
+                let mut cell = self
+                    .session_name
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                cell.named_by_user = false;
+                cell.pending = None;
+            }
+            rename_notices.push(format!("session renamed to '{name}' by peer {from}"));
+        }
+        if !rename_notices.is_empty() {
+            self.sync_messaging();
+            self.autosave();
+            for notice in rename_notices {
+                self.system(notice);
+            }
+        }
+    }
+
     /// Wake the agent for a peer message waiting on its mailbox.
     ///
     /// An idle agent needs the turn launched; a busy one needs nothing, because
@@ -760,6 +820,10 @@ impl App {
             }
             return;
         }
+        // Handle authenticated peer control messages (e.g. session rename)
+        // immediately, whether the agent is idle or busy, without waking the
+        // model or injecting a transcript turn.
+        self.process_peer_control_messages();
         if self.compacting() {
             if trace {
                 trace_wake(format_args!(
@@ -813,6 +877,28 @@ impl App {
             ));
         }
         self.launch_turn();
+    }
+}
+
+fn peer_display_label(sender: &hrdr_agent::PeerIdentity) -> String {
+    let base = hrdr_agent::sanitize_session_name(&sender.session_name);
+    let base = if base.is_empty() {
+        hrdr_agent::sanitize_session_name(&sender.session_id)
+    } else {
+        base
+    };
+    let base = if base.is_empty() {
+        "unknown".to_string()
+    } else {
+        base
+    };
+    match sender
+        .machine
+        .as_deref()
+        .map(hrdr_agent::sanitize_session_name)
+    {
+        Some(machine) if !machine.is_empty() => format!("{base}@{machine}"),
+        _ => base,
     }
 }
 

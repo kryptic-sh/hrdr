@@ -2888,6 +2888,7 @@ fn queued_peer(body: &str) -> hrdr_agent::Envelope {
             harness: None,
         },
         body: body.into(),
+        content_type: hrdr_agent::messaging::DEFAULT_CONTENT_TYPE.into(),
         attachments: Vec::new(),
     })
 }

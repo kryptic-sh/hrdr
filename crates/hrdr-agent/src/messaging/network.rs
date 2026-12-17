@@ -1263,6 +1263,7 @@ async fn handle_connection(
                     let message = PeerMessage {
                         sender: peer_identity,
                         body: envelope.body,
+                        content_type: envelope.content_type,
                         attachments: Vec::new(),
                     };
                     let status = target_mailbox.send(Envelope::peer(message));
@@ -1712,13 +1713,35 @@ impl NetworkTransport {
         text: String,
         loopback_token: Option<String>,
     ) -> io::Result<SendStatus> {
-        if text.len() > MAX_MESSAGE_BYTES {
+        self.send_with_content_type(
+            peer,
+            recipient_session_id,
+            DEFAULT_CONTENT_TYPE,
+            text,
+            loopback_token,
+        )
+        .await
+    }
+
+    /// Sign and deliver `body` with an explicit `content_type` to
+    /// `recipient_session_id` on `peer` over TCP + Noise IK.
+    pub async fn send_with_content_type(
+        &self,
+        peer: &RemotePeer,
+        recipient_session_id: &str,
+        content_type: &str,
+        body: String,
+        loopback_token: Option<String>,
+    ) -> io::Result<SendStatus> {
+        if body.len() > MAX_MESSAGE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "peer message exceeds byte limit",
             ));
         }
-        let envelope = self.sign_text(recipient_session_id, text)?;
+        let request_id = generate_request_id();
+        let envelope =
+            self.sign_envelope_with_id(&request_id, recipient_session_id, content_type, body)?;
         self.send_envelope(peer, envelope, loopback_token).await
     }
 
@@ -1890,25 +1913,6 @@ impl NetworkTransport {
         }
         session_key
             .sign_envelope_with_id(request_id, recipient_session_id, "main", content_type, body)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))
-    }
-
-    fn sign_text(&self, recipient_session_id: &str, text: String) -> io::Result<SignedEnvelope> {
-        let mut session_key = self.session_key.lock().unwrap();
-        let now = unix_now_secs();
-        if session_key.certificate().expires_at_secs <= now.saturating_add(60) {
-            let session_id = session_key.certificate().session_id.clone();
-            let machine = session_key.certificate().machine.clone();
-            session_key.recertify(
-                &self.install_key,
-                session_id,
-                machine,
-                now,
-                DEFAULT_SESSION_CERT_TTL_SECS,
-            );
-        }
-        session_key
-            .sign_envelope(recipient_session_id, "main", DEFAULT_CONTENT_TYPE, text)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))
     }
 

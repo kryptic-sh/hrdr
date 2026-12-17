@@ -1461,6 +1461,7 @@ mod tests {
                     harness: None,
                 },
                 body: "hello\r\u{1b}[2J\u{202e}\u{2069}".into(),
+                content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
                 attachments: Vec::new(),
             }));
         });
@@ -1503,6 +1504,7 @@ mod tests {
                     harness: None,
                 },
                 body: body.into(),
+                content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
                 attachments: Vec::new(),
             })
         };
