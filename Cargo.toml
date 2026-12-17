@@ -32,20 +32,20 @@ hrdr-tui = { path = "crates/hrdr-tui", version = "0.28.0" }
 hrdr-test-support = { path = "crates/hrdr-test-support" }
 
 # hjkl — crates.io pins (caret-minor; lockfile holds the exact patch).
-hjkl-engine = "0.46"
-hjkl-vim = "0.46"
-hjkl-buffer = "0.46"
-hjkl-buffer-tui = "0.46"
-hjkl-engine-tui = "0.46"
-hjkl-clipboard = "0.46"
-hjkl-holler = "0.46"
-hjkl-holler-tui = "0.46"
-hjkl-theme = "0.46"
+hjkl-engine = "0.47"
+hjkl-vim = "0.47"
+hjkl-buffer = "0.47"
+hjkl-buffer-tui = "0.47"
+hjkl-engine-tui = "0.47"
+hjkl-clipboard = "0.47"
+hjkl-holler = "0.47"
+hjkl-holler-tui = "0.47"
+hjkl-theme = "0.47"
 hjkl-markdown = "0.47"
 hjkl-markdown-tui = "0.47"
-hjkl-xdg = "0.46"
-hjkl-icons = "0.46"
-hjkl-splash = "0.46"
+hjkl-xdg = "0.47"
+hjkl-icons = "0.47"
+hjkl-splash = "0.47"
 
 # kryptic-sh
 capr = "0.1"
@@ -65,7 +65,7 @@ unicode-width = "0.2"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 glob = "0.3"
 ignore = "0.4"
-notify = "8"
+notify = "9"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 similar = "3"

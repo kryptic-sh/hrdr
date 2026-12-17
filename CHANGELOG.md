@@ -88,6 +88,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Upgrade `hjkl-*` crates to 0.47 and `notify` to 9.** Aligned the remaining
+  12 workspace `hjkl-*` crates (`hjkl-engine`, `hjkl-vim`, `hjkl-buffer`,
+  `hjkl-buffer-tui`, `hjkl-engine-tui`, `hjkl-clipboard`, `hjkl-holler`,
+  `hjkl-holler-tui`, `hjkl-theme`, `hjkl-xdg`, `hjkl-icons`, `hjkl-splash`) from
+  `0.46` to `0.47` (`0.47.0`) alongside `hjkl-markdown`/`hjkl-markdown-tui`, and
+  upgraded `notify` from `8` (`8.2.2`) to `9` (`9.0.0`). (`Cargo.toml`,
+  `Cargo.lock`).
 - **Adopt `capr` 0.1 for terminal glyph and colour capability detection and
   frame sanitization.** Replaced the duplicate `GlyphMode`/`Glyphs`/`ColorMode`/
   `ColorDepth` resolvers in `crates/hrdr-app/src/display.rs` and the ASCII glyph

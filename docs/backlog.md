@@ -294,7 +294,7 @@ only the list. Delete a line when its question is answered.
 
 The TUI still runs on crossterm 0.29 (`CrosstermBackend`, `EventStream`, raw
 mode, alternate screen, titles, the PTY tests); ttyr 0.3 is used only by
-`hrdr-editor` to convert crossterm key events for hjkl-engine 0.46. tmxr and
+`hrdr-editor` to convert crossterm key events for hjkl-engine 0.47. tmxr and
 hjkl have already moved: tmxr uses ttyr 0.2 for events, terminal modes,
 cursor/style and the reader/waker (crossterm remains only as the
 `kryptic-sh/crossterm` fork on the server side), and hjkl's engine, keymap,
@@ -329,11 +329,10 @@ Fixed 2026-10-18 (`vim_editor`, pinned by `vim_tests::keys_drive_the_vim_fsm`).
 The hjkl engine itself is capable — `dw`, counts, `ciw`/`ci"`, `.`, undo/redo,
 visual delete, named registers, `/` search, macros, marks and `R` all worked in
 the probe; `:` is a no-op by design (ex commands are the host's). What remains
-is how hrdr hosts it. Every `hjkl-*` crate resolves to 0.46.0 except
-`hjkl-markdown` and `hjkl-markdown-tui`, which are on 0.47.0 (adopted
-2026-12-03; `hjkl-engine-tui` now adapts ttyr key events, so hrdr-editor
-converts crossterm's). Evidence is marked: **[ran]** observed, **[read]** from
-the code, **[inferred]** not confirmed.
+is how hrdr hosts it. Every `hjkl-*` crate resolves to 0.47.0 (`hjkl-engine-tui`
+adapts ttyr key events, so hrdr-editor converts crossterm's). Evidence is
+marked: **[ran]** observed, **[read]** from the code, **[inferred]** not
+confirmed.
 
 1. **Vim e2e coverage.** [ran] `app::e2e::ctrl_d_scrolls_and_never_quits` never
    feeds a key to the engine — which is how the crash went unnoticed. The
@@ -974,18 +973,10 @@ live here:
 
 ## Owed right now
 
-- **Dependency majors waiting for their own change:** `notify` 8 → 9,
-  `windows-sys` 0.61 → 0.101 (`socket2` still pins 0.61) and the `hjkl-*` crates
-  still pinned at `"0.46"` in the root `Cargo.toml` — `hjkl-engine`,
-  `hjkl-engine-tui`, `hjkl-vim`, `hjkl-buffer`, `hjkl-buffer-tui`,
-  `hjkl-clipboard`, `hjkl-holler`, `hjkl-holler-tui`, `hjkl-theme`, `hjkl-xdg`,
-  `hjkl-icons` and `hjkl-splash` — moving to 0.47 to match
-  `hjkl-markdown`/`hjkl-markdown-tui`, which already moved, plus a
-  `generic-array` 0.14.7 orphan in `Cargo.lock` that nothing reaches
-  (`cargo tree -i` prints nothing). Not part of a cut; each needs its own update
-  and gate. Noted at the 0.25.0 cut, after `cargo update` took every compatible
-  release (`aws-lc-rs` 1.19 → 1.20, `aws-lc-sys` 0.47 → 0.48, `indexmap` 2.14 →
-  2.15, `similar` 3.2 → 3.3).
+- **Dependency majors waiting for their own change:** `windows-sys` 0.61 → 0.101
+  (`socket2`, `tokio`, `mio`, `rustix`, `tempfile`, `ttyr`, and `notify` still
+  pin 0.61). Not part of a cut; needs its own update and gate once upstream
+  crates move.
 
 - **The SGR→spans parser is not fuzzed.** `crates/hrdr-tui/src/ansi.rs`
   (`parse_line`) reads the status-line command's untrusted stdout, but `fuzz/`
