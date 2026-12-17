@@ -1,11 +1,13 @@
 # 04 — Background shell panel
 
-Status: **slices 1–2 shipped** (2026-12-11, 2026-12-12). Running commands show a
-status count and a live panel, with a click or `/background` opening a snapshot
-of the command's output; finished commands are retained for the configured
+Status: **slices 1–2 shipped** (2026-12-11, 2026-12-12); **slice 3 presentation
+closeout decided 2026-12-18**. Running commands show a status count and a live
+panel, with a click or `/background` opening a snapshot of the command's output;
+finished commands are retained for the configured
 `retention_command_purge_after` window (seven days by default) so `/background`
-can still show them. What remains open is presentation — keyboard selection, a
-live popup, and the view scope.
+can still show them. Slice 3 closes out the remaining presentation work
+(live-refreshing detail popup, `F3` / keyboard selection in the `/background`
+list, and session-wide commands including sub-agents).
 
 ## Goal
 
@@ -138,13 +140,17 @@ row/popup helpers), `crates/hrdr-tui/src/ui.rs`, and
   panel: a retained entry disappears on the first drain after its window, which
   for an already-delivered command is the next turn.
 
-Still open — presentation only, no decision taken:
+## Slice 3 — presentation closeout (decided 2026-12-18)
 
-- Keyboard selection in the panel (Ctrl+B is vim page-up, F-keys are the free
-  space; F2 is optional).
-- A popup that refreshes live while it is open, instead of a snapshot.
-- Whether the panel reads the session-wide registry or the viewed agent's
-  registry — sub-agent commands are invisible either way today.
+- **Live-refreshing detail popup:** `/background <id>` (and row clicks) refresh
+  live while open as new output arrives or the command finishes, instead of
+  showing a one-shot snapshot.
+- **`F3` / keyboard selection in the `/background` list:** open the list with
+  `F3` (alongside `/background`) and navigate/select rows with the keyboard
+  (`Ctrl+B` is vim page-up; `F2` is claimed by `/errors`).
+- **Session-wide commands (including sub-agent commands):** aggregate and show
+  background commands across the whole session, including commands spawned by
+  sub-agents, rather than only the main agent's registry.
 
 ## Traps
 
@@ -164,8 +170,8 @@ Still open — presentation only, no decision taken:
   rect records the row and column range the count landed on, not the whole
   block; `App::status_rect` still covers the block for copying. With nothing
   counted, render no section and no rect, so a click cannot open an empty panel.
-- Ctrl+B is vim page-up and F-keys are the only free space — prefer a slash
-  command and the row click; F2 is optional.
+- Ctrl+B is vim page-up and F-keys are the only free space — `F2` is claimed by
+  `/errors`, so slice 3 binds `F3` alongside `/background` and row clicks.
 - Adding `/background` to `SLASH_COMMANDS` is not enough: completions and
   `is_known_command` read that table and it supplies the `/help` descriptions,
   but `/help` prints only `HELP_GROUPS` (`crates/hrdr-app/src/lib.rs`), so the

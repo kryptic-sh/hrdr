@@ -24,6 +24,58 @@ Conventions:
 
 ---
 
+## Next-session priority queue — decided 2026-12-18
+
+Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
+tagged on `d6eedc2`):
+
+1. **Dependency cleanup (clear both `deny.toml` RUSTSEC ignores):**
+   - Migrate `chrono` → `jiff` (1.0+) and drop the `RUSTSEC-2026-0543` ignore in
+     `deny.toml` ([details](#replacing-chrono-with-jiff--decided-2026-12-18)).
+   - Replace `serde_yaml_ng` → pure-Rust `serde-saphyr` (keep `gate.rs`
+     recursion/byte caps and strict frontmatter) and drop the
+     `RUSTSEC-2024-0449` ignore in `deny.toml`
+     ([details](#replacing-serde_yaml_ng-with-serde-saphyr--decided-2026-12-18)).
+2. **Quick UX & safety wins:**
+   - **Built-in `/grill-me [topic]` slash command** (in `SLASH_COMMANDS` and
+     `HELP_GROUPS`, like `/init`): explores the codebase first, interviews one
+     question at a time with a `(Recommended)` option using `ask` (existing
+     single-choice `1..=9` + `"Chat about this"` as-is; `multi_select` is an
+     optional future follow-up), falls back to plain numbered questions when
+     `ask_user = false` or on ACP providers without `ask`, and summarizes agreed
+     decisions at the end.
+   - **Fail-closed blocking hooks:** blocking `pre_tool` / `user_prompt` hooks
+     fail closed on timeout, spawn failure, or crash (block with a clear error
+     instead of fail-open with a note; [details](#known-behaviour-to-revisit)).
+   - **Per-call approval for destructive git branch deletes:** prompt via
+     `AskQueue` for `git branch -D` and `git push --delete`, keeping
+     `git branch -d` allowed without a prompt
+     ([details](#session-coordination-and-queued-work--2026-10-08)).
+   - **Plan 04 closeout**
+     ([04-background-panel.md](plan/04-background-panel.md)): live-refreshing
+     `/background <id>` popup, `F3` / keyboard selection in the `/background`
+     list, and session-wide commands (including sub-agent commands).
+3. **Core UX & provider features:**
+   - **Vim mode UX:** start and return after submit in Insert mode; draw mode
+     indicator + `showcmd` in the status bar; `Alt+Enter` submits from Insert;
+     `Ctrl+C` in Insert acts as `Esc` (without losing draft); vim-default
+     clipboard (only `"+`/`"*` touch OS clipboard); `Up`/`Down` move inside
+     multiline drafts in Insert and walk history at first/last line
+     ([details](#vim-mode--proper-support-requested-2026-10-18)).
+   - **Durable session-scoped error/warning panel (`F2` + `/errors`):** captures
+     turn/tool/save/config failures, deduped, newest-first, Enter/click jumps to
+     message anchor, persisted bounded 500-entry ring
+     ([details](#session-coordination-and-queued-work--2026-10-08)).
+   - **Native `gemini://` API-key provider** (`crates/hrdr-llm/src/gemini.rs`:
+     SSE, `thoughtSignature`, `thinkingConfig`, `inlineData`) for direct Google
+     AI Studio keys
+     ([details](#session-coordination-and-queued-work--2026-10-08)).
+4. **Major architecture migration:**
+   - **Terminal migration to `ttyr 0.3`**
+     ([details](#terminal-migration-to-ttyr--requested-2026-12-11)).
+
+---
+
 ## Superseded 2026-12-14 — moving the publishing secrets off the org
 
 **Superseded:** the owner has since decided, for every kryptic-sh repository, to
@@ -125,8 +177,6 @@ only the list. Delete a line when its question is answered.
   failing the request), and whether to drop the unused re-export — an API break
   for an outside user of `hrdr-agent`, like `apply_cache_breakpoints`. _Session
   coordination → "Config-mutation / OAuth owner questions" paragraph._
-- **Replace chrono with jiff?** Needs the owner's final decision and discussion.
-  _Needs a decision 2026-11-28 — replacing chrono._
 - **CRLF through `replace` and `write`** — preserve a file's dominant line
   ending or write what was given. _Windows support review 2026-09-15._
 - **`cwd_slug` hash and migration.** _Windows support review 2026-09-15._
@@ -140,7 +190,6 @@ only the list. Delete a line when its question is answered.
   → "pty screen reading"._
 - **Per-pane compaction cancel; main-scoped system lines.** _Left open by the
   compaction fix._
-- **Replacing `serde_yaml_ng`.** _Needs a decision 2026-10-14._
 - **Which built-ins become skills.** _Needs a decision 2026-08-09._
 - **Project-writable instruction surfaces** — a write sub-agent can edit
   `AGENTS.md` mid-session, and project commands/skills shadow built-ins by name;
@@ -166,10 +215,6 @@ only the list. Delete a line when its question is answered.
 - **`CommandHost` text-fallback defaults; `gate_rank`/`kind_rank` merge;
   verbose-gating the session banner; `jail` write floor and read-only git.**
   Smaller calls recorded where each lives.
-- **Vim mode behaviour calls** — Ctrl+C in Insert, the start mode and the mode
-  after a submit, which clipboard a yank or delete reaches, arrows in a
-  multiline draft, and where the mode indicator goes. _Vim mode — proper
-  support._
 - **Added 2026-10-20 — open items that need a call, each tagged where it
   lives:** MCP tool-description wrapping (_Hardening notes, 2026-08-05 security
   audit_); `open_system_handler` `raw_arg` rewrite (_Security audit
@@ -205,9 +250,6 @@ only the list. Delete a line when its question is answered.
   counter (_Performance review 2026-09-04_); macOS end-to-end tests for the
   strict Seatbelt profile and network (_Hardening notes_); CI as the only runner
   of the unix-only guard tests (_Windows support review → Coverage gaps_).
-- **Should a blocking hook that cannot run fail closed?** A `pre_tool` or
-  `user_prompt` hook that times out, cannot spawn or crashes only adds a note,
-  so the call or message it guards goes ahead. _Known behaviour to revisit._
 - **OpenAI OAuth usage-dashboard parity with Codex** (blocked while no OpenAI
   subscription) — keep `originator: hrdr`, identify the dashboard discrepancy,
   and decide whether to adopt `x-codex-turn-state` / `x-openai-subagent`.
@@ -220,25 +262,6 @@ only the list. Delete a line when its question is answered.
   a parked call's transcript block is still settled as interrupted by the abort
   while its panel row says running — decide how the block should read ("moved to
   background #N").
-- **`git branch -D` guard vs explicit user approval** — build a per-call
-  approval channel (and whether `git push origin --delete` gets the same gate)
-  or keep the current refusal telling the user to run `-D`. _Session
-  coordination and queued work → Queue item 8._
-- **Background commands panel — presentation left** — slices 1 and 2 shipped
-  (2026-12-11, 2026-12-12: running count, live panel, click/`/background` popup,
-  and the configured `retention_command_purge_after` window for finished
-  commands). Still open, all presentation: keyboard selection in the panel
-  (Ctrl+B is vim page-up, F-keys are free), a popup that refreshes live instead
-  of a snapshot, and whether the panel reads the session-wide registry or the
-  viewed agent's (sub-agent commands are invisible either way). _Session
-  coordination and queued work → Queue item 9._
-- **Sub-agent retention backstop and opt-in release-on-delivery.** Open owner
-  questions left after plan 11 (`task_release`) shipped: (1) whether to shrink
-  the default `retention_subagent_purge_after` window (currently seven days) to
-  hours as an automatic backstop when the model does not call `task_release`,
-  trading off follow-up context reuse; and (2) whether to add an opt-in config
-  flag that releases a sub-agent automatically on report delivery if the model
-  proves unreliable about calling `task_release`.
 - **Steer-then-cancel in one tool batch can lose a prompt it reported
   delivered.** `AgentRegistry::send_prompt` answers `Steered` as soon as it sees
   the linger marker, having pushed the prompt onto that run's steering queue;
@@ -248,18 +271,6 @@ only the list. Delete a line when its question is answered.
   delivered while nothing ever runs it. Deliberately cancel-wins and unfixed: a
   cancel means "stop", and the lost prompt belongs to a run the caller just
   killed. Recorded so the ordering is not rediscovered as a bug.
-- **Gemini provider and Google AI subscription support** — choose ToS-compliant
-  Path A (native Gemini API-key provider) and/or Path B (unmodified `agy` /
-  `gemini-cli` headless/ACP). _Session coordination and queued work → Queue
-  item 11._
-- **Persistent error/notice log and errors panel** — open after the 2026-12-12
-  `tracing` file log and `/errors` ring shipped: panics and tool/process
-  failures are still not captured, whether non-transcript transient errors are
-  persisted or in-memory only is undecided, and the panel's own keybinding is
-  open (`Ctrl+E` is the plain editor's end-of-line,
-  `crates/hrdr-editor/src/plain.rs:173`, and vim may claim it, so prefer F2 or
-  `/errors` unless that binding is displaced). _Session coordination and queued
-  work → Queue item 12._
 - **`ask` tool follow-ups (left open after plan 09 shipped).** Three product
   calls remain open: (1) **repeated asks in one turn** — `ask` counts as one
   tool round and one `max_steps` step, and `RepeatGuard` already catches an
@@ -328,34 +339,34 @@ confirmed.
    `app::e2e::vim_*` tests now type through `App::on_key`; each item above lands
    with one. S per item.
 
-**[Deferred — questions for the owner; see the index at the top]**
+**[Decided 2026-12-18]**
 
 README's vim section (under Keybindings) describes the behaviour as it is,
-2026-10-18; each answer below changes it, so update it in the same change.
+2026-10-18; each item below changes it, so update it in the same change.
 
 2. **Mode indicator and showcmd.** [read] `mode_label()` is never drawn, the
    labels say SELECT where vim says VISUAL, and nothing shows pending keys,
-   "recording @a", or Replace mode (it reports as Insert). **Question:** draw it
-   in the input pane's top row, or in the status bar? Verify: a render shows
+   "recording @a", or Replace mode (it reports as Insert). **Decision:** draw
+   the mode indicator and `showcmd` in the status bar. Verify: a render shows
    `-- INSERT --` after `i`. S–M.
 3. **Ctrl+C in Insert.** [read] Ctrl+C clears the whole input box in every mode;
-   vim users press it to leave Insert, and lose the draft. **Question:** keep
-   "clear box" everywhere, or make Ctrl+C act as Esc in vim Insert? S.
+   vim users press it to leave Insert, and lose the draft. **Decision:** make
+   `Ctrl+C` act as `Esc` in vim Insert (without losing the draft). S.
 4. **Start mode, and the mode after a submit.** [read + ran] The engine starts
    in Normal and `set_content("")` after a submit leaves it there, so every
-   message starts with `i`. **Question:** start (and return after submit) in
-   Insert or Normal; and should Alt+Enter submit from Insert? (Ctrl+Enter now
-   always submits — it is the flush chord.) S.
+   message starts with `i`. **Decision:** start (and return after submit) in
+   Insert mode, and `Alt+Enter` submits from Insert (`Ctrl+Enter` continues to
+   always submit as the flush chord). S.
 5. **Which clipboard a yank or delete reaches.** [read] Every `x`/`d`/`c`/`y`
    goes to the OS clipboard (`record_yank_to_host` in hjkl-engine's
    `editor.rs`), as if `clipboard=unnamedplus` were always set, so deleting a
-   word overwrites what the user copied elsewhere. **Question:** keep that, or
-   vim's default (only `"+`/`"*` touch the OS clipboard — needs a host flag or
-   an hjkl option)? S–M.
+   word overwrites what the user copied elsewhere. **Decision:** vim default —
+   only `"+`/`"*` touch the OS clipboard (needs a host flag or an hjkl option).
+   S–M.
 6. **Arrows in a multiline draft.** [read] Up/Down always walk history, in every
    mode — deliberate (cleared under Correctness 2026-08-05 half B).
-   **Question:** keep that, or let the arrows move within a multiline draft in
-   Insert and walk history only at its first/last line? S.
+   **Decision:** let `Up`/`Down` move inside a multiline draft in Insert and
+   walk history only at its first/last line. S.
 
 ---
 
@@ -434,18 +445,18 @@ push each verified slice to `main` before proceeding to the next slice.
    (missing/mis-categorized/miscounted)? adopt `x-codex-turn-state` /
    `x-openai-subagent`? Then implement evidenced parity, and never log tokens or
    send private request contents as diagnostics.
-6. **`git branch -D` guard.** `branch -D`/`--delete --force` is still blocked
+6. **`git branch -D` guard — decided 2026-12-18.**
+   `branch -D`/`--delete --force` is still blocked
    (`crates/hrdr-tools/src/guardrails.rs:228-244`). Plain `-d` is the intended
    safe path: git deletes a fully pushed branch itself — its commits are on the
-   upstream — and refuses only what would be lost, and the guard's message tells
-   the agent to try `-d` first. `git push origin --delete` remains unguarded
-   (the push rules match only `--force` and `--no-verify`,
-   `guardrails.rs:98-108`). Decide: build a per-call approval channel, or accept
-   the user running `-D` themselves; and whether remote branch delete gets the
-   same gate. Keep `git branch -d` allowed, and do not open a hole that makes an
-   unapproved delete one flag away.
-7. **Background commands panel — presentation left.** Slices 1 and 2 shipped
-   (2026-12-11, 2026-12-12): a status-bar running count
+   upstream — and refuses only what would be lost. `git push origin --delete`
+   remains unguarded (the push rules match only `--force` and `--no-verify`,
+   `guardrails.rs:98-108`). **Decision:** add per-call user approval via
+   `AskQueue` for destructive git branch deletes (`git branch -D` and
+   `git push --delete`), keeping `git branch -d` allowed without a prompt and
+   without opening a hole that makes an unapproved delete one flag away.
+7. **Background commands panel — presentation closeout (decided 2026-12-18).**
+   Slices 1 and 2 shipped (2026-12-11, 2026-12-12): a status-bar running count
    (`StatusRole::Background`, rendered only while one runs, with its click rect
    computed from the laid-out bar), a live panel of running
    `BackgroundKind::Command` rows (clicking a row opens that command's detail),
@@ -455,23 +466,23 @@ push each verified slice to `main` before proceeding to the next slice.
    `drain_background` keeping a finished command for the configured
    `retention_command_purge_after` window instead of pruning it at delivery,
    with a running command never expiring. The idle auto-delivery turn is kept,
-   so the model still learns the command ended. What remains is presentation:
-   keyboard selection, a live popup, and whether the panel reads the
-   session-wide registry or the viewed agent's (sub-agent commands are invisible
-   either way). Plan: [04-background-panel.md](plan/04-background-panel.md).
+   so the model still learns the command ended. **Decision:** close out Plan 04
+   with a live-refreshing `/background <id>` popup, `F3` / keyboard selection in
+   the `/background` list, and session-wide commands (including sub-agent
+   commands). Plan: [04-background-panel.md](plan/04-background-panel.md).
 8. **Let a sub-agent be restarted from its persisted transcript.** Only the main
    agent resumes; a sub-agent's transcript is never read back and the id counter
    restarts per process. Needs a way to re-open a finished/interrupted run's
    transcript (the background-task registry would carry the path), a decision on
    continue-same-agent vs fresh-seeded, and how a resumed run appends to a file
    whose id counter restarted.
-9. **Gemini provider — ToS-compliant paths.** Path B (unmodified `agy acp` /
-   `gemini --acp` via ACP) shipped in Plan 13 (2026-12-16). Path A (native
-   `gemini://` API-key provider + `crates/hrdr-llm/src/gemini.rs`, SSE,
-   `thoughtSignature`, effort→`thinkingConfig`, `inlineData`) remains optional
-   if direct Gemini Developer API access is wanted. Never reuse consumer OAuth
-   (Google Clause 6).
-10. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
+9. **Gemini provider — ToS-compliant paths (decided 2026-12-18).** Path B
+   (unmodified `agy acp` / `gemini --acp` via ACP) shipped in Plan 13
+   (2026-12-16). **Decision:** build Path A — native `gemini://` API-key
+   provider (`crates/hrdr-llm/src/gemini.rs`: SSE, `thoughtSignature`,
+   effort→`thinkingConfig`, `inlineData`) for direct Google AI Studio keys.
+   Never reuse consumer OAuth (Google Clause 6).
+10. **Persistent error/notice log and errors panel — decided 2026-12-18.** The
     transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
     persist: a client warning and sandbox degradation each emit one
     (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds
@@ -544,15 +555,14 @@ push each verified slice to `main` before proceeding to the next slice.
     stdout). Dedupe identical source+message into one row with a count; the
     panel lists newest-first, Enter/click jumps to the anchored message,
     non-anchored errors open their detail popup, `d` clears the unread badge but
-    keeps the record, filters for errors/warnings. **Open decisions:**
-    keybinding (`Ctrl+E` is the plain editor's end-of-line,
-    `crates/hrdr-editor/src/plain.rs:173`, and vim may claim it too — prefer F2
-    or `/errors` unless that binding is displaced), whether non-transcript
-    transient errors are persisted or in-memory only. **Suggested slices:** the
-    `ErrorLog` model plus derive-from-transcript and tests; structured capture,
-    bounded persistence and dedupe; the panel, jump and unread count; README and
-    e2e. The slice that adds the error log also corrects the stale
-    `EntryKind::Notice` doc comment
+    keeps the record, filters for errors/warnings. **Decision (2026-12-18):**
+    build the durable session-scoped error/warning panel on `F2` + `/errors`,
+    capturing turn/tool/save/config failures, deduped, newest-first, with
+    Enter/click jumping to the message anchor and a persisted bounded 500-entry
+    ring. **Suggested slices:** the `ErrorLog` model plus derive-from-transcript
+    and tests; structured capture, bounded persistence and dedupe; the panel,
+    jump and unread count; README and e2e. The slice that adds the error log
+    also corrects the stale `EntryKind::Notice` doc comment
     (`crates/hrdr-agent/src/transcript.rs:100-104`), which still lists "resumed
     session", "session saved as" and "config reloaded" as `Notice` examples
     although those are toasts now (`app/session.rs:738-740`, `:318`, `:459`,
@@ -805,36 +815,29 @@ On 2026-10-14 `cargo update` took every compatible release and
 `cargo tree --target all`, so they are lockfile entries held by upstream pins
 with nothing to do here.
 
-## Needs a decision 2026-10-14 — replacing `serde_yaml_ng`
-
-**[Deferred — every item in this section is a question for the owner; see the
-index at the top]**
+## Replacing `serde_yaml_ng` with `serde-saphyr` — decided 2026-12-18
 
 The scheduled `cargo-deny` run began failing on RUSTSEC-2024-0449:
 `unsafe-libyaml` is unmaintained. It is an "unmaintained" advisory, not a
 vulnerability, and it reaches us only through `serde_yaml_ng` 0.10.0, which is
-still its newest release. `deny.toml` now ignores it with a reason, the same
-treatment as the two syntect-borne advisories. **Question for the owner:**
-should the YAML crate be replaced? It is used for memory/skill frontmatter
-(`parse_frontmatter`) and for CI workflow parsing in `gate.rs`, which reads
-untrusted YAML. A pure-Rust parser such as `noyalib` or `serde-saphyr` would
-remove the C-transpiled `unsafe` code, but it is a new dependency. Any swap must
-keep `gate.rs`'s recursion and byte caps, and the strict-frontmatter behaviour
-described above. Until there is a decision, the ignore stays.
+still its newest release. `deny.toml` currently ignores it with a reason.
+**Decision (2026-12-18):** replace `serde_yaml_ng` with pure-Rust `serde-saphyr`
+(removing the C-transpiled `unsafe` code), keeping `gate.rs`'s recursion and
+byte caps and the strict-frontmatter behaviour (`parse_frontmatter`), and drop
+the `RUSTSEC-2024-0449` ignore from `deny.toml`.
 
-## Needs a decision 2026-11-28 — replacing chrono
+## Replacing `chrono` with `jiff` — decided 2026-12-18
 
-- **Replace chrono with jiff.** (2026-11-28.) **Needs the owner's final decision
-  and discussion; nothing is changed until then.** RUSTSEC-2026-0543
-  (2026-09-14) marks every chrono version unmaintained, with no patched release.
-  Its maintainer soft-deprecated chrono and chrono-tz in chronotope/chrono#1768
-  and recommends jiff (1.0 since; the advisory waited for it); the advisory also
-  lists `time`. kryptic-sh/lyr is moving to jiff on the owner's call
-  (2026-11-28); kryptic-sh/infr dropped chrono for the C library's `strftime`
-  instead, since it used one function. Here chrono is a workspace dependency
-  (`clock`) of hrdr-agent, hrdr-app, hrdr-tools and hrdr-tui, used mostly as
-  `chrono::Local::now()` for the date in the system prompt, file name stamps and
-  message timestamps (`USER_TIMESTAMP_FMT`, parsed back with
+- **Migrate `chrono` → `jiff` (1.0+).** (Decided 2026-12-18; queued first.)
+  RUSTSEC-2026-0543 (2026-09-14) marks every chrono version unmaintained, with
+  no patched release. Its maintainer soft-deprecated chrono and chrono-tz in
+  chronotope/chrono#1768 and recommends jiff (1.0 since; the advisory waited for
+  it); the advisory also lists `time`. kryptic-sh/lyr is moving to jiff on the
+  owner's call (2026-11-28); kryptic-sh/infr dropped chrono for the C library's
+  `strftime` instead, since it used one function. Here chrono is a workspace
+  dependency (`clock`) of hrdr-agent, hrdr-app, hrdr-tools and hrdr-tui, used
+  mostly as `chrono::Local::now()` for the date in the system prompt, file name
+  stamps and message timestamps (`USER_TIMESTAMP_FMT`, parsed back with
   `DateTime::parse_from_str` in hrdr-agent), plus the cron tool's schedule
   (`tools/cron.rs`, which resolves local times with
   `with_ymd_and_hms(..).earliest()`). jiff has the same pieces:
@@ -842,9 +845,8 @@ described above. Until there is a decision, the ignore stays.
   `TimeZone::to_ambiguous_zoned_datetime(..).earlier()` for the cron case. Check
   that every format string's `%` specifiers mean the same in jiff (jiff has no
   `%+` or `%v`, and `%f` and `%Z` differ), and that timestamps already written
-  to sessions still parse. Until then `deny.toml` ignores RUSTSEC-2026-0543 with
-  a reason (2026-11-28), as it does `unsafe-libyaml`'s; drop the ignore with
-  chrono.
+  to sessions still parse. Drop the `RUSTSEC-2026-0543` ignore in `deny.toml`
+  with chrono.
 
 ## Compaction rewrite
 
@@ -2084,20 +2086,19 @@ Not bugs; things whose surprise is worth having written down.
   worse. A resumed session sitting on the same model is also asked rather than
   failed loudly; that is deliberate — asking never substitutes a model.
 
-- **A blocking hook that cannot run lets the action through.** **[Deferred —
-  question for the owner; see the index at the top]** `run_event_hooks`
-  (`hrdr-tools/src/hooks.rs`) blocks only on a hook that exits 2. A timeout, a
-  spawn failure or any other exit becomes a note in `HookOutcome::notes`, and
-  the tool call or user message goes ahead — so a guard hook fails open exactly
-  when the machine is loaded or its shell is broken. Seen 2026-10-18:
+- **A blocking hook that cannot run lets the action through.** **[Decided
+  2026-12-18]** `run_event_hooks` (`hrdr-tools/src/hooks.rs`) blocks only on a
+  hook that exits 2. A timeout, a spawn failure or any other exit becomes a note
+  in `HookOutcome::notes`, and the tool call or user message goes ahead — so a
+  guard hook fails open exactly when the machine is loaded or its shell is
+  broken. Seen 2026-10-18:
   `peer::tests::peer_delivery_bypasses_human_processing_and_preserves_provenance`
   (an `exit 2` `user_prompt` hook) let the human message through once in a full
   Windows workspace run beside other sessions' builds, then passed three times
-  alone. Which of the three outcomes it hit was not captured. Options: keep
-  failing open (a broken hook never wedges a session), fail closed for
-  `pre_tool`/`user_prompt` only (the two events whose exit 2 means "stop"), or
-  make it a per-hook setting. Fail-closed also needs the user to be able to get
-  out of a session whose hook is broken.
+  alone. Which of the three outcomes it hit was not captured. **Decision:**
+  blocking `pre_tool` and `user_prompt` hooks fail closed on timeout, spawn
+  failure, or crash (block with a clear error instead of failing open with a
+  note). Keep a way for the user to recover from a broken hook.
 - **The memory cache can be off entirely on a Windows dev box.**
   `mtime_granularity_is_fine` (`hrdr-tools/src/memory.rs`) probes three rapid
   writes, and a root whose mtimes do not separate them is never cached, so
