@@ -70,6 +70,10 @@ pub struct OutboxEntry {
     pub request_id: String,
     pub peer_name: String,
     pub target_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_agent: Option<String>,
     pub content_type: String,
     pub body: String,
     pub queued_at_secs: u64,
@@ -279,7 +283,28 @@ impl Outbox {
         body: String,
         content_type: Option<&str>,
     ) -> io::Result<OutboxEntry> {
-        let entry = self.build_entry(peer_name, target_session_id, body, content_type)?;
+        self.enqueue_offline_as(peer_name, target_session_id, None, None, body, content_type)
+    }
+
+    /// Like [`Self::enqueue_offline`], carrying optional `sender_agent` and
+    /// `target_agent` identifiers for sub-agent peer parity.
+    pub fn enqueue_offline_as(
+        &self,
+        peer_name: &str,
+        target_session_id: &str,
+        sender_agent: Option<&str>,
+        target_agent: Option<&str>,
+        body: String,
+        content_type: Option<&str>,
+    ) -> io::Result<OutboxEntry> {
+        let entry = self.build_entry(
+            peer_name,
+            target_session_id,
+            sender_agent,
+            target_agent,
+            body,
+            content_type,
+        )?;
         self.enqueue(&entry)?;
         Ok(entry)
     }
@@ -364,7 +389,42 @@ impl Outbox {
         body: String,
         content_type: Option<&str>,
     ) -> io::Result<OutboxDeliveryOutcome> {
-        let mut entry = self.build_entry(peer_name, target_session_id, body, content_type)?;
+        self.send_and_wait_as(
+            transport,
+            remote,
+            peer_name,
+            target_session_id,
+            None,
+            None,
+            body,
+            content_type,
+        )
+        .await
+    }
+
+    /// Like [`Self::send_and_wait`], carrying optional `sender_agent` (certified
+    /// via [`super::ChildKey`] when not `"main"`) and `target_agent` (default
+    /// `"main"`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_and_wait_as(
+        &self,
+        transport: &NetworkTransport,
+        remote: &RemotePeer,
+        peer_name: &str,
+        target_session_id: &str,
+        sender_agent: Option<&str>,
+        target_agent: Option<&str>,
+        body: String,
+        content_type: Option<&str>,
+    ) -> io::Result<OutboxDeliveryOutcome> {
+        let mut entry = self.build_entry(
+            peer_name,
+            target_session_id,
+            sender_agent,
+            target_agent,
+            body,
+            content_type,
+        )?;
         let _in_flight = self
             .try_claim_in_flight(&entry.request_id)
             .ok_or_else(|| io::Error::other("duplicate outbox request_id is already in flight"))?;
@@ -380,9 +440,12 @@ impl Outbox {
             first_attempt = false;
 
             entry.attempts = entry.attempts.saturating_add(1);
-            let envelope = transport.sign_envelope_with_id(
+            let recipient_agent = entry.target_agent.as_deref().unwrap_or("main");
+            let envelope = transport.sign_envelope_with_id_as(
                 &entry.request_id,
                 &entry.target_session_id,
+                entry.sender_agent.as_deref(),
+                recipient_agent,
                 &entry.content_type,
                 entry.body.clone(),
             )?;
@@ -477,9 +540,12 @@ impl Outbox {
                 continue;
             };
 
-            let Ok(envelope) = transport.sign_envelope_with_id(
+            let recipient_agent = entry.target_agent.as_deref().unwrap_or("main");
+            let Ok(envelope) = transport.sign_envelope_with_id_as(
                 &entry.request_id,
                 &entry.target_session_id,
+                entry.sender_agent.as_deref(),
+                recipient_agent,
                 &entry.content_type,
                 entry.body.clone(),
             ) else {
@@ -559,6 +625,8 @@ impl Outbox {
         &self,
         peer_name: &str,
         target_session_id: &str,
+        sender_agent: Option<&str>,
+        target_agent: Option<&str>,
         body: String,
         content_type: Option<&str>,
     ) -> io::Result<OutboxEntry> {
@@ -568,6 +636,8 @@ impl Outbox {
             request_id: generate_request_id(),
             peer_name: peer_name.to_string(),
             target_session_id: target_session_id.to_string(),
+            sender_agent: sender_agent.filter(|a| *a != "main").map(ToOwned::to_owned),
+            target_agent: target_agent.filter(|a| *a != "main").map(ToOwned::to_owned),
             content_type,
             body,
             queued_at_secs: now,
@@ -900,6 +970,8 @@ mod tests {
             request_id: "fixedreqid0000000000000000000001".into(),
             peer_name: "box-receiver".into(),
             target_session_id: "remote-dedupe".into(),
+            sender_agent: None,
+            target_agent: None,
             content_type: DEFAULT_CONTENT_TYPE.into(),
             body: "idempotent payload".into(),
             queued_at_secs: now,
@@ -1019,6 +1091,8 @@ mod tests {
             request_id: "expiredentry00000000000000000001".into(),
             peer_name: "missing-peer".into(),
             target_session_id: "remote-sess".into(),
+            sender_agent: None,
+            target_agent: None,
             content_type: DEFAULT_CONTENT_TYPE.into(),
             body: "never delivered".into(),
             queued_at_secs: queued_at,
@@ -1057,6 +1131,8 @@ mod tests {
             request_id: "safeid1234".into(),
             peer_name: "box2".into(),
             target_session_id: "sess-1".into(),
+            sender_agent: None,
+            target_agent: None,
             content_type: DEFAULT_CONTENT_TYPE.into(),
             body: "TOP_SECRET_BODY_DO_NOT_LOG".into(),
             queued_at_secs: 100,
@@ -1167,6 +1243,8 @@ mod tests {
             request_id: id.into(),
             peer_name: "box2".into(),
             target_session_id: "sess-1".into(),
+            sender_agent: None,
+            target_agent: None,
             content_type: DEFAULT_CONTENT_TYPE.into(),
             body: "payload".into(),
             queued_at_secs: now.saturating_sub(100),
@@ -1211,6 +1289,8 @@ mod tests {
             request_id: "actualid001".into(),
             peer_name: "box2".into(),
             target_session_id: "sess-1".into(),
+            sender_agent: None,
+            target_agent: None,
             content_type: DEFAULT_CONTENT_TYPE.into(),
             body: "payload".into(),
             queued_at_secs: now,
@@ -1335,5 +1415,97 @@ mod tests {
         assert!(!outbox.entry_path(&request_id).unwrap().exists());
 
         stall_task.abort();
+    }
+
+    #[tokio::test]
+    async fn offline_enqueue_preserves_sender_and_target_agent_across_reload_and_resigns_with_child_key()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let outbox_dir = dir.path().join("outbox");
+        let outbox = Outbox::open(outbox_dir.clone()).unwrap();
+
+        let sender_key = Arc::new(InstallKey::generate());
+        let receiver_key = Arc::new(InstallKey::generate());
+
+        // Enqueue offline entries carrying sub-agent sender_agent and target_agent.
+        let to_main = outbox
+            .enqueue_offline_as(
+                "box-receiver",
+                "remote-sess-child",
+                Some("task#5"),
+                None,
+                "offline from task 5".into(),
+                None,
+            )
+            .unwrap();
+        let to_subagent = outbox
+            .enqueue_offline_as(
+                "box-receiver",
+                "remote-sess-child",
+                Some("task#5"),
+                Some("task#9"),
+                "offline for task 9".into(),
+                None,
+            )
+            .unwrap();
+
+        // Reload from disk via a fresh Outbox instance and verify both fields survive.
+        let reloaded = Outbox::open(outbox_dir).unwrap();
+        let reloaded_main = reloaded.get(&to_main.request_id).unwrap().unwrap();
+        assert_eq!(reloaded_main.sender_agent.as_deref(), Some("task#5"));
+        assert_eq!(reloaded_main.target_agent, None);
+
+        let reloaded_sub = reloaded.get(&to_subagent.request_id).unwrap().unwrap();
+        assert_eq!(reloaded_sub.sender_agent.as_deref(), Some("task#5"));
+        assert_eq!(reloaded_sub.target_agent.as_deref(), Some("task#9"));
+
+        // Receiver comes online (with no registry attached, so `main` accepts and `task#9`
+        // returns Unavailable, proving `target_agent` is respected on re-sign).
+        let mailbox = Mailbox::new();
+        let listener = bind_receiver(
+            "remote-sess-child",
+            Arc::clone(&receiver_key),
+            &sender_key,
+            Arc::clone(&mailbox),
+            0,
+        )
+        .await;
+        let port = listener.local_addr().port();
+
+        let transport = NetworkTransport::new(
+            Arc::clone(&sender_key),
+            "sender-sess".into(),
+            "sender".into(),
+            "/srv/sender".into(),
+            Some("box-sender".into()),
+        );
+        let peer_cfg = paired_peer_config("box-receiver", port, &receiver_key);
+
+        let report = reloaded
+            .flush_once(&transport, &[peer_cfg], unix_now_secs())
+            .await
+            .unwrap();
+        assert_eq!(report.delivered, 1, "entry targeting main must deliver");
+        assert_eq!(
+            report.deferred, 1,
+            "entry targeting unregistered task#9 must defer (Unavailable)"
+        );
+
+        let delivered = mailbox.try_recv().expect("flushed child message delivered");
+        assert_eq!(delivered.body.sent, "offline from task 5");
+        assert!(
+            matches!(
+                &delivered.from,
+                crate::Origin::Peer(id) if id.agent == "task#5" && id.session_id == "sender-sess"
+            ),
+            "re-signed outbox retry must carry verified ChildKey identity task#5, got {:?}",
+            delivered.from
+        );
+        assert!(
+            mailbox.try_recv().is_none(),
+            "message targeting task#9 must not land in main mailbox"
+        );
+
+        listener.close().await;
     }
 }

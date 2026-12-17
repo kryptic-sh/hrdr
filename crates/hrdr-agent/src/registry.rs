@@ -503,6 +503,48 @@ impl AgentEntry {
     }
 }
 
+/// Remote peer delivery handles shared by cross-session peer tools (both main
+/// and peer-granted sub-agents).
+#[derive(Clone)]
+pub struct RemotePeerContext {
+    pub transport: Arc<crate::messaging::NetworkTransport>,
+    pub peers: Arc<Vec<crate::messaging::PeerConfig>>,
+    pub outbox: Arc<crate::messaging::Outbox>,
+}
+
+/// Live cross-session messaging handles attached to an [`AgentRegistry`] so
+/// granted sub-agents share the same local IPC and remote peer discovery /
+/// delivery paths as the main agent.
+#[derive(Clone)]
+pub struct CrossSessionPeerContext {
+    pub messaging: tokio::sync::watch::Receiver<Option<Arc<crate::messaging::Messaging>>>,
+    pub peer_discovery: Option<Arc<crate::messaging::PeerDiscovery>>,
+    pub remote: Option<RemotePeerContext>,
+}
+
+fn format_peer_identity_label(sender: &crate::PeerIdentity) -> String {
+    let base = crate::sanitize_session_name(&sender.session_name);
+    let base = if base.is_empty() {
+        crate::sanitize_session_name(&sender.session_id)
+    } else {
+        base
+    };
+    let base = if base.is_empty() {
+        "unknown".to_string()
+    } else {
+        base
+    };
+    let with_agent = if sender.agent.is_empty() || sender.agent == "main" {
+        base
+    } else {
+        format!("{base}/{}", crate::sanitize_session_name(&sender.agent))
+    };
+    match sender.machine.as_deref().map(crate::sanitize_session_name) {
+        Some(machine) if !machine.is_empty() => format!("{with_agent}@{machine}"),
+        _ => with_agent,
+    }
+}
+
 /// Every agent in the session, shared between the agents and their frontend.
 #[derive(Clone)]
 pub struct AgentRegistry {
@@ -544,6 +586,10 @@ pub struct AgentRegistry {
     /// overrides it. [`std::time::Duration::MAX`] is the config's never-purge
     /// sentinel: the row stays until the process ends.
     command_retention_window: Arc<Mutex<std::time::Duration>>,
+    /// Optional live cross-session messaging handles (local IPC watch + remote
+    /// peer discovery / outbox), attached by the interactive frontend so
+    /// peer-granted sub-agents have cross-session parity with the main agent.
+    cross_session_messaging: Arc<Mutex<Option<CrossSessionPeerContext>>>,
 }
 
 impl Default for AgentRegistry {
@@ -558,6 +604,7 @@ impl Default for AgentRegistry {
             command_retention_window: Arc::new(Mutex::new(std::time::Duration::from_secs(
                 crate::DEFAULT_RETENTION_COMMAND_PURGE_AFTER,
             ))),
+            cross_session_messaging: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -1800,6 +1847,128 @@ impl AgentRegistry {
                 .filter_map(|e| Some((e.key, e.bg_id?, e.label.clone())))
                 .collect()
         })
+    }
+
+    /// Attach or clear the session's live cross-session messaging handles so
+    /// granted sub-agents can discover and message other sessions.
+    pub fn set_cross_session_messaging(&self, ctx: Option<CrossSessionPeerContext>) {
+        *self
+            .cross_session_messaging
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = ctx;
+    }
+
+    /// Snapshot the session's cross-session messaging handles, if attached.
+    pub fn cross_session_messaging(&self) -> Option<CrossSessionPeerContext> {
+        self.cross_session_messaging
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Verify that `caller_key` names a live background sub-agent with
+    /// `peer_access == true` and return its wire agent identifier (`"task#<id>"`).
+    pub fn granted_subagent_id(&self, caller_key: u64) -> Result<String, String> {
+        self.with(|v| {
+            let from = v
+                .iter()
+                .find(|e| e.key == caller_key)
+                .ok_or_else(|| "calling sub-agent is no longer registered".to_string())?;
+            if from.owns_session() || from.is_view_only_restored() {
+                return Err("only live background sub-agents can use sub-agent peer tools".into());
+            }
+            let Some(from_bg_id) = from.bg_id else {
+                return Err("only live background sub-agents can use sub-agent peer tools".into());
+            };
+            if !from.peer_access {
+                return Err(
+                    "peer access is not granted for this sub-agent; ask the main agent to grant \
+                     it with `agent_peer_access`"
+                        .to_string(),
+                );
+            }
+            Ok(crate::AgentId::Task(from_bg_id).to_string())
+        })
+    }
+
+    /// Check whether `task#<target_bg_id>` is currently eligible to receive an
+    /// inbound cross-session peer message.
+    ///
+    /// Returns `None` when the target is live and has `peer_access == true`,
+    /// `Some(SendStatus::Unauthorized)` when it is live without `peer_access`,
+    /// and `Some(SendStatus::Unavailable)` when it does not exist or has ended.
+    pub fn check_subagent_peer_target(&self, target_bg_id: u64) -> Option<SendStatus> {
+        self.with(|v| {
+            let Some(target) = v.iter().find(|e| {
+                e.bg_id == Some(target_bg_id) && !e.owns_session() && !e.is_view_only_restored()
+            }) else {
+                return Some(SendStatus::Unavailable);
+            };
+            let is_live =
+                target.running || (target.retention.linger.is_some() && target.agent.is_some());
+            if !is_live {
+                return Some(SendStatus::Unavailable);
+            }
+            if !target.peer_access {
+                return Some(SendStatus::Unauthorized);
+            }
+            None
+        })
+    }
+
+    /// Deliver an authenticated cross-session [`crate::PeerMessage`] directly
+    /// into granted sub-agent `task#<target_bg_id>`'s mailbox, waking a
+    /// retained sub-agent if idle, and record an observational
+    /// [`crate::AgentEvent::PeerRelayed`] notice on [`MAIN_KEY`] on acceptance.
+    pub fn deliver_cross_session_peer_to_subagent(
+        &self,
+        target_bg_id: u64,
+        message: crate::PeerMessage,
+    ) -> SendStatus {
+        let from_desc = format_peer_identity_label(&message.sender);
+        let to_desc = crate::AgentId::Task(target_bg_id).to_string();
+        let body_for_notice = message.body.clone();
+
+        let status = self.with(|v| {
+            let Some(target) = v.iter().find(|e| {
+                e.bg_id == Some(target_bg_id) && !e.owns_session() && !e.is_view_only_restored()
+            }) else {
+                return SendStatus::Unavailable;
+            };
+            let linger = if target.running {
+                None
+            } else {
+                match (&target.retention.linger, &target.agent) {
+                    (Some(linger), Some(_)) => Some(Arc::clone(linger)),
+                    _ => return SendStatus::Unavailable,
+                }
+            };
+            if !target.peer_access {
+                return SendStatus::Unauthorized;
+            }
+            let envelope = Envelope::peer(message);
+            if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
+                return SendStatus::QueueFull;
+            }
+            let status = target.mailbox.send(envelope);
+            if status == SendStatus::Accepted
+                && let Some(linger) = linger
+            {
+                linger.notify_one();
+            }
+            status
+        });
+
+        if status == SendStatus::Accepted {
+            self.record_peer_relayed(from_desc, to_desc, body_for_notice);
+        }
+        status
+    }
+
+    /// Record an observational [`crate::AgentEvent::PeerRelayed`] notice on
+    /// [`MAIN_KEY`] without pushing anything into [`MAIN_KEY`]'s mailbox.
+    pub fn record_peer_relayed(&self, from: String, to: String, text: String) {
+        self.record(MAIN_KEY, &crate::AgentEvent::PeerRelayed { from, to, text });
     }
 
     /// Grant or revoke same-session sibling peer DM access for live background

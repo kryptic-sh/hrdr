@@ -63,8 +63,9 @@ pub use provider_catalog::{
 mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{
-    AgentEntry, AgentRegistry, DeclineReason, EventLog, MAIN_KEY, PromptDelivery, ReleaseOutcome,
-    RestoredRun, Retention, RunGuard, SiblingPeer, age_completed_todos, event_log,
+    AgentEntry, AgentRegistry, CrossSessionPeerContext, DeclineReason, EventLog, MAIN_KEY,
+    PromptDelivery, ReleaseOutcome, RemotePeerContext, RestoredRun, Retention, RunGuard,
+    SiblingPeer, age_completed_todos, event_log,
 };
 mod transcript;
 mod transcript_log;

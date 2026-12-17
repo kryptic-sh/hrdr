@@ -255,6 +255,16 @@ impl MessagingState {
         }));
     }
 
+    /// Build the cross-session messaging context shared with granted sub-agents
+    /// through [`hrdr_agent::AgentRegistry::set_cross_session_messaging`].
+    pub(crate) fn cross_session_context(&self) -> Option<hrdr_agent::CrossSessionPeerContext> {
+        self.enabled.then(|| hrdr_agent::CrossSessionPeerContext {
+            messaging: self.slot.subscribe(),
+            peer_discovery: self.peer_discovery.clone(),
+            remote: self.remote_messaging.clone(),
+        })
+    }
+
     /// Subscribe to the live messaging runtime when session messaging is enabled.
     pub(crate) fn enabled_view(&self) -> Option<super::messaging_tools::MessagingView> {
         self.enabled.then(|| self.slot.subscribe())
@@ -461,11 +471,16 @@ impl App {
         // the registry's main entry holds — so a peer message lands on the same
         // queue a typed one does.
         let mailbox = self.mailbox.clone();
+        let registry = self.registry.clone();
         tokio::spawn(async move {
             let Published { id, name, cwd } = wanted.clone();
             let result = async {
                 let directory = hrdr_tools::local_ipc::UserDirectory::open()?;
-                hrdr_agent::messaging::Messaging::start(directory, id, name, cwd, mailbox).await
+                let runtime =
+                    hrdr_agent::messaging::Messaging::start(directory, id, name, cwd, mailbox)
+                        .await?;
+                runtime.set_registry(registry);
+                Ok::<_, std::io::Error>(runtime)
             }
             .await;
             let _ = tx

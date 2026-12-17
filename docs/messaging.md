@@ -57,8 +57,9 @@ exposing these tools):
   `harness`, `delivery`), any registered-but-unreachable local sessions with a
   diagnostic reason, and configured remote `peers` (if any).
 - **`session_message`** — sends a UTF-8 message (up to 64 KiB) to a session
-  identified by `session_id` and `cwd` (plus optional `peer` for remote machines
-  and optional `attachments` for local file paths).
+  identified by `session_id` and `cwd` (plus optional `agent` such as
+  `task#<id>` to message a peer-granted sub-agent directly, optional `peer` for
+  remote machines, and optional `attachments` for local file paths).
   - The model never sees underlying socket or endpoint addresses: each local
     send re-discovers live sessions and verifies the `(session_id, cwd)` pair,
     while remote sends resolve the configured paired peer and deliver by
@@ -80,20 +81,32 @@ exposing these tools):
 
 ### Sub-Agent Collaboration (`agent_peer_access`)
 
-By default, background sub-agents cannot message sibling sub-agents. The main
-agent can grant or revoke same-session sibling DM access at runtime without
+By default, background sub-agents cannot list or message sibling sub-agents or
+other sessions, and inbound cross-session messages targeting them are refused.
+The main agent can grant or revoke peer messaging access at runtime without
 restarting the sub-agent:
 
 - Call **`agent_peer_access`** with `id` (the integer background task ID
   returned by `agent`) and `grant: true` (or `grant: false` to revoke).
 - Once granted, the sub-agent can use its `session_list` and `session_message`
-  tools to discover and DM live siblings in the same session.
+  tools to discover and message both live siblings in the same session
+  (`target: "task#<id>"`) and other local or paired remote sessions
+  (`session_id` + `cwd`, plus optional `agent`, `peer`, and `attachments`).
+- Outbound cross-session messages from a granted sub-agent are signed with a
+  short-lived `ChildKey` certified by the session's `SessionKey`, so the
+  receiving session sees the sub-agent's verified `PeerIdentity.agent`
+  (`"task#<id>"`) rather than `"main"`.
+- Other sessions can reply directly to a granted sub-agent by passing
+  `agent: "task#<id>"` in `session_message`; the receiving session delivers the
+  message directly into that sub-agent's mailbox (refusing ungranted or
+  non-existent sub-agents cleanly).
 - Access is revoked automatically when the task finishes, is cancelled, or is
   released. Jailed sub-agents (`SandboxMode::Jail`) can never be granted peer
   access.
-- Every relayed sibling DM is recorded on the main session transcript as an
-  observational **`PeerRelayed`** notice without steering or interrupting the
-  main agent's turn.
+- Every relayed sibling DM and cross-session sub-agent message (both outbound
+  and inbound) is recorded on the main session transcript as an observational
+  **`PeerRelayed`** notice without steering or interrupting the main agent's
+  turn.
 
 ### Configuration and Environment Variables
 

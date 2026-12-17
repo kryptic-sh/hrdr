@@ -15,10 +15,9 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use hrdr_agent::messaging::{
-    Discovery, MAX_MESSAGE_BYTES, Messaging, NetworkTransport, Outbox, OutboxDeliveryOutcome,
-    OutgoingAttachment, PEER_ATTACHMENT_MAX_BYTES, PEER_ATTACHMENTS_MAX_COUNT,
-    PEER_ATTACHMENTS_TOTAL_MAX_BYTES, PeerConfig, PeerDiscovery, SendStatus,
-    validate_attachment_manifests,
+    Discovery, MAX_MESSAGE_BYTES, Messaging, OutboxDeliveryOutcome, OutgoingAttachment,
+    PEER_ATTACHMENT_MAX_BYTES, PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+    PeerDiscovery, SendStatus, validate_attachment_manifests,
 };
 use hrdr_tools::local_ipc::{EndpointId, SessionDescriptor};
 use hrdr_tools::{Tool, ToolContext};
@@ -235,12 +234,7 @@ impl Tool for SessionsTool {
 }
 
 /// Remote peer delivery state shared by [`MessageSessionTool`].
-#[derive(Clone)]
-pub(crate) struct RemoteMessaging {
-    pub(crate) transport: Arc<NetworkTransport>,
-    pub(crate) peers: Arc<Vec<PeerConfig>>,
-    pub(crate) outbox: Arc<Outbox>,
-}
+pub(crate) type RemoteMessaging = hrdr_agent::RemotePeerContext;
 
 /// DNS resolution budget when resolving a remote peer hostname before sending.
 const REMOTE_RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
@@ -257,7 +251,8 @@ impl Tool for MessageSessionTool {
     }
     fn description(&self) -> &'static str {
         "Send a message to the agent of another running hrdr session, named by the \
-         session_id and cwd that `session_list` listed (and optional `peer` name for a \
+         session_id and cwd that `session_list` listed (plus optional `agent` such as `task#2` \
+         to reply directly to a peer-granted sub-agent, and optional `peer` name for a \
          paired remote machine). The recipient's agent receives it marked as a \
          message from this session, not from its user. `accepted` means queued for \
          that agent, not yet read; it may be busy. For a remote peer, `queued_offline` \
@@ -272,6 +267,7 @@ impl Tool for MessageSessionTool {
                 "session_id": {"type": "string", "description": "The recipient's session_id, from `session_list`."},
                 "cwd": {"type": "string", "description": "The recipient's cwd, from `session_list`."},
                 "message": {"type": "string", "description": "The message for the recipient's agent."},
+                "agent": {"type": "string", "description": "Optional target agent within the recipient session (e.g. `task#2` for a sub-agent with peer access, or `main`). Omit to message the session's main agent."},
                 "peer": {"type": "string", "description": "Optional paired remote peer name, from `session_list` `peers`. Omit for local sessions on this machine."},
                 "attachments": {
                     "type": "array",
@@ -291,6 +287,15 @@ impl Tool for MessageSessionTool {
                 .ok_or_else(|| anyhow!("session_message needs a string `{name}`"))
         };
         let (session_id, cwd, message) = (field("session_id")?, field("cwd")?, field("message")?);
+        let recipient_agent = match args.get("agent") {
+            None | Some(Value::Null) => "main".to_string(),
+            Some(Value::String(raw)) => hrdr_agent::AgentId::parse_tool_arg(raw)
+                .map(|id| id.to_string())
+                .ok_or_else(|| {
+                    anyhow!("session_message `agent` must be \"main\" or \"task#<id>\"")
+                })?,
+            Some(_) => bail!("session_message `agent` must be a string"),
+        };
         let peer = match args.get("peer") {
             None | Some(Value::Null) => None,
             Some(Value::String(name)) => {
@@ -388,7 +393,14 @@ impl Tool for MessageSessionTool {
                     })?;
                 let status = remote_ctx
                     .transport
-                    .send_with_attachments(&remote_peer, &session_id, message, &attachments)
+                    .send_with_attachments_as(
+                        &remote_peer,
+                        &session_id,
+                        None,
+                        &recipient_agent,
+                        message,
+                        &attachments,
+                    )
                     .await
                     .map_err(|err| {
                         anyhow!(
@@ -404,8 +416,15 @@ impl Tool for MessageSessionTool {
                 })
                 .to_string());
             }
-            return send_remote_text(self.remote.as_ref(), &peer_name, &session_id, message, None)
-                .await;
+            return send_remote_text_as(
+                self.remote.as_ref(),
+                &peer_name,
+                &session_id,
+                Some(&recipient_agent),
+                message,
+                None,
+            )
+            .await;
         }
 
         let runtime = running(&self.view).await?;
@@ -416,7 +435,7 @@ impl Tool for MessageSessionTool {
             &cwd,
         )?;
         let status = runtime
-            .send_with_attachments(&target, message, &attachments)
+            .send_with_attachments_as(&target, None, &recipient_agent, message, &attachments)
             .await
             .map_err(|error| {
                 anyhow!(
@@ -438,6 +457,17 @@ pub(crate) async fn send_remote_text(
     body: String,
     content_type: Option<&str>,
 ) -> Result<String> {
+    send_remote_text_as(remote, peer_name, session_id, None, body, content_type).await
+}
+
+async fn send_remote_text_as(
+    remote: Option<&RemoteMessaging>,
+    peer_name: &str,
+    session_id: &str,
+    target_agent: Option<&str>,
+    body: String,
+    content_type: Option<&str>,
+) -> Result<String> {
     let Some(remote_ctx) = remote else {
         bail!("remote peer messaging is not configured (`[[peers]]` is empty)");
     };
@@ -450,11 +480,13 @@ pub(crate) async fn send_remote_text(
     let outcome = match peer_cfg.resolve_remote_peer(REMOTE_RESOLVE_DEADLINE).await {
         Ok(remote_peer) => remote_ctx
             .outbox
-            .send_and_wait(
+            .send_and_wait_as(
                 &remote_ctx.transport,
                 &remote_peer,
                 &peer_cfg.name,
                 session_id,
+                None,
+                target_agent,
                 body,
                 content_type,
             )
@@ -463,7 +495,14 @@ pub(crate) async fn send_remote_text(
         Err(_) => {
             let entry = remote_ctx
                 .outbox
-                .enqueue_offline(&peer_cfg.name, session_id, body, content_type)
+                .enqueue_offline_as(
+                    &peer_cfg.name,
+                    session_id,
+                    None,
+                    target_agent,
+                    body,
+                    content_type,
+                )
                 .map_err(|err| anyhow!("queuing message in remote outbox failed: {err}"))?;
             OutboxDeliveryOutcome::QueuedOffline {
                 request_id: entry.request_id,
@@ -530,11 +569,171 @@ pub(crate) fn format_send_status(status: SendStatus) -> (&'static str, &'static 
         ),
         SendStatus::Unavailable => (
             "unavailable",
-            "that session is no longer accepting messages; nothing was delivered",
+            "that session or sub-agent is not available or no longer accepting messages; nothing was delivered",
         ),
         SendStatus::Unauthorized => (
             "unauthorized",
-            "the recipient refused the message signature; nothing was delivered",
+            "the recipient refused the message (signature rejected or target sub-agent lacks peer access); nothing was delivered",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hrdr_agent::messaging::{InstallKey, Messaging};
+    use hrdr_agent::{AgentEntry, AgentRegistry, Mailbox, Origin, Retention, TurnStats, event_log};
+    use hrdr_tools::local_ipc::UserDirectory;
+
+    fn register_subagent(live: &AgentRegistry, bg_id: u64, peer_access: bool) -> u64 {
+        let key = AgentRegistry::next_key();
+        let dir = tempfile::tempdir().unwrap();
+        let agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            delegated: true,
+            subagents: false,
+            ..Default::default()
+        })
+        .unwrap();
+        live.register(AgentEntry {
+            key,
+            bg_id: Some(bg_id),
+            tool_id: None,
+            label: format!("worker-{bg_id}"),
+            model: "test-model".into(),
+            provider: None,
+            base_url: String::new(),
+            effort: None,
+            auto_compact: false,
+            compaction_reserved: 0,
+            auto_compact_at: None,
+            sandbox: hrdr_tools::SandboxMode::Read,
+            todos: Default::default(),
+            goals: Default::default(),
+            usage: Default::default(),
+            events: event_log(),
+            reasoning_open: false,
+            pending_notices: Vec::new(),
+            turn: TurnStats::default(),
+            agent: Some(Arc::new(tokio::sync::Mutex::new(agent))),
+            mailbox: Mailbox::new(),
+            running: true,
+            compacting: false,
+            done: false,
+            delivered: false,
+            pinned: false,
+            transcript: None,
+            transcript_dir: None,
+            transcript_stem: None,
+            restored: None,
+            retention: Retention::default(),
+            peer_access,
+        });
+        key
+    }
+
+    #[tokio::test]
+    async fn main_session_message_tool_targets_granted_subagent_and_refuses_ungranted() {
+        let ipc_root = tempfile::tempdir().unwrap();
+        let dir_a = UserDirectory::open_in(ipc_root.path()).unwrap();
+        let dir_b = UserDirectory::open_in(ipc_root.path()).unwrap();
+
+        let mb_a = Mailbox::new();
+        let mb_b = Mailbox::new();
+        let rt_a = Arc::new(
+            Messaging::start_with_install_key(
+                dir_a,
+                "sess-a".into(),
+                "alpha".into(),
+                "/alpha".into(),
+                Arc::clone(&mb_a),
+                Arc::new(InstallKey::generate()),
+            )
+            .await
+            .unwrap(),
+        );
+        let rt_b = Arc::new(
+            Messaging::start_with_install_key(
+                dir_b,
+                "sess-b".into(),
+                "beta".into(),
+                "/beta".into(),
+                Arc::clone(&mb_b),
+                Arc::new(InstallKey::generate()),
+            )
+            .await
+            .unwrap(),
+        );
+
+        let live_b = AgentRegistry::new();
+        let key_granted = register_subagent(&live_b, 7, true);
+        let _key_ungranted = register_subagent(&live_b, 8, false);
+        rt_b.set_registry(live_b.clone());
+
+        let (_tx, view_a) = tokio::sync::watch::channel(Some(Arc::clone(&rt_a)));
+        let tool = MessageSessionTool {
+            view: view_a,
+            remote: None,
+        };
+        let ctx = ToolContext::new(ipc_root.path().to_path_buf());
+
+        // Targeting granted task#7 delivers directly to task#7's mailbox.
+        let out = tool
+            .execute(
+                json!({
+                    "session_id": "sess-b",
+                    "cwd": "/beta",
+                    "agent": "task#7",
+                    "message": "direct reply to task 7",
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["status"], "accepted");
+
+        let sub_inbox = live_b.drain_pending(key_granted);
+        assert_eq!(sub_inbox.len(), 1);
+        assert!(matches!(
+            &sub_inbox[0].from,
+            Origin::Peer(id) if id.session_id == "sess-a" && id.agent == "main"
+        ));
+        assert_eq!(sub_inbox[0].body.sent, "direct reply to task 7");
+        assert!(mb_b.is_empty());
+
+        // Targeting ungranted task#8 returns unauthorized.
+        let refused = tool
+            .execute(
+                json!({
+                    "session_id": "sess-b",
+                    "cwd": "/beta",
+                    "agent": "task#8",
+                    "message": "should fail",
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let refused_json: Value = serde_json::from_str(&refused).unwrap();
+        assert_eq!(refused_json["status"], "unauthorized");
+
+        // Invalid agent string fails argument validation cleanly.
+        assert!(
+            tool.execute(
+                json!({
+                    "session_id": "sess-b",
+                    "cwd": "/beta",
+                    "agent": "invalid",
+                    "message": "bad agent",
+                }),
+                &ctx,
+            )
+            .await
+            .is_err()
+        );
+
+        let _ = rt_a.close().await;
+        let _ = rt_b.close().await;
     }
 }

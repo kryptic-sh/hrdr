@@ -118,6 +118,9 @@ struct Shared {
     /// Where an accepted message goes: the session's own mailbox, which is the
     /// only queue between the wire and the agent.
     mailbox: Arc<Mailbox>,
+    /// Optional live agent registry for routing cross-session peer messages
+    /// addressed to a granted sub-agent (`recipient_agent = "task#<id>"`).
+    registry: Mutex<Option<crate::AgentRegistry>>,
     notify: Notify,
     #[cfg(test)]
     worker_exit: Mutex<Option<Arc<tests::WorkerExit>>>,
@@ -247,6 +250,7 @@ impl Messaging {
                 connections: VecDeque::new(),
             }),
             mailbox,
+            registry: Mutex::new(None),
             notify: Notify::new(),
             #[cfg(test)]
             worker_exit: Mutex::new(None),
@@ -301,6 +305,18 @@ impl Messaging {
     /// local fan-out).
     pub(crate) fn mailbox(&self) -> Arc<Mailbox> {
         Arc::clone(&self.shared.mailbox)
+    }
+
+    /// Attach the session's live [`crate::AgentRegistry`] so inbound peer
+    /// messages addressed to a granted sub-agent (`task#<id>`) are delivered
+    /// directly into that sub-agent's mailbox.
+    pub fn set_registry(&self, registry: crate::AgentRegistry) {
+        *self.shared.registry.lock().unwrap() = Some(registry);
+    }
+
+    /// Snapshot the attached [`crate::AgentRegistry`], if any.
+    pub(crate) fn registry(&self) -> Option<crate::AgentRegistry> {
+        self.shared.registry.lock().unwrap().clone()
     }
 
     /// Wake a consumer waiting on [`Self::arrival`] after an external transport
@@ -423,7 +439,7 @@ impl Messaging {
     }
 
     pub async fn send(&self, target: &SessionDescriptor, text: String) -> io::Result<SendStatus> {
-        self.send_with_content_type(target, DEFAULT_CONTENT_TYPE, text)
+        self.send_as(target, None, "main", DEFAULT_CONTENT_TYPE, text)
             .await
     }
 
@@ -433,6 +449,21 @@ impl Messaging {
     pub async fn send_with_content_type(
         &self,
         target: &SessionDescriptor,
+        content_type: &str,
+        body: String,
+    ) -> io::Result<SendStatus> {
+        self.send_as(target, None, "main", content_type, body).await
+    }
+
+    /// Send a signed peer envelope with explicit `sender_agent` (`None` or
+    /// `Some("main")` for the session's main agent; `Some("task#<id>")` for a
+    /// sub-agent certified via [`ChildKey`]) and `recipient_agent` (`"main"` or
+    /// `"task#<id>"`) over authenticated local IPC.
+    pub async fn send_as(
+        &self,
+        target: &SessionDescriptor,
+        sender_agent: Option<&str>,
+        recipient_agent: &str,
         content_type: &str,
         body: String,
     ) -> io::Result<SendStatus> {
@@ -461,10 +492,29 @@ impl Messaging {
                 );
             }
             let sender = SessionRef::from(&state.descriptor);
-            let envelope = state
-                .session_key
-                .sign_envelope(target.session_id.clone(), "main", content_type, body)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+            let envelope = match sender_agent.filter(|a| *a != "main") {
+                Some(agent_id) => {
+                    let child_key = ChildKey::generate(
+                        &state.session_key,
+                        agent_id,
+                        now,
+                        DEFAULT_CHILD_CERT_TTL_SECS,
+                    );
+                    child_key.sign_envelope(
+                        target.session_id.clone(),
+                        recipient_agent,
+                        content_type,
+                        body,
+                    )
+                }
+                None => state.session_key.sign_envelope(
+                    target.session_id.clone(),
+                    recipient_agent,
+                    content_type,
+                    body,
+                ),
+            }
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
             (sender, envelope)
         };
         // Once payload IO starts, even a disconnect can mean the receiver accepted
@@ -491,8 +541,31 @@ impl Messaging {
         text: String,
         attachments: &[OutgoingAttachment],
     ) -> io::Result<SendStatus> {
+        self.send_with_attachments_as(target, None, "main", text, attachments)
+            .await
+    }
+
+    /// Send a signed peer message with optional chunked binary attachments,
+    /// explicit `sender_agent` (certified via [`ChildKey`] when not `"main"`),
+    /// and explicit `recipient_agent` (`"main"` or `"task#<id>"`).
+    pub async fn send_with_attachments_as(
+        &self,
+        target: &SessionDescriptor,
+        sender_agent: Option<&str>,
+        recipient_agent: &str,
+        text: String,
+        attachments: &[OutgoingAttachment],
+    ) -> io::Result<SendStatus> {
         if attachments.is_empty() {
-            return self.send(target, text).await;
+            return self
+                .send_as(
+                    target,
+                    sender_agent,
+                    recipient_agent,
+                    DEFAULT_CONTENT_TYPE,
+                    text,
+                )
+                .await;
         }
         if text.len() > MAX_MESSAGE_BYTES {
             return Err(io::Error::new(
@@ -513,7 +586,7 @@ impl Messaging {
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
 
         let request_id = generate_request_id();
-        let (sender, envelope) = {
+        let (sender, child_key, envelope) = {
             let mut state = self.shared.state.lock().unwrap();
             if !state.open {
                 return Ok(SendStatus::Unavailable);
@@ -532,18 +605,34 @@ impl Messaging {
                 );
             }
             let sender = SessionRef::from(&state.descriptor);
-            let envelope = state
-                .session_key
-                .sign_envelope_with_attachments(
+            let child_key = sender_agent.filter(|a| *a != "main").map(|agent_id| {
+                ChildKey::generate(
+                    &state.session_key,
+                    agent_id,
+                    now,
+                    DEFAULT_CHILD_CERT_TTL_SECS,
+                )
+            });
+            let envelope = match &child_key {
+                Some(child) => child.sign_envelope_with_attachments(
                     request_id.clone(),
                     target.session_id.clone(),
-                    "main",
+                    recipient_agent,
                     DEFAULT_CONTENT_TYPE,
                     text,
                     manifests,
-                )
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
-            (sender, envelope)
+                ),
+                None => state.session_key.sign_envelope_with_attachments(
+                    request_id.clone(),
+                    target.session_id.clone(),
+                    recipient_agent,
+                    DEFAULT_CONTENT_TYPE,
+                    text,
+                    manifests,
+                ),
+            }
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+            (sender, child_key, envelope)
         };
 
         let (status, _) = exchange(
@@ -568,17 +657,21 @@ impl Messaging {
                         return Ok(SendStatus::Unavailable);
                     }
                     let sender = SessionRef::from(&state.descriptor);
-                    let chunk = state
-                        .session_key
-                        .sign_attachment_chunk(
+                    let chunk = match &child_key {
+                        Some(child) => child.sign_attachment_chunk(
                             &request_id,
                             &att.manifest().attachment_id,
                             chunk_idx as u32,
                             chunk_bytes,
-                        )
-                        .map_err(|err| {
-                            io::Error::new(io::ErrorKind::InvalidInput, err.to_string())
-                        })?;
+                        ),
+                        None => state.session_key.sign_attachment_chunk(
+                            &request_id,
+                            &att.manifest().attachment_id,
+                            chunk_idx as u32,
+                            chunk_bytes,
+                        ),
+                    }
+                    .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
                     (sender, chunk)
                 };
                 let (chunk_status, _) = exchange(
@@ -756,9 +849,8 @@ impl Messaging {
 
 /// Cross-session local IPC transport over [`Messaging`].
 ///
-/// Only [`AgentId::Main`] is addressable across sessions over local IPC; a
-/// [`AgentId::Task`] address returns [`SendStatus::Unavailable`] without
-/// touching the directory or wire.
+/// Addresses both [`AgentId::Main`] and peer-granted [`AgentId::Task`]
+/// sub-agents on the receiving session over local IPC.
 ///
 /// The wire payload is `envelope.body.sent` — attachments are not carried over
 /// local IPC. `envelope.from` is not sent on the wire: the receiver derives
@@ -766,9 +858,6 @@ impl Messaging {
 /// registration.
 impl Transport for Messaging {
     async fn deliver(&self, to: &Address, envelope: Envelope) -> io::Result<SendStatus> {
-        if to.agent != AgentId::Main {
-            return Ok(SendStatus::Unavailable);
-        }
         if envelope.body.sent.len() > MAX_MESSAGE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -795,7 +884,15 @@ impl Transport for Messaging {
                 ));
             }
         };
-        self.send(&target, envelope.body.sent).await
+        let recipient_agent = to.agent.to_string();
+        self.send_as(
+            &target,
+            None,
+            &recipient_agent,
+            DEFAULT_CONTENT_TYPE,
+            envelope.body.sent,
+        )
+        .await
     }
 }
 
@@ -990,14 +1087,16 @@ async fn answer(
                         "peer message exceeds byte limit",
                     ));
                 }
+                let Some(recipient) = AgentId::parse(&envelope.recipient_agent) else {
+                    return write_reply(connection, SendStatus::Unauthorized).await;
+                };
                 // Verify the cryptographic envelope BEFORE deduplication or
                 // mailbox admission so an unverified message is always refused
                 // and can never pollute the dedupe cache or queue.
                 let verified = match verify_envelope(&envelope, unix_now_secs(), None) {
                     Ok(verified)
                         if verified.session_id == sender.session_id
-                            && envelope.recipient_session_id == descriptor.session_id
-                            && envelope.recipient_agent == "main" =>
+                            && envelope.recipient_session_id == descriptor.session_id =>
                     {
                         verified
                     }
@@ -1024,46 +1123,7 @@ async fn answer(
                     fingerprint: Some(verified.fingerprint.clone()),
                     harness: Some(verified.harness),
                 };
-                // Admission, deduplication and delivery are decided under the
-                // same lock, so a close either sees this message queued or
-                // refuses it here, and concurrent resends of the same
-                // `request_id` cannot double-deliver.
-                let mut state = shared.state.lock().unwrap();
-                if !state.open {
-                    SendStatus::Unavailable
-                } else if state
-                    .dedupe
-                    .contains(&envelope.request_id, std::time::Instant::now())
-                {
-                    SendStatus::Accepted
-                } else if !envelope.attachments.is_empty() {
-                    match state.assembler.begin_transfer(
-                        &envelope,
-                        verified,
-                        peer_identity,
-                        std::time::Instant::now(),
-                    ) {
-                        Ok(()) => SendStatus::AwaitingAttachments,
-                        Err(AttachmentError::TransferCapacityExceeded) => SendStatus::QueueFull,
-                        Err(_) => SendStatus::Unauthorized,
-                    }
-                } else {
-                    let request_id = envelope.request_id;
-                    let message = PeerMessage {
-                        sender: peer_identity,
-                        body: envelope.body,
-                        content_type: envelope.content_type,
-                        attachments: Vec::new(),
-                    };
-                    let status = shared.mailbox.send(Envelope::peer(message));
-                    if status == SendStatus::Accepted {
-                        state.dedupe.record(request_id, std::time::Instant::now());
-                        // The frontend's idle loop wakes on `arrival`; the
-                        // mailbox's own notify is for a waiter on `recv`.
-                        shared.notify.notify_one();
-                    }
-                    status
-                }
+                admit_envelope(shared, *envelope, verified, peer_identity, recipient)
             }
             Payload::AttachmentChunk { sender, chunk } => {
                 let verified = match verify_attachment_chunk(&chunk, unix_now_secs(), None) {
@@ -1082,36 +1142,7 @@ async fn answer(
                     .ok_or_else(|| {
                         io::Error::new(io::ErrorKind::PermissionDenied, "unregistered peer sender")
                     })?;
-                let mut state = shared.state.lock().unwrap();
-                if !state.open {
-                    SendStatus::Unavailable
-                } else if state
-                    .dedupe
-                    .contains(&chunk.request_id, std::time::Instant::now())
-                {
-                    SendStatus::Accepted
-                } else {
-                    let request_id = chunk.request_id.clone();
-                    match state
-                        .assembler
-                        .accept_chunk(&chunk, &verified, std::time::Instant::now())
-                    {
-                        Ok(None) => SendStatus::AwaitingAttachments,
-                        Ok(Some(message)) => {
-                            let persisted_paths: Vec<PathBuf> =
-                                message.attachments.iter().map(|a| a.path.clone()).collect();
-                            let status = shared.mailbox.send(Envelope::peer(message));
-                            if status == SendStatus::Accepted {
-                                state.dedupe.record(request_id, std::time::Instant::now());
-                                shared.notify.notify_one();
-                            } else {
-                                attachments::cleanup_persisted_attachments(&persisted_paths);
-                            }
-                            status
-                        }
-                        Err(_) => SendStatus::Unauthorized,
-                    }
-                }
+                admit_chunk(shared, &chunk, &verified)
             }
             Payload::ForwardedRemote {
                 forwarder,
@@ -1126,6 +1157,9 @@ async fn answer(
                         "peer message exceeds byte limit",
                     ));
                 }
+                let Some(recipient) = AgentId::parse(&envelope.recipient_agent) else {
+                    return write_reply(connection, SendStatus::Unauthorized).await;
+                };
                 // Verify the local forwarder is a live, kernel-authenticated
                 // same-OS-user process before admitting the forwarded envelope.
                 let candidates = retry(|| directory.list_candidates()).await?;
@@ -1150,10 +1184,7 @@ async fn answer(
                     DEFAULT_CLOCK_SKEW_SECS,
                     None,
                 ) {
-                    Ok(verified)
-                        if envelope.recipient_session_id == descriptor.session_id
-                            && envelope.recipient_agent == "main" =>
-                    {
+                    Ok(verified) if envelope.recipient_session_id == descriptor.session_id => {
                         verified
                     }
                     Ok(_) | Err(_) => {
@@ -1172,40 +1203,7 @@ async fn answer(
                     fingerprint: Some(verified.fingerprint.clone()),
                     harness: Some(verified.harness),
                 };
-                let mut state = shared.state.lock().unwrap();
-                if !state.open {
-                    SendStatus::Unavailable
-                } else if state
-                    .dedupe
-                    .contains(&envelope.request_id, std::time::Instant::now())
-                {
-                    SendStatus::Accepted
-                } else if !envelope.attachments.is_empty() {
-                    match state.assembler.begin_transfer(
-                        &envelope,
-                        verified,
-                        peer_identity,
-                        std::time::Instant::now(),
-                    ) {
-                        Ok(()) => SendStatus::AwaitingAttachments,
-                        Err(AttachmentError::TransferCapacityExceeded) => SendStatus::QueueFull,
-                        Err(_) => SendStatus::Unauthorized,
-                    }
-                } else {
-                    let request_id = envelope.request_id;
-                    let message = PeerMessage {
-                        sender: peer_identity,
-                        body: envelope.body,
-                        content_type: envelope.content_type,
-                        attachments: Vec::new(),
-                    };
-                    let status = shared.mailbox.send(Envelope::peer(message));
-                    if status == SendStatus::Accepted {
-                        state.dedupe.record(request_id, std::time::Instant::now());
-                        shared.notify.notify_one();
-                    }
-                    status
-                }
+                admit_envelope(shared, *envelope, verified, peer_identity, recipient)
             }
             Payload::ForwardedRemoteChunk { forwarder, chunk } => {
                 let candidates = retry(|| directory.list_candidates()).await?;
@@ -1232,40 +1230,158 @@ async fn answer(
                         return write_reply(connection, SendStatus::Unauthorized).await;
                     }
                 };
-                let mut state = shared.state.lock().unwrap();
-                if !state.open {
-                    SendStatus::Unavailable
-                } else if state
-                    .dedupe
-                    .contains(&chunk.request_id, std::time::Instant::now())
-                {
-                    SendStatus::Accepted
-                } else {
-                    let request_id = chunk.request_id.clone();
-                    match state
-                        .assembler
-                        .accept_chunk(&chunk, &verified, std::time::Instant::now())
-                    {
-                        Ok(None) => SendStatus::AwaitingAttachments,
-                        Ok(Some(message)) => {
-                            let persisted_paths: Vec<PathBuf> =
-                                message.attachments.iter().map(|a| a.path.clone()).collect();
-                            let status = shared.mailbox.send(Envelope::peer(message));
-                            if status == SendStatus::Accepted {
-                                state.dedupe.record(request_id, std::time::Instant::now());
-                                shared.notify.notify_one();
-                            } else {
-                                attachments::cleanup_persisted_attachments(&persisted_paths);
-                            }
-                            status
-                        }
-                        Err(_) => SendStatus::Unauthorized,
-                    }
-                }
+                admit_chunk(shared, &chunk, &verified)
             }
         }
     };
     write_reply(connection, status).await
+}
+
+fn admit_envelope(
+    shared: &Shared,
+    envelope: SignedEnvelope,
+    verified: VerifiedSender,
+    peer_identity: PeerIdentity,
+    recipient: AgentId,
+) -> SendStatus {
+    if recipient != AgentId::Main && envelope.content_type == CONTENT_TYPE_SESSION_RENAME {
+        return SendStatus::Unauthorized;
+    }
+    let registry = shared.registry.lock().unwrap().clone();
+    if let AgentId::Task(bg_id) = recipient
+        && let Some(rejection) = registry
+            .as_ref()
+            .map_or(Some(SendStatus::Unavailable), |r| {
+                r.check_subagent_peer_target(bg_id)
+            })
+    {
+        return rejection;
+    }
+    let now = std::time::Instant::now();
+    // Admission, deduplication and main-mailbox delivery are decided under the
+    // same lock, so a close either sees this message queued or refuses it here,
+    // and concurrent resends of the same `request_id` cannot double-deliver.
+    {
+        let mut state = shared.state.lock().unwrap();
+        if !state.open {
+            return SendStatus::Unavailable;
+        }
+        if state.dedupe.contains(&envelope.request_id, now) {
+            return SendStatus::Accepted;
+        }
+        if !envelope.attachments.is_empty() {
+            return match state
+                .assembler
+                .begin_transfer(&envelope, verified, peer_identity, now)
+            {
+                Ok(()) => SendStatus::AwaitingAttachments,
+                Err(AttachmentError::TransferCapacityExceeded) => SendStatus::QueueFull,
+                Err(_) => SendStatus::Unauthorized,
+            };
+        }
+        if recipient == AgentId::Main {
+            let request_id = envelope.request_id;
+            let message = PeerMessage {
+                sender: peer_identity,
+                body: envelope.body,
+                content_type: envelope.content_type,
+                attachments: Vec::new(),
+            };
+            let status = shared.mailbox.send(Envelope::peer(message));
+            if status == SendStatus::Accepted {
+                state.dedupe.record(request_id, now);
+                // The frontend's idle loop wakes on `arrival`; the
+                // mailbox's own notify is for a waiter on `recv`.
+                shared.notify.notify_one();
+            }
+            return status;
+        }
+    }
+    // Deliver to sub-agent outside `shared.state` lock to prevent lock-order
+    // inversion with `AgentRegistry`.
+    let AgentId::Task(bg_id) = recipient else {
+        unreachable!("AgentId::Main returned above");
+    };
+    let Some(registry) = registry else {
+        return SendStatus::Unavailable;
+    };
+    let request_id = envelope.request_id;
+    let message = PeerMessage {
+        sender: peer_identity,
+        body: envelope.body,
+        content_type: envelope.content_type,
+        attachments: Vec::new(),
+    };
+    let status = registry.deliver_cross_session_peer_to_subagent(bg_id, message);
+    if status == SendStatus::Accepted {
+        shared.state.lock().unwrap().dedupe.record(request_id, now);
+        shared.notify.notify_one();
+    }
+    status
+}
+
+fn admit_chunk(
+    shared: &Shared,
+    chunk: &SignedAttachmentChunk,
+    verified: &VerifiedSender,
+) -> SendStatus {
+    let now = std::time::Instant::now();
+    let completed = {
+        let mut state = shared.state.lock().unwrap();
+        if !state.open {
+            return SendStatus::Unavailable;
+        }
+        if state.dedupe.contains(&chunk.request_id, now) {
+            return SendStatus::Accepted;
+        }
+        match state.assembler.accept_chunk_addressed(chunk, verified, now) {
+            Ok(None) => return SendStatus::AwaitingAttachments,
+            Ok(Some((recipient_agent, message))) => {
+                let Some(recipient) = AgentId::parse(&recipient_agent) else {
+                    let persisted_paths: Vec<PathBuf> =
+                        message.attachments.iter().map(|a| a.path.clone()).collect();
+                    attachments::cleanup_persisted_attachments(&persisted_paths);
+                    return SendStatus::Unauthorized;
+                };
+                if recipient == AgentId::Main {
+                    let persisted_paths: Vec<PathBuf> =
+                        message.attachments.iter().map(|a| a.path.clone()).collect();
+                    let status = shared.mailbox.send(Envelope::peer(message));
+                    if status == SendStatus::Accepted {
+                        state.dedupe.record(chunk.request_id.clone(), now);
+                        shared.notify.notify_one();
+                    } else {
+                        attachments::cleanup_persisted_attachments(&persisted_paths);
+                    }
+                    return status;
+                }
+                (recipient, message)
+            }
+            Err(_) => return SendStatus::Unauthorized,
+        }
+    };
+    let (AgentId::Task(bg_id), message) = completed else {
+        unreachable!("AgentId::Main returned above");
+    };
+    let persisted_paths: Vec<PathBuf> =
+        message.attachments.iter().map(|a| a.path.clone()).collect();
+    let registry = shared.registry.lock().unwrap().clone();
+    let status = match registry {
+        Some(registry) => registry.deliver_cross_session_peer_to_subagent(bg_id, message),
+        None => SendStatus::Unavailable,
+    };
+    if status == SendStatus::Accepted {
+        shared
+            .state
+            .lock()
+            .unwrap()
+            .dedupe
+            .record(chunk.request_id.clone(), now);
+        shared.notify.notify_one();
+    } else {
+        attachments::cleanup_persisted_attachments(&persisted_paths);
+    }
+    status
 }
 
 async fn write_reply(connection: &mut Connection, status: SendStatus) -> io::Result<SendStatus> {

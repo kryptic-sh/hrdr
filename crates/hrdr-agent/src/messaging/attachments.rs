@@ -551,6 +551,7 @@ struct PendingAttachment {
 struct PendingTransfer {
     sender: VerifiedSender,
     peer_identity: PeerIdentity,
+    recipient_agent: String,
     content_type: String,
     body: String,
     created_at: Instant,
@@ -688,6 +689,7 @@ impl AttachmentAssembler {
         )?;
         if let Some(existing) = self.transfers.get(&envelope.request_id) {
             if same_sender(&existing.sender, &verified_sender)
+                && existing.recipient_agent == envelope.recipient_agent
                 && existing.body == envelope.body
                 && existing.attachments.len() == envelope.attachments.len()
                 && existing
@@ -722,6 +724,7 @@ impl AttachmentAssembler {
             PendingTransfer {
                 sender: verified_sender,
                 peer_identity,
+                recipient_agent: envelope.recipient_agent.clone(),
                 content_type: envelope.content_type.clone(),
                 body: envelope.body.clone(),
                 created_at: now,
@@ -748,6 +751,18 @@ impl AttachmentAssembler {
         verified_sender: &VerifiedSender,
         now: Instant,
     ) -> Result<Option<PeerMessage>, AttachmentError> {
+        self.accept_chunk_addressed(chunk, verified_sender, now)
+            .map(|opt| opt.map(|(_, message)| message))
+    }
+
+    /// Like [`Self::accept_chunk`], also returning the verified
+    /// `recipient_agent` from the initiating [`SignedEnvelope`].
+    pub fn accept_chunk_addressed(
+        &mut self,
+        chunk: &SignedAttachmentChunk,
+        verified_sender: &VerifiedSender,
+        now: Instant,
+    ) -> Result<Option<(String, PeerMessage)>, AttachmentError> {
         self.evict_expired(now);
 
         let transfer = self
@@ -817,7 +832,9 @@ impl AttachmentAssembler {
             .transfers
             .remove(&chunk.request_id)
             .expect("transfer verified present above");
-        self.finalize_transfer(completed).map(Some)
+        let recipient_agent = completed.recipient_agent.clone();
+        self.finalize_transfer(completed)
+            .map(|message| Some((recipient_agent, message)))
     }
 
     fn finalize_transfer(&self, transfer: PendingTransfer) -> Result<PeerMessage, AttachmentError> {

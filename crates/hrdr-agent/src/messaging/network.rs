@@ -45,9 +45,10 @@ use super::attachments::{
     cleanup_persisted_attachments, validate_attachment_manifests,
 };
 use super::identity::{
-    DEFAULT_CLOCK_SKEW_SECS, DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS, InstallKey,
-    NOISE_KEY_LENGTH, NoiseKeypair, RequestDedupe, SessionKey, SignedEnvelope, generate_request_id,
-    unix_now_secs, verify_attachment_chunk_with_skew, verify_envelope_with_skew,
+    CONTENT_TYPE_SESSION_RENAME, ChildKey, DEFAULT_CHILD_CERT_TTL_SECS, DEFAULT_CLOCK_SKEW_SECS,
+    DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS, InstallKey, NOISE_KEY_LENGTH,
+    NoiseKeypair, RequestDedupe, SessionKey, SignedEnvelope, generate_request_id, unix_now_secs,
+    verify_attachment_chunk_with_skew, verify_envelope_with_skew,
 };
 use super::protocol::{DEADLINE, MAX_MESSAGE_BYTES, SendStatus};
 use crate::seam::{Address, AgentId, Envelope, Mailbox, Transport};
@@ -1204,14 +1205,22 @@ async fn handle_connection(
                 Some(local) => local.descriptor().session_id,
                 None => shared.state.lock().unwrap().session_info.session_id.clone(),
             };
+            let Some(recipient) = AgentId::parse(&envelope.recipient_agent) else {
+                let reply = NetworkReply {
+                    version: NETWORK_PROTOCOL_VERSION,
+                    status: SendStatus::Unauthorized,
+                    sessions: Vec::new(),
+                };
+                return noise.write_json(&reply, DEADLINE).await;
+            };
             let verified = match verify_envelope_with_skew(
                 &envelope,
                 unix_now_secs(),
                 DEFAULT_CLOCK_SKEW_SECS,
                 Some(&trusted_peer.install_public_key),
             ) {
-                Ok(verified) if envelope.recipient_agent == "main" => verified,
-                Ok(_) | Err(_) => {
+                Ok(verified) => verified,
+                Err(_) => {
                     let reply = NetworkReply {
                         version: NETWORK_PROTOCOL_VERSION,
                         status: SendStatus::Unauthorized,
@@ -1238,46 +1247,103 @@ async fn handle_connection(
                     harness: Some(verified.harness),
                 };
 
-                let target_mailbox = local_messaging
-                    .as_ref()
-                    .map_or_else(|| Arc::clone(&shared.mailbox), |local| local.mailbox());
-                let mut state = shared.state.lock().unwrap();
-                if !state.open
-                    || local_messaging
-                        .as_ref()
-                        .is_some_and(|local| !local.is_open())
+                if recipient != AgentId::Main
+                    && envelope.content_type == CONTENT_TYPE_SESSION_RENAME
                 {
-                    SendStatus::Unavailable
-                } else if state.dedupe.contains(&envelope.request_id, Instant::now()) {
-                    SendStatus::Accepted
-                } else if !envelope.attachments.is_empty() {
-                    match state.assembler.begin_transfer(
-                        &envelope,
-                        verified,
-                        peer_identity,
-                        Instant::now(),
-                    ) {
-                        Ok(()) => SendStatus::AwaitingAttachments,
-                        Err(AttachmentError::TransferCapacityExceeded) => SendStatus::QueueFull,
-                        Err(_) => SendStatus::Unauthorized,
-                    }
+                    SendStatus::Unauthorized
                 } else {
-                    let request_id = envelope.request_id;
-                    let message = PeerMessage {
-                        sender: peer_identity,
-                        body: envelope.body,
-                        content_type: envelope.content_type,
-                        attachments: Vec::new(),
+                    let registry = local_messaging.as_ref().and_then(|local| local.registry());
+                    let precheck_rejection = match recipient {
+                        AgentId::Main => None,
+                        AgentId::Task(bg_id) => registry
+                            .as_ref()
+                            .map_or(Some(SendStatus::Unavailable), |r| {
+                                r.check_subagent_peer_target(bg_id)
+                            }),
                     };
-                    let status = target_mailbox.send(Envelope::peer(message));
-                    if status == SendStatus::Accepted {
-                        state.dedupe.record(request_id, Instant::now());
-                        shared.notify.notify_one();
-                        if let Some(local) = &local_messaging {
-                            local.notify_arrival();
+                    if let Some(rejection) = precheck_rejection {
+                        rejection
+                    } else {
+                        let target_mailbox = local_messaging
+                            .as_ref()
+                            .map_or_else(|| Arc::clone(&shared.mailbox), |local| local.mailbox());
+                        let now = Instant::now();
+                        let deliver_subagent = {
+                            let mut state = shared.state.lock().unwrap();
+                            if !state.open
+                                || local_messaging
+                                    .as_ref()
+                                    .is_some_and(|local| !local.is_open())
+                            {
+                                Err(SendStatus::Unavailable)
+                            } else if state.dedupe.contains(&envelope.request_id, now) {
+                                Err(SendStatus::Accepted)
+                            } else if !envelope.attachments.is_empty() {
+                                Err(
+                                    match state.assembler.begin_transfer(
+                                        &envelope,
+                                        verified,
+                                        peer_identity,
+                                        now,
+                                    ) {
+                                        Ok(()) => SendStatus::AwaitingAttachments,
+                                        Err(AttachmentError::TransferCapacityExceeded) => {
+                                            SendStatus::QueueFull
+                                        }
+                                        Err(_) => SendStatus::Unauthorized,
+                                    },
+                                )
+                            } else if recipient == AgentId::Main {
+                                let request_id = envelope.request_id;
+                                let message = PeerMessage {
+                                    sender: peer_identity,
+                                    body: envelope.body,
+                                    content_type: envelope.content_type,
+                                    attachments: Vec::new(),
+                                };
+                                let status = target_mailbox.send(Envelope::peer(message));
+                                if status == SendStatus::Accepted {
+                                    state.dedupe.record(request_id, now);
+                                    shared.notify.notify_one();
+                                    if let Some(local) = &local_messaging {
+                                        local.notify_arrival();
+                                    }
+                                }
+                                Err(status)
+                            } else {
+                                Ok((
+                                    envelope.request_id,
+                                    PeerMessage {
+                                        sender: peer_identity,
+                                        body: envelope.body,
+                                        content_type: envelope.content_type,
+                                        attachments: Vec::new(),
+                                    },
+                                ))
+                            }
+                        };
+                        match deliver_subagent {
+                            Err(status) => status,
+                            Ok((request_id, message)) => {
+                                let AgentId::Task(bg_id) = recipient else {
+                                    unreachable!("AgentId::Main returned above");
+                                };
+                                let status = match registry {
+                                    Some(registry) => registry
+                                        .deliver_cross_session_peer_to_subagent(bg_id, message),
+                                    None => SendStatus::Unavailable,
+                                };
+                                if status == SendStatus::Accepted {
+                                    shared.state.lock().unwrap().dedupe.record(request_id, now);
+                                    shared.notify.notify_one();
+                                    if let Some(local) = &local_messaging {
+                                        local.notify_arrival();
+                                    }
+                                }
+                                status
+                            }
                         }
                     }
-                    status
                 }
             } else if let Some(local) = &local_messaging {
                 if !shared.state.lock().unwrap().open {
@@ -1400,39 +1466,83 @@ async fn handle_connection(
                 let target_mailbox = local_messaging
                     .as_ref()
                     .map_or_else(|| Arc::clone(&shared.mailbox), |local| local.mailbox());
-                let mut state = shared.state.lock().unwrap();
-                if !state.open
-                    || local_messaging
-                        .as_ref()
-                        .is_some_and(|local| !local.is_open())
-                {
-                    SendStatus::Unavailable
-                } else if state.dedupe.contains(&chunk.request_id, Instant::now()) {
-                    SendStatus::Accepted
-                } else {
-                    let request_id = chunk.request_id.clone();
-                    match state
-                        .assembler
-                        .accept_chunk(&chunk, &verified, Instant::now())
+                let now = Instant::now();
+                let request_id = chunk.request_id.clone();
+                let completed_subagent = 'chunk: {
+                    let mut state = shared.state.lock().unwrap();
+                    if !state.open
+                        || local_messaging
+                            .as_ref()
+                            .is_some_and(|local| !local.is_open())
                     {
-                        Ok(None) => SendStatus::AwaitingAttachments,
-                        Ok(Some(message)) => {
-                            let persisted_paths: Vec<PathBuf> =
-                                message.attachments.iter().map(|a| a.path.clone()).collect();
-                            let status = target_mailbox.send(Envelope::peer(message));
-                            if status == SendStatus::Accepted {
-                                state.dedupe.record(request_id, Instant::now());
-                                shared.notify.notify_one();
-                                if let Some(local) = &local_messaging {
-                                    local.notify_arrival();
+                        Err(SendStatus::Unavailable)
+                    } else if state.dedupe.contains(&chunk.request_id, now) {
+                        Err(SendStatus::Accepted)
+                    } else {
+                        match state
+                            .assembler
+                            .accept_chunk_addressed(&chunk, &verified, now)
+                        {
+                            Ok(None) => Err(SendStatus::AwaitingAttachments),
+                            Ok(Some((recipient_agent, message))) => {
+                                let Some(recipient) = AgentId::parse(&recipient_agent) else {
+                                    let persisted_paths: Vec<PathBuf> = message
+                                        .attachments
+                                        .iter()
+                                        .map(|a| a.path.clone())
+                                        .collect();
+                                    cleanup_persisted_attachments(&persisted_paths);
+                                    break 'chunk Err(SendStatus::Unauthorized);
+                                };
+                                if recipient == AgentId::Main {
+                                    let persisted_paths: Vec<PathBuf> = message
+                                        .attachments
+                                        .iter()
+                                        .map(|a| a.path.clone())
+                                        .collect();
+                                    let status = target_mailbox.send(Envelope::peer(message));
+                                    if status == SendStatus::Accepted {
+                                        state.dedupe.record(request_id.clone(), now);
+                                        shared.notify.notify_one();
+                                        if let Some(local) = &local_messaging {
+                                            local.notify_arrival();
+                                        }
+                                    } else {
+                                        cleanup_persisted_attachments(&persisted_paths);
+                                    }
+                                    Err(status)
+                                } else {
+                                    Ok((recipient, message))
                                 }
-                            } else {
-                                cleanup_persisted_attachments(&persisted_paths);
                             }
-                            status
+                            Err(_) => Err(SendStatus::Unauthorized),
                         }
-                        Err(_) => SendStatus::Unauthorized,
                     }
+                };
+                match completed_subagent {
+                    Err(status) => status,
+                    Ok((AgentId::Task(bg_id), message)) => {
+                        let persisted_paths: Vec<PathBuf> =
+                            message.attachments.iter().map(|a| a.path.clone()).collect();
+                        let registry = local_messaging.as_ref().and_then(|local| local.registry());
+                        let status = match registry {
+                            Some(registry) => {
+                                registry.deliver_cross_session_peer_to_subagent(bg_id, message)
+                            }
+                            None => SendStatus::Unavailable,
+                        };
+                        if status == SendStatus::Accepted {
+                            shared.state.lock().unwrap().dedupe.record(request_id, now);
+                            shared.notify.notify_one();
+                            if let Some(local) = &local_messaging {
+                                local.notify_arrival();
+                            }
+                        } else {
+                            cleanup_persisted_attachments(&persisted_paths);
+                        }
+                        status
+                    }
+                    Ok((AgentId::Main, _)) => unreachable!("AgentId::Main returned above"),
                 }
             };
             NetworkReply {
@@ -1812,8 +1922,33 @@ impl NetworkTransport {
         text: String,
         attachments: &[OutgoingAttachment],
     ) -> io::Result<SendStatus> {
+        self.send_with_attachments_as(remote, target_session_id, None, "main", text, attachments)
+            .await
+    }
+
+    /// Send a signed peer message with optional chunked binary attachments over
+    /// Noise IK TCP, using explicit `sender_agent` (certified via [`ChildKey`]
+    /// when not `"main"`) and `recipient_agent` (`"main"` or `"task#<id>"`).
+    pub async fn send_with_attachments_as(
+        &self,
+        remote: &RemotePeer,
+        target_session_id: &str,
+        sender_agent: Option<&str>,
+        recipient_agent: &str,
+        text: String,
+        attachments: &[OutgoingAttachment],
+    ) -> io::Result<SendStatus> {
         if attachments.is_empty() {
-            return self.send_text(remote, target_session_id, text, None).await;
+            let request_id = generate_request_id();
+            let envelope = self.sign_envelope_with_id_as(
+                &request_id,
+                target_session_id,
+                sender_agent,
+                recipient_agent,
+                DEFAULT_CONTENT_TYPE,
+                text,
+            )?;
+            return self.send_envelope(remote, envelope, None).await;
         }
         if text.len() > MAX_MESSAGE_BYTES {
             return Err(io::Error::new(
@@ -1834,7 +1969,7 @@ impl NetworkTransport {
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
 
         let request_id = generate_request_id();
-        let envelope = {
+        let (child_key, envelope) = {
             let mut session_key = self.session_key.lock().unwrap();
             let now = unix_now_secs();
             if session_key.certificate().expires_at_secs <= now.saturating_add(60) {
@@ -1848,16 +1983,29 @@ impl NetworkTransport {
                     DEFAULT_SESSION_CERT_TTL_SECS,
                 );
             }
-            session_key
-                .sign_envelope_with_attachments(
+            let child_key = sender_agent.filter(|a| *a != "main").map(|agent_id| {
+                ChildKey::generate(&session_key, agent_id, now, DEFAULT_CHILD_CERT_TTL_SECS)
+            });
+            let envelope = match &child_key {
+                Some(child) => child.sign_envelope_with_attachments(
                     request_id.clone(),
                     target_session_id,
-                    "main",
+                    recipient_agent,
                     DEFAULT_CONTENT_TYPE,
                     text,
                     manifests,
-                )
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?
+                ),
+                None => session_key.sign_envelope_with_attachments(
+                    request_id.clone(),
+                    target_session_id,
+                    recipient_agent,
+                    DEFAULT_CONTENT_TYPE,
+                    text,
+                    manifests,
+                ),
+            }
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+            (child_key, envelope)
         };
 
         let status = self.send_envelope(remote, envelope, None).await?;
@@ -1869,17 +2017,24 @@ impl NetworkTransport {
         for att in attachments {
             for (chunk_idx, chunk_bytes) in att.chunks().iter().enumerate() {
                 let chunk = {
-                    let session_key = self.session_key.lock().unwrap();
-                    session_key
-                        .sign_attachment_chunk(
+                    match &child_key {
+                        Some(child) => child.sign_attachment_chunk(
                             &request_id,
                             &att.manifest().attachment_id,
                             chunk_idx as u32,
                             chunk_bytes,
-                        )
-                        .map_err(|err| {
-                            io::Error::new(io::ErrorKind::InvalidInput, err.to_string())
-                        })?
+                        ),
+                        None => {
+                            let session_key = self.session_key.lock().unwrap();
+                            session_key.sign_attachment_chunk(
+                                &request_id,
+                                &att.manifest().attachment_id,
+                                chunk_idx as u32,
+                                chunk_bytes,
+                            )
+                        }
+                    }
+                    .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?
                 };
                 let chunk_status = self.send_attachment_chunk(remote, chunk, None).await?;
                 last_status = chunk_status;
@@ -1901,6 +2056,28 @@ impl NetworkTransport {
         content_type: &str,
         body: String,
     ) -> io::Result<SignedEnvelope> {
+        self.sign_envelope_with_id_as(
+            request_id,
+            recipient_session_id,
+            None,
+            "main",
+            content_type,
+            body,
+        )
+    }
+
+    /// Sign a [`SignedEnvelope`] using an explicit `request_id`,
+    /// `sender_agent` (certified via [`ChildKey`] when not `"main"`),
+    /// `recipient_agent`, and `content_type`.
+    pub fn sign_envelope_with_id_as(
+        &self,
+        request_id: &str,
+        recipient_session_id: &str,
+        sender_agent: Option<&str>,
+        recipient_agent: &str,
+        content_type: &str,
+        body: String,
+    ) -> io::Result<SignedEnvelope> {
         let mut session_key = self.session_key.lock().unwrap();
         let now = unix_now_secs();
         if session_key.certificate().expires_at_secs <= now.saturating_add(60) {
@@ -1914,9 +2091,27 @@ impl NetworkTransport {
                 DEFAULT_SESSION_CERT_TTL_SECS,
             );
         }
-        session_key
-            .sign_envelope_with_id(request_id, recipient_session_id, "main", content_type, body)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))
+        match sender_agent.filter(|a| *a != "main") {
+            Some(agent_id) => {
+                let child =
+                    ChildKey::generate(&session_key, agent_id, now, DEFAULT_CHILD_CERT_TTL_SECS);
+                child.sign_envelope_with_id(
+                    request_id,
+                    recipient_session_id,
+                    recipient_agent,
+                    content_type,
+                    body,
+                )
+            }
+            None => session_key.sign_envelope_with_id(
+                request_id,
+                recipient_session_id,
+                recipient_agent,
+                content_type,
+                body,
+            ),
+        }
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))
     }
 
     async fn exchange(

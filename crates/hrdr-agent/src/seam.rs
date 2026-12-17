@@ -37,6 +37,45 @@ pub enum AgentId {
     Task(u64),
 }
 
+impl AgentId {
+    /// Parse a wire-canonical agent identifier (`"main"` or `"task#<id>"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        if raw == "main" {
+            return Some(Self::Main);
+        }
+        let digits = raw.strip_prefix("task#")?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u64>().ok().map(Self::Task)
+    }
+
+    /// Parse a model-supplied target agent argument (`"main"`, `"task#<id>"`, or
+    /// `"#<id>"`).
+    pub fn parse_tool_arg(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed == "main" {
+            return Some(Self::Main);
+        }
+        let digits = trimmed
+            .strip_prefix("task#")
+            .or_else(|| trimmed.strip_prefix('#'))?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u64>().ok().map(Self::Task)
+    }
+}
+
+impl std::fmt::Display for AgentId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Main => f.write_str("main"),
+            Self::Task(id) => write!(f, "task#{id}"),
+        }
+    }
+}
+
 /// A channel: one session, and one agent in it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Address {

@@ -3645,8 +3645,8 @@ impl hrdr_tools::Tool for TaskReleaseTool {
     }
 }
 
-/// `agent_peer_access`: grant or revoke same-session sibling peer DM access for
-/// a background sub-agent.
+/// `agent_peer_access`: grant or revoke peer messaging access (same-session
+/// siblings and cross-session peers) for a background sub-agent.
 pub(crate) struct TaskPeerAccessTool {
     pub(crate) live: AgentRegistry,
 }
@@ -3657,12 +3657,13 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
         "agent_peer_access"
     }
     fn description(&self) -> &'static str {
-        "Grant or revoke same-session sibling peer DM access for a live background sub-agent \
-         by its `id` (as returned by `agent`). Peer access is off by default: when granted, \
-         the sub-agent may list live siblings via `session_list` and send direct peer messages to \
-         them via `session_message`. Access is revoked automatically when the task ends, is \
-         cancelled, or is released. Every relayed sibling DM is recorded on your transcript \
-         as an observational notice without steering your turn."
+        "Grant or revoke peer messaging access for a live background sub-agent by its `id` \
+         (as returned by `agent`). Peer access is off by default: when granted, the sub-agent \
+         may list live siblings and other sessions via `session_list`, send direct peer messages \
+         to siblings or other sessions via `session_message`, and receive direct replies from \
+         other sessions addressed to `task#<id>`. Access is revoked automatically when the task \
+         ends, is cancelled, or is released. Every relayed message is recorded on your \
+         transcript as an observational notice without steering your turn."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({
@@ -3674,7 +3675,7 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
                 },
                 "grant": {
                     "type": "boolean",
-                    "description": "Set true to grant same-session sibling peer DM access, or false to revoke it."
+                    "description": "Set true to grant peer messaging access, or false to revoke it."
                 }
             },
             "required": ["id", "grant"],
@@ -3760,13 +3761,14 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
 
         if grant {
             Ok(format!(
-                "Granted same-session peer DM access to task#{id} ({label}). It can now list live \
-                 siblings via `session_list` and DM them via `session_message`; access is revoked \
-                 automatically when the task ends."
+                "Granted peer messaging access to task#{id} ({label}). It can now list live \
+                 siblings and other sessions via `session_list`, message them via \
+                 `session_message`, and receive direct peer replies addressed to `task#{id}`; \
+                 access is revoked automatically when the task ends."
             ))
         } else {
             Ok(format!(
-                "Revoked same-session peer DM access from task#{id} ({label})."
+                "Revoked peer messaging access from task#{id} ({label})."
             ))
         }
     }
@@ -3812,8 +3814,9 @@ fn parse_sibling_target(value: &serde_json::Value) -> anyhow::Result<u64> {
     )
 }
 
-/// Sub-agent `session_list`: lists live sibling sub-agents in the same session when
-/// `peer_access` has been granted by the main agent.
+/// Sub-agent `session_list`: lists live sibling sub-agents in the same session
+/// and (when cross-session messaging is active) other local and remote peer
+/// sessions when `peer_access` has been granted by the main agent.
 pub(crate) struct SubagentSessionsTool {
     pub(crate) live: AgentRegistry,
     pub(crate) caller_key: u64,
@@ -3825,9 +3828,10 @@ impl hrdr_tools::Tool for SubagentSessionsTool {
         "session_list"
     }
     fn description(&self) -> &'static str {
-        "List live sibling sub-agents in this session you can DM with `session_message` \
-         (each one's `task#<id>` and label). Requires peer access granted by the main agent \
-         via `agent_peer_access`; returns a notice when peer access is not granted."
+        "List live sibling sub-agents in this session and other running agent sessions \
+         (local and paired remote peers) you can message with `session_message`. Requires peer \
+         access granted by the main agent via `agent_peer_access`; returns a notice when peer \
+         access is not granted."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false})
@@ -3852,11 +3856,11 @@ impl hrdr_tools::Tool for SubagentSessionsTool {
         if !self.live.has_peer_access(self.caller_key) {
             return Ok(
                 "Peer access is not granted for this sub-agent. Ask the main agent to grant \
-                 peer access via `agent_peer_access` before listing or messaging siblings."
+                 peer access via `agent_peer_access` before listing or messaging peers."
                     .to_string(),
             );
         }
-        let peers: Vec<serde_json::Value> = self
+        let siblings: Vec<serde_json::Value> = self
             .live
             .sibling_peers(self.caller_key)
             .into_iter()
@@ -3869,13 +3873,163 @@ impl hrdr_tools::Tool for SubagentSessionsTool {
                 })
             })
             .collect();
-        let body = serde_json::to_string_pretty(&serde_json::json!({ "peers": peers }))?;
+        let mut listing = serde_json::json!({ "siblings": siblings });
+
+        if let Some(cross) = self.live.cross_session_messaging() {
+            let runtime = cross.messaging.borrow().clone();
+            if let Some(runtime) = runtime {
+                let own = runtime.descriptor().endpoint;
+                if let Ok(found) = runtime.discover_detailed().await {
+                    let sessions: Vec<serde_json::Value> = found
+                        .live
+                        .into_iter()
+                        .filter(|session| session.endpoint != own)
+                        .map(|session| {
+                            serde_json::json!({
+                                "session_id": session.session_id,
+                                "name": session.session_name,
+                                "cwd": session.working_directory,
+                                "harness": session.harness.as_str(),
+                                "delivery": session.harness.delivery_shape().as_str(),
+                            })
+                        })
+                        .collect();
+                    let unreachable: Vec<serde_json::Value> = found
+                        .unreachable
+                        .into_iter()
+                        .filter(|(session, _)| session.endpoint != own)
+                        .map(|(session, reason)| {
+                            serde_json::json!({
+                                "session_id": session.session_id,
+                                "name": session.session_name,
+                                "cwd": session.working_directory,
+                                "harness": session.harness.as_str(),
+                                "delivery": session.harness.delivery_shape().as_str(),
+                                "reason": reason,
+                            })
+                        })
+                        .collect();
+                    listing["sessions"] = serde_json::Value::Array(sessions);
+                    if !unreachable.is_empty() {
+                        listing["unreachable"] = serde_json::Value::Array(unreachable);
+                    }
+                }
+            }
+            if let Some(peer_discovery) = &cross.peer_discovery {
+                let remote_peers = peer_discovery.discover().await;
+                if !remote_peers.is_empty() {
+                    let peers: Vec<serde_json::Value> = remote_peers
+                        .into_iter()
+                        .map(|peer| {
+                            let peer_sessions: Vec<serde_json::Value> =
+                                if peer.online && peer.paired {
+                                    peer.sessions
+                                    .into_iter()
+                                    .map(|session| {
+                                        serde_json::json!({
+                                            "session_id": session.session_id,
+                                            "name": session.session_name,
+                                            "cwd": session.working_directory,
+                                            "harness": session.harness.as_str(),
+                                            "delivery": session.harness.delivery_shape().as_str(),
+                                            "fingerprint": session.fingerprint,
+                                        })
+                                    })
+                                    .collect()
+                                } else {
+                                    Vec::new()
+                                };
+                            let mut entry = serde_json::json!({
+                                "name": peer.name,
+                                "online": peer.online,
+                                "paired": peer.paired,
+                                "sessions": peer_sessions,
+                            });
+                            if let Some(fingerprint) = peer.fingerprint {
+                                entry["fingerprint"] = serde_json::Value::String(fingerprint);
+                            }
+                            if let Some(error) = peer.error {
+                                entry["error"] = serde_json::Value::String(error);
+                            }
+                            entry
+                        })
+                        .collect();
+                    listing["peers"] = serde_json::Value::Array(peers);
+                }
+            }
+        }
+
+        let body = serde_json::to_string_pretty(&listing)?;
         Ok(hrdr_tools::wrap_untrusted("peer sessions", &body))
     }
 }
 
+/// Resolve a live cross-session local IPC target matching `(session_id, cwd)`
+/// other than `own`.
+fn resolve_cross_session_target(
+    found: crate::messaging::Discovery,
+    own: &hrdr_tools::local_ipc::EndpointId,
+    session_id: &str,
+    cwd: &str,
+) -> anyhow::Result<hrdr_tools::local_ipc::SessionDescriptor> {
+    let named = |session: &hrdr_tools::local_ipc::SessionDescriptor| {
+        session.endpoint != *own
+            && session.session_id == session_id
+            && session.working_directory == cwd
+    };
+    let mut matches = found.live.into_iter().filter(named);
+    match (matches.next(), matches.next()) {
+        (Some(target), None) => Ok(target),
+        (Some(_), Some(_)) => anyhow::bail!(
+            "more than one running session has session_id {session_id:?} in {cwd:?}; \
+             it cannot be told apart"
+        ),
+        (None, _) => match found.unreachable.into_iter().find(|(s, _)| named(s)) {
+            Some((_, reason)) => anyhow::bail!(
+                "the session with session_id {session_id:?} in {cwd:?} is registered but \
+                 did not answer ({reason}); nothing was sent"
+            ),
+            None => anyhow::bail!(
+                "no running session has session_id {session_id:?} in {cwd:?}; call `session_list` \
+                 for the current list"
+            ),
+        },
+    }
+}
+
+/// Format a [`crate::messaging::SendStatus`] for model-facing tool output.
+fn format_subagent_send_status(
+    status: crate::messaging::SendStatus,
+) -> (&'static str, &'static str) {
+    match status {
+        crate::messaging::SendStatus::Accepted => ("accepted", "queued for the recipient's agent"),
+        crate::messaging::SendStatus::AwaitingAttachments => (
+            "awaiting_attachments",
+            "the recipient is still awaiting attachment chunks; delivery did not complete",
+        ),
+        crate::messaging::SendStatus::QueueFull => (
+            "queue_full",
+            "the recipient's mailbox is full; nothing was delivered",
+        ),
+        crate::messaging::SendStatus::SessionChanged => (
+            "session_changed",
+            "that session was replaced before delivery; nothing was delivered",
+        ),
+        crate::messaging::SendStatus::Unavailable => (
+            "unavailable",
+            "that session or sub-agent is not available or no longer accepting messages; nothing was delivered",
+        ),
+        crate::messaging::SendStatus::Unauthorized => (
+            "unauthorized",
+            "the recipient refused the message (signature rejected or target sub-agent lacks peer access); nothing was delivered",
+        ),
+    }
+}
+
 /// Sub-agent `session_message`: sends a direct peer message to a live sibling
-/// sub-agent in the same session when `peer_access` has been granted.
+/// sub-agent in the same session (`target`) or to another local/remote session
+/// (`session_id` + `cwd`, optional `agent`, `peer`, `attachments`) when
+/// `peer_access` has been granted.
 pub(crate) struct SubagentMessageSessionTool {
     pub(crate) live: AgentRegistry,
     pub(crate) caller_key: u64,
@@ -3887,10 +4041,12 @@ impl hrdr_tools::Tool for SubagentMessageSessionTool {
         "session_message"
     }
     fn description(&self) -> &'static str {
-        "Send a direct peer message to a live sibling sub-agent in this session, named by \
-         its `target` (`task#<id>`, from `session_list`). Requires peer access granted by the \
-         main agent via `agent_peer_access`. The recipient receives it with verified peer \
-         provenance, and the main agent sees a transcript notice of the relay."
+        "Send a direct peer message to a live sibling sub-agent in this session (`target`: \
+         `task#<id>`) or to another running session (`session_id` and `cwd` from `session_list`, \
+         plus optional `agent` such as `task#<id>`, optional `peer` for a paired remote machine, \
+         and optional `attachments`). Requires peer access granted by the main agent via \
+         `agent_peer_access`. The recipient receives it with your verified sub-agent peer \
+         identity, and the main agent sees a transcript notice of the relay."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({
@@ -3898,14 +4054,35 @@ impl hrdr_tools::Tool for SubagentMessageSessionTool {
             "properties": {
                 "target": {
                     "type": "string",
-                    "description": "The recipient sibling sub-agent id, e.g. `task#2` (from `session_list`)."
+                    "description": "Same-session sibling sub-agent id, e.g. `task#2` (from `session_list` `siblings`). Omit when messaging another session."
+                },
+                "session_id": {
+                    "type": "string",
+                    "description": "Cross-session recipient's session_id, from `session_list` `sessions` or `peers`."
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "Cross-session recipient's cwd, from `session_list`."
+                },
+                "agent": {
+                    "type": "string",
+                    "description": "Optional target agent within the recipient session (e.g. `task#2` or `main`). Omit to message the session's main agent."
+                },
+                "peer": {
+                    "type": "string",
+                    "description": "Optional paired remote peer name, from `session_list` `peers`. Omit for local sessions on this machine."
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of local file paths to attach to a cross-session message."
                 },
                 "message": {
                     "type": "string",
-                    "description": "The direct peer message body for the sibling sub-agent."
+                    "description": "The peer message body."
                 }
             },
-            "required": ["target", "message"],
+            "required": ["message"],
             "additionalProperties": false
         })
     }
@@ -3915,47 +4092,372 @@ impl hrdr_tools::Tool for SubagentMessageSessionTool {
     async fn execute(
         &self,
         args: serde_json::Value,
-        _ctx: &hrdr_tools::ToolContext,
+        ctx: &hrdr_tools::ToolContext,
     ) -> anyhow::Result<String> {
-        let target_val = args.get("target").ok_or_else(|| {
-            anyhow::anyhow!(
-                "session_message needs a sibling `target` such as \"task#2\" (from `session_list`)"
-            )
-        })?;
-        let to_bg_id = parse_sibling_target(target_val)?;
         let message = args
             .get("message")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| anyhow::anyhow!("session_message needs a string `message`"))?;
 
-        let status = self
+        let has_target = args.get("target").is_some_and(|v| !v.is_null());
+        let has_session_id = args.get("session_id").is_some_and(|v| !v.is_null());
+        let has_cwd = args.get("cwd").is_some_and(|v| !v.is_null());
+        let has_agent = args.get("agent").is_some_and(|v| !v.is_null());
+        let has_peer = args.get("peer").is_some_and(|v| !v.is_null());
+        let has_attachments = args.get("attachments").is_some_and(|v| match v {
+            serde_json::Value::Null => false,
+            serde_json::Value::Array(items) => !items.is_empty(),
+            _ => true,
+        });
+
+        if has_target {
+            if has_session_id || has_cwd || has_agent || has_peer || has_attachments {
+                anyhow::bail!(
+                    "session_message accepts either `target` (for a same-session sibling) or \
+                     cross-session fields (`session_id`, `cwd`, `agent`, `peer`, `attachments`), \
+                     not both"
+                );
+            }
+            let target_val = args.get("target").expect("checked above");
+            let to_bg_id = parse_sibling_target(target_val)?;
+            let status = self
+                .live
+                .relay_sibling_dm(self.caller_key, to_bg_id, message)
+                .map_err(|reason| anyhow::anyhow!("{reason}"))?;
+
+            let (status_str, meaning) = match status {
+                crate::messaging::SendStatus::Accepted => {
+                    ("accepted", "queued for the sibling sub-agent")
+                }
+                crate::messaging::SendStatus::QueueFull => (
+                    "queue_full",
+                    "the sibling sub-agent's mailbox is full; nothing was delivered",
+                ),
+                crate::messaging::SendStatus::SessionChanged
+                | crate::messaging::SendStatus::Unavailable
+                | crate::messaging::SendStatus::Unauthorized
+                | crate::messaging::SendStatus::AwaitingAttachments => (
+                    "unavailable",
+                    "the sibling sub-agent is no longer accepting messages; nothing was delivered",
+                ),
+            };
+            return Ok(serde_json::json!({
+                "status": status_str,
+                "target": format!("task#{to_bg_id}"),
+                "meaning": meaning,
+            })
+            .to_string());
+        }
+
+        if !has_session_id && !has_cwd {
+            anyhow::bail!(
+                "session_message needs either a sibling `target` (e.g. \"task#2\") or \
+                 cross-session `session_id` and `cwd` (from `session_list`)"
+            );
+        }
+
+        // Enforce default-off peer_access before touching any transport or file.
+        let sender_agent = self
             .live
-            .relay_sibling_dm(self.caller_key, to_bg_id, message)
+            .granted_subagent_id(self.caller_key)
             .map_err(|reason| anyhow::anyhow!("{reason}"))?;
 
-        let (status_str, meaning) = match status {
-            crate::messaging::SendStatus::Accepted => {
-                ("accepted", "queued for the sibling sub-agent")
+        let field = |name: &str| -> anyhow::Result<String> {
+            args.get(name)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow::anyhow!("session_message needs a string `{name}`"))
+        };
+        let (session_id, cwd) = (field("session_id")?, field("cwd")?);
+
+        let recipient_agent = match args.get("agent") {
+            None | Some(serde_json::Value::Null) => "main".to_string(),
+            Some(serde_json::Value::String(raw)) => crate::AgentId::parse_tool_arg(raw)
+                .map(|id| id.to_string())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("session_message `agent` must be \"main\" or \"task#<id>\"")
+                })?,
+            Some(_) => anyhow::bail!("session_message `agent` must be a string"),
+        };
+
+        let peer = match args.get("peer") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(name)) => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    anyhow::bail!(
+                        "session_message `peer` must be a non-empty string when provided"
+                    );
+                }
+                Some(trimmed.to_owned())
             }
-            crate::messaging::SendStatus::QueueFull => (
-                "queue_full",
-                "the sibling sub-agent's mailbox is full; nothing was delivered",
-            ),
-            crate::messaging::SendStatus::SessionChanged
-            | crate::messaging::SendStatus::Unavailable
-            | crate::messaging::SendStatus::Unauthorized
-            | crate::messaging::SendStatus::AwaitingAttachments => (
-                "unavailable",
-                "the sibling sub-agent is no longer accepting messages; nothing was delivered",
+            Some(_) => anyhow::bail!("session_message `peer` must be a string"),
+        };
+
+        let attachment_paths: Vec<String> = match args.get("attachments") {
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(serde_json::Value::Array(items)) => {
+                let mut paths = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(s) = item.as_str() else {
+                        anyhow::bail!("session_message `attachments` entries must be strings");
+                    };
+                    if s.trim().is_empty() {
+                        anyhow::bail!(
+                            "session_message `attachments` entries must be non-empty paths"
+                        );
+                    }
+                    paths.push(s.to_owned());
+                }
+                paths
+            }
+            Some(_) => {
+                anyhow::bail!("session_message `attachments` must be an array of file paths")
+            }
+        };
+
+        if message.trim().is_empty() {
+            anyhow::bail!("session_message needs a non-empty `message`");
+        }
+        if message.len() > crate::messaging::MAX_MESSAGE_BYTES {
+            anyhow::bail!(
+                "the message is over the {}-byte limit",
+                crate::messaging::MAX_MESSAGE_BYTES
+            );
+        }
+        if attachment_paths.len() > crate::messaging::PEER_ATTACHMENTS_MAX_COUNT {
+            anyhow::bail!(
+                "too many attachments ({}); limit is {}",
+                attachment_paths.len(),
+                crate::messaging::PEER_ATTACHMENTS_MAX_COUNT
+            );
+        }
+        let mut attachments = Vec::with_capacity(attachment_paths.len());
+        let mut remaining_bytes = crate::messaging::PEER_ATTACHMENTS_TOTAL_MAX_BYTES;
+        for raw_path in &attachment_paths {
+            let per_file_limit = crate::messaging::PEER_ATTACHMENT_MAX_BYTES.min(remaining_bytes);
+            if per_file_limit == 0 {
+                anyhow::bail!(
+                    "combined attachment size exceeds limit of {} bytes",
+                    crate::messaging::PEER_ATTACHMENTS_TOTAL_MAX_BYTES
+                );
+            }
+            let path = std::path::Path::new(raw_path);
+            let resolved = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                ctx.cwd.join(path)
+            };
+            let loaded =
+                crate::messaging::OutgoingAttachment::from_path(&resolved, None, per_file_limit)
+                    .map_err(|err| {
+                        anyhow::anyhow!("failed to load attachment {raw_path:?}: {err}")
+                    })?;
+            remaining_bytes = remaining_bytes.saturating_sub(loaded.manifest().byte_len);
+            attachments.push(loaded);
+        }
+        if !attachments.is_empty() {
+            let manifests: Vec<_> = attachments.iter().map(|a| a.manifest().clone()).collect();
+            crate::messaging::validate_attachment_manifests(
+                &manifests,
+                crate::messaging::PEER_ATTACHMENT_MAX_BYTES,
+                crate::messaging::PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+                crate::messaging::PEER_ATTACHMENTS_MAX_COUNT,
+            )
+            .map_err(|err| anyhow::anyhow!("invalid attachments: {err}"))?;
+        }
+
+        let Some(cross) = self.live.cross_session_messaging() else {
+            anyhow::bail!(
+                "cross-session messaging is not running for this session: it is disabled \
+                 (`session_messaging`), or it failed to start"
+            );
+        };
+
+        if let Some(peer_name) = peer {
+            let Some(remote_ctx) = cross.remote.as_ref() else {
+                anyhow::bail!("remote peer messaging is not configured (`[[peers]]` is empty)");
+            };
+            let Some(peer_cfg) = remote_ctx.peers.iter().find(|p| p.name == peer_name) else {
+                anyhow::bail!(
+                    "unknown remote peer {peer_name:?}; call `session_list` for the configured peers"
+                );
+            };
+            if !peer_cfg.is_paired() {
+                anyhow::bail!(
+                    "remote peer {peer_name:?} is not paired; pair it before sending messages"
+                );
+            }
+            let to_desc = if recipient_agent == "main" {
+                format!("{session_id}@{peer_name}")
+            } else {
+                format!("{session_id}/{recipient_agent}@{peer_name}")
+            };
+            if !attachments.is_empty() {
+                let remote_peer = peer_cfg
+                    .resolve_remote_peer(std::time::Duration::from_secs(2))
+                    .await
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "remote peer {peer_name:?} is offline or unreachable ({err}); \
+                             messages with attachments require the peer to be online"
+                        )
+                    })?;
+                let status = remote_ctx
+                    .transport
+                    .send_with_attachments_as(
+                        &remote_peer,
+                        &session_id,
+                        Some(&sender_agent),
+                        &recipient_agent,
+                        message.clone(),
+                        &attachments,
+                    )
+                    .await
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "remote peer {peer_name:?} is offline or delivery failed ({err}); \
+                             messages with attachments are not queued offline"
+                        )
+                    })?;
+                if status == crate::messaging::SendStatus::Accepted {
+                    self.live
+                        .record_peer_relayed(sender_agent, to_desc, message);
+                }
+                let (status_str, meaning) = format_subagent_send_status(status);
+                return Ok(serde_json::json!({
+                    "status": status_str,
+                    "peer": peer_name,
+                    "meaning": meaning,
+                })
+                .to_string());
+            }
+            let outcome = match peer_cfg
+                .resolve_remote_peer(std::time::Duration::from_secs(2))
+                .await
+            {
+                Ok(remote_peer) => remote_ctx
+                    .outbox
+                    .send_and_wait_as(
+                        &remote_ctx.transport,
+                        &remote_peer,
+                        &peer_cfg.name,
+                        &session_id,
+                        Some(&sender_agent),
+                        Some(&recipient_agent),
+                        message.clone(),
+                        None,
+                    )
+                    .await
+                    .map_err(|err| anyhow::anyhow!("remote outbox delivery failed: {err}"))?,
+                Err(_) => {
+                    let entry = remote_ctx
+                        .outbox
+                        .enqueue_offline_as(
+                            &peer_cfg.name,
+                            &session_id,
+                            Some(&sender_agent),
+                            Some(&recipient_agent),
+                            message.clone(),
+                            None,
+                        )
+                        .map_err(|err| {
+                            anyhow::anyhow!("queuing message in remote outbox failed: {err}")
+                        })?;
+                    crate::messaging::OutboxDeliveryOutcome::QueuedOffline {
+                        request_id: entry.request_id,
+                        peer_name: entry.peer_name,
+                    }
+                }
+            };
+            return Ok(match outcome {
+                crate::messaging::OutboxDeliveryOutcome::Delivered => {
+                    self.live
+                        .record_peer_relayed(sender_agent, to_desc, message);
+                    serde_json::json!({
+                        "status": "accepted",
+                        "peer": peer_name,
+                        "meaning": "delivered to remote peer and queued for the recipient's agent",
+                    })
+                    .to_string()
+                }
+                crate::messaging::OutboxDeliveryOutcome::QueuedOffline {
+                    request_id,
+                    peer_name,
+                } => {
+                    self.live
+                        .record_peer_relayed(sender_agent, to_desc, message);
+                    serde_json::json!({
+                        "status": "queued_offline",
+                        "peer": peer_name,
+                        "request_id": request_id,
+                        "meaning": "peer offline — message queued in outbox for retry",
+                    })
+                    .to_string()
+                }
+                crate::messaging::OutboxDeliveryOutcome::Rejected { status } => {
+                    let (status_str, meaning) = format_subagent_send_status(status);
+                    serde_json::json!({
+                        "status": status_str,
+                        "peer": peer_name,
+                        "meaning": meaning,
+                    })
+                    .to_string()
+                }
+            });
+        }
+
+        let mut view = cross.messaging.clone();
+        let runtime = match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            view.wait_for(Option::is_some),
+        )
+        .await
+        {
+            Ok(Ok(rt)) => rt.clone().expect("waited for a runtime"),
+            _ => anyhow::bail!(
+                "session messaging is not running for this session: it is disabled \
+                 (`session_messaging`), or it failed to start and said why"
             ),
         };
-        Ok(serde_json::json!({
-            "status": status_str,
-            "target": format!("task#{to_bg_id}"),
-            "meaning": meaning,
-        })
-        .to_string())
+        let target = resolve_cross_session_target(
+            runtime.discover_detailed().await?,
+            &runtime.descriptor().endpoint,
+            &session_id,
+            &cwd,
+        )?;
+        let status = runtime
+            .send_with_attachments_as(
+                &target,
+                Some(&sender_agent),
+                &recipient_agent,
+                message.clone(),
+                &attachments,
+            )
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "delivery outcome unknown ({error}); the message may have arrived, so do not \
+                     resend it automatically"
+                )
+            })?;
+        if status == crate::messaging::SendStatus::Accepted {
+            let target_label = if target.session_name.trim().is_empty() {
+                target.session_id.clone()
+            } else {
+                target.session_name.clone()
+            };
+            let to_desc = if recipient_agent == "main" {
+                target_label
+            } else {
+                format!("{target_label}/{recipient_agent}")
+            };
+            self.live
+                .record_peer_relayed(sender_agent, to_desc, message);
+        }
+        let (status, meaning) = format_subagent_send_status(status);
+        Ok(serde_json::json!({ "status": status, "meaning": meaning }).to_string())
     }
 }
 
@@ -7797,5 +8299,481 @@ mod recorded_default_tests {
         let jailed_names: Vec<String> = jailed_sub.tools().into_iter().map(|(n, _)| n).collect();
         assert!(!jailed_names.iter().any(|n| n == "session_list"));
         assert!(!jailed_names.iter().any(|n| n == "session_message"));
+    }
+
+    fn register_main_for_peer_test(live: &AgentRegistry) -> Arc<Mailbox> {
+        let main_agent = Arc::new(tokio::sync::Mutex::new(
+            Agent::new(AgentConfig::default()).unwrap(),
+        ));
+        let main_mailbox = Mailbox::new();
+        live.register_session(
+            main_agent,
+            Arc::clone(&main_mailbox),
+            "m".into(),
+            None,
+            String::new(),
+            AgentUsage::default(),
+        );
+        main_mailbox
+    }
+
+    async fn start_test_messaging(
+        ipc_root: &std::path::Path,
+        session_id: &str,
+        session_name: &str,
+        cwd: &str,
+    ) -> (Arc<crate::messaging::Messaging>, Arc<Mailbox>) {
+        let dir = hrdr_tools::local_ipc::UserDirectory::open_in(ipc_root).unwrap();
+        let mailbox = Mailbox::new();
+        let install_key = Arc::new(crate::messaging::InstallKey::generate());
+        let runtime = crate::messaging::Messaging::start_with_install_key(
+            dir,
+            session_id.to_string(),
+            session_name.to_string(),
+            cwd.to_string(),
+            Arc::clone(&mailbox),
+            install_key,
+        )
+        .await
+        .unwrap();
+        (Arc::new(runtime), mailbox)
+    }
+
+    #[tokio::test]
+    async fn ungranted_subagent_cannot_list_or_message_cross_session_peers() {
+        use hrdr_tools::Tool;
+
+        let ipc_root = tempfile::tempdir().unwrap();
+        let (rt_a, _mb_a) =
+            start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
+        let (rt_b, mb_b) =
+            start_test_messaging(ipc_root.path(), "session-b", "frontend", "/repo-b").await;
+
+        let live_a = AgentRegistry::new();
+        let _main_mb = register_main_for_peer_test(&live_a);
+        let (_tx, rx) = tokio::sync::watch::channel(Some(Arc::clone(&rt_a)));
+        live_a.set_cross_session_messaging(Some(crate::CrossSessionPeerContext {
+            messaging: rx,
+            peer_discovery: None,
+            remote: None,
+        }));
+        let key_sub = register_peer_test_entry(&live_a, 21, "worker");
+
+        let ctx = hrdr_tools::ToolContext::new(ipc_root.path().to_path_buf());
+        let sessions = SubagentSessionsTool {
+            live: live_a.clone(),
+            caller_key: key_sub,
+        };
+        let msg_tool = SubagentMessageSessionTool {
+            live: live_a.clone(),
+            caller_key: key_sub,
+        };
+
+        let listed = sessions.execute(serde_json::json!({}), &ctx).await.unwrap();
+        assert!(
+            listed.contains("Peer access is not granted"),
+            "ungranted sub-agent must get refusal notice: {listed}"
+        );
+        assert!(
+            !listed.contains("session-b"),
+            "ungranted sub-agent must not discover cross-session peers: {listed}"
+        );
+
+        let err = msg_tool
+            .execute(
+                serde_json::json!({
+                    "session_id": "session-b",
+                    "cwd": "/repo-b",
+                    "message": "should be refused",
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("peer access is not granted"),
+            "unexpected error: {err}"
+        );
+        assert!(mb_b.is_empty());
+        let (main_events, _) = live_a.events_since(crate::MAIN_KEY, 0).unwrap();
+        assert!(main_events.is_empty());
+
+        let _ = rt_a.close().await;
+        let _ = rt_b.close().await;
+    }
+
+    #[tokio::test]
+    async fn granted_subagent_lists_and_messages_cross_session_peer_with_real_agent_identity() {
+        use hrdr_tools::Tool;
+
+        let ipc_root = tempfile::tempdir().unwrap();
+        let (rt_a, _mb_a) =
+            start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
+        let (rt_b, mb_b) =
+            start_test_messaging(ipc_root.path(), "session-b", "frontend", "/repo-b").await;
+
+        let live_a = AgentRegistry::new();
+        let main_mb_a = register_main_for_peer_test(&live_a);
+        let (_tx, rx) = tokio::sync::watch::channel(Some(Arc::clone(&rt_a)));
+        live_a.set_cross_session_messaging(Some(crate::CrossSessionPeerContext {
+            messaging: rx,
+            peer_discovery: None,
+            remote: None,
+        }));
+        let key_sub = register_peer_test_entry(&live_a, 21, "researcher");
+        let _key_sib = register_peer_test_entry(&live_a, 22, "coder");
+
+        let ctx = hrdr_tools::ToolContext::new(ipc_root.path().to_path_buf());
+        let grant_tool = TaskPeerAccessTool {
+            live: live_a.clone(),
+        };
+        grant_tool
+            .execute(serde_json::json!({"id": 21, "grant": true}), &ctx)
+            .await
+            .unwrap();
+
+        let sessions = SubagentSessionsTool {
+            live: live_a.clone(),
+            caller_key: key_sub,
+        };
+        let msg_tool = SubagentMessageSessionTool {
+            live: live_a.clone(),
+            caller_key: key_sub,
+        };
+
+        // Lists both same-session sibling and cross-session peer.
+        let listed = sessions.execute(serde_json::json!({}), &ctx).await.unwrap();
+        assert!(
+            listed.contains("task#22") && listed.contains("coder"),
+            "must list same-session sibling: {listed}"
+        );
+        assert!(
+            listed.contains("session-b") && listed.contains("frontend"),
+            "must list cross-session peer: {listed}"
+        );
+
+        // Send cross-session message from granted sub-agent task#21 -> session-b.
+        let sent = msg_tool
+            .execute(
+                serde_json::json!({
+                    "session_id": "session-b",
+                    "cwd": "/repo-b",
+                    "message": "api schema bumped to v3",
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let sent_json: serde_json::Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(sent_json["status"], "accepted");
+
+        // Receiving session sees verified PeerIdentity.agent == "task#21" (NOT "main").
+        let received = mb_b.try_recv().expect("session-b must receive the message");
+        match &received.from {
+            crate::Origin::Peer(id) => {
+                assert_eq!(id.session_id, "session-a");
+                assert_eq!(id.session_name, "backend");
+                assert_eq!(id.cwd, "/repo-a");
+                assert_eq!(
+                    id.agent, "task#21",
+                    "cross-session sub-agent send must carry real sub-agent id, not main"
+                );
+            }
+            other => panic!("expected Origin::Peer, got {other:?}"),
+        }
+        assert_eq!(received.body.sent, "api schema bumped to v3");
+
+        // Sender's main session retains visibility via PeerRelayed without steering main.
+        assert!(main_mb_a.is_empty());
+        let (main_events, _) = live_a.events_since(crate::MAIN_KEY, 0).unwrap();
+        assert!(matches!(
+            main_events.as_slice(),
+            [AgentEvent::PeerRelayed { from, to, text }]
+                if from == "task#21" && to == "frontend" && text == "api schema bumped to v3"
+        ));
+
+        let _ = rt_a.close().await;
+        let _ = rt_b.close().await;
+    }
+
+    #[tokio::test]
+    async fn cross_session_peer_can_reply_directly_to_granted_subagent_and_refuses_ungranted_or_missing()
+     {
+        let ipc_root = tempfile::tempdir().unwrap();
+        let (rt_a, mb_a) =
+            start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
+        let (rt_b, _mb_b) =
+            start_test_messaging(ipc_root.path(), "session-b", "frontend", "/repo-b").await;
+
+        let live_a = AgentRegistry::new();
+        let _main_mb_a = register_main_for_peer_test(&live_a);
+        let key_granted = register_peer_test_entry(&live_a, 31, "researcher");
+        let key_ungranted = register_peer_test_entry(&live_a, 32, "private-worker");
+        assert!(live_a.set_peer_access(key_granted, true));
+        rt_a.set_registry(live_a.clone());
+
+        let desc_a = rt_a.descriptor();
+
+        // 1. session-b's main agent replies directly to session-a's granted task#31.
+        let status = rt_b
+            .send_as(
+                &desc_a,
+                None,
+                "task#31",
+                crate::messaging::DEFAULT_CONTENT_TYPE,
+                "v3 client is ready".to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, crate::messaging::SendStatus::Accepted);
+
+        let sub_inbox = live_a.drain_pending(key_granted);
+        assert_eq!(sub_inbox.len(), 1);
+        assert!(matches!(
+            &sub_inbox[0].from,
+            crate::Origin::Peer(id) if id.session_id == "session-b" && id.agent == "main"
+        ));
+        assert_eq!(sub_inbox[0].body.sent, "v3 client is ready");
+        assert!(
+            mb_a.is_empty(),
+            "sub-agent targeted message must not land in main mailbox"
+        );
+        let (main_events, _) = live_a.events_since(crate::MAIN_KEY, 0).unwrap();
+        assert!(matches!(
+            main_events.as_slice(),
+            [AgentEvent::PeerRelayed { from, to, text }]
+                if from == "frontend" && to == "task#31" && text == "v3 client is ready"
+        ));
+
+        // 2. session-b's sub-agent task#41 messages session-a's granted task#31 directly.
+        let status = rt_b
+            .send_as(
+                &desc_a,
+                Some("task#41"),
+                "task#31",
+                crate::messaging::DEFAULT_CONTENT_TYPE,
+                "subagent-to-subagent across sessions".to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, crate::messaging::SendStatus::Accepted);
+        let sub_inbox = live_a.drain_pending(key_granted);
+        assert_eq!(sub_inbox.len(), 1);
+        assert!(matches!(
+            &sub_inbox[0].from,
+            crate::Origin::Peer(id) if id.session_id == "session-b" && id.agent == "task#41"
+        ));
+        let (main_events, _) = live_a.events_since(crate::MAIN_KEY, 0).unwrap();
+        assert!(matches!(
+            main_events.last(),
+            Some(AgentEvent::PeerRelayed { from, to, text })
+                if from == "frontend/task#41"
+                    && to == "task#31"
+                    && text == "subagent-to-subagent across sessions"
+        ));
+
+        // 3. Targeting an ungranted sub-agent (task#32) is refused with Unauthorized.
+        let status = rt_b
+            .send_as(
+                &desc_a,
+                None,
+                "task#32",
+                crate::messaging::DEFAULT_CONTENT_TYPE,
+                "nope".to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, crate::messaging::SendStatus::Unauthorized);
+        assert!(live_a.drain_pending(key_ungranted).is_empty());
+
+        // 4. Targeting a non-existent sub-agent (task#999) returns Unavailable.
+        let status = rt_b
+            .send_as(
+                &desc_a,
+                None,
+                "task#999",
+                crate::messaging::DEFAULT_CONTENT_TYPE,
+                "ghost".to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, crate::messaging::SendStatus::Unavailable);
+
+        // 5. Targeting an invalid agent string returns Unauthorized.
+        let status = rt_b
+            .send_as(
+                &desc_a,
+                None,
+                "not-a-valid-agent",
+                crate::messaging::DEFAULT_CONTENT_TYPE,
+                "bad".to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, crate::messaging::SendStatus::Unauthorized);
+
+        // 6. Session-rename control message targeting a sub-agent is refused.
+        let status = rt_b
+            .send_as(
+                &desc_a,
+                None,
+                "task#31",
+                crate::messaging::CONTENT_TYPE_SESSION_RENAME,
+                r#"{"name":"hijack"}"#.to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, crate::messaging::SendStatus::Unauthorized);
+        assert!(live_a.drain_pending(key_granted).is_empty());
+
+        let _ = rt_a.close().await;
+        let _ = rt_b.close().await;
+    }
+
+    #[tokio::test]
+    async fn subagent_session_message_rejects_mixing_sibling_target_with_cross_session_fields() {
+        use hrdr_tools::Tool;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+        let live = AgentRegistry::new();
+        let _main_mb = register_main_for_peer_test(&live);
+        let key_a = register_peer_test_entry(&live, 41, "sender");
+        let _key_b = register_peer_test_entry(&live, 42, "sibling");
+        assert!(live.set_peer_access(key_a, true));
+
+        let msg_tool = SubagentMessageSessionTool {
+            live: live.clone(),
+            caller_key: key_a,
+        };
+
+        for mixed_args in [
+            serde_json::json!({
+                "target": "task#42",
+                "agent": "task#42",
+                "message": "mixed agent",
+            }),
+            serde_json::json!({
+                "target": "task#42",
+                "peer": "gpu-box",
+                "message": "mixed peer",
+            }),
+            serde_json::json!({
+                "target": "task#42",
+                "attachments": ["/tmp/example.txt"],
+                "message": "mixed attachment",
+            }),
+            serde_json::json!({
+                "target": "task#42",
+                "session_id": "other-session",
+                "message": "mixed session_id",
+            }),
+        ] {
+            let err = msg_tool.execute(mixed_args, &ctx).await.unwrap_err();
+            assert!(
+                err.to_string().contains("not both"),
+                "mixed args must fail loudly: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn inbound_cross_session_message_wakes_retained_subagent_and_refuses_attachment_transfer_to_ungranted_or_missing()
+     {
+        let ipc_root = tempfile::tempdir().unwrap();
+        let (rt_a, mb_a) =
+            start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
+        let (rt_b, _mb_b) =
+            start_test_messaging(ipc_root.path(), "session-b", "frontend", "/repo-b").await;
+
+        let live_a = AgentRegistry::new();
+        let _main_mb_a = register_main_for_peer_test(&live_a);
+        let key_retained = register_peer_test_entry(&live_a, 51, "retained-worker");
+        let key_ungranted = register_peer_test_entry(&live_a, 52, "ungranted-worker");
+
+        // Move task#51 into idle retained state (`running == false`, `linger == Some(...)`).
+        let linger = Arc::new(tokio::sync::Notify::new());
+        live_a.update(key_retained, |e| {
+            e.running = false;
+            e.done = true;
+            e.retention.linger = Some(Arc::clone(&linger));
+        });
+        assert!(live_a.set_peer_access(key_retained, true));
+        rt_a.set_registry(live_a.clone());
+
+        // Arm the linger waiter before sending so the notify is observed deterministically.
+        let woken = tokio::spawn(async move {
+            linger.notified().await;
+        });
+        tokio::task::yield_now().await;
+
+        let desc_a = rt_a.descriptor();
+        let status = rt_b
+            .send_as(
+                &desc_a,
+                None,
+                "task#51",
+                crate::messaging::DEFAULT_CONTENT_TYPE,
+                "wake up retained worker".to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, crate::messaging::SendStatus::Accepted);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), woken)
+            .await
+            .expect("retained sub-agent linger notify must wake promptly")
+            .unwrap();
+
+        let sub_inbox = live_a.drain_pending(key_retained);
+        assert_eq!(sub_inbox.len(), 1);
+        assert_eq!(sub_inbox[0].body.sent, "wake up retained worker");
+        assert!(
+            mb_a.is_empty(),
+            "retained sub-agent message must not touch MAIN_KEY mailbox"
+        );
+        let (main_events, _) = live_a.events_since(crate::MAIN_KEY, 0).unwrap();
+        assert!(matches!(
+            main_events.as_slice(),
+            [AgentEvent::PeerRelayed { from, to, text }]
+                if from == "frontend" && to == "task#51" && text == "wake up retained worker"
+        ));
+
+        // Attachment envelope targeting an ungranted or missing sub-agent is refused
+        // before `begin_transfer` (never returns `AwaitingAttachments`).
+        let attachment = crate::messaging::OutgoingAttachment::from_bytes(
+            "report.txt",
+            "text/plain",
+            b"diagnostic payload".to_vec(),
+        )
+        .unwrap();
+
+        let ungranted_status = rt_b
+            .send_with_attachments_as(
+                &desc_a,
+                None,
+                "task#52",
+                "with attachment".to_string(),
+                std::slice::from_ref(&attachment),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ungranted_status, crate::messaging::SendStatus::Unauthorized);
+        assert!(live_a.drain_pending(key_ungranted).is_empty());
+
+        let missing_status = rt_b
+            .send_with_attachments_as(
+                &desc_a,
+                None,
+                "task#999",
+                "with attachment".to_string(),
+                &[attachment],
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_status, crate::messaging::SendStatus::Unavailable);
+
+        let _ = rt_a.close().await;
+        let _ = rt_b.close().await;
     }
 }

@@ -1125,7 +1125,7 @@ async fn messaging_transport_delivers_to_main_agent_with_authenticated_peer_prov
 }
 
 #[tokio::test]
-async fn messaging_transport_rejects_task_addresses_without_hitting_the_wire() {
+async fn messaging_transport_routes_task_addresses_and_returns_unavailable_when_unregistered() {
     use crate::Steer;
 
     let root = root();
@@ -1143,11 +1143,6 @@ async fn messaging_transport_rejects_task_addresses_without_hitting_the_wire() {
         SendStatus::Unavailable
     );
     assert!(b.next().is_none());
-    assert!(
-        b.connections().is_empty(),
-        "delivering to a task address must not open a connection: {:?}",
-        b.connections()
-    );
     assert_eq!(a.close().await, 0);
     assert_eq!(b.close().await, 0);
 }

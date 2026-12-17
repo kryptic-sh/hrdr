@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Cross-session sub-agent peer parity.** Extended peer-granted background
+  sub-agents (`agent_peer_access`, off by default) to discover and message other
+  local IPC and paired remote sessions via `session_list` and `session_message`,
+  signing outbound envelopes and attachment chunks with a `ChildKey` certified
+  by the session's `SessionKey` so receivers see the sub-agent's verified
+  `PeerIdentity.agent` (`"task#<id>"`) rather than `"main"`. Added optional
+  `agent` targeting (`"main"` or `"task#<id>"`) to `session_message`,
+  `Messaging`, `NetworkTransport`, `Outbox`, and `AttachmentAssembler` so other
+  sessions can reply directly into a granted sub-agent's mailbox while refusing
+  ungranted or missing sub-agents cleanly and recording observational
+  `AgentEvent::PeerRelayed` notices on the main transcript.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **Watched-file transcript notices and diffs.** Upgraded the recursive cwd
   watcher (`App::arm_file_watcher`) to filter out `WALK_SKIP_DIRS` (`target/`,
   `.git/`, `node_modules/`, etc.) and emit per-path `TurnMsg::FileWatchEvents`,

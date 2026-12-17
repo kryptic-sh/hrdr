@@ -1251,6 +1251,7 @@ impl App {
         let goals = agent.goals();
         let crons = agent.crons();
         let registry = agent.registry();
+        registry.set_cross_session_messaging(messaging.cross_session_context());
         let background_tasks = agent.background_tasks();
         let park_intent = agent.park_intent();
         let park_waitouts = agent.park_waitouts();

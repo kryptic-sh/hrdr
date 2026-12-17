@@ -392,15 +392,11 @@ push each verified slice to `main` before proceeding to the next slice.
    assertion that the receiver's first model request carries the message and its
    provenance. Opt-in wake tracing via `HRDR_MESSAGING_TRACE_FILE` is wired
    through the TUI messaging path and attached to the pty test's failure output,
-   so a recurrence shows where the wake stopped; sub-agent peer parity (decided
-   2026-12-03) is unimplemented — `PeerIdentity.agent` is always `"main"`
-   (`crates/hrdr-agent/src/messaging/mod.rs:473-477`) and the tools are
-   registered on the main agent only (`crates/hrdr-tui/src/app.rs:985`);
-   foreign-user/remote-client rejection is unexercised (plan 03, 2026-12-09).
-   Coverage: no test sets `stopped_by`
-   (`crates/hrdr-agent/src/messaging/mod.rs:391`, a non-transient accept error;
-   only the pty failure output prints it); the rejection mapping and listener
-   continuity are covered on Windows by
+   so a recurrence shows where the wake stopped; foreign-user/remote-client
+   rejection is unexercised (plan 03, 2026-12-09). Coverage: no test sets
+   `stopped_by` (`crates/hrdr-agent/src/messaging/mod.rs:391`, a non-transient
+   accept error; only the pty failure output prints it); the rejection mapping
+   and listener continuity are covered on Windows by
    `exited_peer_authentication_preserves_listener`, which injects the
    `OpenProcess` failure, asserts `ConnectionAborted` and asserts the listener
    still serves — what is unexercised is a genuine foreign-user /
@@ -450,27 +446,7 @@ push each verified slice to `main` before proceeding to the next slice.
    (missing/mis-categorized/miscounted)? adopt `x-codex-turn-state` /
    `x-openai-subagent`? Then implement evidenced parity, and never log tokens or
    send private request contents as diagnostics.
-6. **One messaging seam.** Plan 01 shipped (2026-12-14;
-   `crates/hrdr-agent/src/seam.rs`): the seam types and `Mailbox`, `Mailbox`
-   across the registry and run loop, `Origin` as the only provenance,
-   `drain_background` reports on the seam, inbound `local_ipc` delivering
-   straight into the session's mailbox, and cross-transport tests. **Decided
-   2026-12-03:** every agent — main and sub-agent alike — gets the same peer
-   chat interface (`sessions` / `message_session`), but a sub-agent's peer
-   access is off by default and is granted by the main agent (or an
-   orchestrator) when it will help the work. The session is effectively a group
-   chat: main ↔ sub-agent traffic is visible to the session, while a granted
-   child messages another sub-agent directly (a DM, not routed through the main
-   agent). The main agent reads every such DM and can intervene or send guidance
-   from it. A send is SMS/email-shaped: the sender is told it was sent, a reply
-   arrives as just another message (no read receipt, no blocking ask). That
-   makes each sub-agent an addressable endpoint (`PeerIdentity.agent` is always
-   `"main"` today); this seam and the authenticated envelope (item 7) carry the
-   identity. Same-session sibling DM access (`AgentEntry.peer_access`,
-   `task_peer_access`, sub-agent `sessions`/`message_session`, and
-   `AgentEvent::PeerRelayed` notices) shipped; only item 1's cross-session
-   sub-agent peer parity remains.
-7. **`git branch -D` guard.** `branch -D`/`--delete --force` is still blocked
+6. **`git branch -D` guard.** `branch -D`/`--delete --force` is still blocked
    (`crates/hrdr-tools/src/guardrails.rs:228-244`). Plain `-d` is the intended
    safe path: git deletes a fully pushed branch itself — its commits are on the
    upstream — and refuses only what would be lost, and the guard's message tells
@@ -480,7 +456,7 @@ push each verified slice to `main` before proceeding to the next slice.
    the user running `-D` themselves; and whether remote branch delete gets the
    same gate. Keep `git branch -d` allowed, and do not open a hole that makes an
    unapproved delete one flag away.
-8. **Background commands panel — presentation left.** Slices 1 and 2 shipped
+7. **Background commands panel — presentation left.** Slices 1 and 2 shipped
    (2026-12-11, 2026-12-12): a status-bar running count
    (`StatusRole::Background`, rendered only while one runs, with its click rect
    computed from the laid-out bar), a live panel of running
@@ -495,19 +471,19 @@ push each verified slice to `main` before proceeding to the next slice.
    keyboard selection, a live popup, and whether the panel reads the
    session-wide registry or the viewed agent's (sub-agent commands are invisible
    either way). Plan: [04-background-panel.md](plan/04-background-panel.md).
-9. **Let a sub-agent be restarted from its persisted transcript.** Only the main
+8. **Let a sub-agent be restarted from its persisted transcript.** Only the main
    agent resumes; a sub-agent's transcript is never read back and the id counter
    restarts per process. Needs a way to re-open a finished/interrupted run's
    transcript (the background-task registry would carry the path), a decision on
    continue-same-agent vs fresh-seeded, and how a resumed run appends to a file
    whose id counter restarted.
-10. **Gemini provider — ToS-compliant paths.** Path B (unmodified `agy acp` /
-    `gemini --acp` via ACP) shipped in Plan 13 (2026-12-16). Path A (native
-    `gemini://` API-key provider + `crates/hrdr-llm/src/gemini.rs`, SSE,
-    `thoughtSignature`, effort→`thinkingConfig`, `inlineData`) remains optional
-    if direct Gemini Developer API access is wanted. Never reuse consumer OAuth
-    (Google Clause 6).
-11. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
+9. **Gemini provider — ToS-compliant paths.** Path B (unmodified `agy acp` /
+   `gemini --acp` via ACP) shipped in Plan 13 (2026-12-16). Path A (native
+   `gemini://` API-key provider + `crates/hrdr-llm/src/gemini.rs`, SSE,
+   `thoughtSignature`, effort→`thinkingConfig`, `inlineData`) remains optional
+   if direct Gemini Developer API access is wanted. Never reuse consumer OAuth
+   (Google Clause 6).
+10. **Persistent error/notice log and errors panel — requested 2026-12-11.** The
     transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
     persist: a client warning and sandbox degradation each emit one
     (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds
