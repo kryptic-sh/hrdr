@@ -1613,6 +1613,8 @@ mod tests {
         assert_eq!(builtin_catalog_key("claude"), Some("anthropic"));
         assert_eq!(builtin_catalog_key("deepseek"), Some("deepseek"));
         assert_eq!(builtin_catalog_key("OpenAI"), Some("openai")); // case-insensitive
+        assert_eq!(builtin_catalog_key("command-code"), Some("commandcode"));
+        assert_eq!(builtin_catalog_key("Command-Code"), Some("commandcode"));
         assert_eq!(builtin_catalog_key("local"), None);
         assert_eq!(builtin_catalog_key("mycustom"), None);
     }

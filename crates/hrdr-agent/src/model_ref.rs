@@ -146,7 +146,14 @@ impl ProviderName {
     pub fn is_builtin(&self) -> bool {
         matches!(
             self.0.as_str(),
-            "zen" | "go" | "openai" | "openrouter" | "claude" | "deepseek" | "local"
+            "zen"
+                | "go"
+                | "openai"
+                | "openrouter"
+                | "claude"
+                | "deepseek"
+                | "command-code"
+                | "local"
         )
     }
 
@@ -168,6 +175,7 @@ impl ProviderName {
             "openrouter" => "openrouter",
             "claude" => "anthropic",
             "deepseek" => "deepseek",
+            "command-code" => "commandcode",
             _ => return None,
         })
     }
@@ -495,6 +503,9 @@ mod tests {
         assert_eq!(n("openrouter"), "openrouter");
         assert_eq!(n("deepseek"), "deepseek");
         assert!(ProviderName::new("deepseek").is_builtin());
+        assert_eq!(n("command-code"), "command-code");
+        assert_eq!(n("  Command-Code "), "command-code");
+        assert!(ProviderName::new("command-code").is_builtin());
         // Case- and whitespace-insensitive, like `builtin_provider`.
         assert_eq!(n("  OpenCode-GO \n"), "go");
         assert_eq!(ProviderName::new("ZEN"), ProviderName::new("opencode"));
@@ -520,6 +531,9 @@ mod tests {
         assert_eq!(p("codex").catalog_key(), Some("openai"));
         assert_eq!(p("openrouter").catalog_key(), Some("openrouter"));
         assert_eq!(p("deepseek").catalog_key(), Some("deepseek"));
+        // models.dev catalogs Command Code under its own key, `commandcode`.
+        assert_eq!(p("command-code").catalog_key(), Some("commandcode"));
+        assert_eq!(p("Command-Code").catalog_key(), Some("commandcode"));
         // No catalog presence.
         assert_eq!(p("local").catalog_key(), None);
         assert_eq!(p("mycustom").catalog_key(), None);
@@ -569,6 +583,15 @@ mod tests {
         );
         // No catalog entry exists for these: scan instead of matching nothing.
         assert_eq!(catalog_provider_key(Some("local")), None);
+        // Command Code's app name differs from its models.dev provider key.
+        assert_eq!(
+            catalog_provider_key(Some("command-code")).as_deref(),
+            Some("commandcode")
+        );
+        assert_eq!(
+            catalog_provider_key(Some("  Command-Code ")).as_deref(),
+            Some("commandcode")
+        );
         assert_eq!(catalog_provider_key(None), None);
         assert_eq!(catalog_provider_key(Some("   ")), None);
     }

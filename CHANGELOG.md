@@ -15,6 +15,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `/model` opens or a login saves a new key, rebuilding the open picker.
   (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`,
   `crates/hrdr-tui`).
+- **Command Code provider support gaps.** Mapped the `command-code` preset to
+  its models.dev catalog key `commandcode` (restoring labels, pricing, context
+  windows and input modalities), sent the required `CommandCode-Session-Id`
+  conversation header on Command Code chat and Anthropic `/messages` requests
+  (respecting an operator-configured header), and routed Claude models to the
+  native `/messages` endpoint while other Command Code models stay on
+  `/chat/completions`. (`crates/hrdr-llm`, `crates/hrdr-agent`).
 
 ## [0.30.0] - 2026-12-18
 

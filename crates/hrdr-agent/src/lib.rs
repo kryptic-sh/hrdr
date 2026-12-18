@@ -995,10 +995,12 @@ pub struct Agent {
     /// and cwd, and a shared key would ask OpenAI to route two different prefixes
     /// to one cache slot.
     prompt_cache_key: String,
-    /// This agent's OpenCode conversation id, sent as the `x-opencode-session`
-    /// header on requests to the OpenCode gateway (`opencode.ai` — Zen and
-    /// Go), which requires it since 2026-09-06 and groups a conversation's
-    /// requests by it for session affinity and prompt caching.
+    /// This agent's conversation id, sent as `x-opencode-session` on requests to
+    /// the OpenCode gateway (`opencode.ai` — Zen and Go, required since
+    /// 2026-09-06) and as `CommandCode-Session-Id` on Command Code requests
+    /// (`commandcode.ai`, including its native Anthropic `/messages` route).
+    /// Both gateways group a conversation's requests by it for session affinity
+    /// and prompt caching.
     ///
     /// Held here, not just on the client, so the single writer of the identity
     /// ([`Agent::adopt_resolved`]) can re-assert it after a `/model` switch,

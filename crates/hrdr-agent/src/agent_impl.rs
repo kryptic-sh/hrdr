@@ -514,12 +514,13 @@ impl Agent {
         // on here, and gating would just be another way to forget it.
         let prompt_cache_key = new_prompt_cache_key();
         client.set_prompt_cache_key(Some(prompt_cache_key.clone()));
-        // One OpenCode session id per conversation, mirroring the prompt-cache
+        // One gateway session id per conversation, mirroring the prompt-cache
         // key just above: minted here so every agent — headless or delegated,
         // or a main agent before its frontend has reserved a durable session —
-        // still sends the `x-opencode-session` header the OpenCode gateway
-        // requires. The frontend overwrites it with the durable id once one is
-        // reserved (see `Agent::set_session_id`).
+        // still sends `x-opencode-session` (OpenCode) and
+        // `CommandCode-Session-Id` (Command Code), which both gateways require.
+        // The frontend overwrites it with the durable id once one is reserved
+        // (see `Agent::set_session_id`).
         let session_id = new_prompt_cache_key();
         client.set_session_id(Some(session_id.clone()));
         client.set_api_version(resolved.api_version().map(str::to_string));
@@ -836,8 +837,8 @@ impl Agent {
         self.self_compact_failed_at = None;
         self.suppress_goal_nudge_once = false;
         // A cleared conversation is a NEW conversation: it must not keep the
-        // previous one's OpenCode session id, or the gateway would group two
-        // unrelated conversations together.
+        // previous one's gateway session id (OpenCode / Command Code), or the
+        // gateway would group two unrelated conversations together.
         self.session_id = new_prompt_cache_key();
         self.client.set_session_id(Some(self.session_id.clone()));
         self.acp_session = None;
@@ -1204,7 +1205,7 @@ impl Agent {
         candidate.set_api_key(resolved.api_key().map(str::to_string));
         candidate.set_headers(resolved.headers().to_vec());
         candidate.set_api_version(resolved.api_version().map(str::to_string));
-        candidate.model = resolved.reference().model().to_string();
+        candidate.set_model(resolved.reference().model());
         apply_chatgpt_model_capabilities(&mut candidate, &resolved);
         let target = candidate.token_target();
 
@@ -1278,20 +1279,22 @@ impl Agent {
         Ok(report)
     }
 
-    /// Set this agent's OpenCode conversation id — the value its requests send
-    /// as `x-opencode-session` to the OpenCode gateway. A frontend calls this
-    /// with its durable on-disk session id once a session is reserved (and
-    /// again on resume), so the id is stable across restarts; until then the
-    /// id minted at construction stands (see the field docs).
+    /// Set this agent's gateway conversation id — the value its requests send
+    /// as `x-opencode-session` to the OpenCode gateway and as
+    /// `CommandCode-Session-Id` to Command Code. A frontend calls this with
+    /// its durable on-disk session id once a session is reserved (and again on
+    /// resume), so the id is stable across restarts; until then the id minted
+    /// at construction stands (see the field docs).
     pub fn set_session_id(&mut self, id: String) {
         self.session_id = id;
         self.client.set_session_id(Some(self.session_id.clone()));
     }
 
-    /// The OpenCode conversation id currently in force — the value sent as
-    /// `x-opencode-session`. Exposed so a caller that mints or replaces it
-    /// (or a test driving [`Self::clear`]) can assert what the agent and its
-    /// client actually carry.
+    /// The gateway conversation id currently in force — the value sent as
+    /// `x-opencode-session` (OpenCode) and `CommandCode-Session-Id` (Command
+    /// Code). Exposed so a caller that mints or replaces it (or a test driving
+    /// [`Self::clear`]) can assert what the agent and its client actually
+    /// carry.
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
@@ -1342,13 +1345,14 @@ impl Agent {
         // absent key means the cache stops matching, and nothing errors.
         self.client
             .set_prompt_cache_key(Some(self.prompt_cache_key.clone()));
-        // Same for the OpenCode session id, for the same reason: the
-        // conversation did not change, only what it runs on, and the requests
-        // after the switch must still identify it to the gateway.
+        // Same for the gateway session id (OpenCode / Command Code), for the
+        // same reason: the conversation did not change, only what it runs on,
+        // and the requests after the switch must still identify it to the
+        // gateway.
         self.client.set_session_id(Some(self.session_id.clone()));
         self.client
             .set_api_version(resolved.api_version().map(str::to_string));
-        self.client.model = resolved.reference().model().to_string();
+        self.client.set_model(resolved.reference().model());
         if self
             .acp_session
             .as_ref()

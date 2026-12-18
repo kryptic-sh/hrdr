@@ -596,12 +596,15 @@ pub struct Client {
     /// Wire effort substituted when the configured/display effort is `ultra`.
     /// Catalog-driven and cleared whenever the model/provider changes.
     ultra_effort_override: Option<String>,
-    /// The conversation id, sent as `x-opencode-session` on requests to the
-    /// OpenCode gateway (`opencode.ai` — OpenCode Zen and Go). The gateway
-    /// groups a conversation's requests by it for session affinity and prompt
-    /// caching, and errors on requests missing it since 2026-09-06. `None` =
-    /// no header (a client never told its conversation id must not invent
-    /// one). Installed via [`Client::set_session_id`].
+    /// The conversation id, sent as `x-opencode-session` to the OpenCode
+    /// gateway (`opencode.ai` — Zen and Go) and as `CommandCode-Session-Id` to
+    /// Command Code (`commandcode.ai`). Both gateways group a conversation's
+    /// requests by it for session affinity and prompt caching; OpenCode errors
+    /// on requests missing it since 2026-09-06, and Command Code requires it on
+    /// chat/responses/messages requests (GOAT/Pro/Max plans fail 400
+    /// `session_id_required` without it). `None` = no header (a client never
+    /// told its conversation id must not invent one). Installed via
+    /// [`Client::set_session_id`].
     session_id: Option<String>,
     system_cache_split: Option<usize>,
     /// Azure OpenAI API version. When set, requests append `?api-version=<v>` and
@@ -725,6 +728,41 @@ fn is_opencode(base_url: &str) -> bool {
     host == "opencode.ai" || host.ends_with(".opencode.ai")
 }
 
+/// Host-matched like [`is_opencode`]: a different site on a lookalike host must
+/// not receive the conversation id.
+fn is_command_code(base_url: &str) -> bool {
+    let host = url_host(base_url);
+    host == "commandcode.ai" || host.ends_with(".commandcode.ai")
+}
+
+/// Command Code serves Claude models only on the native Anthropic Messages API
+/// (`/messages`); its OpenAI-compatible `/chat/completions` route rejects them.
+/// Model ids arrive provider-prefixed on some gateways, so match the last path
+/// segment, case-insensitively.
+fn is_command_code_claude(model: &str) -> bool {
+    let m = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .trim()
+        .to_ascii_lowercase();
+    m == "claude" || m.starts_with("claude-")
+}
+
+/// The wire protocol for `base_url` and `model`.
+///
+/// Host-only detection picks the provider's default dialect
+/// ([`detect_backend`]); Command Code additionally routes per model, since its
+/// Claude models are only exposed on `/messages` while its open models remain
+/// on `/chat/completions`.
+fn detect_backend_for_model(base_url: &str, model: &str) -> Backend {
+    if is_command_code(base_url) && is_command_code_claude(model) {
+        Backend::Anthropic
+    } else {
+        detect_backend(base_url)
+    }
+}
+
 /// The `plugins` array an OpenRouter request carrying a PDF needs, or `None`
 /// for the requests that are better off without one.
 ///
@@ -836,6 +874,34 @@ pub(crate) fn apply_extra_headers(
     req
 }
 
+/// The conversation-id header Command Code requires on every chat, responses
+/// and messages request. One stable value per conversation, so the gateway can
+/// group a session's turns.
+pub(crate) const COMMAND_CODE_SESSION_HEADER: &str = "CommandCode-Session-Id";
+
+/// Apply Command Code's required conversation-id header when the request
+/// targets a `commandcode.ai` host and the operator did not already configure
+/// that header (case-insensitive). Shared by the OpenAI auth path and the
+/// native Anthropic `/messages` builder so the two cannot drift.
+pub(crate) fn apply_command_code_session_header(
+    req: reqwest::RequestBuilder,
+    base_url: &str,
+    session_id: Option<&str>,
+    extra_headers: &[(String, String)],
+) -> reqwest::RequestBuilder {
+    let Some(sid) = session_id else {
+        return req;
+    };
+    if !is_command_code(base_url)
+        || extra_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(COMMAND_CODE_SESSION_HEADER))
+    {
+        return req;
+    }
+    req.header(COMMAND_CODE_SESSION_HEADER, sid)
+}
+
 impl Client {
     /// `base_url` should include the `/v1` suffix where the provider uses one,
     /// e.g. `http://localhost:8080/v1`.
@@ -860,7 +926,8 @@ impl Client {
         model: impl Into<String>,
     ) -> Result<Client> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
-        let backend = detect_backend(&base_url);
+        let model = model.into();
+        let backend = detect_backend_for_model(&base_url, &model);
         Ok(Self {
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(300))
@@ -876,7 +943,7 @@ impl Client {
                 .context("building the HTTP client")?,
             base_url,
             api_key,
-            model: model.into(),
+            model,
             temperature: None,
             cache: CacheMode::Off,
             cache_1h: false,
@@ -1078,9 +1145,17 @@ impl Client {
         self.extra_headers = headers;
     }
 
+    /// Replace the model id sent with each request and re-detect the wire
+    /// backend for it — Command Code serves Claude models only on `/messages`.
+    pub fn set_model(&mut self, model: impl Into<String>) {
+        self.model = model.into();
+        self.backend = detect_backend_for_model(&self.base_url, &self.model);
+    }
+
     /// Set the conversation id this client sends as `x-opencode-session` to
-    /// OpenCode endpoints (`opencode.ai`), or `None` to send none. See the
-    /// field docs for what the header is for and when it goes on the wire.
+    /// OpenCode endpoints (`opencode.ai`) and as `CommandCode-Session-Id` to
+    /// Command Code (`commandcode.ai`), or `None` to send none. See the field
+    /// docs for what the header is for and when it goes on the wire.
     pub fn set_session_id(&mut self, id: Option<String>) {
         self.session_id = id;
     }
@@ -1178,7 +1253,7 @@ impl Client {
     /// Repoint the client at a different endpoint (for mid-session provider switch).
     pub fn set_base_url(&mut self, base_url: impl Into<String>) {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
-        self.backend = detect_backend(&self.base_url);
+        self.backend = detect_backend_for_model(&self.base_url, &self.model);
         // "Whatever this endpoint serves" is a different answer at a different
         // endpoint. A stale one would send the previous server's model id to
         // the new one — the exact 404 this resolution exists to avoid.
@@ -1349,13 +1424,19 @@ impl Client {
 
     /// Apply the backend's auth + any provider-configured extra headers to a
     /// request builder: `x-api-key` + `anthropic-version` for the native
-    /// Anthropic backend, else `Bearer`.
+    /// Anthropic backend, else `Bearer` — except Command Code, which takes
+    /// `x-api-key` only on `/messages` and `Bearer` on its other routes
+    /// (`/models`, `/props`).
     fn auth(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         // Apply operator-configured extra headers first so the auth header
         // (applied next) always wins — avoids ambiguity from header ordering.
         req = apply_extra_headers(req, &self.extra_headers);
         if let Some(key) = &self.api_key {
             req = match self.backend {
+                // Command Code accepts `x-api-key` only on `/messages` (where
+                // the native builder sets it directly); its `/models` and
+                // `/props` probes go through this helper and need Bearer.
+                Backend::Anthropic if is_command_code(&self.base_url) => req.bearer_auth(key),
                 Backend::Anthropic => req
                     .header("x-api-key", key)
                     .header("anthropic-version", crate::anthropic::API_VERSION),
@@ -1380,7 +1461,14 @@ impl Client {
         {
             req = req.header("x-opencode-session", sid);
         }
-        req
+        // Command Code requires its own conversation-id header on every
+        // chat/responses/messages request.
+        apply_command_code_session_header(
+            req,
+            &self.base_url,
+            self.session_id.as_deref(),
+            &self.extra_headers,
+        )
     }
 
     /// The `max_tokens` to send on the native Anthropic backend when the user
@@ -1582,6 +1670,7 @@ impl Client {
                 self.cache,
                 self.cache_1h,
                 &self.extra_headers,
+                self.session_id.as_deref(),
                 // `self.prompt_cache_key` is intentionally not passed: it is an
                 // OpenAI parameter. The Messages API has no equivalent (its
                 // caching is explicit, via the `cache_control` breakpoints the
@@ -3169,6 +3258,290 @@ mod tests {
         let got: Vec<_> = req.headers().get_all("x-opencode-session").iter().collect();
         assert_eq!(got.len(), 1, "exactly one x-opencode-session header");
         assert_eq!(got[0].to_str().unwrap(), "operator");
+    }
+
+    #[test]
+    fn command_code_requests_carry_the_session_id_header() {
+        let cc = "https://api.commandcode.ai/provider/v1";
+        let mut client = Client::new(cc, Some("cc-key".to_string()), "gpt-5");
+        // No session id installed -> no header: the client never invents one.
+        // `post_bytes` is the production chat-completions request builder.
+        let req = client
+            .post_bytes(b"{}".to_vec())
+            .build()
+            .expect("request builds");
+        assert!(
+            req.headers().get("CommandCode-Session-Id").is_none(),
+            "no session id set, no CommandCode-Session-Id sent"
+        );
+
+        client.set_session_id(Some("sess-abc".to_string()));
+        let req = client
+            .post_bytes(b"{}".to_vec())
+            .build()
+            .expect("request builds");
+        assert_eq!(req.url().path(), "/provider/v1/chat/completions");
+        let got: Vec<_> = req
+            .headers()
+            .get_all("CommandCode-Session-Id")
+            .iter()
+            .collect();
+        assert_eq!(got.len(), 1, "exactly one CommandCode-Session-Id header");
+        assert_eq!(got[0].to_str().unwrap(), "sess-abc");
+
+        // Other hosts (including a lookalike domain) never receive the header.
+        for base in [
+            "https://api.openai.com/v1",
+            "https://api.anthropic.com/v1",
+            "https://api.commandcode.ai.evil.example/provider/v1",
+        ] {
+            let mut c = Client::new(base, Some("k".to_string()), "gpt-5");
+            c.set_session_id(Some("sess-abc".to_string()));
+            let req = c
+                .post_bytes(b"{}".to_vec())
+                .build()
+                .expect("request builds");
+            assert!(
+                req.headers().get("CommandCode-Session-Id").is_none(),
+                "{base} must not receive CommandCode-Session-Id"
+            );
+        }
+
+        // An operator-set header (any casing) wins; the client's own is not
+        // appended alongside it.
+        let mut client = Client::new(cc, Some("cc-key".to_string()), "gpt-5");
+        client.set_session_id(Some("client-sid".to_string()));
+        client.set_headers(vec![(
+            "commandcode-session-id".to_string(),
+            "operator-sid".to_string(),
+        )]);
+        let req = client
+            .post_bytes(b"{}".to_vec())
+            .build()
+            .expect("request builds");
+        let got: Vec<_> = req
+            .headers()
+            .get_all("CommandCode-Session-Id")
+            .iter()
+            .collect();
+        assert_eq!(got.len(), 1, "exactly one CommandCode-Session-Id header");
+        assert_eq!(got[0].to_str().unwrap(), "operator-sid");
+    }
+
+    #[test]
+    fn command_code_anthropic_backend_uses_bearer_auth_for_models() {
+        let client = Client::new(
+            "https://api.commandcode.ai/provider/v1",
+            Some("cc-key".to_string()),
+            "claude-sonnet-4-5",
+        );
+        assert_eq!(client.backend, Backend::Anthropic);
+        // `/models` (and the `/props` probe) go through `Client::auth`; Command
+        // Code accepts `x-api-key` only on `/messages`, so these need Bearer.
+        let req = client
+            .auth(client.http.get(client.url("models")))
+            .build()
+            .expect("request builds");
+        let auth: Vec<_> = req.headers().get_all("authorization").iter().collect();
+        assert_eq!(auth.len(), 1, "exactly one Authorization header");
+        assert_eq!(auth[0].to_str().unwrap(), "Bearer cc-key");
+        assert!(
+            req.headers().get("x-api-key").is_none(),
+            "/models must not send x-api-key on Command Code"
+        );
+
+        // Anthropic's own host keeps its native `x-api-key` auth.
+        let ant = Client::new(
+            "https://api.anthropic.com/v1",
+            Some("ant-key".to_string()),
+            "claude-sonnet-4-5",
+        );
+        let req = ant
+            .auth(ant.http.get(ant.url("models")))
+            .build()
+            .expect("request builds");
+        assert_eq!(req.headers().get("x-api-key").unwrap(), "ant-key");
+        assert!(req.headers().get("authorization").is_none());
+    }
+
+    /// `Client::chat_stream` passes its session id through to the native
+    /// Anthropic request for a Command Code Claude model, so `/messages` on the
+    /// wire carries `CommandCode-Session-Id`. A local listener resolved under
+    /// the `api.commandcode.ai` hostname keeps the model-aware backend
+    /// selection intact while doing no real network I/O.
+    #[tokio::test]
+    async fn command_code_claude_chat_stream_sends_session_id_to_messages() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let addr = listener.local_addr().expect("mock addr");
+        let captured = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("client connects");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let headers_end = loop {
+                let n = stream.read(&mut tmp).await.expect("read request");
+                assert_ne!(n, 0, "client closed before sending headers");
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break p + 4;
+                }
+            };
+            let headers = String::from_utf8_lossy(&buf[..headers_end]).into_owned();
+            let content_len: usize = headers
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                })
+                .unwrap_or(0);
+            let mut body_read = buf.len() - headers_end;
+            while body_read < content_len {
+                let n = stream.read(&mut tmp).await.expect("read request body");
+                assert_ne!(n, 0, "client closed mid-body");
+                body_read += n;
+            }
+            let body = "event: message_start\n\
+                        data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}\n\n\
+                        event: content_block_delta\n\
+                        data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n\
+                        event: message_stop\n\
+                        data: {\"type\":\"message_stop\"}\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            headers
+        });
+
+        let mut client = Client::new(
+            "http://api.commandcode.ai/provider/v1",
+            Some("cc-key".to_string()),
+            "claude-sonnet-4-5",
+        );
+        assert_eq!(client.backend, Backend::Anthropic);
+        client.http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(10))
+            .resolve("api.commandcode.ai", addr)
+            .build()
+            .expect("mock http client");
+        client.set_session_id(Some("sess-wire".to_string()));
+
+        let mut stream = client
+            .chat_stream(&[ChatMessage::user("hi")], &[])
+            .await
+            .expect("mock answers 200");
+        while let Some(item) = stream.next().await {
+            item.expect("clean stream");
+        }
+
+        let headers = captured.await.expect("mock server task");
+        let first_line = headers.lines().next().unwrap_or("");
+        assert!(
+            first_line.starts_with("POST /provider/v1/messages "),
+            "Command Code Claude must post to /messages: {headers}"
+        );
+        let sid: Vec<_> = headers
+            .lines()
+            .filter(|l| {
+                l.to_ascii_lowercase()
+                    .starts_with("commandcode-session-id:")
+            })
+            .collect();
+        assert_eq!(sid.len(), 1, "exactly one session header: {headers}");
+        assert_eq!(sid[0].split_once(':').unwrap().1.trim(), "sess-wire");
+        assert!(
+            headers
+                .lines()
+                .any(|l| l.eq_ignore_ascii_case("x-api-key: cc-key")),
+            "native /messages keeps x-api-key auth: {headers}"
+        );
+        assert!(
+            !headers
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("authorization:")),
+            "native /messages must not also send Bearer: {headers}"
+        );
+    }
+
+    #[test]
+    fn command_code_backend_follows_the_model() {
+        let cc = "https://api.commandcode.ai/provider/v1";
+        // Claude models answer only on `/messages`.
+        for model in [
+            "claude-sonnet-4-5",
+            "Claude-Opus-5",
+            "anthropic/claude-haiku-4-5",
+        ] {
+            let client = Client::new(cc, None, model);
+            assert_eq!(client.backend, Backend::Anthropic, "{model}");
+            assert_eq!(
+                client.token_target(),
+                crate::media::TokenTarget::Anthropic,
+                "{model}"
+            );
+        }
+        // Other Command Code models stay on chat completions; a Claude-lookalike
+        // id only counts as Claude when it is exactly `claude` or `claude-*`.
+        for model in ["gpt-5", "glm-5-flash", "deepseek-v4-flash", "claudette-1"] {
+            let client = Client::new(cc, None, model);
+            assert_eq!(client.backend, Backend::OpenAi, "{model}");
+            assert_eq!(
+                client.token_target(),
+                crate::media::TokenTarget::OpenAi,
+                "{model}"
+            );
+        }
+        assert_eq!(Client::new(cc, None, "claude").backend, Backend::Anthropic);
+        // Host-only detection is unchanged.
+        assert_eq!(Client::backend_for(cc), Backend::OpenAi);
+
+        // Non-Command-Code hosts ignore the model name.
+        assert_eq!(
+            Client::new("https://api.anthropic.com/v1", None, "gpt-5").backend,
+            Backend::Anthropic
+        );
+        assert_eq!(
+            Client::new("https://api.openai.com/v1", None, "claude-sonnet-4-5").backend,
+            Backend::OpenAi
+        );
+        assert_eq!(
+            Client::new(
+                "https://chatgpt.com/backend-api/codex",
+                None,
+                "claude-sonnet-4-5"
+            )
+            .backend,
+            Backend::Codex
+        );
+
+        // Switching base URL re-detects the backend for the current model.
+        let mut client = Client::new("https://api.openai.com/v1", None, "claude-sonnet-4-5");
+        assert_eq!(client.backend, Backend::OpenAi);
+        client.set_base_url(cc);
+        assert_eq!(client.backend, Backend::Anthropic);
+        assert_eq!(client.token_target(), crate::media::TokenTarget::Anthropic);
+        client.set_base_url("https://api.openai.com/v1");
+        assert_eq!(client.backend, Backend::OpenAi);
+        assert_eq!(client.token_target(), crate::media::TokenTarget::OpenAi);
+
+        // Switching model re-detects the backend on the same endpoint.
+        let mut client = Client::new(cc, None, "gpt-5");
+        assert_eq!(client.backend, Backend::OpenAi);
+        client.set_model("claude-sonnet-4-5");
+        assert_eq!(client.backend, Backend::Anthropic);
+        assert_eq!(client.token_target(), crate::media::TokenTarget::Anthropic);
+        client.set_model("glm-5-flash");
+        assert_eq!(client.backend, Backend::OpenAi);
+        assert_eq!(client.token_target(), crate::media::TokenTarget::OpenAi);
+
+        // A model switch on another host does not change its backend.
+        let mut client = Client::new("https://api.anthropic.com/v1", None, "gpt-5");
+        client.set_model("claude-sonnet-4-5");
+        assert_eq!(client.backend, Backend::Anthropic);
     }
 
     #[test]

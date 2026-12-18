@@ -3204,6 +3204,10 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
 /// - **Anthropic's own host** (`api.anthropic.com`), which hrdr talks to over the
 ///   **native Messages API** — where `cache_control` is the real caching lever.
 ///
+/// Detection here is **host-only** (`is_anthropic_native`), so Command Code's
+/// Claude models — routed per model to `/messages` — do **not** auto-enable
+/// caching; set `prompt_cache = "on"` explicitly if desired.
+///
 /// It stays **off** for every other endpoint because sending an unknown
 /// `cache_control` field is not universally safe:
 /// - **OpenAI, Groq, xAI** reject it with a `400` (strict field validation), so
@@ -3229,6 +3233,10 @@ pub fn resolve_cache_mode(setting: Option<&str>, base_url: &str) -> CacheMode {
 /// OpenAI-compat endpoint, which drops them). The host-matching itself belongs to
 /// hrdr-llm, which decides the wire protocol; this only names what that decision
 /// means for caching.
+///
+/// Host-only, not model-aware: Command Code's Claude models are routed to
+/// `/messages` per model, but `auto` cache mode stays **off** there (an explicit
+/// `prompt_cache = "on"` still works).
 pub(crate) fn is_anthropic_native(base_url: &str) -> bool {
     is_anthropic_backend(base_url)
 }

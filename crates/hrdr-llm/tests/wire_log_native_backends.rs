@@ -218,6 +218,46 @@ async fn native_backends_log_each_raw_sse_line() {
     }
 }
 
+/// Command Code routes by model: Claude models go to the native Messages API
+/// (`/messages`) while its other models stay on `/chat/completions`. The sends
+/// fail without network (out-of-range port); the wire log's `request` URL is
+/// what proves which route `Client::chat_stream` picked.
+#[tokio::test]
+async fn command_code_routes_claude_to_messages_and_other_models_to_chat_completions() {
+    wire_log_path();
+    const BASE: &str = "http://api.commandcode.ai:99999/provider/v1";
+    for (prompt_marker, model, expected_url) in [
+        (
+            "cc-claude-route-marker",
+            "claude-sonnet-4-5",
+            format!("{BASE}/messages"),
+        ),
+        (
+            "cc-gpt-route-marker",
+            "gpt-5",
+            format!("{BASE}/chat/completions"),
+        ),
+    ] {
+        let client = Client::new(BASE, Some("cc-key".to_string()), model);
+        let messages = [ChatMessage::user(prompt_marker)];
+        assert!(
+            client.chat_stream(&messages, &[]).await.is_err(),
+            "{model}: the out-of-range port must fail the send"
+        );
+        let lines = log_lines();
+        let requests: Vec<&serde_json::Value> = lines
+            .iter()
+            .filter(|r| r["kind"] == "request" && r["body"].to_string().contains(prompt_marker))
+            .collect();
+        assert_eq!(
+            requests.len(),
+            1,
+            "{model}: exactly one `request` record must carry the prompt: {lines:#?}"
+        );
+        assert_eq!(requests[0]["url"], expected_url, "{model}: wrong route");
+    }
+}
+
 /// The native backends write an `error_response` record for a non-2xx reply,
 /// via the shared `client::error_from_response` — status and body, so the
 /// provider's actual rejection reason is in the log.

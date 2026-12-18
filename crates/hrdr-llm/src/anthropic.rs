@@ -569,6 +569,43 @@ fn mark_last_block(blocks: &mut [Value], ttl_1h: bool) {
     }
 }
 
+/// Build the `POST {base_url}/messages` request: auth headers, operator extra
+/// headers, Command Code's conversation-id header, and the Anthropic beta
+/// headers the body needs. Split from [`chat_stream`] so tests can assert the
+/// built request (headers + URL) without network I/O.
+#[allow(clippy::too_many_arguments)]
+fn build_request(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: Option<&str>,
+    body: &Value,
+    extra_headers: &[(String, String)],
+    session_id: Option<&str>,
+    has_tools: bool,
+    cache: CacheMode,
+    ttl_1h: bool,
+) -> (String, reqwest::RequestBuilder) {
+    let url = format!("{base_url}/messages");
+    let mut req = http
+        .post(&url)
+        .header("anthropic-version", API_VERSION)
+        .json(body);
+    if let Some(key) = api_key {
+        req = req.header("x-api-key", key);
+    }
+    // Auth-type names are filtered out here, so `x-api-key` above stays the only
+    // credential on the request (see `crate::client::apply_extra_headers`).
+    req = crate::client::apply_extra_headers(req, extra_headers);
+    // Command Code requires its conversation-id header on `/messages` too.
+    req =
+        crate::client::apply_command_code_session_header(req, base_url, session_id, extra_headers);
+    let betas = beta_headers(body, has_tools, cache, ttl_1h);
+    if !betas.is_empty() {
+        req = req.header("anthropic-beta", betas.join(","));
+    }
+    (url, req)
+}
+
 /// Stream a completion from the native Messages API, yielding OpenAI-shaped
 /// [`ChatChunk`]s.
 ///
@@ -596,6 +633,7 @@ pub(crate) async fn chat_stream(
     cache: CacheMode,
     ttl_1h: bool,
     extra_headers: &[(String, String)],
+    session_id: Option<&str>,
     system_cache_split: Option<usize>,
     messages: &[ChatMessage],
     tools: &[ToolDef],
@@ -613,21 +651,17 @@ pub(crate) async fn chat_stream(
         messages,
         tools,
     );
-    let url = format!("{base_url}/messages");
-    let mut req = http
-        .post(&url)
-        .header("anthropic-version", API_VERSION)
-        .json(&body);
-    if let Some(key) = api_key {
-        req = req.header("x-api-key", key);
-    }
-    // Auth-type names are filtered out here, so `x-api-key` above stays the only
-    // credential on the request (see `crate::client::apply_extra_headers`).
-    req = crate::client::apply_extra_headers(req, extra_headers);
-    let betas = beta_headers(&body, !tools.is_empty(), cache, ttl_1h);
-    if !betas.is_empty() {
-        req = req.header("anthropic-beta", betas.join(","));
-    }
+    let (url, req) = build_request(
+        http,
+        base_url,
+        api_key,
+        &body,
+        extra_headers,
+        session_id,
+        !tools.is_empty(),
+        cache,
+        ttl_1h,
+    );
     // Log before the send, not after: the round-trip and the status check below
     // both happen here, so logging afterwards would miss exactly the requests
     // the wire log exists to explain (a 401, a 400 on a malformed tool block).
@@ -2771,6 +2805,90 @@ mod tests {
             "no-type error must be terminal"
         );
         assert!(chat_err.message.contains("generic"));
+    }
+
+    /// Command Code's `/messages` request carries its required conversation-id
+    /// header alongside the credential, and respects an operator-set header.
+    #[test]
+    fn command_code_messages_request_carries_the_session_id_header() {
+        let http = reqwest::Client::new();
+        let body = json!({ "model": "claude-sonnet-4-5", "messages": [] });
+        let cc = "https://api.commandcode.ai/provider/v1";
+
+        let (url, req) = build_request(
+            &http,
+            cc,
+            Some("cc-key"),
+            &body,
+            &[],
+            Some("sess-123"),
+            false,
+            CacheMode::Off,
+            false,
+        );
+        assert_eq!(url, "https://api.commandcode.ai/provider/v1/messages");
+        let req = req.build().expect("request builds");
+        assert_eq!(req.url().as_str(), format!("{cc}/messages"));
+        let got: Vec<_> = req
+            .headers()
+            .get_all("CommandCode-Session-Id")
+            .iter()
+            .collect();
+        assert_eq!(got.len(), 1, "exactly one CommandCode-Session-Id header");
+        assert_eq!(got[0].to_str().unwrap(), "sess-123");
+        assert_eq!(req.headers().get("x-api-key").unwrap(), "cc-key");
+
+        // No session id -> no header.
+        let (_, req) = build_request(
+            &http,
+            cc,
+            Some("cc-key"),
+            &body,
+            &[],
+            None,
+            false,
+            CacheMode::Off,
+            false,
+        );
+        let req = req.build().expect("request builds");
+        assert!(req.headers().get("CommandCode-Session-Id").is_none());
+
+        // Another Anthropic host does not receive it.
+        let (_, req) = build_request(
+            &http,
+            "https://api.anthropic.com/v1",
+            Some("ant-key"),
+            &body,
+            &[],
+            Some("sess-123"),
+            false,
+            CacheMode::Off,
+            false,
+        );
+        let req = req.build().expect("request builds");
+        assert!(req.headers().get("CommandCode-Session-Id").is_none());
+
+        // Operator-set header (case-insensitive) wins without duplication.
+        let extra = [("commandcode-session-id".to_string(), "operator".to_string())];
+        let (_, req) = build_request(
+            &http,
+            cc,
+            Some("cc-key"),
+            &body,
+            &extra,
+            Some("sess-123"),
+            false,
+            CacheMode::Off,
+            false,
+        );
+        let req = req.build().expect("request builds");
+        let got: Vec<_> = req
+            .headers()
+            .get_all("CommandCode-Session-Id")
+            .iter()
+            .collect();
+        assert_eq!(got.len(), 1, "exactly one CommandCode-Session-Id header");
+        assert_eq!(got[0].to_str().unwrap(), "operator");
     }
 
     /// Drive a canned SSE body through the real [`chat_stream`] and collect what

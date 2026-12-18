@@ -44,8 +44,10 @@ use crate::types::{ChatMessage, Role};
 /// "10 MB (base64-encoded) when using the Claude API directly", "5 MB
 /// (base64-encoded) on Amazon Bedrock and Google Cloud", and "10 MB on
 /// claude.ai". The direct-API number is the one that applies: hrdr speaks the
-/// native Messages API only to `*.anthropic.com`
-/// (`crate::client::detect_backend`), never to a Bedrock or Vertex endpoint.
+/// native Messages API only to `*.anthropic.com` and to Command Code
+/// (`api.commandcode.ai`) for its Claude models
+/// (`crate::client::detect_backend_for_model`), never to a Bedrock or Vertex
+/// endpoint.
 ///
 /// Decimal MB rather than MiB: the docs say "10 MB" without saying which, and
 /// the smaller reading is the one that can only ever refuse early rather than
