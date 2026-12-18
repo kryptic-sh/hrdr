@@ -610,6 +610,7 @@ mod tests {
             sandbox: hrdr_tools::SandboxMode::Read,
             todos: Default::default(),
             goals: Default::default(),
+            background_tasks: Default::default(),
             usage: Default::default(),
             events: event_log(),
             reasoning_open: false,

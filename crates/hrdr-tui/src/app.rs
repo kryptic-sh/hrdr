@@ -95,10 +95,31 @@ pub(crate) struct UserShell {
 }
 
 /// Which kind of full-page notice popup is currently open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PopupKind {
     Notice,
     Usage,
+    /// Interactive `/background` command list (opened by `/background`, `F3`,
+    /// the status bar count, or `… N more`). Refreshes live on render and
+    /// supports keyboard selection (`Up`/`Down`/`j`/`k`/`PgUp`/`PgDn`, `Enter`
+    /// to open the selected command's live detail view, `Esc`/`Ctrl+C` to
+    /// close).
+    BackgroundList {
+        /// Currently selected row index in the snapshotted list.
+        selected: usize,
+        /// `(id, owner)` for each row in display order from the last snapshot.
+        items: Vec<(u64, Option<String>)>,
+    },
+    /// Live-refreshing `/background <id>` detail popup. Refreshes its text from
+    /// the session's background-task registries on every render while keeping
+    /// the user's scroll position clamped safely.
+    BackgroundDetail {
+        id: u64,
+        owner: Option<String>,
+        /// Whether this detail view was opened from `BackgroundList`, so `Esc`
+        /// returns to the list rather than closing straight to the transcript.
+        from_list: bool,
+    },
 }
 
 /// A slash command's data output (`/status`, `/usage`, `/help`, …), shown as a
@@ -139,6 +160,35 @@ impl NoticePopup {
             max_scroll: 0,
             page: 0,
             kind: PopupKind::Usage,
+        }
+    }
+
+    pub(crate) fn background_list(text: String, items: Vec<(u64, Option<String>)>) -> Self {
+        Self {
+            text,
+            scroll: 0,
+            max_scroll: 0,
+            page: 0,
+            kind: PopupKind::BackgroundList { selected: 0, items },
+        }
+    }
+
+    pub(crate) fn background_detail(
+        text: String,
+        id: u64,
+        owner: Option<String>,
+        from_list: bool,
+    ) -> Self {
+        Self {
+            text,
+            scroll: 0,
+            max_scroll: 0,
+            page: 0,
+            kind: PopupKind::BackgroundDetail {
+                id,
+                owner,
+                from_list,
+            },
         }
     }
 }
@@ -1731,6 +1781,14 @@ impl App {
             return Action::None;
         }
 
+        // `F3` opens the interactive `/background` command list (alongside
+        // `/background`, the status-bar count, and the panel's `… N more` row).
+        // Handled before the editor so it works in both plain and vim modes.
+        if key.code == KeyCode::F(3) && key.modifiers.is_empty() {
+            self.background_cmd("");
+            return Action::None;
+        }
+
         // Ctrl+Enter — "send now": submit the composer and deliver the focused
         // pane's queued messages at once. Intercepted here, before the editor, so
         // it works in plain mode and in vim Insert alike: plain's Enter submits
@@ -2506,6 +2564,39 @@ impl App {
             selector_wheel(sel, m.kind);
             return true;
         }
+        if let Some(popup) = &mut self.popup
+            && matches!(
+                m.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
+        {
+            match &mut popup.kind {
+                PopupKind::BackgroundList { selected, items } => {
+                    if !items.is_empty() {
+                        match m.kind {
+                            MouseEventKind::ScrollUp => *selected = selected.saturating_sub(1),
+                            MouseEventKind::ScrollDown => {
+                                *selected = (*selected + 1).min(items.len() - 1);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                PopupKind::Notice | PopupKind::Usage | PopupKind::BackgroundDetail { .. } => {
+                    let step = MOUSE_SCROLL_LINES as u16;
+                    match m.kind {
+                        MouseEventKind::ScrollUp => {
+                            popup.scroll = popup.scroll.saturating_sub(step);
+                        }
+                        MouseEventKind::ScrollDown => {
+                            popup.scroll = popup.scroll.saturating_add(step).min(popup.max_scroll);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return true;
+        }
         match m.kind {
             MouseEventKind::ScrollUp => {
                 // The rows under a selection are about to be different rows.
@@ -2632,7 +2723,7 @@ impl App {
             .row_hits
             .iter()
             .find(|(r, _)| r.contains(col, row))
-            .map(|(_, hit)| *hit)
+            .map(|(_, hit)| hit.clone())
         {
             match hit {
                 // Switch the view to that agent: the transcript, the scroll
@@ -2650,9 +2741,9 @@ impl App {
                     let mut host = commands::TuiHost { app: self };
                     hrdr_app::CommandHost::show_goals(&mut host);
                 }
-                crate::ui::RowHit::Background(id) => {
+                crate::ui::RowHit::Background(id, owner) => {
                     // The row and `/background <id>` are one implementation.
-                    self.open_background_detail(id);
+                    self.open_background_detail_for(id, owner, false);
                 }
                 crate::ui::RowHit::BackgroundList => {
                     // The `… N more` row opens the full list, like the count.
@@ -2892,6 +2983,9 @@ impl App {
         if any_agent_busy {
             return true;
         }
+        if hrdr_app::running_count_across(&self.background_task_sources()) > 0 {
+            return true;
+        }
         self.background_tasks
             .lock()
             .map(|tasks| tasks.iter().any(|t| !t.done && !t.cancelled))
@@ -2950,13 +3044,18 @@ impl App {
         {
             return true;
         }
-        // A detached command still running paints an animated row and the status
-        // count. And a row whose report is still owed keeps the ticker armed even
-        // with nothing running — a steered continuation clears `done` while an
-        // earlier answer is unread, so `done` alone would disarm it. The wake is
-        // what runs [`Self::maybe_deliver_background`], and without it a completion
-        // landing between the draw and the select would sit there until the next
-        // keypress.
+        // A detached command still running anywhere in the session (main or any
+        // sub-agent) paints an animated row, the status count, and any open
+        // live `/background` popup. And a row whose report is still owed keeps
+        // the ticker armed even with nothing running — a steered continuation
+        // clears `done` while an earlier answer is unread, so `done` alone
+        // would disarm it. The wake is what runs
+        // [`Self::maybe_deliver_background`], and without it a completion
+        // landing between the draw and the select would sit there until the
+        // next keypress.
+        if hrdr_app::running_count_across(&self.background_task_sources()) > 0 {
+            return true;
+        }
         self.background_tasks
             .lock()
             .map(|tasks| {
@@ -2967,12 +3066,73 @@ impl App {
             .unwrap_or(false)
     }
 
-    /// How many detached `shell` commands are still running — what the status bar
-    /// counts. Sub-agents and crons are not counted: they have rows of their own,
-    /// and this number is the way into the command list. The predicate is
-    /// [`hrdr_app::running_count`] so the count and the panel cannot disagree.
+    /// Snapshot every live agent's background-task registry in this session
+    /// (main agent first, followed by live delegated sub-agents). Always
+    /// includes `self.background_tasks` even if the main agent was not yet
+    /// attached to the registry (e.g. in isolated tests).
+    pub(crate) fn background_task_sources(&self) -> Vec<hrdr_app::BackgroundSource> {
+        let mut sources = self.registry.background_task_sources();
+        if !sources
+            .iter()
+            .any(|(_, reg)| Arc::ptr_eq(reg, &self.background_tasks))
+        {
+            sources.insert(0, (None, Arc::clone(&self.background_tasks)));
+        }
+        sources
+    }
+
+    /// Refresh an open live background popup (`BackgroundDetail` or
+    /// `BackgroundList`) from the session's background-task registries before
+    /// rendering, without holding any registry lock during draw and without
+    /// resetting the user's scroll position.
+    pub(crate) fn refresh_live_popup(&mut self) {
+        let Some(kind) = self.popup.as_ref().map(|p| p.kind.clone()) else {
+            return;
+        };
+        match kind {
+            PopupKind::BackgroundDetail { id, owner, .. } => {
+                let sources = self.background_task_sources();
+                if let Some(entry) =
+                    hrdr_app::background_command_across(&sources, id, Some(owner.as_deref()))
+                    && let Some(popup) = &mut self.popup
+                {
+                    popup.text = hrdr_app::background_detail_text_with_owner(
+                        &entry.task,
+                        entry.owner.as_deref(),
+                    );
+                }
+            }
+            PopupKind::BackgroundList { selected, items } => {
+                let prev = items.get(selected).cloned();
+                let sources = self.background_task_sources();
+                let entries = hrdr_app::command_tasks_across(&sources);
+                let new_items: Vec<(u64, Option<String>)> = entries
+                    .iter()
+                    .map(|e| (e.task.id, e.owner.clone()))
+                    .collect();
+                let new_selected = prev
+                    .and_then(|target| new_items.iter().position(|item| item == &target))
+                    .unwrap_or_else(|| selected.min(new_items.len().saturating_sub(1)));
+                let text = hrdr_app::background_list_text_entries(&entries);
+                if let Some(popup) = &mut self.popup {
+                    popup.text = text;
+                    popup.kind = PopupKind::BackgroundList {
+                        selected: new_selected,
+                        items: new_items,
+                    };
+                }
+            }
+            PopupKind::Notice | PopupKind::Usage => {}
+        }
+    }
+
+    /// How many detached `shell` commands are still running across the whole
+    /// session — what the status bar counts. Sub-agents and crons are not
+    /// counted: they have rows of their own, and this number is the way into
+    /// the command list. The predicate is [`hrdr_app::running_count_across`] so
+    /// the count and the panel cannot disagree.
     pub(crate) fn running_background_commands(&self) -> usize {
-        hrdr_app::running_count(&self.background_tasks)
+        hrdr_app::running_count_across(&self.background_task_sources())
     }
 
     /// Invalidate the memoized completion set: any site that mutates what
@@ -5175,6 +5335,7 @@ mod tests {
             sandbox: hrdr_tools::SandboxMode::None,
             todos: Default::default(),
             goals: Default::default(),
+            background_tasks: Default::default(),
             usage: Default::default(),
             events: hrdr_agent::event_log(),
             reasoning_open: false,

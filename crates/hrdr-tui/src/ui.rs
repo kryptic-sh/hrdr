@@ -202,8 +202,13 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         draw_command_selector(f, &app.theme, chunks[0], sel)
     } else if let Some(modal) = &app.login_modal {
         draw_login_modal(f, &app.theme, chunks[0], modal)
-    } else if let Some(popup) = &mut app.popup {
-        // A slash command's data output (`/status`, `/cost`, `/help`, …).
+    } else if app.popup.is_some() {
+        // Refresh live background popups before borrowing `app.popup` for draw
+        // so new command output / completions appear without holding any lock
+        // while rendering.
+        app.refresh_live_popup();
+        let popup = app.popup.as_mut().expect("popup just checked as Some");
+        // A slash command's data output (`/status`, `/cost`, `/help`, `/background`, …).
         draw_notice_popup(f, &app.theme, popup, chunks[0])
     } else {
         if let Some(comp) = app.active_completions() {
@@ -570,6 +575,57 @@ fn draw_notice_popup(
     let (title, body) = popup_title_and_body(&popup.text);
     let (inner, close) = modal_frame(f, theme, area, title, true)?;
     let bg = theme.user_bg;
+    if let crate::app::PopupKind::BackgroundList { selected, .. } = &popup.kind {
+        let rows: Vec<&str> = body.lines().collect();
+        let list_height = inner.height.saturating_sub(2) as usize; // blank + hint
+        let inner_w = inner.width as usize;
+        let selected = (*selected).min(rows.len().saturating_sub(1));
+        let start = if list_height > 0 && selected >= list_height {
+            (selected + 1).saturating_sub(list_height)
+        } else {
+            0
+        };
+        let mut lines: Vec<Line> = Vec::with_capacity(list_height + 2);
+        if rows.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "no background commands",
+                Style::default().fg(theme.dim).bg(bg),
+            )));
+        } else {
+            for (i, row) in rows.iter().enumerate().skip(start).take(list_height.max(1)) {
+                let clean = truncate_columns(&expand_tabs(row.trim_start()), inner_w);
+                if i == selected {
+                    let used = unicode_width::UnicodeWidthStr::width(clean.as_str());
+                    let pad = inner_w.saturating_sub(used);
+                    lines.push(Line::from(Span::styled(
+                        format!("{clean}{}", " ".repeat(pad)),
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(theme.user)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        clean,
+                        Style::default().fg(theme.assistant).bg(bg),
+                    )));
+                }
+            }
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Enter to open · Up/Down, j/k to select · Esc / F3 to dismiss · click [X]",
+            Style::default().fg(theme.dim).bg(bg),
+        )));
+        popup.page = list_height.min(u16::MAX as usize) as u16;
+        popup.max_scroll = rows
+            .len()
+            .saturating_sub(list_height)
+            .min(u16::MAX as usize) as u16;
+        popup.scroll = start.min(u16::MAX as usize) as u16;
+        f.render_widget(Paragraph::new(lines), inner);
+        return Some(close);
+    }
     let mut lines: Vec<Line> = body
         .lines()
         .map(|l| {
@@ -587,7 +643,13 @@ fn draw_notice_popup(
         crate::app::PopupKind::Usage => {
             "r to refresh · Esc to dismiss · click [X] · Up/Down, PgUp/PgDn to scroll"
         }
-        crate::app::PopupKind::Notice => {
+        crate::app::PopupKind::BackgroundDetail {
+            from_list: true, ..
+        } => "live · Esc to return to list · click [X] · Up/Down, PgUp/PgDn to scroll",
+        crate::app::PopupKind::BackgroundDetail {
+            from_list: false, ..
+        } => "live · Esc to dismiss · click [X] · Up/Down, PgUp/PgDn to scroll",
+        crate::app::PopupKind::Notice | crate::app::PopupKind::BackgroundList { .. } => {
             "Esc to dismiss · click [X] · Up/Down, PgUp/PgDn to scroll"
         }
     };
@@ -1513,7 +1575,7 @@ fn draw_chunks(
                         w: text_area.width,
                         h: 1,
                     },
-                    *hit,
+                    hit.clone(),
                 ));
             }
         }
@@ -1966,7 +2028,7 @@ fn agent_row_title(marker: &str, title: &str, inner: usize) -> String {
 /// Past [`hrdr_app::BACKGROUND_PANEL_MAX_ROWS`] the tail folds into one
 /// `… N more` row, which opens the full `/background` list.
 fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
-    let rows = hrdr_app::running_rows(&app.background_tasks);
+    let rows = hrdr_app::running_rows_across(&app.background_task_sources());
     if rows.is_empty() {
         return None;
     }
@@ -1985,8 +2047,12 @@ fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
     let mut hits: Vec<(usize, RowHit)> = Vec::with_capacity(shown + 1);
     for (row, command) in rows.iter().take(shown).enumerate() {
         // The label already carries the command type (`ShellTool` writes
-        // `<command type>: <preview>`), so the row renders marker + id + label.
-        let mut text = format!("{frame} #{} {}", command.id, command.label);
+        // `<command type>: <preview>`), so the row renders marker + id +
+        // optional sub-agent owner + label.
+        let mut text = match &command.owner {
+            Some(owner) => format!("{frame} #{} [{owner}] {}", command.id, command.label),
+            None => format!("{frame} #{} {}", command.id, command.label),
+        };
         if let Some(last) = &command.last_line {
             text.push_str(" — ");
             text.push_str(last);
@@ -1999,7 +2065,7 @@ fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
             truncate_columns(&expand_tabs(&text), inner),
             Style::default().fg(app.theme.warn).bg(bg),
         )));
-        hits.push((row, RowHit::Background(command.id)));
+        hits.push((row, RowHit::Background(command.id, command.owner.clone())));
     }
     if rows.len() > max {
         let more = rows.len() - shown;
@@ -3543,7 +3609,7 @@ impl<'a> Chunk<'a> {
 }
 
 /// What clicking a live panel's row does.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum RowHit {
     /// Switch the view to this agent.
     Agent(hrdr_app::PaneId),
@@ -3553,8 +3619,8 @@ pub(crate) enum RowHit {
     ToggleAllTodos,
     /// Unfold (or fold) the finished TODO items.
     ToggleDoneTodos,
-    /// Open background command `id`'s snapshot detail popup (`/background <id>`).
-    Background(u64),
+    /// Open background command `(id, owner)`'s live detail popup (`/background <id>`).
+    Background(u64, Option<String>),
     /// The panel's `… N more` row: open the full `/background` list.
     BackgroundList,
 }

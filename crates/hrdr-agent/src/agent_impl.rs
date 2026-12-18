@@ -1082,13 +1082,16 @@ impl Agent {
     /// while the agent went on talking to the endpoint it launched with, and the bar
     /// would confidently name a provider the request never went to.
     pub fn attach_live(&mut self, live: AgentRegistry, key: u64) {
-        // The agent's own TODO and goal lists, so a frontend showing this agent
-        // shows *its* state rather than the main agent's.
+        // The agent's own TODO, goal and background-task lists, so a frontend
+        // showing this agent (or aggregating session-wide background commands)
+        // reads *its* live state rather than only the main agent's.
         let todos = Arc::clone(&self.ctx.todos);
         let goals = Arc::clone(&self.ctx.goals);
+        let background_tasks = Arc::clone(&self.ctx.background_tasks);
         live.update(key, |e| {
             e.todos = todos;
             e.goals = goals;
+            e.background_tasks = background_tasks;
         });
         self.live_home = Some((live, key));
         self.publish_delegation_runtime();

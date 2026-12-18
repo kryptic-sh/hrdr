@@ -2390,6 +2390,7 @@ fn register_background_subagent(agent: &Agent, key: u64, bg_id: u64, dir: &std::
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: crate::AgentUsage::default(),
         events: crate::event_log(),
         reasoning_open: false,

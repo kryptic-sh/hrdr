@@ -16,8 +16,10 @@ phase file says what is intended, in what order, and what is still open; the
   `[[peers]]` config / `pair_peer_in_config` / two-source discovery, and durable
   owner-only `Outbox` with 10 s delivery wait, retry loop, and 30-day TTL (SSH
   exec NAT fallback and chunked binary attachments deferred to the backlog)
-- [04 — Background shell panel](04-background-panel.md) — in progress — slices 1
-  and 2 shipped; presentation (keyboard selection, live popup, view scope) open
+- [04 — Background shell panel](04-background-panel.md) — shipped 2026-12-18 —
+  session-wide status count and live panel (main + sub-agents), finished-command
+  retention (`retention_command_purge_after`), `F3` / keyboard-selectable
+  `/background` list, and live-refreshing `/background <id>` detail popup
 - [05 — Custom status line, usage and hudr](05-statusline-usage.md) — shipped
   2026-12-12 — the custom command, and hudr's in-process bar as the default
   status row with `native` as the opt-out

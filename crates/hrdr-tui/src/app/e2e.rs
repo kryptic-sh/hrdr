@@ -7457,6 +7457,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -7599,6 +7600,7 @@ fn register_subagent_with_tool(app: &mut App, key: u64, call_id: &str, result: &
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -8152,6 +8154,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -8231,6 +8234,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -8337,6 +8341,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -8483,6 +8488,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         // A small local window, most of it already used — nothing like the
         // parent's.
         usage: hrdr_agent::AgentUsage {
@@ -9943,6 +9949,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -14819,6 +14826,7 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: sub_todos.clone(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -14908,6 +14916,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: sub_todos.clone(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -15359,6 +15368,7 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -15553,6 +15563,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         sandbox: hrdr_tools::SandboxMode::None,
         todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         goals: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -15622,6 +15633,7 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         reasoning_open: false,
@@ -16705,7 +16717,7 @@ async fn a_running_background_command_shows_a_panel_row_and_status_count() {
         !h.app
             .row_hits
             .iter()
-            .any(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(_))),
+            .any(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(_, _))),
         "no background row hits with an empty registry"
     );
 
@@ -16752,8 +16764,8 @@ async fn clicking_a_background_row_or_the_count_opens_its_snapshot() {
         .app
         .row_hits
         .iter()
-        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(42)))
-        .copied()
+        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(42, None)))
+        .cloned()
         .expect("the command's row is a click target");
     click_at(&mut h.app, row.x + 2, row.y);
     let popup = h.app.popup.as_ref().expect("the detail popup opened");
@@ -16845,8 +16857,8 @@ async fn clicking_a_row_whose_command_vanished_says_so() {
         .app
         .row_hits
         .iter()
-        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(42)))
-        .copied()
+        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(42, None)))
+        .cloned()
         .expect("the command's row is a click target");
 
     h.app.background_tasks.lock().unwrap().clear();
@@ -16974,7 +16986,7 @@ async fn the_panel_caps_its_rows_and_the_more_row_opens_the_list() {
         .row_hits
         .iter()
         .find(|(_, hit)| matches!(hit, crate::ui::RowHit::BackgroundList))
-        .copied()
+        .cloned()
         .expect("the more row is a click target");
     click_at(&mut h.app, row.x + 2, row.y);
     let popup = h.app.popup.as_ref().expect("the full list opened");
@@ -17046,6 +17058,213 @@ async fn notice_popup_scroll_clamps_to_the_wrapped_content() {
         h.app.popup.as_ref().unwrap().scroll,
         max.saturating_sub(page),
         "PgUp moves one page back"
+    );
+}
+
+/// Opening `/background <id>` for a running command refreshes live on every
+/// render as new log lines arrive and when the command finishes with a result,
+/// without reopening the popup or losing scroll state.
+#[tokio::test]
+async fn background_detail_popup_refreshes_live_as_output_arrives_and_command_finishes() {
+    let mut h = Harness::native().await;
+    push_background_command(&mut h, 51, "watch: cargo test", "line 1\n");
+    h.submit("/background 51").await;
+
+    let first = h.render_h(40);
+    assert!(first.contains("line 1"), "initial log renders: {first}");
+    assert!(
+        !first.contains("result:"),
+        "running command has no result section yet: {first}"
+    );
+    assert!(
+        h.app.spinner_live(),
+        "spinner stays live while background command runs"
+    );
+
+    // Append new output while the popup stays open — re-render refreshes live.
+    {
+        let mut tasks = h.app.background_tasks.lock().unwrap();
+        let task = tasks.iter_mut().find(|t| t.id == 51).unwrap();
+        task.log.push_str("line 2 streamed live\n");
+    }
+    let second = h.render_h(40);
+    assert!(
+        second.contains("line 2 streamed live"),
+        "popup updates live with newly streamed log output: {second}"
+    );
+
+    // Mark the command finished with a result — re-render shows done + result.
+    {
+        let mut tasks = h.app.background_tasks.lock().unwrap();
+        let task = tasks.iter_mut().find(|t| t.id == 51).unwrap();
+        task.done = true;
+        task.result = Some("exit status: 0 (all tests passed)".to_string());
+    }
+    let third = h.render_h(40);
+    assert!(
+        third.contains("— done"),
+        "popup status updates live to done: {third}"
+    );
+    assert!(
+        third.contains("result:") && third.contains("all tests passed"),
+        "popup appends result live once finished: {third}"
+    );
+}
+
+/// `F3` opens the interactive `/background` list, `Down`/`Up` (and `j`/`k`)
+/// move selection, `Enter` opens the selected command's live detail popup,
+/// `Esc` returns to the list, and `Esc` (or `F3`) dismisses the list.
+#[tokio::test]
+async fn f3_opens_background_list_with_keyboard_selection_and_enter_opens_detail() {
+    let mut h = Harness::native().await;
+
+    // Empty registry: F3 shows the empty-list toast rather than an empty popup.
+    h.press(KeyCode::F(3));
+    assert!(h.app.popup.is_none());
+    assert_eq!(h.app.toasts.last_body(), Some("no background commands"));
+
+    push_background_command(&mut h, 61, "shell: first job", "first-output\n");
+    push_background_command(&mut h, 62, "watch: second job", "second-output\n");
+
+    // F3 opens the selectable list.
+    h.press(KeyCode::F(3));
+    let screen = h.render_h(40);
+    assert!(
+        screen.contains("#61 shell: first job — running")
+            && screen.contains("#62 watch: second job — running"),
+        "F3 lists all commands: {screen}"
+    );
+
+    // Down selects the second command; Enter opens its live detail popup.
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    let detail = h.render_h(40);
+    assert!(
+        detail.contains("#62 (normal)")
+            && detail.contains("watch: second job")
+            && detail.contains("second-output"),
+        "Enter opens the selected command's detail: {detail}"
+    );
+    assert!(
+        h.app
+            .popup
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("#62 (normal) — running"),
+        "detail popup text names the selected running command"
+    );
+
+    // Esc from a detail opened via the list returns to the list.
+    h.press(KeyCode::Esc);
+    assert!(
+        matches!(
+            h.app.popup.as_ref().map(|p| &p.kind),
+            Some(crate::app::PopupKind::BackgroundList { .. })
+        ),
+        "Esc returns from list-opened detail to the list"
+    );
+
+    // F3 toggles the open list closed.
+    h.press(KeyCode::F(3));
+    assert!(h.app.popup.is_none(), "F3 closes the open background list");
+}
+
+/// Detached commands spawned by a delegated sub-agent appear session-wide:
+/// counted in the status bar, keeping `spinner_live` armed, rendered in the
+/// live panel with their sub-agent owner, listed by `/background` / `F3`, and
+/// openable in the live detail popup.
+#[tokio::test]
+async fn subagent_background_commands_appear_session_wide_in_status_panel_list_and_detail() {
+    let mut h = Harness::native().await;
+    let sub_bg = std::sync::Arc::new(std::sync::Mutex::new(vec![hrdr_tools::BackgroundTask {
+        id: 77,
+        kind: hrdr_tools::BackgroundKind::Command,
+        command_type: hrdr_tools::ShellCommandType::Verify,
+        label: "verify: cargo test -p hrdr-app".to_string(),
+        log: "running 12 tests\n".to_string(),
+        ..Default::default()
+    }]));
+    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    h.app.registry.register(hrdr_agent::AgentEntry {
+        key: sub_key,
+        bg_id: Some(3),
+        tool_id: None,
+        label: "reviewer".to_string(),
+        model: "m".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::Read,
+        todos: Default::default(),
+        goals: Default::default(),
+        background_tasks: std::sync::Arc::clone(&sub_bg),
+        usage: hrdr_agent::AgentUsage::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: None,
+        mailbox: hrdr_agent::Mailbox::new(),
+        running: false,
+        compacting: false,
+        done: true,
+        delivered: true,
+        pinned: true,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention: Default::default(),
+        peer_access: false,
+    });
+
+    assert_eq!(
+        h.app.running_background_commands(),
+        1,
+        "status-bar count includes sub-agent running commands"
+    );
+    assert!(
+        h.app.spinner_live(),
+        "spinner stays live for a running sub-agent command"
+    );
+
+    let screen = h.render_h(50);
+    assert!(
+        screen.contains(" bg 1 "),
+        "status bar renders sub-agent running count: {screen}"
+    );
+    assert!(
+        screen.contains("#77 [task#3 (reviewer)] verify: cargo test -p hrdr-app"),
+        "live panel shows sub-agent command with owner: {screen}"
+    );
+
+    // F3 lists the sub-agent command and Enter opens its live detail popup.
+    h.press(KeyCode::F(3));
+    let list_screen = h.render_h(50);
+    assert!(
+        list_screen.contains("#77 [task#3 (reviewer)] verify: cargo test -p hrdr-app — running"),
+        "background list shows sub-agent owner: {list_screen}"
+    );
+    h.press(KeyCode::Enter);
+    let detail_screen = h.render_h(50);
+    assert!(
+        detail_screen.contains("#77 (verify) [task#3 (reviewer)] — running")
+            && detail_screen.contains("running 12 tests"),
+        "detail popup shows sub-agent owner and log: {detail_screen}"
+    );
+
+    // Live refresh works for sub-agent commands too.
+    sub_bg.lock().unwrap()[0]
+        .log
+        .push_str("test result: ok. 12 passed\n");
+    let refreshed = h.render_h(50);
+    assert!(
+        refreshed.contains("test result: ok. 12 passed"),
+        "sub-agent command detail refreshes live: {refreshed}"
     );
 }
 
@@ -18106,7 +18325,7 @@ async fn hovering_a_clickable_row_or_segment_underlines_its_cells_and_clears_els
         .app
         .row_hits
         .iter()
-        .find_map(|(r, hit)| matches!(hit, ui::RowHit::Background(41)).then_some(*r))
+        .find_map(|(r, hit)| matches!(hit, ui::RowHit::Background(41, None)).then_some(*r))
         .expect("running command publishes a clickable panel row");
 
     let rect_all_underlined = |term: &Terminal<TestBackend>, rect: crate::app::HitRect| -> bool {
@@ -18218,7 +18437,7 @@ async fn mouse_motion_redraws_only_on_hover_target_transitions_and_respects_moda
         .app
         .row_hits
         .iter()
-        .find_map(|(r, hit)| matches!(hit, ui::RowHit::Background(42)).then_some(*r))
+        .find_map(|(r, hit)| matches!(hit, ui::RowHit::Background(42, None)).then_some(*r))
         .expect("running command publishes a clickable row");
 
     assert!(
@@ -19596,6 +19815,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_app::SessionUsage {
             tokens_in: 4_000,
             tokens_out: 900,
@@ -19638,6 +19858,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
         goals: Default::default(),
+        background_tasks: Default::default(),
         usage: hrdr_app::SessionUsage {
             tokens_in: 2_000,
             tokens_out: 500,

@@ -15,14 +15,19 @@
 //! count and the `/background` list cannot disagree about which entries are
 //! commands; the panel and the count additionally require one to be running.
 //!
-//! Slice 1 of [the background panel plan](../../../docs/plan/04-background-panel.md)
-//! has no persistent selection: the popup is a snapshot of the entry taken when
-//! it opens, so a running command shows its `log` and a finished one its `log`
-//! and `result`.
+//! Slice 3 of [the background panel plan](../../../docs/plan/04-background-panel.md)
+//! aggregates commands across every live agent in the session (main + sub-agents)
+//! via [`BackgroundSource`] slices, adds keyboard selection in `/background`,
+//! and refreshes detail popups live on every render.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use hrdr_tools::{BackgroundKind, BackgroundTask};
+
+/// One agent's background-task registry paired with its owning display label
+/// (`None` for the session's main agent, `Some("task#N (label)")` for a
+/// delegated sub-agent).
+pub type BackgroundSource = (Option<String>, Arc<Mutex<Vec<BackgroundTask>>>);
 
 /// Most rows the live panel renders before folding the rest into one `… N more`
 /// row that opens the full `/background` list.
@@ -34,10 +39,20 @@ pub const BACKGROUND_PANEL_MAX_ROWS: usize = 5;
 pub struct BackgroundRow {
     /// The `BackgroundTask::id` a click and `/background <id>` both name.
     pub id: u64,
+    /// Owning sub-agent display label, or `None` for the main agent.
+    pub owner: Option<String>,
     /// The label `ShellTool` writes: `<command type>: <command preview>`.
     pub label: String,
     /// The last non-empty line of `log`, if output has arrived.
     pub last_line: Option<String>,
+}
+
+/// A snapshotted detached command paired with its owning agent's display label.
+#[derive(Debug, Clone)]
+pub struct BackgroundCommandSnapshot {
+    /// Owning sub-agent display label, or `None` for the main agent.
+    pub owner: Option<String>,
+    pub task: BackgroundTask,
 }
 
 /// Whether a registry entry is a detached command that has not finished or been
@@ -67,10 +82,92 @@ pub fn running_rows(tasks: &Mutex<Vec<BackgroundTask>>) -> Vec<BackgroundRow> {
         .filter(|task| is_running_command(task))
         .map(|task| BackgroundRow {
             id: task.id,
+            owner: None,
             label: task.label.clone(),
             last_line: last_log_line(&task.log),
         })
         .collect()
+}
+
+/// Snapshot the running detached commands across every agent in the session
+/// (main + delegated sub-agents). Each registry lock is taken and released
+/// individually, never held across rendering or across another registry lock.
+pub fn running_rows_across(sources: &[BackgroundSource]) -> Vec<BackgroundRow> {
+    let mut rows = Vec::new();
+    for (owner, tasks) in sources {
+        let guard = tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for task in guard.iter().filter(|task| is_running_command(task)) {
+            rows.push(BackgroundRow {
+                id: task.id,
+                owner: owner.clone(),
+                label: task.label.clone(),
+                last_line: last_log_line(&task.log),
+            });
+        }
+    }
+    rows
+}
+
+/// How many detached commands are still running across every agent in the
+/// session — what the status bar counts.
+pub fn running_count_across(sources: &[BackgroundSource]) -> usize {
+    sources.iter().map(|(_, tasks)| running_count(tasks)).sum()
+}
+
+/// Snapshot every detached `BackgroundKind::Command` entry across the session,
+/// preserving each command's owning agent label.
+pub fn command_tasks_across(sources: &[BackgroundSource]) -> Vec<BackgroundCommandSnapshot> {
+    let mut entries = Vec::new();
+    for (owner, tasks) in sources {
+        let guard = tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for task in guard
+            .iter()
+            .filter(|task| task.kind == BackgroundKind::Command)
+        {
+            entries.push(BackgroundCommandSnapshot {
+                owner: owner.clone(),
+                task: task.clone(),
+            });
+        }
+    }
+    entries
+}
+
+/// Clone the one detached command named by `(id, owner)` across the session.
+/// `owner` selects the matching mode:
+/// - `None`: wildcard across every registry (first match wins, main agent
+///   first — used for bare `/background <id>`).
+/// - `Some(None)`: main agent registry only.
+/// - `Some(Some(expected))`: only the sub-agent registry with that owner label.
+pub fn background_command_across(
+    sources: &[BackgroundSource],
+    id: u64,
+    owner: Option<Option<&str>>,
+) -> Option<BackgroundCommandSnapshot> {
+    for (source_owner, tasks) in sources {
+        if let Some(expected) = owner
+            && source_owner.as_deref() != expected
+        {
+            continue;
+        }
+        let guard = tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(task) = guard
+            .iter()
+            .find(|task| task.kind == BackgroundKind::Command && task.id == id)
+        {
+            return Some(BackgroundCommandSnapshot {
+                owner: source_owner.clone(),
+                task: task.clone(),
+            });
+        }
+    }
+    None
 }
 
 /// How many detached commands are still running — what the status bar counts.
@@ -107,6 +204,39 @@ pub fn background_command(tasks: &Mutex<Vec<BackgroundTask>>, id: u64) -> Option
         .cloned()
 }
 
+/// Format one `/background` list row, including `[owner]` for a sub-agent's
+/// command so session-wide lists stay unambiguous.
+pub fn format_background_list_row(task: &BackgroundTask, owner: Option<&str>) -> String {
+    match owner {
+        Some(owner) => format!(
+            "#{} [{}] {} — {}",
+            task.id,
+            owner,
+            task.label,
+            task.status().as_str()
+        ),
+        None => format!("#{} {} — {}", task.id, task.label, task.status().as_str()),
+    }
+}
+
+/// The bare `/background` list across session-wide snapshots: every detached
+/// command with its id, optional sub-agent owner, label and status, or an info
+/// line when the session holds none.
+pub fn background_list_text_entries(entries: &[BackgroundCommandSnapshot]) -> String {
+    if entries.is_empty() {
+        return "no background commands".to_string();
+    }
+    let mut text = format!("background commands ({})", entries.len());
+    for entry in entries {
+        text.push_str("\n  ");
+        text.push_str(&format_background_list_row(
+            &entry.task,
+            entry.owner.as_deref(),
+        ));
+    }
+    text
+}
+
 /// The bare `/background` snapshot: every detached command with its id, label
 /// and status, or an info line when the registry holds none. The info line is
 /// owned here so the empty-list toast and the popup body cannot drift.
@@ -116,27 +246,34 @@ pub fn background_list_text(tasks: &[BackgroundTask]) -> String {
     }
     let mut text = format!("background commands ({})", tasks.len());
     for task in tasks {
-        text.push_str(&format!(
-            "\n  #{} {} — {}",
-            task.id,
-            task.label,
-            task.status().as_str()
-        ));
+        text.push_str("\n  ");
+        text.push_str(&format_background_list_row(task, None));
     }
     text
 }
 
-/// One command's detail popup: what it is and its state, then its `log` —
-/// followed by its `result` only once it has finished, since a running command
-/// has none to show yet.
-pub fn background_detail_text(task: &BackgroundTask) -> String {
-    let mut text = format!(
-        "background command #{} ({}) — {}\n{}",
-        task.id,
-        task.command_type.as_str(),
-        task.status().as_str(),
-        task.label
-    );
+/// One command's detail popup, naming its owning sub-agent when it was spawned
+/// outside the main agent: what it is and its state, then its `log` — followed
+/// by its `result` only once it has finished, since a running command has none
+/// to show yet.
+pub fn background_detail_text_with_owner(task: &BackgroundTask, owner: Option<&str>) -> String {
+    let mut text = match owner {
+        Some(owner) => format!(
+            "background command #{} ({}) [{}] — {}\n{}",
+            task.id,
+            task.command_type.as_str(),
+            owner,
+            task.status().as_str(),
+            task.label
+        ),
+        None => format!(
+            "background command #{} ({}) — {}\n{}",
+            task.id,
+            task.command_type.as_str(),
+            task.status().as_str(),
+            task.label
+        ),
+    };
     text.push_str("\n\nlog:\n");
     let log = task.log.trim_end();
     text.push_str(if log.is_empty() {
@@ -155,6 +292,13 @@ pub fn background_detail_text(task: &BackgroundTask) -> String {
         text.push_str(result);
     }
     text
+}
+
+/// One command's detail popup: what it is and its state, then its `log` —
+/// followed by its `result` only once it has finished, since a running command
+/// has none to show yet.
+pub fn background_detail_text(task: &BackgroundTask) -> String {
+    background_detail_text_with_owner(task, None)
 }
 
 #[cfg(test)]
@@ -280,5 +424,86 @@ mod tests {
         let finished = background_detail_text(&t);
         assert!(finished.contains("error: boom"), "{finished}");
         assert!(finished.contains("result:\nexit status: 1"), "{finished}");
+    }
+
+    #[test]
+    fn session_wide_helpers_aggregate_main_and_subagent_commands_with_owners() {
+        let main_reg = Arc::new(Mutex::new(vec![task(
+            1,
+            "shell: cargo check",
+            "checking\n",
+        )]));
+        let mut sub_done = task(2, "verify: cargo test", "ok\n");
+        sub_done.done = true;
+        let sub_reg = Arc::new(Mutex::new(vec![
+            task(3, "watch: cargo test", "watching\n"),
+            sub_done,
+        ]));
+        let sources: Vec<BackgroundSource> = vec![
+            (None, main_reg),
+            (Some("task#4 (reviewer)".to_string()), sub_reg),
+        ];
+
+        assert_eq!(running_count_across(&sources), 2);
+        let rows = running_rows_across(&sources);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, 1);
+        assert_eq!(rows[0].owner, None);
+        assert_eq!(rows[1].id, 3);
+        assert_eq!(rows[1].owner.as_deref(), Some("task#4 (reviewer)"));
+
+        let all = command_tasks_across(&sources);
+        assert_eq!(all.len(), 3);
+        let list = background_list_text_entries(&all);
+        assert!(list.contains("background commands (3)"), "{list}");
+        assert!(list.contains("#1 shell: cargo check — running"), "{list}");
+        assert!(
+            list.contains("#3 [task#4 (reviewer)] watch: cargo test — running"),
+            "{list}"
+        );
+        assert!(
+            list.contains("#2 [task#4 (reviewer)] verify: cargo test — done"),
+            "{list}"
+        );
+
+        let found = background_command_across(&sources, 3, None).expect("sub-agent command found");
+        assert_eq!(found.owner.as_deref(), Some("task#4 (reviewer)"));
+        let detail = background_detail_text_with_owner(&found.task, found.owner.as_deref());
+        assert!(
+            detail.contains("#3 (watch) [task#4 (reviewer)] — running"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn background_command_across_distinguishes_exact_owner_from_wildcard() {
+        let main_reg = Arc::new(Mutex::new(vec![task(7, "shell: main job", "main\n")]));
+        let sub_reg = Arc::new(Mutex::new(vec![task(7, "shell: sub job", "sub\n")]));
+        let sources: Vec<BackgroundSource> = vec![
+            (None, main_reg.clone()),
+            (Some("task#2 (coder)".to_string()), sub_reg),
+        ];
+
+        let main_only =
+            background_command_across(&sources, 7, Some(None)).expect("main command found");
+        assert_eq!(main_only.owner, None);
+        assert_eq!(main_only.task.label, "shell: main job");
+
+        let sub_only = background_command_across(&sources, 7, Some(Some("task#2 (coder)")))
+            .expect("sub-agent command found");
+        assert_eq!(sub_only.owner.as_deref(), Some("task#2 (coder)"));
+        assert_eq!(sub_only.task.label, "shell: sub job");
+
+        let wildcard = background_command_across(&sources, 7, None).expect("wildcard match");
+        assert_eq!(wildcard.owner, None);
+
+        // Once the main-agent command is purged, exact main lookup returns None
+        // rather than silently jumping to the sub-agent command with the same id,
+        // while wildcard still finds the sub-agent command.
+        main_reg.lock().unwrap().clear();
+        assert!(background_command_across(&sources, 7, Some(None)).is_none());
+        let wildcard_after =
+            background_command_across(&sources, 7, None).expect("wildcard falls through to sub");
+        assert_eq!(wildcard_after.owner.as_deref(), Some("task#2 (coder)"));
     }
 }

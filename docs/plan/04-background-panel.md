@@ -1,13 +1,13 @@
 # 04 — Background shell panel
 
-Status: **slices 1–2 shipped** (2026-12-11, 2026-12-12); **slice 3 presentation
-closeout decided 2026-12-18**. Running commands show a status count and a live
-panel, with a click or `/background` opening a snapshot of the command's output;
-finished commands are retained for the configured
+Status: **shipped** (slices 1–2 on 2026-12-11 and 2026-12-12; slice 3
+presentation closeout on 2026-12-18). Running commands show a status count and a
+live panel across the whole session (main agent and delegated sub-agents), with
+a click, `F3`, or `/background` opening an interactive selectable list and
+`/background <id>` (or `Enter` / row click) opening a live-refreshing detail
+popup; finished commands are retained for the configured
 `retention_command_purge_after` window (seven days by default) so `/background`
-can still show them. Slice 3 closes out the remaining presentation work
-(live-refreshing detail popup, `F3` / keyboard selection in the `/background`
-list, and session-wide commands including sub-agents).
+can still show them.
 
 ## Goal
 
@@ -140,7 +140,7 @@ row/popup helpers), `crates/hrdr-tui/src/ui.rs`, and
   panel: a retained entry disappears on the first drain after its window, which
   for an already-delivered command is the next turn.
 
-## Slice 3 — presentation closeout (decided 2026-12-18)
+## Slice 3 — presentation closeout (shipped 2026-12-18)
 
 - **Live-refreshing detail popup:** `/background <id>` (and row clicks) refresh
   live while open as new output arrives or the command finishes, instead of

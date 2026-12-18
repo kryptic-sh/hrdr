@@ -131,6 +131,11 @@ impl Events {
     }
 }
 
+/// One agent's background-task registry paired with its owning display label
+/// (`None` for the session's main agent, `Some(owner)` for a delegated
+/// sub-agent).
+pub type BackgroundTaskSource = (Option<String>, Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>);
+
 /// An agent's event record, shared between the agent and its frontend.
 pub type EventLog = Arc<Mutex<Events>>;
 
@@ -344,6 +349,11 @@ pub struct AgentEntry {
     pub todos: Arc<Mutex<Vec<hrdr_tools::TodoItem>>>,
     /// This agent's goal list — the live one its `goal` tool writes.
     pub goals: Arc<Mutex<Vec<hrdr_tools::GoalItem>>>,
+    /// This agent's background task registry — the live one its `shell` tool
+    /// writes detached commands into. Every agent owns delivery and retention of
+    /// its own rows; exposing the handle here lets frontends observe background
+    /// commands session-wide without holding the registry lock while rendering.
+    pub background_tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
     /// Its own token/cost counters, folded from every call it makes — by
     /// [`AgentRegistry::send_prompt`] for a turn the user drove, and by the `task`
     /// tool for the delegated run. A frontend showing this agent reads its usage
@@ -758,6 +768,43 @@ impl AgentRegistry {
         f(&mut v)
     }
 
+    /// Snapshot every live agent's background-task registry paired with its
+    /// display owner label (`None` for the session's main agent, `Some(owner)`
+    /// for a delegated sub-agent).
+    ///
+    /// Releases the registry lock before returning so callers can inspect each
+    /// agent's `background_tasks` one by one without ever nesting
+    /// `AgentRegistry` -> `background_tasks` (which would invert the crate's
+    /// `background_tasks` -> `AgentRegistry` lock order).
+    pub fn background_task_sources(&self) -> Vec<BackgroundTaskSource> {
+        self.with(|entries| {
+            entries
+                .iter()
+                .filter(|e| !e.is_view_only_restored())
+                .map(|e| {
+                    let owner = if e.owns_session() {
+                        None
+                    } else if let Some(bg_id) = e.bg_id {
+                        let label = e.label.trim();
+                        if label.is_empty() {
+                            Some(format!("task#{bg_id}"))
+                        } else {
+                            Some(format!("task#{bg_id} ({label})"))
+                        }
+                    } else {
+                        let label = e.label.trim();
+                        if label.is_empty() {
+                            Some(format!("agent#{}", e.key))
+                        } else {
+                            Some(label.to_string())
+                        }
+                    };
+                    (owner, Arc::clone(&e.background_tasks))
+                })
+                .collect()
+        })
+    }
+
     /// The generation of the turn that currently owns agent `key`.
     fn turn_gen(&self, key: u64) -> u64 {
         let g = self.turns.lock().unwrap_or_else(|p| p.into_inner());
@@ -812,6 +859,7 @@ impl AgentRegistry {
                 sandbox,
                 todos: Default::default(),
                 goals: Default::default(),
+                background_tasks: Default::default(),
                 usage,
                 events: event_log(),
                 reasoning_open: false,
@@ -929,6 +977,7 @@ impl AgentRegistry {
             sandbox: record.sandbox,
             todos: Default::default(),
             goals: Default::default(),
+            background_tasks: Default::default(),
             usage,
             events: event_log(),
             reasoning_open: false,
@@ -2353,6 +2402,7 @@ mod tests {
             sandbox: hrdr_tools::SandboxMode::None,
             todos: Default::default(),
             goals: Default::default(),
+            background_tasks: Default::default(),
             usage: crate::AgentUsage::default(),
             events: event_log(),
             reasoning_open: false,

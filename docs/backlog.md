@@ -29,12 +29,7 @@ Conventions:
 Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
 tagged on `d6eedc2`):
 
-1. **Quick UX & safety wins:**
-   - **Plan 04 closeout**
-     ([04-background-panel.md](plan/04-background-panel.md)): live-refreshing
-     `/background <id>` popup, `F3` / keyboard selection in the `/background`
-     list, and session-wide commands (including sub-agent commands).
-2. **Core UX & provider features:**
+1. **Core UX & provider features:**
    - **Vim mode UX:** start and return after submit in Insert mode; draw mode
      indicator + `showcmd` in the status bar; `Alt+Enter` submits from Insert;
      `Ctrl+C` in Insert acts as `Esc` (without losing draft); vim-default
@@ -49,7 +44,7 @@ tagged on `d6eedc2`):
      SSE, `thoughtSignature`, `thinkingConfig`, `inlineData`) for direct Google
      AI Studio keys
      ([details](#session-coordination-and-queued-work--2026-10-08)).
-3. **Major architecture migration:**
+2. **Major architecture migration:**
    - **Terminal migration to `ttyr 0.3`**
      ([details](#terminal-migration-to-ttyr--requested-2026-12-11)).
 
@@ -424,34 +419,19 @@ push each verified slice to `main` before proceeding to the next slice.
    (missing/mis-categorized/miscounted)? adopt `x-codex-turn-state` /
    `x-openai-subagent`? Then implement evidenced parity, and never log tokens or
    send private request contents as diagnostics.
-6. **Background commands panel — presentation closeout (decided 2026-12-18).**
-   Slices 1 and 2 shipped (2026-12-11, 2026-12-12): a status-bar running count
-   (`StatusRole::Background`, rendered only while one runs, with its click rect
-   computed from the laid-out bar), a live panel of running
-   `BackgroundKind::Command` rows (clicking a row opens that command's detail),
-   `/background` (bare lists every command, `<id>` opens one; the popup is a
-   snapshot showing `log`, plus `result` when finished), and retention —
-   `BackgroundTask::finished_at` set on completion and on cancel,
-   `drain_background` keeping a finished command for the configured
-   `retention_command_purge_after` window instead of pruning it at delivery,
-   with a running command never expiring. The idle auto-delivery turn is kept,
-   so the model still learns the command ended. **Decision:** close out Plan 04
-   with a live-refreshing `/background <id>` popup, `F3` / keyboard selection in
-   the `/background` list, and session-wide commands (including sub-agent
-   commands). Plan: [04-background-panel.md](plan/04-background-panel.md).
-7. **Let a sub-agent be restarted from its persisted transcript.** Only the main
+6. **Let a sub-agent be restarted from its persisted transcript.** Only the main
    agent resumes; a sub-agent's transcript is never read back and the id counter
    restarts per process. Needs a way to re-open a finished/interrupted run's
    transcript (the background-task registry would carry the path), a decision on
    continue-same-agent vs fresh-seeded, and how a resumed run appends to a file
    whose id counter restarted.
-8. **Gemini provider — ToS-compliant paths (decided 2026-12-18).** Path B
+7. **Gemini provider — ToS-compliant paths (decided 2026-12-18).** Path B
    (unmodified `agy acp` / `gemini --acp` via ACP) shipped in Plan 13
    (2026-12-16). **Decision:** build Path A — native `gemini://` API-key
    provider (`crates/hrdr-llm/src/gemini.rs`: SSE, `thoughtSignature`,
    effort→`thinkingConfig`, `inlineData`) for direct Google AI Studio keys.
    Never reuse consumer OAuth (Google Clause 6).
-9. **Persistent error/notice log and errors panel — decided 2026-12-18.** The
+8. **Persistent error/notice log and errors panel — decided 2026-12-18.** The
    transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
    persist: a client warning and sandbox degradation each emit one
    (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds
