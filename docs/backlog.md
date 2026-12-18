@@ -1193,6 +1193,38 @@ live here:
   live admission reflecting the new cap. Not implemented; UX defaults open for
   confirmation.
 
+- **Comms / Message seam: sub-agent → main-agent delivery path needs review and
+  a same-session peer route.** Requested 2026-12-18: review the Message seam and
+  make sure models can talk to each other — main → sub-agents (usually via
+  `agent_steer`) and sub-agent → main via the seam. Findings so far (read-only,
+  not fixed):
+  - **main → sub-agent works** via `SteerTool` (`agent_steer` in
+    `crates/hrdr-agent/src/delegation.rs`) → `AgentRegistry::send_prompt` with
+    `Envelope::user(Steer)` onto the sub-agent's `Mailbox`; spawn/briefing and
+    reports also use registry delivery.
+  - **sub-agent → main has no same-session seam route.**
+    `SubagentMessageSessionTool` (`session_message` in `delegation.rs`) handles
+    only `target: task#<id>` sibling DMs through
+    `AgentRegistry::relay_sibling_dm` or cross-session `session_id`+`cwd`
+    through `cross_session_messaging`/`send_with_attachments_as`.
+    `sibling_peers` and `relay_sibling_dm` exclude `MAIN_KEY`; cross-session
+    resolution targets other sessions. There is no `relay_peer_to_main`
+    equivalent delivering an `Envelope::peer` onto the session's main `Mailbox`
+    (the TUI registers `App.mailbox` as the main entry via
+    `publish_main_agent`/`register_session`); `record_peer_relayed` records an
+    event notice on `MAIN_KEY` but pushes nothing into its mailbox. Sub-agent
+    reports currently reach main as background-task `Origin::Tool` deliveries
+    (`drain_background`), not as peer messages through the seam.
+  - Need design/implementation: expose a same-session main target (e.g.
+    `session_message` with `target: "main"` or no target for the owning main
+    agent), construct a verified `PeerIdentity` and deliver `Envelope::peer`
+    onto `MAIN_KEY`'s mailbox, wake an idle main turn (same mailbox-notify path
+    peer messages use), enforce `peer_access`/sandbox/queue bounds/attachments,
+    record `PeerRelayed`/`PeerDelivered` consistently, and test the full round
+    trip including TUI wake and `Origin::Peer` framing. Review whether main→sub
+    should remain `agent_steer` (Origin::User) or also gain a peer tool. Not
+    implemented.
+
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
   that generates or edits images (not pasting/reading existing files), decide
