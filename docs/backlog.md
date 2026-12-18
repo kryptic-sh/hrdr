@@ -1002,13 +1002,14 @@ live here:
   each cell's background by taking its current background and making it slightly
   different — 10% darker when the color is already light, 10% lighter when it is
   already dark (dark/light decided from the color; no underline). The hover
-  effect must only apply to elements with a click/expand action: file-change
-  (`edit`/`replace`) panels are not collapsible or expandable and must not be
-  hover targets. The scrollbar should be clickable: clicking a position on it
-  scrolls the transcript to that position. Tests asserting underlining in
-  `app/e2e.rs` and `app/e2e/ask.rs` need updating to assert the background
-  change; scrollbar click and non-hoverable panel tests are needed. Not yet
-  implemented.
+  effect must only apply to elements with a click/expand action: in verbose mode
+  collapsible sections are already expanded and no longer collapsible, so they
+  must not be hover targets; file-change (`edit`/`replace`) panels are not
+  collapsible or expandable and must not be hover targets. The scrollbar should
+  be clickable: clicking a position on it scrolls the transcript to that
+  position. Tests asserting underlining in `app/e2e.rs` and `app/e2e/ask.rs`
+  need updating to assert the background change; scrollbar click and
+  non-hoverable panel tests are needed. Not yet implemented.
 
 - **System prompt should explain the user-message timestamp prefix.** Every
   user-role turn is prefixed by `timestamped_user_message` with
@@ -1118,9 +1119,13 @@ live here:
   `crates/hrdr-tui/src/ui.rs` takes the last `TOOL_RESULT_PREVIEW_LINES` logical
   lines without knowing the render width; the transcript wraps long lines, so
   output changes alter the wrapped row count and shift/jiggle the layout below.
-  The tail should account for wrapping and render an exact, stable number of
-  display rows (measure/wrap at the available width and trim to the row budget,
-  or keep a fixed wrapped-row window), with tests at narrow widths. Not fixed.
+  Desired design (user, 2026-12-18): split it in two parts — the lower-level
+  `preview_tail` returns the exact logical lines, and the transcript renderer
+  wraps them at the available width then prunes surplus lines from the top of
+  the wrapped render so the block always occupies exactly the same number of
+  display rows. On a wider terminal, fewer lines wrap so more logical lines are
+  visible in that same row budget. Tests at narrow/wide widths for stable row
+  count and more lines on resize. Not fixed.
 
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
