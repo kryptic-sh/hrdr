@@ -89,10 +89,23 @@ phase file says what is intended, in what order, and what is still open; the
   `read_transcript_prefix`, `open_latest_session_for_cwd_tail_first`) with
   viewport-preserving `TurnMsg::TranscriptBackfill`
 - [17 — `/buddy` companion](17-buddy.md) — planned — local terminal companion
-  hatched through `/buddy` with deterministic traits, picker and commands,
-  static/animated ASCII sprite beside the input with click-to-pet and hover,
-  local event-driven quips, and an optional opt-in provider-generated soul
+  with three built-in buddy defaults plus user/agent-created buddy files in the
+  config dir (on-demand agent tools take personality + ASCII art), picker and
+  commands, static/animated ASCII sprite beside the input with click-to-pet and
+  hover, and local event-driven quips
 - [18 — Image and document input](18-images.md) — planned — pasted file paths
   become `@path` mentions and attach on send; `read` returns
   PNG/JPEG/GIF/WebP/PDF results as provider-parseable attachments with
   modality/size/session handling
+- [19 — Message seam trust and coordination](19-message-seam.md) — planned —
+  unify model-to-model messaging (remove `agent_steer`; main↔main, main→own
+  sub-agent as user instruction, sub-agent→own main and siblings with verified
+  sender markers; sub-agents cannot message other sessions), give verified peer
+  messages a semi-trusted "trust but verify" framing while web search/fetch
+  stays fully untrusted, and prompt agents to reply proactively to peer
+  coordination messages
+- [20 — Remote-control hub ready for real deployment](20-hub-remote.md) —
+  planned — fix cross-machine session identity/collisions, fail-closed node auth
+  and HTTP/TLS hardening, dead approval API, reconnect/replay/sequence and stale
+  registration state, bounded capabilities/state, deployment ergonomics, and PWA
+  completion/tests

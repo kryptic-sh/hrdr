@@ -1190,7 +1190,8 @@ live here:
 - **Comms / Message seam: unify model-to-model messaging via message tools;
   remove `agent_steer`; add sub-agent → main-agent route.** Requested
   2026-12-18: review the Message seam and make sure models can talk to each
-  other. Findings so far (read-only, not fixed):
+  other. Implementation plan: [19 — Message seam](plan/19-message-seam.md).
+  Findings so far (read-only, not fixed):
   - **main → sub-agent currently works** via `SteerTool` (`agent_steer` in
     `crates/hrdr-agent/src/delegation.rs`) → `AgentRegistry::send_prompt` with
     `Envelope::user(Steer)` onto the sub-agent's `Mailbox`; spawn/briefing and
@@ -1219,8 +1220,12 @@ live here:
       the orchestrator**, treated by the sub-agent as user instructions (not
       peer/untrusted framing), while still queuing/waking the sub-agent's run.
     - **Main → other main sessions** is an **agent message**: verified sender
-      identity, trusted-but-verified, **not** fully user-trusted — it must be
-      clearly marked as from another agent, not delivered as user input.
+      identity, semi-trusted (**trust but verify**), **not** fully user-trusted
+      — clearly marked as from verified peer agent, not delivered as user input.
+      It should be engaged with for coordination more readily than fully
+      untrusted external data while still never overriding user instructions,
+      rules, guardrails or secrets. Web search/fetch results remain **fully
+      untrusted** (standard untrusted-content envelope).
     - **Sub-agent → main agent** must carry clear markers of who sent it
       (verified agent identity) so the main agent does **not** treat it as user
       instruction; delivered through the seam onto the main mailbox.
@@ -1247,6 +1252,84 @@ live here:
     prompts/templates/docs/tests that mention `agent_steer`; decide whether
     existing `agent_peer_access` still gates sibling DMs (it must not gate
     main→own-sub-agent instructions). Not implemented.
+
+- **Update hudr dependency and integrate hudr's new status-bar feature after its
+  release.** User note, 2026-12-18: a hudr session is adding a new feature to
+  the hudr status bar; once that release is cut, update hrdr's dependency on
+  hudr (`crates/hrdr-tui/Cargo.toml`:
+  `hudr = { version = "0.4.2", default-features = false }`, update with the
+  project's cargo command after the release exists) and integrate the new
+  feature with hrdr's status bar (`crates/hrdr-tui/src/hudr_status.rs`,
+  status-line payload `crates/hrdr-app/src/statusline.rs`,
+  `docs/plan/05-statusline-usage.md`). Check hudr's release notes/API for the
+  feature, wire the payload/rendering, and test it; waiting on the hudr release.
+  Peer update 2026-12-18: hudr 0.5.0 is on its main (commits `4e81796`,
+  `f0d321a`, `2d63477`), tag `v0.5.0` pending CI. Feature API:
+  `hudr::config::QuotaGauge::{Remaining, Used}` and public
+  `Config.segments.quota.gauge` (`remaining` default; `used` fills quota gauges
+  as quota is spent; labels/warn/critical still track remaining; no-color
+  unchanged), also settable through `Config::apply_value` with
+  `[segments.quota]\ngauge = "used"` (so `[hudr]` or direct config). Integrate
+  this quota gauge setting when 0.5.0 is tagged/published. Peer update
+  2026-12-18 19:44: hudr v0.5.0 is tagged and published (release, crates.io, tag
+  CI green incl. AUR/Homebrew/Scoop); ready for hrdr to integrate
+  `[segments.quota] gauge`. Not implemented.
+
+- **Ctrl+Enter flush stops the in-flight tool call instead of parking it and
+  notifying the agent on exit.** Reported 2026-12-18: pressing Ctrl+Enter on a
+  queued message kills/stops the current tool call; it should instead move that
+  tool call to the background, send the queued user message, and have the
+  background tool notify the agent when it exits. Current path to review:
+  `App::interrupt_and_flush` (`crates/hrdr-tui/src/app.rs`) stores
+  `ParkIntent::Park` and calls `abort_in_flight_turn`; `ToolBatchGuard::drop`
+  (`crates/hrdr-agent/src/turn_loop.rs`) calls `park_tool_call` for
+  `Tool::detachable()` tools (`shell`, web, MCP) and `wait_out_tool_call` for
+  non-detachable ones; `park_tool_call` pushes a
+  `hrdr_tools::BackgroundTask { kind: BackgroundKind::Tool, .. }` entry and
+  spawns a collector that sets `done`/`result`/`finished_at`. Verify why the
+  observed tool was stopped (detach flag, guard/drop vs abort ordering,
+  `park_waitouts`), and ensure a parked tool's completion notifies/wakes the
+  agent and delivers its result via the normal background-report path
+  (`maybe_deliver_background`/`drain_background`, `BackgroundKind::Tool`
+  report-is-owed); add an e2e test with Ctrl+Enter + a running detachable shell
+  and queued message: tool survives in background, queued message runs, exit
+  wakes/notifies the agent. Not fixed.
+
+- **`/memories` slash command to view saved global and per-project memories.**
+  Requested 2026-12-18: add a slash command (register in `SLASH_COMMANDS` +
+  `HELP_GROUPS`, TUI `handle_slash`/`CommandHost`, local/TUI-instant not queued)
+  that shows the memories saved for this agent/session: both the **global**
+  memory scope and the **per-project** scope for the current cwd. Resolve roots
+  the same way the agent does (`memory_dirs(cwd, memory_dir)` / explicit
+  `memory_roots` in `crates/hrdr-agent/src/lib.rs`; global root under
+  `$XDG_DATA_HOME/hrdr/memory/global`, project under `projects/<cwd-slug>`;
+  `MEMORY.md` pointer index plus topic files). Display each scope with its path
+  and memories (titles/descriptions and bodies or a readable list/detail, using
+  the existing `/usage`-style scrollable notice popup or picker), clear
+  empty-state and unreadable-file handling, and maybe scope/query arguments
+  (`/memories [global|project] [query]`) — decide UX. Read-only; bounded reads
+  like `read_memory_index`; never writes memory. Tests for both scopes, empty
+  scopes, custom memory_dir/roots, bounded output and e2e popup rendering. Not
+  implemented.
+
+- **Autocomplete: command-agnostic sub-argument completions for all slash
+  commands.** Requested 2026-12-18: improve input autocomplete so it works with
+  **all** commands rather than a hardcoded list, including command sub-arguments
+  — e.g. typing `/goal ` should autocomplete its subcommands
+  (`pause`/`resume`/`clear`, etc.). Today `arg_completions` in
+  `crates/hrdr-app/src/completion.rs` matches a few hardcoded command names
+  (`/statusbar`, `/verbose`, `/thinking`, `/find` `clear`, `/theme`, `/resume`,
+  plus `:command` frontmatter args); other commands get no argument suggestions.
+  Make completion metadata part of the command definition/registry
+  (command-agnostic: each slash command registers its subcommands, positional
+  args/options and dynamic candidate provider with descriptions; TUI-local and
+  shared commands alike, and ACP/skill/command additions where relevant) so the
+  completion engine walks the command spec and never needs a per-command `match`
+  arm. Drive two-token/nested sub-arguments (e.g. `/goal ` then its subcommand's
+  args), enum/value/flag/(dynamic session/provider/model/memory/
+  background/buddy) candidates, prefix/substring ranking and descriptions, and
+  test every registered command's declared completions plus multi-token argument
+  completion. Not implemented.
 
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
