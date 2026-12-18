@@ -309,6 +309,13 @@ pub fn login_enter_key(name: &str, key: &str, host: &mut dyn CommandHost) {
             return;
         }
     };
+    // The new key may fix a provider whose earlier `/v1/models` listing was
+    // refused; let the frontend refetch its list regardless of the switch below.
+    // If `apply_provider_or_pick` then opens the picker, its queued stale pass
+    // may overlap this forced fetch for the same provider: the overlap is
+    // intentional and safe (idempotent GETs, atomic cache writes, last write
+    // wins with the same credential).
+    host.refresh_provider_models(name);
     match apply_provider_or_pick(host, name) {
         Ok((p, reference)) => {
             host.persist_setting(
@@ -1255,6 +1262,10 @@ mod tests {
                         .all(|line| !line.contains(r"synthetic\secret"))
                 );
                 assert!(host.model_picker_for.is_none());
+                assert!(
+                    host.refreshed_providers.is_empty(),
+                    "a failed key save must not refresh provider models"
+                );
                 assert_eq!(std::fs::read(&path).unwrap(), original);
             }
         }
@@ -1293,6 +1304,31 @@ mod tests {
         });
     }
 
+    /// A successful key save asks the host to refetch that provider's models;
+    /// a save that fails must not.
+    #[test]
+    fn login_enter_key_refreshes_provider_models_only_after_a_successful_save() {
+        hrdr_test_support::with_test_env(|_| {
+            let mut host = RouteTestHost::new();
+            login_enter_key("local", "test-fake-key-refresh", &mut host);
+            assert_eq!(
+                host.refreshed_providers,
+                vec!["local".to_string()],
+                "the saved provider's model list is refreshed"
+            );
+
+            let path = hrdr_agent::auth_file_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"{ invalid fixture").unwrap();
+            let mut failed = RouteTestHost::new();
+            login_enter_key("local", "test-fake-key-refresh", &mut failed);
+            assert!(
+                failed.refreshed_providers.is_empty(),
+                "a failed save must not queue a provider refresh"
+            );
+        });
+    }
+
     /// A minimal [`CommandHost`] for the routing tests: real provider resolution
     /// (so the built-ins resolve), a recording `begin_model_selector_for` and
     /// `info` (so a test can assert what was — or was never — announced), and a
@@ -1306,6 +1342,7 @@ mod tests {
         model_picker_for: Option<String>,
         info_lines: Vec<String>,
         opened: Vec<String>,
+        refreshed_providers: Vec<String>,
         /// The list a bare `/goal` shows and `/goal clear` cancels. Stored here
         /// rather than read from the agent: a routing test that set goals could
         /// not otherwise observe them, and a held agent lock would answer "none"
@@ -1328,6 +1365,7 @@ mod tests {
                 model_picker_for: None,
                 opened: Vec::new(),
                 info_lines: Vec::new(),
+                refreshed_providers: Vec::new(),
                 goals: Vec::new(),
             }
         }
@@ -1342,6 +1380,9 @@ mod tests {
         }
         fn begin_model_selector_for(&mut self, provider: &str) {
             self.model_picker_for = Some(provider.to_string());
+        }
+        fn refresh_provider_models(&mut self, provider: &str) {
+            self.refreshed_providers.push(provider.to_string());
         }
         // Never launch a real browser from a test.
         fn open_browser(&mut self, url: &str) {

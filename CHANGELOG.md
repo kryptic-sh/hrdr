@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Provider model lists recover after a failed credential and refresh while
+  idle.** Provider list refreshes now retry automatically when an expired or
+  invalid key returns HTTP 401/403 and credentials are replaced, and the TUI
+  refetches stale provider caches (now refreshed after five minutes) when
+  `/model` opens or a login saves a new key, rebuilding the open picker.
+  (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`).
+
 ## [0.30.0] - 2026-12-18
 
 ### Added

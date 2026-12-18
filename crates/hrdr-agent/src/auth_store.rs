@@ -30,6 +30,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::OAuthCreds;
 use crate::store_lock::StoreLock;
@@ -105,6 +106,59 @@ pub(crate) fn store_path() -> Option<PathBuf> {
     Some(crate::config_dir()?.join("auth.json"))
 }
 
+// ── Credential-change notifications ─────────────────────────────────────────
+
+/// Per-auth-store-key generation bumped after every successful save.
+///
+/// A `watch` channel rather than a bare counter so a waiter cannot miss a save
+/// that lands between its failed request and the start of its wait: the watch
+/// always retains the latest value, and [`wait_for_credential_change`] checks
+/// the current value before waiting for the next change.
+///
+/// Only writes through this store bump the generation; an external edit of
+/// `auth.json` is picked up by the next refresh or startup, not as a live
+/// notification.
+static CREDENTIAL_EPOCHS: LazyLock<Mutex<HashMap<String, watch::Sender<u64>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Subscribe to `key`'s generation, creating the channel on first use.
+fn credential_watch(key: &str) -> watch::Receiver<u64> {
+    let mut epochs = CREDENTIAL_EPOCHS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    epochs
+        .entry(key.to_string())
+        .or_insert_with(|| watch::channel(0).0)
+        .subscribe()
+}
+
+/// The current credential-change generation for `key` (the auth-store key, e.g.
+/// `"openai"` or `"opencode"`).
+pub(crate) fn credential_epoch(key: &str) -> u64 {
+    *credential_watch(key).borrow()
+}
+
+/// Wait until `key`'s credential generation differs from `since` and return the
+/// new generation. Returns immediately when a save already happened after
+/// `since` was read.
+pub(crate) async fn wait_for_credential_change(key: &str, since: u64) -> u64 {
+    let mut rx = credential_watch(key);
+    *rx.wait_for(|epoch| *epoch != since)
+        .await
+        .unwrap_or_else(|_| unreachable!("the epoch sender lives for the process"))
+}
+
+/// Publish a successful credential save for `key` to every waiter.
+fn bump_credential_epoch(key: &str) {
+    let mut epochs = CREDENTIAL_EPOCHS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    epochs
+        .entry(key.to_string())
+        .or_insert_with(|| watch::channel(0).0)
+        .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+}
+
 // ── Whole-map read/write ────────────────────────────────────────────────────
 
 /// Load the whole `provider → AuthEntry` map at `auth_json`. Best-effort: an
@@ -173,7 +227,9 @@ fn save_entry_at(
             "writing {}",
             hrdr_tools::display_path(auth_json, unix_style_paths)
         )
-    })
+    })?;
+    bump_credential_epoch(key);
+    Ok(())
 }
 
 // ── Key entries ─────────────────────────────────────────────────────────────
@@ -460,9 +516,37 @@ mod tests {
                     Some(r"key\untouched")
                 );
                 assert!(map.get("openai").unwrap().as_oauth() == Some(creds.clone()));
-                assert!(map.get("custom\\provider").unwrap().as_oauth() == Some(creds));
+                assert!(map.get("custom\\provider").unwrap().as_oauth() == Some(creds.clone()));
                 assert!(!map.contains_key("zen"));
                 assert!(!map.contains_key("codex"));
+
+                // Aliases save under their canonical store key and read back
+                // through the canonical or the raw alias spelling.
+                assert_eq!(
+                    crate::save_auth_token("anthropic", "sk-claude", style).unwrap(),
+                    path
+                );
+                assert_eq!(
+                    crate::save_auth_token("chatgpt", "sk-chatgpt", style).unwrap(),
+                    path
+                );
+                let map = load_map_at(&path);
+                assert_eq!(map.get("claude").unwrap().as_key(), Some("sk-claude"));
+                assert_eq!(map.get("openai").unwrap().as_key(), Some("sk-chatgpt"));
+                assert!(!map.contains_key("anthropic"));
+                assert!(!map.contains_key("chatgpt"));
+                assert_eq!(crate::auth_token("anthropic").as_deref(), Some("sk-claude"));
+                assert_eq!(crate::auth_token("claude").as_deref(), Some("sk-claude"));
+                assert_eq!(crate::auth_token("chatgpt").as_deref(), Some("sk-chatgpt"));
+                assert_eq!(crate::auth_token("openai").as_deref(), Some("sk-chatgpt"));
+
+                // A legacy raw-name entry still resolves through the read-side
+                // raw-name fallback.
+                save_key_at(&path, "infr", "sk-legacy-local", false).unwrap();
+                assert_eq!(
+                    crate::auth_token("infr").as_deref(),
+                    Some("sk-legacy-local")
+                );
             }
         }
     }
@@ -658,6 +742,44 @@ mod tests {
         assert_eq!(file_mode & 0o777, 0o600, "credential file must be 0600");
         let dir_mode = std::fs::metadata(&cfg_dir).unwrap().permissions().mode();
         assert_eq!(dir_mode & 0o777, 0o700, "credential dir must be 0700");
+    }
+
+    // ── Credential-change notifications ─────────────────────────────────────
+
+    /// A save notifies only the key it changed: an unrelated provider's save
+    /// must not wake (and retry) a waiter for another provider.
+    #[tokio::test]
+    async fn credential_changes_notify_only_the_saved_auth_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let saved_since = credential_epoch("test-watch-saved");
+        let other_since = credential_epoch("test-watch-other");
+
+        save_key_at(&path, "test-watch-other", "sk-other", false).unwrap();
+        assert_eq!(
+            credential_epoch("test-watch-other"),
+            other_since.wrapping_add(1)
+        );
+        assert_eq!(credential_epoch("test-watch-saved"), saved_since);
+
+        let not_woken = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            wait_for_credential_change("test-watch-saved", saved_since),
+        )
+        .await;
+        assert!(
+            not_woken.is_err(),
+            "an unrelated key's save must not wake this waiter"
+        );
+
+        save_key_at(&path, "test-watch-saved", "sk-saved", false).unwrap();
+        let next = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            wait_for_credential_change("test-watch-saved", saved_since),
+        )
+        .await
+        .expect("saving the watched key wakes its waiter");
+        assert_eq!(next, saved_since.wrapping_add(1));
     }
 
     // ── Concurrency ──────────────────────────────────────────────────────────

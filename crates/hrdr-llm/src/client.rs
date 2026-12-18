@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use futures_util::Stream;
 use serde::Deserialize;
 
@@ -1782,7 +1782,12 @@ impl Client {
         let status = resp.status();
         if !status.is_success() {
             let text = crate::capped_read::read_capped_text(resp, MAX_DIAGNOSTIC_BYTES).await;
-            bail!("models endpoint returned {status}: {text}");
+            return Err(anyhow::Error::new(ChatError {
+                status: Some(status.as_u16()),
+                retry_after: None,
+                kind: classify_status(status.as_u16()),
+                message: format!("models endpoint returned {status}: {text}"),
+            }));
         }
         let parsed: ModelsResponse =
             crate::capped_read::read_capped_json(resp, MAX_STRUCTURED_JSON_BYTES)

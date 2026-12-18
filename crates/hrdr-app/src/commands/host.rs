@@ -422,6 +422,12 @@ pub trait CommandHost {
         self.info("/login isn't available in this frontend".to_string());
     }
 
+    /// A credential was just saved for `provider` (`/login`, key replacement):
+    /// refetch that provider's model list, ignoring the cache freshness window,
+    /// and refresh any open model picker when it lands. The default is a no-op
+    /// for frontends without a background refresh; the TUI overrides it.
+    fn refresh_provider_models(&mut self, _provider: &str) {}
+
     /// Open the interactive `/model` selector — a filterable list of every model
     /// across the configured providers. A frontend that supports it stashes the
     /// selector in a modal slot; the default lists the models as text instead.

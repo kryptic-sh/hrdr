@@ -1247,6 +1247,36 @@ impl TuiHost<'_> {
         changed
     }
 
+    /// Open the unfiltered `/model` picker for `choices`, queueing a background
+    /// provider-list refresh first — even when the sync list is empty, which is
+    /// exactly the cold-cache case the refresh is meant to fill. `chatgpt_ready`
+    /// and `acp_ready` let the picker open with an empty sync list because those
+    /// rows arrive asynchronously.
+    fn open_model_selector(
+        &mut self,
+        choices: Vec<hrdr_agent::ModelChoice>,
+        chatgpt_ready: bool,
+        acp_ready: bool,
+    ) {
+        self.app.spawn_provider_models_refresh();
+        if choices.is_empty() && !chatgpt_ready && !acp_ready {
+            self.info(
+                "no models to choose from yet — refreshing provider model lists; configure a \
+                 provider (or run a turn so the models.dev catalog is cached), then try /model \
+                 again"
+                    .to_string(),
+            );
+            return;
+        }
+        // A fresh generation for this picker session; a prior load's late result
+        // is then rejected.
+        self.app.model_gen = self.app.model_gen.wrapping_add(1);
+        self.app.model_source = None;
+        self.app.model_selector = Some(super::model_selector(choices));
+        self.app.spawn_model_catalog_load(false);
+        self.app.spawn_acp_model_probe();
+    }
+
     /// The agent behind the pane on screen, refusing with the reason when there is
     /// none — a run **restored** from a saved session is view-only history, and a
     /// live agent can be released while it is being read.
@@ -1602,6 +1632,9 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             super::login_provider_selector(hrdr_app::login_provider_choices()),
         ));
     }
+    fn refresh_provider_models(&mut self, provider: &str) {
+        self.app.spawn_provider_models_refresh_for(provider);
+    }
     fn begin_command_selector(&mut self) {
         // `discover_commands` always returns hrdr's built-ins (`:commit`,
         // `:release`, `:review`) even in a cwd with no command files of its own,
@@ -1632,21 +1665,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         // fills it.
         let chatgpt_ready = self.app.on_chatgpt_oauth();
         let acp_ready = !self.app.cfg.acp_server_specs().is_empty();
-        if choices.is_empty() && !chatgpt_ready && !acp_ready {
-            self.info(
-                "no models to choose from yet — configure a provider (or run a turn so the \
-                 models.dev catalog is cached), then try /model again"
-                    .to_string(),
-            );
-            return;
-        }
-        // A fresh generation for this picker session; a prior load's late result
-        // is then rejected.
-        self.app.model_gen = self.app.model_gen.wrapping_add(1);
-        self.app.model_source = None;
-        self.app.model_selector = Some(super::model_selector(choices));
-        self.app.spawn_model_catalog_load(false);
-        self.app.spawn_acp_model_probe();
+        self.open_model_selector(choices, chatgpt_ready, acp_ready);
     }
     /// The picker, restricted to one provider's models — what `/login <provider>`
     /// opens when the provider declares no model and none was ever used on it.
@@ -1668,6 +1687,9 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             self.begin_model_selector();
             return;
         }
+        // Queue the refresh before opening the picker; the empty-choice fallback
+        // above delegates to `begin_model_selector`, which queues it too.
+        self.app.spawn_provider_models_refresh();
         self.app.model_gen = self.app.model_gen.wrapping_add(1);
         self.app.model_source = None;
         self.app.model_selector = Some(super::model_selector(choices));
@@ -2152,6 +2174,16 @@ impl super::App {
     /// picker so the entitled models appear without a restart. Login-forced, so
     /// it may open a closed picker (a plain `/model` load never reopens one).
     fn refresh_models_after_login(&mut self, provider: &str) {
+        // The credential just changed, so refetch this provider's real model list
+        // regardless of which provider it is; the ChatGPT branch below adds the
+        // account-catalog load on top. If the switch above already opened the
+        // picker, its queued stale pass can overlap this forced single-provider
+        // fetch: the overlap is intentional and safe (idempotent GETs, atomic
+        // cache writes with the same credential).
+        {
+            let mut host = TuiHost { app: self };
+            host.refresh_provider_models(provider);
+        }
         // The ChatGPT OAuth login now targets the merged `openai` provider.
         if provider != "openai" {
             return;
@@ -2162,6 +2194,12 @@ impl super::App {
         self.model_gen = self.model_gen.wrapping_add(1);
         self.model_source = None;
         self.model_selector = Some(super::model_selector(choices));
+        // For `openai`, the forced provider refresh above already hit the Codex
+        // account catalog (writing the provider listing cache), and this load
+        // hits it again to surface the account rows/source/warning in the picker.
+        // The duplicate fetch is intentional: the picker needs the catalog
+        // result, while the provider refresh is the shared retry/cache path;
+        // both are idempotent and cache writes are atomic.
         self.spawn_model_catalog_load(true);
         self.spawn_acp_model_probe();
     }
@@ -2309,9 +2347,34 @@ impl super::App {
         choices
     }
 
+    /// Refresh stale or missing provider model lists in the background without
+    /// re-reading the models.dev catalog; the open picker rebuilds when it lands.
+    pub(super) fn spawn_provider_models_refresh(&self) {
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            hrdr_agent::refresh_providers(&cfg).await;
+            let _ = tx.send(TurnMsg::ProviderModelsRefreshed).await;
+        });
+    }
+
+    /// Force-refresh one provider's model list in the background (login / key
+    /// replacement), signalling the open picker to rebuild when it lands. A
+    /// login that also opens the picker may briefly overlap the picker's stale
+    /// refresh pass; both are idempotent and write the cache atomically.
+    pub(super) fn spawn_provider_models_refresh_for(&self, provider: &str) {
+        let cfg = self.cfg.clone();
+        let provider = provider.to_string();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            hrdr_agent::refresh_provider(&cfg, &provider).await;
+            let _ = tx.send(TurnMsg::ProviderModelsRefreshed).await;
+        });
+    }
+
     /// Refresh the open `/model` selector's rows from the current caches,
     /// preserving the filter and highlighted row.
-    fn rebuild_model_selector_choices(&mut self) {
+    pub(super) fn rebuild_model_selector_choices(&mut self) {
         if self.model_selector.is_none() {
             return;
         }
@@ -2769,5 +2832,162 @@ mod acp_picker_tests {
             app.picker_acp_specs().is_empty(),
             "picker_acp_specs returns nothing when filtered to a non-ACP provider"
         );
+    }
+}
+
+#[cfg(test)]
+mod provider_refresh_tests {
+    use super::*;
+    use std::time::Duration;
+
+    const PICKER_PROVIDER: &str = "pickerrefresh";
+
+    fn provider_cache_file(provider: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(
+            std::env::var_os("XDG_CACHE_HOME").expect("the test sandbox sets XDG_CACHE_HOME"),
+        )
+        .join("hrdr")
+        .join("providers")
+        .join(format!("{provider}.json"))
+    }
+
+    fn write_provider_cache(provider: &str, ids: &[&str]) {
+        let path = provider_cache_file(provider);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(ids).unwrap()).unwrap();
+    }
+
+    fn app_with_provider(provider: &str) -> (App, tempfile::TempDir) {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut config = hrdr_agent::AgentConfig {
+            cwd: cwd.path().to_path_buf(),
+            ..Default::default()
+        };
+        config.providers.insert(
+            provider.to_string(),
+            hrdr_agent::ProviderConfig {
+                base_url: "http://127.0.0.1:1/v1".to_string(),
+                ..Default::default()
+            },
+        );
+        let ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            ..Default::default()
+        };
+        (App::new(config, ui, "").expect("App::new succeeds"), cwd)
+    }
+
+    async fn await_provider_refresh(app: &mut App) {
+        let rx = app
+            .rx
+            .as_mut()
+            .expect("the test app owns the event receiver");
+        let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match rx.recv().await {
+                    Some(TurnMsg::ProviderModelsRefreshed) => return true,
+                    Some(_) => continue,
+                    None => return false,
+                }
+            }
+        })
+        .await
+        .expect("the refreshed message arrives");
+        assert!(refreshed, "the event channel stayed open");
+    }
+
+    fn selector_rows(app: &App) -> Vec<(String, String)> {
+        app.model_selector
+            .as_ref()
+            .expect("the model picker is open")
+            .rows()
+            .map(|c| (c.provider.clone(), c.model.clone()))
+            .collect()
+    }
+
+    /// Opening `/model` queues a background provider-list refresh, and applying
+    /// the landed message rebuilds the open picker's rows from the updated
+    /// provider cache — for both the unfiltered and the provider-filtered entry
+    /// points.
+    #[tokio::test]
+    async fn opening_the_model_picker_queues_a_refresh_and_rebuilds_its_rows() {
+        let cache = provider_cache_file(PICKER_PROVIDER);
+        for filtered in [false, true] {
+            let _ = std::fs::remove_file(&cache);
+            let (mut app, _cwd) = app_with_provider(PICKER_PROVIDER);
+            {
+                let mut host = TuiHost { app: &mut app };
+                if filtered {
+                    host.begin_model_selector_for(PICKER_PROVIDER);
+                } else {
+                    host.begin_model_selector();
+                }
+            }
+            assert!(app.model_selector.is_some(), "the picker opened");
+            assert!(
+                !selector_rows(&app)
+                    .iter()
+                    .any(|(_, model)| model == "fresh-a"),
+                "the new cache row is not visible before the refresh lands"
+            );
+            await_provider_refresh(&mut app).await;
+
+            write_provider_cache(PICKER_PROVIDER, &["fresh-a", "fresh-b"]);
+            app.on_turn_msg(TurnMsg::ProviderModelsRefreshed);
+
+            let rows = selector_rows(&app);
+            assert!(
+                rows.contains(&(PICKER_PROVIDER.to_string(), "fresh-a".to_string())),
+                "filtered={filtered}: refreshed row appears: {rows:?}"
+            );
+            assert!(
+                rows.contains(&(PICKER_PROVIDER.to_string(), "fresh-b".to_string())),
+                "filtered={filtered}: second refreshed row appears: {rows:?}"
+            );
+            if filtered {
+                assert!(
+                    rows.iter().all(|(provider, _)| provider == PICKER_PROVIDER),
+                    "the provider filter is preserved on rebuild: {rows:?}"
+                );
+                assert_eq!(
+                    app.model_filter_provider,
+                    Some(hrdr_agent::ProviderName::new(PICKER_PROVIDER))
+                );
+            }
+        }
+        let _ = std::fs::remove_file(&cache);
+    }
+
+    /// A cold picker with no sync rows still queues the provider refresh before
+    /// its early return; `begin_model_selector_for`'s empty-choice fallback does
+    /// too.
+    #[tokio::test]
+    async fn empty_model_choices_still_queue_a_provider_refresh() {
+        let (mut app, _cwd) = app_with_provider("pickerrefreshcold");
+        {
+            let mut host = TuiHost { app: &mut app };
+            host.open_model_selector(Vec::new(), false, false);
+        }
+        assert!(
+            app.model_selector.is_none(),
+            "the picker stays closed without sync rows"
+        );
+        let toast = app.toasts.last_body().unwrap_or_default();
+        assert!(
+            toast.contains("refreshing provider model lists"),
+            "the empty-list message says the refresh is queued: {toast}"
+        );
+        await_provider_refresh(&mut app).await;
+
+        let (mut app, _cwd) = app_with_provider("pickerrefreshcold");
+        {
+            let mut host = TuiHost { app: &mut app };
+            host.begin_model_selector_for("no-such-provider");
+        }
+        assert!(
+            app.model_selector.is_some(),
+            "the filtered empty choice falls back to the unfiltered picker"
+        );
+        await_provider_refresh(&mut app).await;
     }
 }

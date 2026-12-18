@@ -432,6 +432,10 @@ pub(crate) enum TurnMsg {
             Vec<hrdr_agent::acp::AcpModelInfo>,
         )>,
     },
+    /// A background provider model-list refresh finished (stale caches on
+    /// `/model` open, or a forced refresh after login/key replacement). The open
+    /// picker rebuilds its rows from the updated caches.
+    ProviderModelsRefreshed,
     /// `@file` completion index built off-thread for `cwd` — each entry is
     /// `(path, lowercase_path)`, the lowercase half precomputed by the builder.
     FileIndex(std::path::PathBuf, Vec<(String, String)>),
@@ -4936,6 +4940,7 @@ impl App {
                 generation,
                 discovered,
             } => self.apply_acp_catalog_result(generation, discovered),
+            TurnMsg::ProviderModelsRefreshed => self.rebuild_model_selector_choices(),
             TurnMsg::ConfigChanged => self.maybe_reload_config(),
             TurnMsg::StatusLine(generation, result) => {
                 // A failure the reader has not been told about becomes a notice:

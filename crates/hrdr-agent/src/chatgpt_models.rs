@@ -122,6 +122,9 @@ pub struct ChatGptCatalogResult {
     pub models: Vec<ChatGptModel>,
     pub source: CatalogSource,
     pub warning: Option<String>,
+    /// The endpoint rejected the credential (HTTP 401/403), so a replaced
+    /// credential may succeed; never served from a prior cache.
+    pub credential_rejected: bool,
 }
 
 /// The persisted per-account cache. Holds only sanitized rows — never tokens or
@@ -491,6 +494,7 @@ fn resolve_catalog(
                     models,
                     source: CatalogSource::Fresh,
                     warning: None,
+                    credential_rejected: false,
                 },
                 persist,
             )
@@ -501,6 +505,7 @@ fn resolve_catalog(
                     models: c.models.clone(),
                     source: CatalogSource::Fresh,
                     warning: None,
+                    credential_rejected: false,
                 },
                 // Refresh the fetched timestamp so the TTL restarts.
                 digest.map(|d| CacheFile {
@@ -509,14 +514,17 @@ fn resolve_catalog(
                     ..c.clone()
                 }),
             ),
-            None => (fallback_result(None), None),
+            None => (fallback_result(None, false), None),
         },
         FetchOutcome::AuthFailed => (
             // Never serve stale after 401/403 — return fallback + auth warning.
-            fallback_result(Some(
-                "ChatGPT authorization was rejected; showing built-in models. Run /login."
-                    .to_string(),
-            )),
+            fallback_result(
+                Some(
+                    "ChatGPT authorization was rejected; showing built-in models. Run /login."
+                        .to_string(),
+                ),
+                true,
+            ),
             None,
         ),
         FetchOutcome::Recoverable(why) => match matching_cache() {
@@ -525,22 +533,27 @@ fn resolve_catalog(
                     models: c.models.clone(),
                     source: CatalogSource::Stale,
                     warning: Some(format!("Using cached ChatGPT models ({why}).")),
+                    credential_rejected: false,
                 },
                 None,
             ),
             None => (
-                fallback_result(Some(format!("Showing built-in ChatGPT models ({why})."))),
+                fallback_result(
+                    Some(format!("Showing built-in ChatGPT models ({why}).")),
+                    false,
+                ),
                 None,
             ),
         },
     }
 }
 
-fn fallback_result(warning: Option<String>) -> ChatGptCatalogResult {
+fn fallback_result(warning: Option<String>, credential_rejected: bool) -> ChatGptCatalogResult {
     ChatGptCatalogResult {
         models: builtin_fallback(),
         source: CatalogSource::BuiltInFallback,
         warning: warning.or_else(|| Some("Showing built-in ChatGPT models.".to_string())),
+        credential_rejected,
     }
 }
 
@@ -569,6 +582,7 @@ pub async fn chatgpt_model_catalog(access: &OAuthAccess, force: bool) -> ChatGpt
             models: c.models.clone(),
             source: CatalogSource::Fresh,
             warning: None,
+            credential_rejected: false,
         };
     }
 
@@ -1152,6 +1166,7 @@ mod tests {
         );
         // ...but 401/403 must NOT serve it.
         assert_eq!(res.source, CatalogSource::BuiltInFallback);
+        assert!(res.credential_rejected);
         assert!(res.warning.unwrap().to_lowercase().contains("login"));
         assert!(persist.is_none());
     }
@@ -1167,6 +1182,7 @@ mod tests {
         );
         assert_eq!(res.source, CatalogSource::Stale);
         assert_eq!(res.models[0].slug, "cached");
+        assert!(!res.credential_rejected);
         assert!(res.warning.is_some());
     }
 

@@ -30,31 +30,25 @@ pub fn load_auth_tokens() -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
-/// The credential-store key for `provider`. OpenCode's endpoints — `zen`, `go`,
-/// and their `opencode*` aliases — all authenticate against the same OpenCode
-/// account (the same `OPENCODE_API_KEY`), so they share one stored entry
-/// (`opencode`): logging in to any of them covers them all. Every other provider
-/// keys on its own name.
+/// The credential-store key for `provider`: every spelling folds through
+/// [`ProviderName::auth_key`], so `anthropic` → `claude`, `chatgpt`/`codex` →
+/// `openai`, `infr` → `local`, and OpenCode's endpoints (`zen`, `go`, and their
+/// aliases) share one stored entry (`opencode`). Every other provider keys on
+/// its own canonical (trimmed, lowercased) name.
 ///
-/// One source of truth for the sharing rule: [`ProviderName::auth_key`]. The
-/// borrow is returned from `provider` itself for every non-OpenCode name, so a
-/// custom provider keeps its own spelling.
-pub fn auth_key(provider: &str) -> &str {
-    const SHARED: &str = "opencode";
-    if ProviderName::new(provider).auth_key() == SHARED {
-        SHARED
-    } else {
-        provider
-    }
+/// One source of truth: [`ProviderName::auth_key`]. `save_auth_token` writes
+/// under this key, and [`auth_token`] reads it first.
+pub fn auth_key(provider: &str) -> String {
+    ProviderName::new(provider).auth_key().to_string()
 }
 
-/// The stored API key for `provider`, if any. Looks under the shared
-/// [`auth_key`] first, then the raw provider name (covering a key saved before
-/// the OpenCode-sharing rule collapsed the aliases onto one slot).
+/// The stored API key for `provider`, if any. Looks under the canonical
+/// [`auth_key`] first, then the raw provider name (covering legacy entries
+/// saved before the canonicalization rule).
 pub fn auth_token(provider: &str) -> Option<String> {
     let tokens = load_auth_tokens();
     tokens
-        .get(auth_key(provider))
+        .get(&auth_key(provider))
         .or_else(|| tokens.get(provider))
         .cloned()
 }
@@ -69,7 +63,8 @@ pub fn save_auth_token(
 ) -> anyhow::Result<PathBuf> {
     let path =
         auth_file_path().ok_or_else(|| anyhow::anyhow!("no HOME to locate the auth file"))?;
-    crate::auth_store::save_key_at(&path, auth_key(provider), token, unix_style_paths)?;
+    let key = auth_key(provider);
+    crate::auth_store::save_key_at(&path, &key, token, unix_style_paths)?;
     Ok(path)
 }
 
@@ -113,19 +108,51 @@ mod tests {
         ] {
             assert_eq!(auth_key(name), "opencode", "{name} → opencode");
         }
-        // …while other providers keep their own name.
+        // …while other providers fold onto their canonical name.
         assert_eq!(auth_key("openai"), "openai");
+        assert_eq!(auth_key("anthropic"), "claude");
+        assert_eq!(auth_key("chatgpt"), "openai");
+        assert_eq!(auth_key("codex"), "openai");
+        assert_eq!(auth_key("infr"), "local");
         assert_eq!(auth_key("mycustom"), "mycustom");
+        assert_eq!(auth_key("MyCustom"), "mycustom");
 
         // A key saved while on `zen` resolves when the session is on `go`.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
-        crate::auth_store::save_key_at(&path, auth_key("zen"), "sk-opencode", false).unwrap();
+        crate::auth_store::save_key_at(&path, &auth_key("zen"), "sk-opencode", false).unwrap();
         let tokens = crate::auth_store::load_keys_at(&path);
         assert_eq!(
-            tokens.get(auth_key("go")).map(String::as_str),
+            tokens.get(&auth_key("go")).map(String::as_str),
             Some("sk-opencode"),
             "go finds the credential saved under zen"
         );
+    }
+
+    /// Alias spellings save under their canonical auth-store key, so a key
+    /// entered for `anthropic`/`chatgpt` is read by `claude`/`openai` and the
+    /// retry waiter watches the same slot.
+    #[test]
+    fn alias_providers_save_under_their_canonical_auth_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        for (alias, canonical, token) in [
+            ("anthropic", "claude", "sk-claude"),
+            ("chatgpt", "openai", "sk-openai"),
+            ("codex", "openai", "sk-openai-2"),
+            ("infr", "local", "sk-local"),
+        ] {
+            crate::auth_store::save_key_at(&path, &auth_key(alias), token, false).unwrap();
+            let tokens = crate::auth_store::load_keys_at(&path);
+            assert_eq!(
+                tokens.get(canonical).map(String::as_str),
+                Some(token),
+                "{alias} is stored under canonical key {canonical}"
+            );
+            assert!(
+                !tokens.contains_key(alias),
+                "{alias} must not be stored under its raw alias"
+            );
+        }
     }
 }
