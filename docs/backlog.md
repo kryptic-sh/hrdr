@@ -1193,12 +1193,11 @@ live here:
   live admission reflecting the new cap. Not implemented; UX defaults open for
   confirmation.
 
-- **Comms / Message seam: sub-agent → main-agent delivery path needs review and
-  a same-session peer route.** Requested 2026-12-18: review the Message seam and
-  make sure models can talk to each other — main → sub-agents (usually via
-  `agent_steer`) and sub-agent → main via the seam. Findings so far (read-only,
-  not fixed):
-  - **main → sub-agent works** via `SteerTool` (`agent_steer` in
+- **Comms / Message seam: unify model-to-model messaging via message tools;
+  remove `agent_steer`; add sub-agent → main-agent route.** Requested
+  2026-12-18: review the Message seam and make sure models can talk to each
+  other. Findings so far (read-only, not fixed):
+  - **main → sub-agent currently works** via `SteerTool` (`agent_steer` in
     `crates/hrdr-agent/src/delegation.rs`) → `AgentRegistry::send_prompt` with
     `Envelope::user(Steer)` onto the sub-agent's `Mailbox`; spawn/briefing and
     reports also use registry delivery.
@@ -1215,18 +1214,32 @@ live here:
     event notice on `MAIN_KEY` but pushes nothing into its mailbox. Sub-agent
     reports currently reach main as background-task `Origin::Tool` deliveries
     (`drain_background`), not as peer messages through the seam.
-  - Need design/implementation: expose a same-session main target (e.g.
-    `session_message` with `target: "main"` or no target for the owning main
-    agent), construct a verified `PeerIdentity` and deliver `Envelope::peer`
-    onto `MAIN_KEY`'s mailbox, wake an idle main turn (same mailbox-notify path
-    peer messages use), enforce `peer_access`/sandbox/queue bounds/attachments,
-    record `PeerRelayed`/`PeerDelivered` consistently, and test the full round
-    trip including TUI wake and `Origin::Peer` framing. Review whether main→sub
-    should remain `agent_steer` (Origin::User) or also gain a peer tool.
-  - Confirmed by user, 2026-12-18: **sub-agents must be able to message the main
-    agent as well**, so a sub-agent can ask the main agent questions (and the
-    main agent can answer) or answer questions the main agent sends it, without
-    ending its run; this is the same-session main route above. Not implemented.
+  - **Confirmed design direction (user, 2026-12-18):**
+    - **Remove `agent_steer`** (`SteerTool` and its tool registration/prompt
+      references/tests); use the message tools (`session_list` /
+      `session_message` or equivalent) to message sub-agents.
+    - **Main agent** can message other main agents directly (existing
+      cross-session main→main path, keyed by `session_id`+`cwd`/peer), and can
+      message **its own sub-agents directly**. A main→sub-agent message must
+      arrive as **pure instructions from the orchestrator**, treated by the
+      sub-agent as if those instructions came from the user (user-instruction
+      delivery semantics on the sub-agent, not untrusted peer framing), while
+      still queuing/waking the sub-agent's run.
+    - **Sub-agents** can message **their own main agent** (ask/answer questions
+      via the seam, without ending their run) and **their siblings** (other
+      sub-agents of the same parent). Sub-agents must **not** be able to message
+      other main agents or other sessions — remove/refuse the cross-session
+      `session_message` path for sub-agents.
+    - The message/list tools need to expose the right targets per role (main:
+      other main sessions + own sub-agents; sub-agent: own main + siblings) and
+      enforce those role boundaries (tests for allowed/refused targets).
+  - Need design/implementation: same-session main mailbox delivery with a
+    verified `PeerIdentity`/`Envelope` (sub-agent → main), idle wake, queue
+    bounds/attachments, `PeerRelayed`/`PeerDelivered` notices; main→sub
+    orchestrator-instruction delivery replacing `agent_steer`; role-based tool
+    permissions; update prompts/templates/docs/tests that mention `agent_steer`;
+    decide whether existing `agent_peer_access` still gates sibling DMs (it must
+    not gate main→own-sub-agent instructions). Not implemented.
 
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
