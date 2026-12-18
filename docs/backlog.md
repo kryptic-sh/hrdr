@@ -1127,6 +1127,20 @@ live here:
   visible in that same row budget. Tests at narrow/wide widths for stable row
   count and more lines on resize. Not fixed.
 
+- **Config + slash command to show generation performance stats without verbose
+  mode.** Requested 2026-12-18: the live generation stats (tok/s, output tokens,
+  ttft, elapsed, ctx in/out ratio, started — rendered by `loader_line` in
+  `crates/hrdr-tui/src/ui.rs`) currently appear only when `app.verbose` is on,
+  but verbose also expands every tool result. Add a separate hrdr UI config flag
+  for the perf/loader stats (naming per AGENTS.md, e.g. a positive boolean
+  loaded through `hrdr-app`'s `UiConfig` / `UiFileConfig`), wire it into `App`,
+  and show the loader/stats when that flag is on even with verbose off (keep
+  compaction's indicator as-is). Add a slash command that toggles the setting
+  on/off (register in both `SLASH_COMMANDS` and `HELP_GROUPS`, plus TUI
+  `handle_slash`/`CommandHost`), persisting the setting so it survives restart;
+  tests for config round-trip, loader visibility with verbose off + flag on/off,
+  and the slash toggle. Not implemented.
+
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
   that generates or edits images (not pasting/reading existing files), decide
