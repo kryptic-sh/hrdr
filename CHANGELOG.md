@@ -6,12 +6,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-18
+
+### Breaking
+
+- **Canonical provider credential keys.** `hrdr_agent::auth_key` now returns the
+  canonical provider name as a `String`, folding aliases (`anthropic` →
+  `claude`, `chatgpt`/`codex` → `openai`, `infr` → `local`, and OpenCode
+  endpoints → `opencode`) so `/login` and credential lookup share one key per
+  provider; `auth_token` still falls back to the raw provider name for legacy
+  stored entries. (`crates/hrdr-agent`).
+
+### Added
+
+- **Provider model-list refresh and model-switch APIs.** Exported
+  `hrdr_agent::refresh_provider` and `refresh_providers` to force-refresh one
+  provider's model list or refresh all stale provider lists, and added
+  `hrdr_llm::Client::set_model` to replace the request model and re-detect the
+  wire backend for it. (`crates/hrdr-agent`, `crates/hrdr-llm`).
+
 ### Fixed
 
 - **Provider model lists recover after a failed credential and refresh while
   idle.** Provider list refreshes now retry automatically when an expired or
-  invalid key returns HTTP 401/403 and credentials are replaced, and the TUI
-  refetches stale provider caches (now refreshed after five minutes) when
+  invalid key returns HTTP 401/403 and that provider's credential is saved or
+  replaced, and the TUI refreshes stale provider caches (five-minute TTL) when
   `/model` opens or a login saves a new key, rebuilding the open picker.
   (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`,
   `crates/hrdr-tui`).
@@ -19,9 +38,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its models.dev catalog key `commandcode` (restoring labels, pricing, context
   windows and input modalities), sent the required `CommandCode-Session-Id`
   conversation header on Command Code chat and Anthropic `/messages` requests
-  (respecting an operator-configured header), and routed Claude models to the
-  native `/messages` endpoint while other Command Code models stay on
-  `/chat/completions`. (`crates/hrdr-llm`, `crates/hrdr-agent`).
+  (respecting an operator-configured header), routed Claude models to the native
+  `/messages` endpoint while other Command Code models stay on
+  `/chat/completions`, and used `Bearer` auth on Command Code's non-`/messages`
+  probes (`x-api-key` remains on `/messages`). (`crates/hrdr-llm`,
+  `crates/hrdr-agent`).
 
 ## [0.30.0] - 2026-12-18
 
@@ -9498,7 +9519,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/kryptic-sh/hrdr/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/kryptic-sh/hrdr/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/kryptic-sh/hrdr/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/kryptic-sh/hrdr/compare/v0.27.0...v0.28.0
