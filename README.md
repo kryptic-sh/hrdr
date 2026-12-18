@@ -1102,9 +1102,14 @@ Run `hrdr hub` on an always-on machine (for example behind `tailscale serve`
 with `--tailscale-auth`, or with a `--token` / auto-generated bearer token) to
 view and control live `hrdr` sessions across all of your machines from a single
 desktop or mobile browser. `hrdr hub` serves both the HTTP/1.1 + SSE API
-(`/api/sessions`, `/api/sessions/:id/stream`, `prompt`, `cancel`, `ask`,
-`approval`) and an embedded, zero-CDN Web / Mobile PWA at `/` and
-`/manifest.webmanifest`.
+(`/api/sessions`, `/api/sessions/:hub_session_id/stream`, `prompt`, `cancel`,
+`ask`, `approval`) and an embedded, zero-CDN Web / Mobile PWA at `/` and
+`/manifest.webmanifest`. Each `/api/sessions` entry carries a collision-free
+`hub_session_id` (`hs_<64 hex>`) derived from the node's authenticated Noise
+fingerprint and its local session slug, alongside the node-local `session_id`
+and the node's `node_fingerprint`; callers address every route by
+`hub_session_id` (read it from `/api/sessions`), and node-local `session_id`
+values are not accepted as route identifiers.
 
 Each `hrdr` session connects **outbound** to the hub over TCP + mutual Noise IK
 with a pinned hub `InstallKey` configured under `[hub]` in `config.toml` (as

@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **Collision-free hub session identities across machines.** `hrdr hub` now
+  derives each session's routing identifier `hub_session_id` (`hs_<64 hex>`)
+  from the node's authenticated Noise fingerprint and its node-local
+  `session_id`, so two nodes using the same local slug keep separate registry
+  entries, event streams, and command routing instead of overwriting each other.
+  `/api/sessions` returns `hub_session_id` and `node_fingerprint` beside the
+  node-local `session_id`; every `/api/sessions/:hub_session_id/...` route and
+  the embedded PWA address sessions by `hub_session_id` (local slugs return
+  404), while signed commands still carry the node-local `session_id`.
+  (`crates/hrdr-agent`).
+
 ## [0.31.0] - 2026-12-18
 
 ### Breaking

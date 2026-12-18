@@ -166,10 +166,42 @@ fn generate_request_id() -> String {
     hex
 }
 
+/// Domain separation prefix for [`derive_hub_session_id`].
+const HUB_SESSION_ID_DOMAIN: &[u8] = b"hrdr-hub-session-id-v1\0";
+
+/// Derive the collision-free hub session identifier (`hs_<64 lowercase hex>`)
+/// from a node's authenticated Noise static-key fingerprint and its node-local
+/// session id.
+///
+/// Both inputs are length-prefixed so `("ab", "c")` and `("a", "bc")` hash
+/// differently; the domain prefix separates this digest from every other
+/// SHA-256 use in the protocol.
+pub fn derive_hub_session_id(node_fingerprint: &str, local_session_id: &str) -> String {
+    let fp_len =
+        u32::try_from(node_fingerprint.len()).expect("node fingerprint length fits in u32");
+    let sid_len =
+        u32::try_from(local_session_id.len()).expect("local session id length fits in u32");
+    let mut input = Vec::with_capacity(
+        HUB_SESSION_ID_DOMAIN.len() + 8 + node_fingerprint.len() + local_session_id.len(),
+    );
+    input.extend_from_slice(HUB_SESSION_ID_DOMAIN);
+    input.extend_from_slice(&fp_len.to_be_bytes());
+    input.extend_from_slice(node_fingerprint.as_bytes());
+    input.extend_from_slice(&sid_len.to_be_bytes());
+    input.extend_from_slice(local_session_id.as_bytes());
+    format!("hs_{}", hrdr_llm::sha256_hex(&input))
+}
+
 /// Public session snapshot returned by `GET /api/sessions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubSessionSummary {
+    /// Collision-free hub identifier (`hs_<64 hex>`) used by every
+    /// `/api/sessions/:hub_session_id/...` route.
+    pub hub_session_id: String,
+    /// Node-local session slug (not a routing identifier).
     pub session_id: String,
+    /// Authenticated Noise static-key fingerprint (`sha256:<hex>`) of the node.
+    pub node_fingerprint: String,
     pub session_name: String,
     pub machine: String,
     pub cwd: String,
@@ -182,7 +214,7 @@ pub struct HubSessionSummary {
     pub event_count: usize,
 }
 
-/// Response returned by command dispatch endpoints (`POST /api/sessions/:id/...`).
+/// Response returned by command dispatch endpoints (`POST /api/sessions/:hub_session_id/...`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubCommandAckResponse {
     pub request_id: String,
@@ -191,9 +223,9 @@ pub struct HubCommandAckResponse {
 }
 
 struct HubSessionRecord {
-    registration: HubSessionRegistration,
-    #[allow(dead_code)]
+    hub_session_id: String,
     node_fingerprint: String,
+    registration: HubSessionRegistration,
     connected: bool,
     last_seen_ts: u64,
     connection_id: u64,
@@ -205,7 +237,9 @@ struct HubSessionRecord {
 impl HubSessionRecord {
     fn summary(&self) -> HubSessionSummary {
         HubSessionSummary {
+            hub_session_id: self.hub_session_id.clone(),
             session_id: self.registration.session_id.clone(),
+            node_fingerprint: self.node_fingerprint.clone(),
             session_name: self.registration.session_name.clone(),
             machine: self.registration.machine.clone(),
             cwd: self.registration.cwd.clone(),
@@ -242,10 +276,16 @@ impl HubServerState {
         node_fingerprint: &str,
         connection_id: u64,
         command_tx: mpsc::UnboundedSender<SignedHubCommand>,
-    ) {
+    ) -> Option<String> {
         let now = unix_now_secs();
+        let hub_session_id = derive_hub_session_id(node_fingerprint, &reg.session_id);
         let mut sessions = self.sessions.lock().unwrap();
-        if let Some(existing) = sessions.get_mut(&reg.session_id) {
+        if let Some(existing) = sessions.get_mut(&hub_session_id) {
+            // `connection_id` is monotonic: a superseded connection must not
+            // reclaim a record from the connection that replaced it.
+            if connection_id < existing.connection_id {
+                return None;
+            }
             existing.registration = reg;
             existing.node_fingerprint = node_fingerprint.to_string();
             existing.connected = true;
@@ -254,12 +294,12 @@ impl HubServerState {
             existing.command_tx = Some(command_tx);
         } else {
             let (events_tx, _) = broadcast::channel(HUB_BROADCAST_CAPACITY);
-            let session_id = reg.session_id.clone();
             sessions.insert(
-                session_id,
+                hub_session_id.clone(),
                 HubSessionRecord {
-                    registration: reg,
+                    hub_session_id: hub_session_id.clone(),
                     node_fingerprint: node_fingerprint.to_string(),
+                    registration: reg,
                     connected: true,
                     last_seen_ts: now,
                     connection_id,
@@ -269,11 +309,12 @@ impl HubServerState {
                 },
             );
         }
+        Some(hub_session_id)
     }
 
-    fn record_heartbeat(&self, session_id: &str, run_state: HubRunState, connection_id: u64) {
+    fn record_heartbeat(&self, hub_session_id: &str, run_state: HubRunState, connection_id: u64) {
         let mut sessions = self.sessions.lock().unwrap();
-        if let Some(record) = sessions.get_mut(session_id)
+        if let Some(record) = sessions.get_mut(hub_session_id)
             && record.connection_id == connection_id
         {
             record.registration.run_state = run_state;
@@ -281,10 +322,11 @@ impl HubServerState {
         }
     }
 
-    fn record_event(&self, env: HubEventEnvelope, connection_id: u64) {
+    fn record_event(&self, env: HubEventEnvelope, hub_session_id: &str, connection_id: u64) {
         let mut sessions = self.sessions.lock().unwrap();
-        if let Some(record) = sessions.get_mut(&env.session_id)
+        if let Some(record) = sessions.get_mut(hub_session_id)
             && record.connection_id == connection_id
+            && record.registration.session_id == env.session_id
         {
             record.last_seen_ts = unix_now_secs();
             if let HubEvent::StatusUpdate { run_state, .. } = &env.event {
@@ -327,10 +369,10 @@ impl HubServerState {
         }
     }
 
-    fn mark_connection_offline(&self, session_id: &str, connection_id: u64) {
+    fn mark_connection_offline(&self, hub_session_id: &str, connection_id: u64) {
         {
             let mut sessions = self.sessions.lock().unwrap();
-            if let Some(record) = sessions.get_mut(session_id)
+            if let Some(record) = sessions.get_mut(hub_session_id)
                 && record.connection_id == connection_id
             {
                 record.connected = false;
@@ -354,7 +396,7 @@ impl HubServerState {
             b.connected
                 .cmp(&a.connected)
                 .then_with(|| b.last_seen_ts.cmp(&a.last_seen_ts))
-                .then_with(|| a.session_id.cmp(&b.session_id))
+                .then_with(|| a.hub_session_id.cmp(&b.hub_session_id))
         });
         summaries
     }
@@ -597,7 +639,7 @@ async fn handle_node_connection(
         }
     })));
 
-    let mut active_session_id: Option<String> = None;
+    let mut active_session: Option<(String, String)> = None; // (hub_session_id, local_session_id)
 
     loop {
         let frame = tokio::select! {
@@ -618,24 +660,35 @@ async fn handle_node_connection(
                 if reg.session_id.trim().is_empty() {
                     continue;
                 }
-                let sid = reg.session_id.clone();
-                if let Some(prev_sid) = active_session_id.as_deref()
-                    && prev_sid != sid
+                let local_session_id = reg.session_id.clone();
+                if let Some(registered_hub_id) =
+                    state.register_session(reg, &node_fingerprint, connection_id, cmd_tx.clone())
                 {
-                    state.mark_connection_offline(prev_sid, connection_id);
+                    if let Some((prev_hub_id, _)) = active_session.as_ref()
+                        && prev_hub_id != &registered_hub_id
+                    {
+                        state.mark_connection_offline(prev_hub_id, connection_id);
+                    }
+                    active_session = Some((registered_hub_id, local_session_id));
                 }
-                state.register_session(reg, &node_fingerprint, connection_id, cmd_tx.clone());
-                active_session_id = Some(sid);
             }
             HubFrame::Heartbeat {
                 session_id,
                 run_state,
                 ts: _,
             } => {
-                state.record_heartbeat(&session_id, run_state, connection_id);
+                if let Some((hub_session_id, local_session_id)) = active_session.as_ref()
+                    && local_session_id == &session_id
+                {
+                    state.record_heartbeat(hub_session_id, run_state, connection_id);
+                }
             }
             HubFrame::Event(env) => {
-                state.record_event(env, connection_id);
+                if let Some((hub_session_id, local_session_id)) = active_session.as_ref()
+                    && local_session_id == &env.session_id
+                {
+                    state.record_event(env, hub_session_id, connection_id);
+                }
             }
             HubFrame::CommandAck {
                 request_id,
@@ -651,8 +704,8 @@ async fn handle_node_connection(
     }
 
     drop(writer_guard);
-    if let Some(sid) = active_session_id {
-        state.mark_connection_offline(&sid, connection_id);
+    if let Some((hub_session_id, _)) = active_session {
+        state.mark_connection_offline(&hub_session_id, connection_id);
     }
 }
 
@@ -716,20 +769,20 @@ enum Route {
     Health,
     Sessions,
     SessionStream {
-        session_id: String,
+        hub_session_id: String,
     },
     SessionPrompt {
-        session_id: String,
+        hub_session_id: String,
     },
     SessionCancel {
-        session_id: String,
+        hub_session_id: String,
     },
     SessionAsk {
-        session_id: String,
+        hub_session_id: String,
         request_id: String,
     },
     SessionApproval {
-        session_id: String,
+        hub_session_id: String,
         request_id: String,
     },
 }
@@ -753,23 +806,23 @@ fn match_route(path: &str) -> Result<Option<Route>, ()> {
     let segments: Vec<&str> = rest.split('/').collect();
     match segments.as_slice() {
         [raw_id, "stream"] if !raw_id.is_empty() => Ok(Some(Route::SessionStream {
-            session_id: percent_decode(raw_id)?,
+            hub_session_id: percent_decode(raw_id)?,
         })),
         [raw_id, "prompt"] if !raw_id.is_empty() => Ok(Some(Route::SessionPrompt {
-            session_id: percent_decode(raw_id)?,
+            hub_session_id: percent_decode(raw_id)?,
         })),
         [raw_id, "cancel"] if !raw_id.is_empty() => Ok(Some(Route::SessionCancel {
-            session_id: percent_decode(raw_id)?,
+            hub_session_id: percent_decode(raw_id)?,
         })),
         [raw_id, "ask", raw_req] if !raw_id.is_empty() && !raw_req.is_empty() => {
             Ok(Some(Route::SessionAsk {
-                session_id: percent_decode(raw_id)?,
+                hub_session_id: percent_decode(raw_id)?,
                 request_id: percent_decode(raw_req)?,
             }))
         }
         [raw_id, "approval", raw_req] if !raw_id.is_empty() && !raw_req.is_empty() => {
             Ok(Some(Route::SessionApproval {
-                session_id: percent_decode(raw_id)?,
+                hub_session_id: percent_decode(raw_id)?,
                 request_id: percent_decode(raw_req)?,
             }))
         }
@@ -1034,10 +1087,10 @@ async fn handle_http_connection(
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
             send_json_response(&mut stream, 200, "OK", &value).await
         }
-        Route::SessionStream { session_id } => {
-            serve_sse_stream(&mut stream, &state, &session_id, shutdown_rx).await
+        Route::SessionStream { hub_session_id } => {
+            serve_sse_stream(&mut stream, &state, &hub_session_id, shutdown_rx).await
         }
-        Route::SessionPrompt { session_id } => {
+        Route::SessionPrompt { hub_session_id } => {
             let req: PromptRequest = match serde_json::from_slice(&body) {
                 Ok(r) => r,
                 Err(err) => {
@@ -1059,13 +1112,13 @@ async fn handle_http_connection(
             } else {
                 HubCommand::Prompt { text: req.text }
             };
-            dispatch_http_command(&mut stream, &state, &session_id, cmd).await
+            dispatch_http_command(&mut stream, &state, &hub_session_id, cmd).await
         }
-        Route::SessionCancel { session_id } => {
-            dispatch_http_command(&mut stream, &state, &session_id, HubCommand::Cancel).await
+        Route::SessionCancel { hub_session_id } => {
+            dispatch_http_command(&mut stream, &state, &hub_session_id, HubCommand::Cancel).await
         }
         Route::SessionAsk {
-            session_id,
+            hub_session_id,
             request_id,
         } => {
             let req: AskReplyRequest = match serde_json::from_slice(&body) {
@@ -1085,10 +1138,10 @@ async fn handle_http_connection(
                 option: req.option,
                 chat_about_it: req.chat_about_it,
             };
-            dispatch_http_command(&mut stream, &state, &session_id, cmd).await
+            dispatch_http_command(&mut stream, &state, &hub_session_id, cmd).await
         }
         Route::SessionApproval {
-            session_id,
+            hub_session_id,
             request_id,
         } => {
             let req: ApprovalReplyRequest = match serde_json::from_slice(&body) {
@@ -1107,7 +1160,7 @@ async fn handle_http_connection(
                 request_id,
                 approved: req.approved,
             };
-            dispatch_http_command(&mut stream, &state, &session_id, cmd).await
+            dispatch_http_command(&mut stream, &state, &hub_session_id, cmd).await
         }
     }
 }
@@ -1115,14 +1168,14 @@ async fn handle_http_connection(
 async fn serve_sse_stream(
     stream: &mut TcpStream,
     state: &HubServerState,
-    session_id: &str,
+    hub_session_id: &str,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> io::Result<()> {
     // Subscribe BEFORE snapshotting the replay ring buffer so no live event is
     // missed in the gap between replay and broadcast streaming.
     let snapshot_and_rx = {
         let sessions = state.sessions.lock().unwrap();
-        sessions.get(session_id).map(|record| {
+        sessions.get(hub_session_id).map(|record| {
             let rx = record.events_tx.subscribe();
             let snapshot: Vec<HubEventEnvelope> = record.replay.iter().cloned().collect();
             (snapshot, rx)
@@ -1198,33 +1251,38 @@ async fn write_sse_event(stream: &mut TcpStream, env: &HubEventEnvelope) -> io::
 async fn dispatch_http_command(
     stream: &mut TcpStream,
     state: &HubServerState,
-    session_id: &str,
+    hub_session_id: &str,
     command: HubCommand,
 ) -> io::Result<()> {
     let target = {
         let sessions = state.sessions.lock().unwrap();
-        match sessions.get(session_id) {
+        match sessions.get(hub_session_id) {
             None => Err((404, "Not Found", "session not found")),
             Some(record) if !record.connected => Err((409, "Conflict", "session is offline")),
             Some(record) => match record.command_tx.clone() {
-                Some(tx) => Ok((tx, record.connection_id)),
+                Some(tx) => Ok((
+                    tx,
+                    record.connection_id,
+                    record.registration.session_id.clone(),
+                )),
                 None => Err((409, "Conflict", "session is offline")),
             },
         }
     };
-    let (cmd_tx, connection_id) = match target {
-        Ok(pair) => pair,
+    let (cmd_tx, connection_id, local_session_id) = match target {
+        Ok(triple) => triple,
         Err((status, reason, message)) => {
             return send_json_error(stream, status, reason, message).await;
         }
     };
 
     let request_id = generate_request_id();
+    // Nodes verify `SignedHubCommand::session_id` against their own local slug.
     let signed = SignedHubCommand::new_signed(
         &state.install_key,
         request_id.clone(),
         unix_now_secs(),
-        session_id.to_string(),
+        local_session_id,
         command,
     );
 
@@ -1427,7 +1485,8 @@ mod tests {
     use tokio::time::sleep;
 
     use super::*;
-    use crate::hub::client::{HubClient, HubClientConfig, HubConnectionStatus};
+    use crate::hub::client::{HubClient, HubClientConfig, HubClientHandle, HubConnectionStatus};
+    use crate::hub::protocol::{HubNoiseStream, noise_connect_to_hub};
 
     fn http_client() -> reqwest::Client {
         reqwest::Client::builder()
@@ -1438,6 +1497,143 @@ mod tests {
 
     fn loopback_addr() -> SocketAddr {
         "127.0.0.1:0".parse().unwrap()
+    }
+
+    fn node_fingerprint(key: &InstallKey) -> String {
+        fingerprint_from_bytes(&key.noise_keypair().public)
+    }
+
+    async fn wait_until_connected(node: &HubClientHandle) {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if node.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("node should connect to hub");
+    }
+
+    async fn fetch_sessions(
+        http: &reqwest::Client,
+        base_url: &str,
+        token: &str,
+    ) -> Vec<HubSessionSummary> {
+        let resp = http
+            .get(format!("{base_url}/api/sessions"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("GET /api/sessions");
+        assert_eq!(resp.status().as_u16(), 200);
+        resp.json().await.expect("sessions json")
+    }
+
+    async fn wait_for_sessions<F>(
+        http: &reqwest::Client,
+        base_url: &str,
+        token: &str,
+        mut ready: F,
+    ) -> Vec<HubSessionSummary>
+    where
+        F: FnMut(&[HubSessionSummary]) -> bool,
+    {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let list = fetch_sessions(http, base_url, token).await;
+                if ready(&list) {
+                    break list;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("session list did not reach expected state")
+    }
+
+    async fn open_sse_stream(
+        addr: SocketAddr,
+        hub_session_id: &str,
+        token: &str,
+    ) -> tokio::io::BufReader<TcpStream> {
+        let mut sse_stream = TcpStream::connect(addr).await.expect("connect sse");
+        let sse_req = format!(
+            "GET /api/sessions/{hub_session_id}/stream?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        );
+        sse_stream
+            .write_all(sse_req.as_bytes())
+            .await
+            .expect("write sse request");
+        sse_stream.flush().await.expect("flush sse request");
+
+        let mut sse_reader = tokio::io::BufReader::new(sse_stream);
+        let mut status_line = String::new();
+        sse_reader
+            .read_line(&mut status_line)
+            .await
+            .expect("read status line");
+        assert!(status_line.starts_with("HTTP/1.1 200 OK"), "{status_line}");
+        let mut content_type = String::new();
+        loop {
+            let mut line = String::new();
+            sse_reader.read_line(&mut line).await.expect("read header");
+            if line == "\r\n" || line == "\n" || line.is_empty() {
+                break;
+            }
+            if line.to_ascii_lowercase().starts_with("content-type:") {
+                content_type = line;
+            }
+        }
+        assert!(
+            content_type.contains("text/event-stream"),
+            "expected text/event-stream, got {content_type:?}"
+        );
+        sse_reader
+    }
+
+    async fn read_next_sse_envelope(
+        reader: &mut tokio::io::BufReader<TcpStream>,
+    ) -> HubEventEnvelope {
+        let mut data_line = None;
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.expect("read sse line");
+            assert!(n > 0, "unexpected EOF on SSE stream");
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if let Some(json_str) = trimmed.strip_prefix("data: ") {
+                data_line = Some(json_str.to_string());
+            } else if trimmed.is_empty()
+                && let Some(raw) = data_line.take()
+            {
+                return serde_json::from_str(&raw).expect("valid HubEventEnvelope JSON");
+            }
+        }
+    }
+
+    async fn connect_raw_node(server: &HubServerHandle, key: &InstallKey) -> HubNoiseStream {
+        let stream = TcpStream::connect(server.node_addr())
+            .await
+            .expect("connect raw node");
+        let hub_noise_pk =
+            crate::messaging::peers::decode_noise_public_key(server.hub_noise_public_key_b64())
+                .expect("decode hub noise public key");
+        noise_connect_to_hub(
+            stream,
+            &key.noise_keypair(),
+            &hub_noise_pk,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("open raw node noise stream")
+    }
+
+    async fn write_frame(stream: &mut HubNoiseStream, frame: &HubFrame) {
+        stream
+            .write_frame(frame, Duration::from_secs(5))
+            .await
+            .expect("write hub frame");
     }
 
     fn sample_registration(session_id: &str) -> HubSessionRegistration {
@@ -1458,6 +1654,8 @@ mod tests {
     {
         let hub_key = InstallKey::generate();
         let node_key = InstallKey::generate();
+        let expected_node_fp = node_fingerprint(&node_key);
+        let expected_hub_id = derive_hub_session_id(&expected_node_fp, "sess-e2e");
         let token = generate_hub_bearer_token();
 
         let server = HubServer::start(
@@ -1524,67 +1722,18 @@ mod tests {
         .expect("registered session should appear in /api/sessions");
 
         assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "sess-e2e");
+        assert_eq!(sessions[0].hub_session_id, expected_hub_id);
+        assert_eq!(sessions[0].node_fingerprint, expected_node_fp);
         assert_eq!(sessions[0].machine, "devbox");
         assert_eq!(sessions[0].run_state, HubRunState::Idle);
         assert_eq!(sessions[0].event_count, 1);
+        let hub_session_id = sessions[0].hub_session_id.clone();
 
         // Open raw TCP SSE stream using `?token=` query auth (just like browser EventSource).
-        let mut sse_stream = TcpStream::connect(server.http_addr())
-            .await
-            .expect("connect sse");
-        let sse_req = format!(
-            "GET /api/sessions/sess-e2e/stream?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-        );
-        sse_stream
-            .write_all(sse_req.as_bytes())
-            .await
-            .expect("write sse request");
-        sse_stream.flush().await.expect("flush sse request");
-
-        let mut sse_reader = tokio::io::BufReader::new(sse_stream);
-        // Read response status + headers.
-        let mut status_line = String::new();
-        sse_reader
-            .read_line(&mut status_line)
-            .await
-            .expect("read status line");
-        assert!(status_line.starts_with("HTTP/1.1 200 OK"), "{status_line}");
-        let mut content_type = String::new();
-        loop {
-            let mut line = String::new();
-            sse_reader.read_line(&mut line).await.expect("read header");
-            if line == "\r\n" || line == "\n" || line.is_empty() {
-                break;
-            }
-            if line.to_ascii_lowercase().starts_with("content-type:") {
-                content_type = line;
-            }
-        }
-        assert!(
-            content_type.contains("text/event-stream"),
-            "expected text/event-stream, got {content_type:?}"
-        );
+        let mut sse_reader = open_sse_stream(server.http_addr(), &hub_session_id, &token).await;
 
         // Read first SSE event (replayed seq 1).
-        async fn read_next_sse_envelope(
-            reader: &mut tokio::io::BufReader<TcpStream>,
-        ) -> HubEventEnvelope {
-            let mut data_line = None;
-            loop {
-                let mut line = String::new();
-                let n = reader.read_line(&mut line).await.expect("read sse line");
-                assert!(n > 0, "unexpected EOF on SSE stream");
-                let trimmed = line.trim_end_matches(['\r', '\n']);
-                if let Some(json_str) = trimmed.strip_prefix("data: ") {
-                    data_line = Some(json_str.to_string());
-                } else if trimmed.is_empty()
-                    && let Some(raw) = data_line.take()
-                {
-                    return serde_json::from_str(&raw).expect("valid HubEventEnvelope JSON");
-                }
-            }
-        }
-
         let replayed = timeout(
             Duration::from_secs(5),
             read_next_sse_envelope(&mut sse_reader),
@@ -1592,6 +1741,7 @@ mod tests {
         .await
         .expect("receive replayed SSE event");
         assert_eq!(replayed.seq, 1);
+        assert_eq!(replayed.session_id, "sess-e2e");
         assert_eq!(
             replayed.event,
             HubEvent::TextDelta {
@@ -1617,9 +1767,9 @@ mod tests {
             }
         );
 
-        // Dispatch POST /api/sessions/sess-e2e/prompt -> verified command + 200 OK ack.
+        // Dispatch POST /api/sessions/:hub_session_id/prompt -> verified command + 200 OK ack.
         let prompt_resp = http
-            .post(format!("{base_url}/api/sessions/sess-e2e/prompt"))
+            .post(format!("{base_url}/api/sessions/{hub_session_id}/prompt"))
             .header("Authorization", format!("Bearer {token}"))
             .json(&json!({ "text": "run cargo test", "steer": false }))
             .send()
@@ -1635,6 +1785,7 @@ mod tests {
             .expect("node receives prompt command")
             .expect("command channel open");
         assert_eq!(received_prompt.request_id, prompt_ack.request_id);
+        assert_eq!(received_prompt.session_id, "sess-e2e");
         assert_eq!(
             received_prompt.command,
             HubCommand::Prompt {
@@ -1642,9 +1793,9 @@ mod tests {
             }
         );
 
-        // Dispatch POST /api/sessions/sess-e2e/cancel -> verified command + 200 OK ack.
+        // Dispatch POST /api/sessions/:hub_session_id/cancel -> verified command + 200 OK ack.
         let cancel_resp = http
-            .post(format!("{base_url}/api/sessions/sess-e2e/cancel"))
+            .post(format!("{base_url}/api/sessions/{hub_session_id}/cancel"))
             .header("Authorization", format!("Bearer {token}"))
             .send()
             .await
@@ -1658,6 +1809,7 @@ mod tests {
             .expect("node receives cancel command")
             .expect("command channel open");
         assert_eq!(received_cancel.request_id, cancel_ack.request_id);
+        assert_eq!(received_cancel.session_id, "sess-e2e");
         assert_eq!(received_cancel.command, HubCommand::Cancel);
 
         // Disconnect the node and verify the session stays visible as `offline`
@@ -1687,18 +1839,29 @@ mod tests {
 
         assert_eq!(offline_sessions.len(), 1);
         assert_eq!(offline_sessions[0].session_id, "sess-e2e");
+        assert_eq!(offline_sessions[0].hub_session_id, expected_hub_id);
+        assert_eq!(offline_sessions[0].node_fingerprint, expected_node_fp);
         assert!(!offline_sessions[0].connected);
         assert_eq!(offline_sessions[0].run_state, HubRunState::Offline);
         assert_eq!(offline_sessions[0].event_count, 2);
 
         let conflict_resp = http
-            .post(format!("{base_url}/api/sessions/sess-e2e/prompt"))
+            .post(format!("{base_url}/api/sessions/{hub_session_id}/prompt"))
             .header("Authorization", format!("Bearer {token}"))
             .json(&json!({ "text": "still there?", "steer": false }))
             .send()
             .await
             .expect("POST prompt to offline session");
         assert_eq!(conflict_resp.status().as_u16(), 409);
+
+        // The node-local slug is not a routing identifier anymore.
+        let local_id_resp = http
+            .post(format!("{base_url}/api/sessions/sess-e2e/cancel"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("POST cancel to local session id");
+        assert_eq!(local_id_resp.status().as_u16(), 404);
 
         let missing_resp = http
             .post(format!("{base_url}/api/sessions/unknown-session/cancel"))
@@ -1869,7 +2032,7 @@ mod tests {
             loopback_addr(),
             HubHttpAuth::Bearer(token.clone()),
         );
-        cfg.allowed_node_fingerprints = Some(HashSet::from([allowed_fp]));
+        cfg.allowed_node_fingerprints = Some(HashSet::from([allowed_fp.clone()]));
 
         let server = HubServer::start(hub_key, cfg)
             .await
@@ -1930,6 +2093,11 @@ mod tests {
         let sessions: Vec<HubSessionSummary> = resp.json().await.expect("sessions json");
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].session_id, "sess-allowed");
+        assert_eq!(sessions[0].node_fingerprint, allowed_fp);
+        assert_eq!(
+            sessions[0].hub_session_id,
+            derive_hub_session_id(&allowed_fp, "sess-allowed")
+        );
     }
 
     #[tokio::test]
@@ -2011,5 +2179,782 @@ mod tests {
             .await
             .expect("POST /");
         assert_eq!(post_root.status().as_u16(), 405);
+    }
+
+    #[test]
+    fn derive_hub_session_id_is_deterministic_and_domain_separated() {
+        let fp = format!("sha256:{}", "a".repeat(64));
+        let id = derive_hub_session_id(&fp, "sess-e2e");
+        assert_eq!(
+            id,
+            "hs_4a12498335a4bc2572f9b647f510214d46b2dbb1300d0436e66b726f052e1dce"
+        );
+        assert_eq!(id.len(), 67);
+        assert!(
+            id.strip_prefix("hs_").is_some_and(|hex| hex.len() == 64
+                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        );
+        assert_eq!(id, derive_hub_session_id(&fp, "sess-e2e"));
+        // Length prefixes keep concatenated inputs unambiguous.
+        assert_ne!(
+            derive_hub_session_id("ab", "c"),
+            derive_hub_session_id("a", "bc")
+        );
+        assert_ne!(
+            derive_hub_session_id(&fp, "sess-e2e"),
+            derive_hub_session_id(&fp, "sess-e2f")
+        );
+        assert_ne!(
+            derive_hub_session_id(&fp, "sess-e2e"),
+            derive_hub_session_id(&format!("sha256:{}", "b".repeat(64)), "sess-e2e")
+        );
+    }
+
+    #[tokio::test]
+    async fn hub_server_keeps_same_local_slug_sessions_from_two_nodes_distinct() {
+        let hub_key = InstallKey::generate();
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start hub server");
+        let client_cfg = HubClientConfig {
+            addr: server.node_addr().to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+
+        let node_a_key = InstallKey::generate();
+        let node_b_key = InstallKey::generate();
+        let fp_a = node_fingerprint(&node_a_key);
+        let fp_b = node_fingerprint(&node_b_key);
+        assert_ne!(fp_a, fp_b);
+        let hub_a = derive_hub_session_id(&fp_a, "same-slug");
+        let hub_b = derive_hub_session_id(&fp_b, "same-slug");
+        assert_ne!(hub_a, hub_b);
+
+        let mut node_a = HubClient::start(
+            node_a_key,
+            client_cfg.clone(),
+            sample_registration("same-slug"),
+        );
+        let mut node_b = HubClient::start(node_b_key, client_cfg, sample_registration("same-slug"));
+        wait_until_connected(&node_a).await;
+        wait_until_connected(&node_b).await;
+
+        node_a.send_event(HubEvent::TextDelta {
+            text: "from node a".to_string(),
+        });
+        node_b.send_event(HubEvent::TextDelta {
+            text: "from node b".to_string(),
+        });
+
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        let sessions = wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 2 && list.iter().all(|s| s.connected && s.event_count == 1)
+        })
+        .await;
+        let session_a = sessions
+            .iter()
+            .find(|s| s.hub_session_id == hub_a)
+            .expect("node a session present");
+        let session_b = sessions
+            .iter()
+            .find(|s| s.hub_session_id == hub_b)
+            .expect("node b session present");
+        assert_eq!(session_a.session_id, "same-slug");
+        assert_eq!(session_b.session_id, "same-slug");
+        assert_eq!(session_a.node_fingerprint, fp_a);
+        assert_eq!(session_b.node_fingerprint, fp_b);
+        assert_eq!(session_a.event_count, 1);
+        assert_eq!(session_b.event_count, 1);
+
+        // SSE on node A's hub id replays only node A's event.
+        let mut sse_a = open_sse_stream(server.http_addr(), &hub_a, &token).await;
+        let replayed = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut sse_a))
+            .await
+            .expect("receive node a replay");
+        assert_eq!(replayed.seq, 1);
+        assert_eq!(replayed.session_id, "same-slug");
+        assert_eq!(
+            replayed.event,
+            HubEvent::TextDelta {
+                text: "from node a".to_string()
+            }
+        );
+        drop(sse_a);
+
+        // Prompt routed by hub id reaches only node A.
+        let prompt_resp = http
+            .post(format!("{base_url}/api/sessions/{hub_a}/prompt"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "for node a", "steer": false }))
+            .send()
+            .await
+            .expect("POST prompt to node a");
+        assert_eq!(prompt_resp.status().as_u16(), 200);
+        let cmd_a = timeout(Duration::from_secs(5), node_a.recv_command())
+            .await
+            .expect("node a receives command")
+            .expect("node a command channel open");
+        assert_eq!(cmd_a.session_id, "same-slug");
+        assert_eq!(
+            cmd_a.command,
+            HubCommand::Prompt {
+                text: "for node a".to_string()
+            }
+        );
+        assert!(
+            timeout(Duration::from_millis(200), node_b.recv_command())
+                .await
+                .is_err(),
+            "node b must not receive node a's command"
+        );
+
+        // Cancel routed by hub id reaches only node B.
+        let cancel_resp = http
+            .post(format!("{base_url}/api/sessions/{hub_b}/cancel"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("POST cancel to node b");
+        assert_eq!(cancel_resp.status().as_u16(), 200);
+        let cmd_b = timeout(Duration::from_secs(5), node_b.recv_command())
+            .await
+            .expect("node b receives command")
+            .expect("node b command channel open");
+        assert_eq!(cmd_b.session_id, "same-slug");
+        assert_eq!(cmd_b.command, HubCommand::Cancel);
+        assert!(
+            timeout(Duration::from_millis(200), node_a.recv_command())
+                .await
+                .is_err(),
+            "node a must not receive node b's command"
+        );
+
+        // The node-local slug is rejected as a route identifier.
+        let local_resp = http
+            .post(format!("{base_url}/api/sessions/same-slug/cancel"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("POST cancel to local slug");
+        assert_eq!(local_resp.status().as_u16(), 404);
+
+        // Disconnecting node A keeps both collision-free records distinct.
+        drop(node_a);
+        let after = wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 2
+                && list
+                    .iter()
+                    .any(|s| s.hub_session_id == hub_a && !s.connected)
+                && list
+                    .iter()
+                    .any(|s| s.hub_session_id == hub_b && s.connected)
+        })
+        .await;
+        let offline_a = after
+            .iter()
+            .find(|s| s.hub_session_id == hub_a)
+            .expect("node a record remains offline");
+        let online_b = after
+            .iter()
+            .find(|s| s.hub_session_id == hub_b)
+            .expect("node b record remains online");
+        assert_eq!(offline_a.session_id, "same-slug");
+        assert_eq!(offline_a.node_fingerprint, fp_a);
+        assert_eq!(offline_a.run_state, HubRunState::Offline);
+        assert_eq!(offline_a.event_count, 1);
+        assert_eq!(online_b.session_id, "same-slug");
+        assert_eq!(online_b.node_fingerprint, fp_b);
+        assert_eq!(online_b.run_state, HubRunState::Idle);
+        assert_eq!(online_b.event_count, 1);
+        let _ = node_b;
+    }
+
+    #[tokio::test]
+    async fn hub_server_keeps_hub_session_id_stable_across_reconnect_and_takeover() {
+        let hub_key = InstallKey::generate();
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start hub server");
+        let client_cfg = HubClientConfig {
+            addr: server.node_addr().to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+        let seed = [0x5a; 32];
+        let expected_fp = node_fingerprint(&InstallKey::from_bytes(&seed));
+        let expected_hub_id = derive_hub_session_id(&expected_fp, "sess-stable");
+
+        let first = HubClient::start(
+            InstallKey::from_bytes(&seed),
+            client_cfg.clone(),
+            sample_registration("sess-stable"),
+        );
+        wait_until_connected(&first).await;
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        let sessions = wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == expected_hub_id
+        })
+        .await;
+        assert_eq!(sessions[0].session_id, "sess-stable");
+        assert_eq!(sessions[0].node_fingerprint, expected_fp);
+
+        // A reconnect with the same key and slug reuses the same hub identity.
+        drop(first);
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && !list[0].connected && list[0].hub_session_id == expected_hub_id
+        })
+        .await;
+        let mut reconnected = HubClient::start(
+            InstallKey::from_bytes(&seed),
+            client_cfg.clone(),
+            sample_registration("sess-stable"),
+        );
+        wait_until_connected(&reconnected).await;
+        let sessions = wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == expected_hub_id
+        })
+        .await;
+        assert_eq!(sessions[0].session_id, "sess-stable");
+
+        let prompt_resp = http
+            .post(format!("{base_url}/api/sessions/{expected_hub_id}/prompt"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "after reconnect", "steer": false }))
+            .send()
+            .await
+            .expect("POST prompt after reconnect");
+        assert_eq!(prompt_resp.status().as_u16(), 200);
+        let cmd = timeout(Duration::from_secs(5), reconnected.recv_command())
+            .await
+            .expect("reconnected node receives command")
+            .expect("command channel open");
+        assert_eq!(cmd.session_id, "sess-stable");
+        assert_eq!(
+            cmd.command,
+            HubCommand::Prompt {
+                text: "after reconnect".to_string()
+            }
+        );
+
+        // A replacement connection with the same key and slug takes over the hub record.
+        let mut replacement = HubClient::start(
+            InstallKey::from_bytes(&seed),
+            client_cfg,
+            sample_registration("sess-stable"),
+        );
+        wait_until_connected(&replacement).await;
+        let mut got_takeover = None;
+        for _ in 0..50 {
+            let resp = http
+                .post(format!("{base_url}/api/sessions/{expected_hub_id}/prompt"))
+                .header("Authorization", format!("Bearer {token}"))
+                .json(&json!({ "text": "takeover", "steer": false }))
+                .send()
+                .await
+                .expect("POST takeover prompt");
+            if resp.status().as_u16() == 200
+                && let Ok(Some(cmd)) =
+                    timeout(Duration::from_millis(200), replacement.recv_command()).await
+                && matches!(&cmd.command, HubCommand::Prompt { text } if text == "takeover")
+            {
+                got_takeover = Some(cmd);
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        let takeover_cmd = got_takeover.expect("replacement connection should receive commands");
+        assert_eq!(takeover_cmd.session_id, "sess-stable");
+
+        // Dropping the older connection must not mark the replacement's record offline.
+        drop(reconnected);
+        sleep(Duration::from_millis(150)).await;
+        let sessions = wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == expected_hub_id
+        })
+        .await;
+        assert_eq!(sessions[0].session_id, "sess-stable");
+        assert_eq!(sessions[0].node_fingerprint, expected_fp);
+
+        let prompt_resp = http
+            .post(format!("{base_url}/api/sessions/{expected_hub_id}/prompt"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "after old drop", "steer": false }))
+            .send()
+            .await
+            .expect("POST prompt after old connection drop");
+        assert_eq!(prompt_resp.status().as_u16(), 200);
+        let cmd = timeout(Duration::from_secs(5), replacement.recv_command())
+            .await
+            .expect("replacement node receives command")
+            .expect("command channel open");
+        assert_eq!(cmd.session_id, "sess-stable");
+        assert_eq!(
+            cmd.command,
+            HubCommand::Prompt {
+                text: "after old drop".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn superseded_connection_cannot_take_over_a_record_or_mutate_it() {
+        let key = InstallKey::generate();
+        let fp = fingerprint_from_bytes(&key.noise_keypair().public);
+        let noise_keypair = key.noise_keypair();
+        let state = HubServerState {
+            install_key: key,
+            hub_noise_keypair: noise_keypair,
+            http_auth: HubHttpAuth::Bearer("tok".to_string()),
+            allowed_node_fingerprints: None,
+            sessions: Mutex::new(HashMap::new()),
+            pending_acks: Mutex::new(HashMap::new()),
+            next_connection_id: AtomicU64::new(1),
+        };
+        let hub_id = derive_hub_session_id(&fp, "same-slug");
+        let (tx_newer, mut rx_newer) = mpsc::unbounded_channel::<SignedHubCommand>();
+        let (tx_older, mut rx_older) = mpsc::unbounded_channel::<SignedHubCommand>();
+
+        assert_eq!(
+            state.register_session(sample_registration("same-slug"), &fp, 2, tx_newer),
+            Some(hub_id.clone())
+        );
+        // A superseded connection's delayed Register is ignored outright.
+        assert_eq!(
+            state.register_session(sample_registration("same-slug"), &fp, 1, tx_older),
+            None
+        );
+
+        // Equal connection_id (re-registration/update) is allowed.
+        let (tx_updated, mut rx_updated) = mpsc::unbounded_channel::<SignedHubCommand>();
+        let mut updated = sample_registration("same-slug");
+        updated.session_name = "renamed".to_string();
+        assert_eq!(
+            state.register_session(updated, &fp, 2, tx_updated),
+            Some(hub_id.clone())
+        );
+
+        // Stale connection heartbeat, event, and disconnect are all ignored.
+        state.record_heartbeat(&hub_id, HubRunState::Running, 1);
+        state.record_event(
+            HubEventEnvelope {
+                seq: 1,
+                ts: unix_now_secs(),
+                session_id: "same-slug".to_string(),
+                event: HubEvent::TextDelta {
+                    text: "stale".to_string(),
+                },
+            },
+            &hub_id,
+            1,
+        );
+        state.mark_connection_offline(&hub_id, 1);
+
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let record = sessions.get(&hub_id).expect("record exists");
+            assert_eq!(record.connection_id, 2);
+            assert!(record.connected);
+            assert_eq!(record.registration.session_name, "renamed");
+            assert_eq!(record.registration.run_state, HubRunState::Idle);
+            assert_eq!(record.replay.len(), 0);
+            record
+                .command_tx
+                .as_ref()
+                .expect("command channel")
+                .send(SignedHubCommand::new_signed(
+                    &state.install_key,
+                    "req-1",
+                    unix_now_secs(),
+                    "same-slug",
+                    HubCommand::Cancel,
+                ))
+                .expect("send command to active connection");
+        }
+        assert!(rx_updated.try_recv().is_ok());
+        assert!(rx_newer.try_recv().is_err());
+        assert!(rx_older.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn hub_server_ignores_frames_for_a_stale_local_session_after_switching() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let hub_a = derive_hub_session_id(&fp, "sess-a");
+        let hub_b = derive_hub_session_id(&fp, "sess-b");
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+
+        let mut raw = connect_raw_node(&server, &node_key).await;
+        write_frame(&mut raw, &HubFrame::Register(sample_registration("sess-a"))).await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_a
+        })
+        .await;
+
+        // Switch the connection's active session to B; A becomes an offline
+        // record whose connection_id still equals this connection's id.
+        write_frame(&mut raw, &HubFrame::Register(sample_registration("sess-b"))).await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 2
+                && list
+                    .iter()
+                    .any(|s| s.hub_session_id == hub_a && !s.connected)
+                && list
+                    .iter()
+                    .any(|s| s.hub_session_id == hub_b && s.connected)
+        })
+        .await;
+
+        let ts = unix_now_secs();
+        for stale_session in ["sess-a", "nonexistent"] {
+            write_frame(
+                &mut raw,
+                &HubFrame::Heartbeat {
+                    session_id: stale_session.to_string(),
+                    run_state: HubRunState::WaitingAsk,
+                    ts,
+                },
+            )
+            .await;
+            write_frame(
+                &mut raw,
+                &HubFrame::Event(HubEventEnvelope {
+                    seq: 1,
+                    ts,
+                    session_id: stale_session.to_string(),
+                    event: HubEvent::TextDelta {
+                        text: "stale".to_string(),
+                    },
+                }),
+            )
+            .await;
+        }
+        // Ordered after the stale frames on the same connection, so observing
+        // it proves they were processed and ignored.
+        write_frame(
+            &mut raw,
+            &HubFrame::Event(HubEventEnvelope {
+                seq: 1,
+                ts,
+                session_id: "sess-b".to_string(),
+                event: HubEvent::TextDelta {
+                    text: "matching".to_string(),
+                },
+            }),
+        )
+        .await;
+
+        let sessions = wait_for_sessions(&http, &base_url, &token, |list| {
+            list.iter()
+                .any(|s| s.hub_session_id == hub_b && s.event_count == 1)
+        })
+        .await;
+        let session_a = sessions
+            .iter()
+            .find(|s| s.hub_session_id == hub_a)
+            .expect("stale session A remains offline");
+        assert!(!session_a.connected);
+        assert_eq!(session_a.run_state, HubRunState::Offline);
+        assert_eq!(session_a.event_count, 0);
+        let session_b = sessions
+            .iter()
+            .find(|s| s.hub_session_id == hub_b)
+            .expect("active session B present");
+        assert!(session_b.connected);
+        assert_eq!(session_b.run_state, HubRunState::Idle);
+        assert_eq!(session_b.event_count, 1);
+
+        let mut sse_b = open_sse_stream(server.http_addr(), &hub_b, &token).await;
+        let replayed = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut sse_b))
+            .await
+            .expect("receive replay");
+        assert_eq!(replayed.seq, 1);
+        assert_eq!(replayed.session_id, "sess-b");
+        assert_eq!(
+            replayed.event,
+            HubEvent::TextDelta {
+                text: "matching".to_string()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn hub_server_rejected_register_leaves_owning_connection_session_online() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let hub_a = derive_hub_session_id(&fp, "sess-a");
+        let hub_b = derive_hub_session_id(&fp, "sess-b");
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+
+        // C1 owns session A; newer C2 owns session B (same node key).
+        let mut c1 = connect_raw_node(&server, &node_key).await;
+        write_frame(&mut c1, &HubFrame::Register(sample_registration("sess-a"))).await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_a
+        })
+        .await;
+        let mut c2 = connect_raw_node(&server, &node_key).await;
+        write_frame(&mut c2, &HubFrame::Register(sample_registration("sess-b"))).await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 2
+                && list
+                    .iter()
+                    .any(|s| s.hub_session_id == hub_b && s.connected)
+        })
+        .await;
+
+        // C1 tries to register B, which belongs to the newer C2 and is rejected.
+        // Frames sent after it on C1's connection stay ordered behind it.
+        write_frame(&mut c1, &HubFrame::Register(sample_registration("sess-b"))).await;
+        write_frame(
+            &mut c1,
+            &HubFrame::Heartbeat {
+                session_id: "sess-a".to_string(),
+                run_state: HubRunState::Running,
+                ts: unix_now_secs(),
+            },
+        )
+        .await;
+        write_frame(
+            &mut c1,
+            &HubFrame::Event(HubEventEnvelope {
+                seq: 1,
+                ts: unix_now_secs(),
+                session_id: "sess-a".to_string(),
+                event: HubEvent::TextDelta {
+                    text: "from c1 on a".to_string(),
+                },
+            }),
+        )
+        .await;
+
+        let sessions = wait_for_sessions(&http, &base_url, &token, |list| {
+            list.iter()
+                .any(|s| s.hub_session_id == hub_a && s.event_count == 1)
+        })
+        .await;
+        let session_a = sessions
+            .iter()
+            .find(|s| s.hub_session_id == hub_a)
+            .expect("session A present");
+        assert!(
+            session_a.connected,
+            "rejected register for B must not mark A offline"
+        );
+        assert_eq!(session_a.run_state, HubRunState::Running);
+        assert_eq!(session_a.event_count, 1);
+        let session_b = sessions
+            .iter()
+            .find(|s| s.hub_session_id == hub_b)
+            .expect("session B present");
+        assert!(session_b.connected);
+        assert_eq!(session_b.run_state, HubRunState::Idle);
+        assert_eq!(session_b.event_count, 0);
+    }
+
+    #[tokio::test]
+    async fn hub_server_ignores_superseded_connection_register_events_and_heartbeats() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let hub_id = derive_hub_session_id(&fp, "sess-takeover");
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+
+        // Older connection C1 registers the session.
+        let mut c1 = connect_raw_node(&server, &node_key).await;
+        write_frame(
+            &mut c1,
+            &HubFrame::Register(sample_registration("sess-takeover")),
+        )
+        .await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
+        })
+        .await;
+
+        // Newer connection C2 with the same node key and slug takes over.
+        let mut c2 = connect_raw_node(&server, &node_key).await;
+        write_frame(
+            &mut c2,
+            &HubFrame::Register(sample_registration("sess-takeover")),
+        )
+        .await;
+        let ts = unix_now_secs();
+        write_frame(
+            &mut c2,
+            &HubFrame::Event(HubEventEnvelope {
+                seq: 1,
+                ts,
+                session_id: "sess-takeover".to_string(),
+                event: HubEvent::TextDelta {
+                    text: "replacement".to_string(),
+                },
+            }),
+        )
+        .await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].event_count == 1
+        })
+        .await;
+
+        // C1's delayed Register, Heartbeat, and Event must all be ignored.
+        let mut stale_reg = sample_registration("sess-takeover");
+        stale_reg.session_name = "stale-name".to_string();
+        stale_reg.run_state = HubRunState::WaitingAsk;
+        write_frame(&mut c1, &HubFrame::Register(stale_reg)).await;
+        write_frame(
+            &mut c1,
+            &HubFrame::Heartbeat {
+                session_id: "sess-takeover".to_string(),
+                run_state: HubRunState::WaitingAsk,
+                ts: unix_now_secs(),
+            },
+        )
+        .await;
+        write_frame(
+            &mut c1,
+            &HubFrame::Event(HubEventEnvelope {
+                seq: 1,
+                ts: unix_now_secs(),
+                session_id: "sess-takeover".to_string(),
+                event: HubEvent::TextDelta {
+                    text: "stale".to_string(),
+                },
+            }),
+        )
+        .await;
+
+        // Bounded observation window: the stale frames must leave state alone.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+        loop {
+            let list = fetch_sessions(&http, &base_url, &token).await;
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].hub_session_id, hub_id);
+            assert!(list[0].connected);
+            assert_eq!(list[0].event_count, 1, "stale event must be dropped");
+            assert_eq!(
+                list[0].session_name, "demo-session",
+                "stale register must be ignored"
+            );
+            assert_eq!(
+                list[0].run_state,
+                HubRunState::Idle,
+                "stale heartbeat/register must be ignored"
+            );
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        // Commands still route to C2 rather than C1.
+        let prompt_http = http.clone();
+        let prompt_url = format!("{base_url}/api/sessions/{hub_id}/prompt");
+        let prompt_token = token.clone();
+        let prompt_task = tokio::spawn(async move {
+            prompt_http
+                .post(prompt_url)
+                .header("Authorization", format!("Bearer {prompt_token}"))
+                .json(&json!({ "text": "still replacement", "steer": false }))
+                .send()
+                .await
+                .expect("POST prompt after stale frames")
+        });
+        let frame = timeout(
+            Duration::from_secs(2),
+            c2.read_frame(Duration::from_secs(2)),
+        )
+        .await
+        .expect("replacement still receives commands")
+        .expect("read command frame");
+        let HubFrame::Command(cmd) = frame else {
+            panic!("expected command frame");
+        };
+        assert_eq!(cmd.session_id, "sess-takeover");
+        assert_eq!(
+            cmd.command,
+            HubCommand::Prompt {
+                text: "still replacement".to_string()
+            }
+        );
+        write_frame(
+            &mut c2,
+            &HubFrame::CommandAck {
+                request_id: cmd.request_id,
+                ok: true,
+                error: None,
+            },
+        )
+        .await;
+        let resp = prompt_task.await.expect("prompt task");
+        assert_eq!(resp.status().as_u16(), 200);
+
+        assert!(
+            timeout(
+                Duration::from_millis(100),
+                c1.read_frame(Duration::from_secs(1))
+            )
+            .await
+            .is_err(),
+            "superseded connection must not receive commands"
+        );
     }
 }

@@ -891,7 +891,7 @@
       const state = {
         token: sessionStorage.getItem(TOKEN_KEY) || "",
         sessions: [],
-        selectedId: null,
+        selectedHubSessionId: null,
         eventSource: null,
         lastSeq: 0,
         pollTimer: null,
@@ -1003,7 +1003,23 @@
       }
 
       function getSelectedSession() {
-        return state.sessions.find((s) => s.session_id === state.selectedId) || null;
+        return state.sessions.find((s) => s.hub_session_id === state.selectedHubSessionId) || null;
+      }
+
+      function shortNodeFingerprint(nodeFingerprint) {
+        const raw = String(nodeFingerprint || "").replace(/^sha256:/i, "");
+        return raw.slice(0, 16) || "unknown";
+      }
+
+      function machineGroupLabel(sess) {
+        const label = sess.machine || "unknown";
+        const nodeKey = sess.node_fingerprint || "unknown";
+        const shared = state.sessions.some(
+          (other) =>
+            (other.node_fingerprint || "unknown") !== nodeKey &&
+            (other.machine || "unknown") === label
+        );
+        return shared ? label + " (" + shortNodeFingerprint(nodeKey) + ")" : label;
       }
 
       function formatModel(sess) {
@@ -1038,21 +1054,23 @@
 
         const groups = new Map();
         for (const sess of state.sessions) {
-          const machine = sess.machine || "unknown";
-          if (!groups.has(machine)) {
-            groups.set(machine, []);
+          const nodeKey = sess.node_fingerprint || "unknown";
+          if (!groups.has(nodeKey)) {
+            groups.set(nodeKey, []);
           }
-          groups.get(machine).push(sess);
+          groups.get(nodeKey).push(sess);
         }
 
-        for (const [machine, list] of groups.entries()) {
+        for (const list of groups.values()) {
+          const label = machineGroupLabel(list[0]);
           const groupEl = document.createElement("div");
           groupEl.className = "machine-group";
 
           const headerEl = document.createElement("div");
           headerEl.className = "machine-header";
           const nameSpan = document.createElement("span");
-          nameSpan.textContent = machine;
+          nameSpan.textContent = label;
+          nameSpan.title = list[0].node_fingerprint || "";
           const badgeSpan = document.createElement("span");
           badgeSpan.className = "machine-badge";
           badgeSpan.textContent = String(list.length);
@@ -1063,7 +1081,7 @@
           for (const sess of list) {
             const btn = document.createElement("button");
             btn.type = "button";
-            btn.className = "session-item" + (sess.session_id === state.selectedId ? " active" : "");
+            btn.className = "session-item" + (sess.hub_session_id === state.selectedHubSessionId ? " active" : "");
 
             const top = document.createElement("div");
             top.className = "session-row-top";
@@ -1095,7 +1113,7 @@
             btn.appendChild(meta);
             btn.appendChild(cwd);
             btn.addEventListener("click", () => {
-              selectSession(sess.session_id);
+              selectSession(sess.hub_session_id);
               closeDrawer();
             });
             groupEl.appendChild(btn);
@@ -1120,7 +1138,9 @@
 
         el.activeDot.style.display = "inline-block";
         el.activeDot.className = "status-dot " + statusClass(sess.run_state);
-        el.activeTitle.textContent = (sess.session_name || sess.session_id) + " · " + (sess.machine || "unknown");
+        el.activeTitle.textContent =
+          (sess.session_name || sess.session_id) + " · " + machineGroupLabel(sess);
+        el.activeTitle.title = sess.node_fingerprint || "";
         el.activeSub.textContent = formatModel(sess) + " · " + (sess.cwd || "") + " · " + sess.run_state;
 
         const isOffline = !sess.connected || sess.run_state === "offline";
@@ -1165,23 +1185,23 @@
         el.approvalBarDetail.textContent = "";
       }
 
-      function selectSession(sessionId) {
-        if (state.selectedId === sessionId && state.eventSource) {
+      function selectSession(hubSessionId) {
+        if (state.selectedHubSessionId === hubSessionId && state.eventSource) {
           return;
         }
-        state.selectedId = sessionId;
+        state.selectedHubSessionId = hubSessionId;
         state.steerManual = false;
         showToast("");
         renderSessionList();
         resetTranscript();
         updateActiveHeaderAndControls();
-        startStream(sessionId);
+        startStream(hubSessionId);
       }
 
-      function startStream(sessionId) {
+      function startStream(hubSessionId) {
         stopStream();
         const tokenQuery = state.token ? "?token=" + encodeURIComponent(state.token) : "";
-        const url = "/api/sessions/" + encodeURIComponent(sessionId) + "/stream" + tokenQuery;
+        const url = "/api/sessions/" + encodeURIComponent(hubSessionId) + "/stream" + tokenQuery;
         const es = new EventSource(url);
         state.eventSource = es;
         el.streamBadge.textContent = "Connecting…";
@@ -1304,13 +1324,13 @@
       }
 
       async function submitAskReply(requestId, optionIdx, chatAboutIt, buttons, statusEl) {
-        const sid = state.selectedId;
-        if (!sid) return;
+        const hubSessionId = state.selectedHubSessionId;
+        if (!hubSessionId) return;
         buttons.forEach((b) => { b.disabled = true; });
         statusEl.textContent = "Sending reply…";
         try {
           const resp = await apiFetch(
-            "/api/sessions/" + encodeURIComponent(sid) + "/ask/" + encodeURIComponent(requestId),
+            "/api/sessions/" + encodeURIComponent(hubSessionId) + "/ask/" + encodeURIComponent(requestId),
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1334,9 +1354,9 @@
       }
 
       async function submitApprovalReply(requestId, approved) {
-        const sid = state.selectedId;
+        const hubSessionId = state.selectedHubSessionId;
         const reqId = (requestId || "").trim();
-        if (!sid || !reqId) {
+        if (!hubSessionId || !reqId) {
           showToast("Enter the pending approval request_id first.");
           return;
         }
@@ -1345,7 +1365,7 @@
         el.approvalDenyBtn.disabled = true;
         try {
           const resp = await apiFetch(
-            "/api/sessions/" + encodeURIComponent(sid) + "/approval/" + encodeURIComponent(reqId),
+            "/api/sessions/" + encodeURIComponent(hubSessionId) + "/approval/" + encodeURIComponent(reqId),
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1534,8 +1554,8 @@
           hideAuthModal();
           state.sessions = Array.isArray(list) ? list : [];
 
-          if (!state.selectedId && state.sessions.length > 0) {
-            selectSession(state.sessions[0].session_id);
+          if (!state.selectedHubSessionId && state.sessions.length > 0) {
+            selectSession(state.sessions[0].hub_session_id);
           } else {
             renderSessionList();
             updateActiveHeaderAndControls();
@@ -1548,9 +1568,9 @@
       }
 
       async function sendPrompt() {
-        const sid = state.selectedId;
+        const hubSessionId = state.selectedHubSessionId;
         const text = el.promptInput.value.trim();
-        if (!sid || !text) return;
+        if (!hubSessionId || !text) return;
 
         showToast("");
         el.sendBtn.disabled = true;
@@ -1558,7 +1578,7 @@
 
         try {
           const resp = await apiFetch(
-            "/api/sessions/" + encodeURIComponent(sid) + "/prompt",
+            "/api/sessions/" + encodeURIComponent(hubSessionId) + "/prompt",
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1587,13 +1607,13 @@
       }
 
       async function cancelTurn() {
-        const sid = state.selectedId;
-        if (!sid) return;
+        const hubSessionId = state.selectedHubSessionId;
+        if (!hubSessionId) return;
         showToast("");
         el.cancelBtn.disabled = true;
         try {
           const resp = await apiFetch(
-            "/api/sessions/" + encodeURIComponent(sid) + "/cancel",
+            "/api/sessions/" + encodeURIComponent(hubSessionId) + "/cancel",
             { method: "POST" }
           );
           const data = await resp.json().catch(() => ({}));
@@ -1620,7 +1640,7 @@
         sessionStorage.removeItem(TOKEN_KEY);
         updateSignoutVisibility();
         stopStream();
-        state.selectedId = null;
+        state.selectedHubSessionId = null;
         state.sessions = [];
         renderSessionList();
         resetTranscript();
@@ -1637,8 +1657,8 @@
         updateSignoutVisibility();
         el.authTokenInput.value = "";
         await refreshSessions();
-        if (state.selectedId && !state.eventSource) {
-          startStream(state.selectedId);
+        if (state.selectedHubSessionId && !state.eventSource) {
+          startStream(state.selectedHubSessionId);
         }
       });
 

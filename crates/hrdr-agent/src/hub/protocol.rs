@@ -89,6 +89,10 @@ impl Default for HubCapabilities {
 
 /// Metadata published by a `hrdr` session upon connecting and whenever its
 /// active session state changes.
+///
+/// `session_id` is the node-local session slug; the hub derives the public
+/// routing identifier (`hub_session_id`) from it and the node's authenticated
+/// Noise fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HubSessionRegistration {
@@ -156,6 +160,9 @@ pub enum HubEvent {
 }
 
 /// Sequenced envelope wrapping a [`HubEvent`] emitted by a session.
+///
+/// `session_id` is the node-local session slug; the receiving hub resolves the
+/// owning session from its authenticated connection and the local slug.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HubEventEnvelope {
