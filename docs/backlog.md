@@ -991,13 +991,17 @@ live here:
   not a queued switch); `/usage`/`/cost` renders instantly and is never queued.
   Audit every slash command in `SLASH_COMMANDS`/`HELP_GROUPS` and classify it as
   instant vs queued, then define ordering between queued commands, `/model`
-  switches, steered messages, `/compact` and startup-held input. Scenario to
-  support (user, 2026-12-18): `/compact` is queued, then starts compacting;
+  switches, steered messages, `/compact` and startup-held input. Scenarios to
+  support (user, 2026-12-18): (a) `/compact` is queued, then starts compacting;
   while compaction runs the user queues messages, and those messages must be
-  sent only after compaction finishes (today `TurnMsg::Done` launches a queued
+  sent only after compaction finishes; (b) while a turn runs, the user queues
+  `/compact` and then types more messages — those messages queue behind it, and
+  when the turn ends `/compact` runs alone first, with the later messages left
+  queued until compaction finishes. (Today `TurnMsg::Done` launches a queued
   steer turn before `drain_pending_compaction`, and compaction blocks turns
-  separately — the unified queue must preserve submission order and hold
-  messages behind an active or queued compaction). Not implemented.
+  separately.) The queue must distinguish what each queued input is — a regular
+  message, a command, or something else that needs ordering — and preserve
+  submission order instead of having separate side queues. Not implemented.
 
 - **Sub-agent file-change notices/diffs appear in the parent's main
   transcript.** Observed 2026-12-18 (not yet fixed or root-caused): while a
