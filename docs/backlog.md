@@ -964,23 +964,30 @@ live here:
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
 
-- **`/model` switches are refused mid-turn instead of queued; command input
-  bypasses the message queue.** Observed 2026-12-18 (not yet fixed):
-  `App::submit_input_routed` dispatches slash commands through `handle_slash`
-  before the `running() || compacting()` branch, so `/model` opens the picker
-  while a turn runs, but picking a row calls `hrdr_app::apply_choice` →
-  `repoint` and `CommandHost::is_busy` rejects the live switch (`busy_generic`);
-  Ctrl+D persists the default without switching live. Regular messages on a busy
-  main agent go through `queue_main` into the agent's `Steer` mailbox
-  (`AgentRegistry::enqueue`), drained by `Agent::run` or a turn-end relaunch;
-  `/compact` has its own `pending_compaction` queue (`queue_compaction` /
-  `drain_pending_compaction`) and the startup refused-default picker has
-  `held_startup_input`. Planned direction (user, 2026-12-18): queue a `/model`
-  switch so it runs right after the current turn or action ends, and unify input
-  handling for commands and regular messages so both go through the same queue
-  ordering and drain rules. Design still needed for ordering between queued
-  model switches, steered messages, `/compact` and startup-held input; not
-  implemented.
+- **Slash commands that interact with the model or transcript bypass the message
+  queue and are refused mid-turn instead of queued.** Observed 2026-12-18 (not
+  yet fixed): `App::submit_input_routed` dispatches slash commands through
+  `handle_slash` before the `running() || compacting()` branch, so e.g. `/model`
+  opens the picker while a turn runs but picking a row calls
+  `hrdr_app::apply_choice` → `repoint` and `CommandHost::is_busy` rejects the
+  live switch (`busy_generic`); Ctrl+D persists the default without switching
+  live. Other model/transcript commands have ad-hoc busy refusals or state
+  changes instead of queueing (`/resume` busy guard, `/init`/`/goal`/
+  `/grill-me` busy lines, `/new`/`/clear` transcript resets, `/rename`,
+  `/compact`). Regular messages on a busy main agent go through `queue_main`
+  into the agent's `Steer` mailbox (`AgentRegistry::enqueue`), drained by
+  `Agent::run` or a turn-end relaunch; `/compact` has its own
+  `pending_compaction` queue (`queue_compaction` / `drain_pending_compaction`)
+  and the startup refused-default picker has `held_startup_input`. Planned
+  direction (user, 2026-12-18): **every slash command that requires interacting
+  with the model or the transcript must go through the same queue as regular
+  messages** — queue a `/model` switch so it runs right after the current turn
+  or action ends, unify input handling for commands and messages so both follow
+  the same queue ordering and drain rules, and keep local UI-only commands
+  (help/usage/theme/popups/background listing etc.) immediate. Design still
+  needed: classify every slash command as model/transcript-touching vs UI-local,
+  and define ordering between queued commands, `/model` switches, steered
+  messages, `/compact` and startup-held input. Not implemented.
 
 - **Sub-agent file-change notices/diffs appear in the parent's main
   transcript.** Observed 2026-12-18 (not yet fixed or root-caused): while a
