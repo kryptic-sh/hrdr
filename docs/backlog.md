@@ -1167,6 +1167,32 @@ live here:
   tests for config round-trip, loader visibility with verbose off + flag on/off,
   and the slash toggle. Not implemented.
 
+- **Slash command to change sub-agent concurrency limits globally or per
+  session.** Requested 2026-12-18: `max_readonly_subagents` and
+  `max_write_subagents` in `AgentConfig` (`hrdr-agent/src/config.rs`) bound the
+  concurrent sub-agents a session may run (`SubagentSlots` / `DelegationRuntime`
+  in `delegation.rs`). Add a slash command (e.g. `/limit` with `/limits` alias;
+  pick final names per AGENTS.md and register in `SLASH_COMMANDS` +
+  `HELP_GROUPS`) taking a limit name, a value, and an optional scope
+  `session|global`, e.g. `/limit readonly 2 session`, `/limit write 4 global`
+  (accept the full config keys `max_readonly_subagents` / `max_write_subagents`
+  and short names in completion; bare `/limit`/`/limits` lists current effective
+  values and their source: session override / global config / default). Proposed
+  UX: scope is explicit in the display/help; default when omitted must be chosen
+  and stated (proposal: `session`, with `global` explicit, so a demo does not
+  silently persist). `global` persists the value to `config.toml` (so all/new
+  hrdr sessions pick it up); `session` overrides only the current session and
+  must be recorded in session metadata (`SessionState` in
+  `hrdr-agent/src/session.rs`) so resume restores it. `/new` clears the session
+  override and takes the global config value for the fresh session. Applying a
+  change while a session is running must update the live
+  `SubagentSlots`/delegation runtime caps too (not only config), and should
+  handle lowering below the currently running count gracefully (`SubagentSlots`
+  tests). Tests: command parsing/completion, global persist and config reload,
+  session override metadata round-trip and resume, `/new` resetting to global,
+  live admission reflecting the new cap. Not implemented; UX defaults open for
+  confirmation.
+
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
   that generates or edits images (not pasting/reading existing files), decide
