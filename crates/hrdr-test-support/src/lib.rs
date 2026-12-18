@@ -281,31 +281,72 @@ pub fn defer_tempdir(tmp: tempfile::TempDir) {
 static DEFERRED_TEMP_DIRS: std::sync::OnceLock<std::sync::Mutex<Vec<tempfile::TempDir>>> =
     std::sync::OnceLock::new();
 
-/// Run `f` with a private `XDG_DATA_HOME` — a `tempfile` tempdir — restored
-/// afterwards. ONE lock for the whole process: the var is process-global, so
-/// two test modules each holding their own lock would swap it under each other,
-/// which is exactly how hrdr-app's completion and sessions tests raced and
-/// flaked (a sessions test's root appeared where the completion test's sessions
-/// should have been). `std::env::set_var` is `unsafe` in edition 2024; the lock
-/// is held for the whole call so no other env-swapping helper can race it.
+/// Restores an environment variable when dropped, including while unwinding from a
+/// panicking test, so the process never keeps a path into a deleted tempdir.
+struct RestoreEnv {
+    name: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl Drop for RestoreEnv {
+    fn drop(&mut self) {
+        // SAFETY: the guard is created under `with_test_env`'s ENV_LOCK and drops
+        // before the lock guard, so no other env-swapping helper can race it.
+        unsafe {
+            match &self.previous {
+                Some(value) => std::env::set_var(self.name, value),
+                None => std::env::remove_var(self.name),
+            }
+        }
+    }
+}
+
+/// Run `f` with private `XDG_DATA_HOME` (`<tmp>/data`) and `XDG_CONFIG_HOME`
+/// (`<tmp>/config`) — separate roots under a `tempfile` tempdir, matching the
+/// ctor's layout — restored afterwards, including when `f` panics. ONE lock for
+/// the whole process: the vars are process-global, so two test modules each
+/// holding their own lock would swap them under each other, which is exactly how
+/// hrdr-app's completion and sessions tests raced and flaked (a sessions test's
+/// root appeared where the completion test's sessions should have been).
+/// `XDG_CONFIG_HOME` isolates the config dir too because `auth_file_path()`
+/// resolves through it: without it, tests in one binary share `auth.json` and
+/// leak malformed or seeded credentials into each other. `std::env::set_var` is
+/// `unsafe` in edition 2024; the lock is held for the whole call so no other
+/// env-swapping helper can race it.
 ///
 /// Restored to what it was, never removed: the ctor's sandbox root is what every
 /// later test in the binary relies on, and with the variable unset the data dir
 /// falls back to `$HOME/.local/share` — which on Windows is the developer's real
 /// profile, because `dirs` ignores the sandboxed `HOME` there.
-pub fn with_test_env(f: impl FnOnce(&tempfile::TempDir)) {
+pub fn with_test_env<R>(f: impl FnOnce(&tempfile::TempDir) -> R) -> R {
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _lock = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let previous = std::env::var_os("XDG_DATA_HOME");
+    let data_before = std::env::var_os("XDG_DATA_HOME");
+    let config_before = std::env::var_os("XDG_CONFIG_HOME");
+    // Declared before the restore guards so the variables are restored before the
+    // tempdir is deleted.
     let tmp = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var("XDG_DATA_HOME", tmp.path()) };
-    f(&tmp);
-    match previous {
-        Some(value) => unsafe { std::env::set_var("XDG_DATA_HOME", value) },
-        None => unsafe { std::env::remove_var("XDG_DATA_HOME") },
+    let data_dir = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&data_dir).expect("a private data root is creatable");
+    std::fs::create_dir_all(&config_dir).expect("a private config root is creatable");
+    let _restore_data = RestoreEnv {
+        name: "XDG_DATA_HOME",
+        previous: data_before,
+    };
+    let _restore_config = RestoreEnv {
+        name: "XDG_CONFIG_HOME",
+        previous: config_before,
+    };
+    // SAFETY: ENV_LOCK is held for the whole call; the restore guards drop before
+    // the lock, and no other env-swapping helper can race this.
+    unsafe {
+        std::env::set_var("XDG_DATA_HOME", &data_dir);
+        std::env::set_var("XDG_CONFIG_HOME", &config_dir);
     }
+    f(&tmp)
 }
 
 /// Drop the deferred temp dirs at process exit: `TempDir::drop` removes the
@@ -525,25 +566,69 @@ pub fn symlink_or_skip(target: &std::path::Path, link: &std::path::Path) -> bool
 mod tests {
     use std::path::Path;
 
-    /// The sandbox's data root survives a private swap: after `with_test_env` the
-    /// variable is the ctor's value again, not unset — unset sends the next test's
-    /// sessions to the fallback under the real profile on Windows.
+    /// The sandbox's data and config roots survive a private swap: after
+    /// `with_test_env` each variable is the ctor's value again, not unset — unset
+    /// sends the next test's sessions or credentials to the fallback under the real
+    /// profile on Windows.
     #[test]
-    fn with_test_env_hands_the_sandbox_root_back() {
-        let sandboxed = super::user_state_dirs().0;
+    fn with_test_env_hands_the_sandbox_roots_back() {
+        let (sandboxed_data, sandboxed_config, _) = super::user_state_dirs();
         assert_eq!(
             std::env::var_os("XDG_DATA_HOME").as_deref(),
-            Some(sandboxed.as_os_str())
+            Some(sandboxed_data.as_os_str())
+        );
+        assert_eq!(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            Some(sandboxed_config.as_os_str())
         );
         super::with_test_env(|tmp| {
+            let data = tmp.path().join("data");
+            let config = tmp.path().join("config");
             assert_eq!(
                 std::env::var_os("XDG_DATA_HOME").as_deref(),
-                Some(tmp.path().as_os_str())
+                Some(data.as_os_str())
             );
+            assert_eq!(
+                std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+                Some(config.as_os_str())
+            );
+            assert!(data.is_dir(), "the private data root exists");
+            assert!(config.is_dir(), "the private config root exists");
         });
         assert_eq!(
             std::env::var_os("XDG_DATA_HOME").as_deref(),
-            Some(sandboxed.as_os_str())
+            Some(sandboxed_data.as_os_str())
+        );
+        assert_eq!(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            Some(sandboxed_config.as_os_str())
+        );
+
+        // A panicking closure must not leave either variable pointing into the
+        // deleted private tempdir for every later test in the binary.
+        let panicked = std::panic::catch_unwind(|| {
+            super::with_test_env(|tmp| {
+                let data = tmp.path().join("data");
+                let config = tmp.path().join("config");
+                assert_eq!(
+                    std::env::var_os("XDG_DATA_HOME").as_deref(),
+                    Some(data.as_os_str())
+                );
+                assert_eq!(
+                    std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+                    Some(config.as_os_str())
+                );
+                panic!("injected panic inside with_test_env");
+            });
+        });
+        assert!(panicked.is_err());
+        assert_eq!(
+            std::env::var_os("XDG_DATA_HOME").as_deref(),
+            Some(sandboxed_data.as_os_str())
+        );
+        assert_eq!(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            Some(sandboxed_config.as_os_str())
         );
     }
 

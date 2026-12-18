@@ -1052,38 +1052,54 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn config_mutation_path_style_host_forwarding() {
-        let _guard = CONFIG_LOCK.lock().await;
-        let path = hrdr_agent::config_file_path().unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let original = config_contents();
-        std::fs::write(&path, b"\xffinvalid UTF-8").unwrap();
-        let mut host = TestHost::new(std::env::temp_dir());
-        for style in [true, false] {
-            host.unix_style_paths = style;
-            let label = hrdr_tools::display_path(&path, style);
-            host.persist_setting("theme", hrdr_agent::ConfigValue::Str(r"C:\value\unchanged"));
-            // An empty log means the save SUCCEEDED, so the file was valid again
-            // by then — something rewrote it mid-test. Say what it held.
-            let logged = host.info_log.last().unwrap_or_else(|| {
-                panic!(
-                    "persist_setting succeeded on a file this test made invalid; it now holds {:?}",
-                    std::fs::read_to_string(&path)
-                )
-            });
-            assert_eq!(
-                logged,
-                &format!("couldn't save 'theme' to config: reading config file {label}")
-            );
-            host.unpersist_setting("theme");
-            assert_eq!(
-                host.info_log.last().unwrap(),
-                &format!("couldn't update config: reading config file {label}")
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), b"\xffinvalid UTF-8");
-        }
-        std::fs::write(&path, original).unwrap();
+    /// Run an async test with private `XDG_DATA_HOME` and `XDG_CONFIG_HOME` for its
+    /// whole body: `persist_setting` resolves `config_file_path()` through the
+    /// process-wide config env, so the swap must span every await. The runtime is
+    /// created inside the guard because an async test cannot block on one.
+    fn with_isolated_config<R>(future: impl std::future::Future<Output = R>) -> R {
+        hrdr_test_support::with_test_env(|_| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a test runtime starts")
+                .block_on(future)
+        })
+    }
+
+    #[test]
+    fn config_mutation_path_style_host_forwarding() {
+        with_isolated_config(async {
+            let _guard = CONFIG_LOCK.lock().await;
+            let path = hrdr_agent::config_file_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let original = config_contents();
+            std::fs::write(&path, b"\xffinvalid UTF-8").unwrap();
+            let mut host = TestHost::new(std::env::temp_dir());
+            for style in [true, false] {
+                host.unix_style_paths = style;
+                let label = hrdr_tools::display_path(&path, style);
+                host.persist_setting("theme", hrdr_agent::ConfigValue::Str(r"C:\value\unchanged"));
+                // An empty log means the save SUCCEEDED, so the file was valid again
+                // by then — something rewrote it mid-test. Say what it held.
+                let logged = host.info_log.last().unwrap_or_else(|| {
+                    panic!(
+                        "persist_setting succeeded on a file this test made invalid; it now holds {:?}",
+                        std::fs::read_to_string(&path)
+                    )
+                });
+                assert_eq!(
+                    logged,
+                    &format!("couldn't save 'theme' to config: reading config file {label}")
+                );
+                host.unpersist_setting("theme");
+                assert_eq!(
+                    host.info_log.last().unwrap(),
+                    &format!("couldn't update config: reading config file {label}")
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), b"\xffinvalid UTF-8");
+            }
+            std::fs::write(&path, original).unwrap();
+        });
     }
 
     #[tokio::test]
@@ -1262,40 +1278,42 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn doctor_path_style_labels() {
-        let dir = tempfile::tempdir().unwrap();
-        for style in [true, false] {
-            let mut host = TestHost::new(dir.path().to_path_buf());
-            host.unix_style_paths = style;
-            assert!(dispatch(&mut host, "/doctor"));
-            let header = host.info_log.last().unwrap();
-            assert!(
-                header.contains(&format!(
-                    "cwd: {}\n",
-                    hrdr_agent::display_dir_with_style(dir.path(), style)
-                )),
-                "{header}"
-            );
-            let config = hrdr_agent::config_file_path().unwrap();
-            assert!(
-                header.contains(&format!(
-                    "config: {}\n",
-                    hrdr_tools::display_path(&config, style)
-                )),
-                "{header}"
-            );
-            settle(|| !host.async_log.lock().unwrap().is_empty()).await;
-            let output = host.async_log.lock().unwrap().join("\n");
-            let auth = hrdr_agent::auth_file_path().unwrap();
-            assert!(
-                output.contains(&format!(
-                    "auth: {} (",
-                    hrdr_tools::display_path(&auth, style)
-                )),
-                "{output}"
-            );
-        }
+    #[test]
+    fn doctor_path_style_labels() {
+        with_isolated_config(async {
+            let dir = tempfile::tempdir().unwrap();
+            for style in [true, false] {
+                let mut host = TestHost::new(dir.path().to_path_buf());
+                host.unix_style_paths = style;
+                assert!(dispatch(&mut host, "/doctor"));
+                let header = host.info_log.last().unwrap();
+                assert!(
+                    header.contains(&format!(
+                        "cwd: {}\n",
+                        hrdr_agent::display_dir_with_style(dir.path(), style)
+                    )),
+                    "{header}"
+                );
+                let config = hrdr_agent::config_file_path().unwrap();
+                assert!(
+                    header.contains(&format!(
+                        "config: {}\n",
+                        hrdr_tools::display_path(&config, style)
+                    )),
+                    "{header}"
+                );
+                settle(|| !host.async_log.lock().unwrap().is_empty()).await;
+                let output = host.async_log.lock().unwrap().join("\n");
+                let auth = hrdr_agent::auth_file_path().unwrap();
+                assert!(
+                    output.contains(&format!(
+                        "auth: {} (",
+                        hrdr_tools::display_path(&auth, style)
+                    )),
+                    "{output}"
+                );
+            }
+        });
     }
 
     #[test]
@@ -1834,54 +1852,56 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn every_registered_command_is_recognized_by_dispatch() {
-        let _guard = CONFIG_LOCK.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
+    #[test]
+    fn every_registered_command_is_recognized_by_dispatch() {
+        with_isolated_config(async {
+            let _guard = CONFIG_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = TestHost::new(dir.path().to_path_buf());
 
-        // Handled above `dispatch`, not by it: the TUI intercepts find/next/prev,
-        // the background list and the diagnostics page before falling through —
-        // the registry those read belongs to the frontend, and `dispatch` has no
-        // way to reach it — and `/exit` is the caller's (the frontend quits
-        // rather than dispatching it). `dispatch` must NOT claim them.
-        const HANDLED_ABOVE_DISPATCH: &[&str] = &[
-            "/exit",
-            "/find",
-            "/next",
-            "/prev",
-            "/background",
-            "/errors",
-            "/log",
-            "/mode",
-            "/acp",
-            "/remote-control",
-        ];
+            // Handled above `dispatch`, not by it: the TUI intercepts find/next/prev,
+            // the background list and the diagnostics page before falling through —
+            // the registry those read belongs to the frontend, and `dispatch` has no
+            // way to reach it — and `/exit` is the caller's (the frontend quits
+            // rather than dispatching it). `dispatch` must NOT claim them.
+            const HANDLED_ABOVE_DISPATCH: &[&str] = &[
+                "/exit",
+                "/find",
+                "/next",
+                "/prev",
+                "/background",
+                "/errors",
+                "/log",
+                "/mode",
+                "/acp",
+                "/remote-control",
+            ];
 
-        for (name, _) in crate::SLASH_COMMANDS {
-            if *name == "/statusbar" {
-                assert!(
-                    CONFIG_LOCK.try_lock().is_err(),
-                    "config-writing commands must hold CONFIG_LOCK"
-                );
+            for (name, _) in crate::SLASH_COMMANDS {
+                if *name == "/statusbar" {
+                    assert!(
+                        CONFIG_LOCK.try_lock().is_err(),
+                        "config-writing commands must hold CONFIG_LOCK"
+                    );
+                }
+                if HANDLED_ABOVE_DISPATCH.contains(name) {
+                    assert!(
+                        !dispatch(&mut host, name),
+                        "{name} is handled above dispatch — a dispatch arm would claim it"
+                    );
+                } else {
+                    assert!(
+                        dispatch(&mut host, name),
+                        "{name} must be recognized by dispatch"
+                    );
+                }
             }
-            if HANDLED_ABOVE_DISPATCH.contains(name) {
-                assert!(
-                    !dispatch(&mut host, name),
-                    "{name} is handled above dispatch — a dispatch arm would claim it"
-                );
-            } else {
-                assert!(
-                    dispatch(&mut host, name),
-                    "{name} must be recognized by dispatch"
-                );
-            }
-        }
 
-        // Unknown input is the only other thing that returns false.
-        assert!(!dispatch(&mut host, "/no-such-command"));
-        assert!(!dispatch(&mut host, "not a command"));
-        assert!(!dispatch(&mut host, ""));
+            // Unknown input is the only other thing that returns false.
+            assert!(!dispatch(&mut host, "/no-such-command"));
+            assert!(!dispatch(&mut host, "not a command"));
+            assert!(!dispatch(&mut host, ""));
+        });
     }
 
     #[test]
@@ -2107,15 +2127,14 @@ mod tests {
 
     // ── /temp, /export, /effort, /doctor, /login, /commands ──────────────────
 
-    /// The tests that read or write the shared sandboxed `config.toml`
-    /// (dispatch's `persist_setting`/`unpersist_setting` target the
-    /// process-wide sandbox root) are serialized against each other: two of
-    /// them mutating `temperature` / `effort` concurrently would race on the
-    /// one file.
+    /// Serializes the config-mutating dispatch tests against each other, and lets
+    /// `every_registered_command_is_recognized_by_dispatch` assert its command
+    /// walk holds it. Each test also runs under `with_isolated_config`, so its
+    /// `config.toml` is private to it.
     static CONFIG_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
         std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-    /// The sandboxed config file `persist_setting` writes, as text ("" when
+    /// The isolated config file `persist_setting` writes, as text ("" when
     /// nothing has been written yet).
     fn config_contents() -> String {
         let path = hrdr_agent::config_file_path().expect("the sandbox ctor set HOME");
@@ -2146,92 +2165,98 @@ mod tests {
     /// `/temp` accepts only finite values in `0.0..=2.0`. A NaN, an infinity,
     /// an out-of-range number, or a parse error is refused with the usage line
     /// — and nothing lands in the agent or the config file.
-    #[tokio::test]
-    async fn temp_rejects_invalid_values_without_persisting() {
-        let _guard = CONFIG_LOCK.lock().await;
-        hrdr_agent::remove_setting("temperature", false).expect("clean slate");
-        for bad in ["nan", "inf", "5", "-1", "1e40"] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut host = TestHost::new(dir.path().to_path_buf());
-            assert!(dispatch(&mut host, &format!("/temp {bad}")), "{bad}");
+    #[test]
+    fn temp_rejects_invalid_values_without_persisting() {
+        with_isolated_config(async {
+            let _guard = CONFIG_LOCK.lock().await;
+            hrdr_agent::remove_setting("temperature", false).expect("clean slate");
+            for bad in ["nan", "inf", "5", "-1", "1e40"] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut host = TestHost::new(dir.path().to_path_buf());
+                assert!(dispatch(&mut host, &format!("/temp {bad}")), "{bad}");
+                assert!(
+                    host.info_log
+                        .iter()
+                        .any(|l| l.contains("usage: /temp <0-2> | default")),
+                    "/temp {bad}: {:?}",
+                    host.info_log
+                );
+                assert_eq!(
+                    host.agent.lock().await.temperature(),
+                    None,
+                    "/temp {bad} must not set the temperature"
+                );
+            }
             assert!(
-                host.info_log
-                    .iter()
-                    .any(|l| l.contains("usage: /temp <0-2> | default")),
-                "/temp {bad}: {:?}",
-                host.info_log
+                !config_contents().contains("temperature"),
+                "no temperature key may land in the config: {:?}",
+                config_contents()
             );
-            assert_eq!(
-                host.agent.lock().await.temperature(),
-                None,
-                "/temp {bad} must not set the temperature"
-            );
-        }
-        assert!(
-            !config_contents().contains("temperature"),
-            "no temperature key may land in the config: {:?}",
-            config_contents()
-        );
+        });
     }
 
     /// `/temp 0.7` applies the value to the agent (in the spawned task — yield
     /// first) and persists it to the config file.
-    #[tokio::test]
-    async fn temp_valid_value_persists_and_applies() {
-        let _guard = CONFIG_LOCK.lock().await;
-        hrdr_agent::remove_setting("temperature", false).expect("clean slate");
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
+    #[test]
+    fn temp_valid_value_persists_and_applies() {
+        with_isolated_config(async {
+            let _guard = CONFIG_LOCK.lock().await;
+            hrdr_agent::remove_setting("temperature", false).expect("clean slate");
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = TestHost::new(dir.path().to_path_buf());
 
-        assert!(dispatch(&mut host, "/temp 0.7"));
-        settle(|| {
-            host.agent
-                .try_lock()
-                .is_ok_and(|a| a.temperature() == Some(0.7))
-        })
-        .await;
-        assert_eq!(host.agent.lock().await.temperature(), Some(0.7));
-        // `persist_setting` stores `t as f64` for an `f32` input, so the value
-        // on disk is the widened f32 representation, not the decimal literal.
-        let cfg = toml::from_str::<toml::Value>(&config_contents()).expect("valid TOML");
-        assert_eq!(
-            cfg.get("temperature").and_then(|v| v.as_float()),
-            Some(0.7f32 as f64),
-            "{:?}",
-            config_contents()
-        );
-        hrdr_agent::remove_setting("temperature", false).expect("cleanup");
+            assert!(dispatch(&mut host, "/temp 0.7"));
+            settle(|| {
+                host.agent
+                    .try_lock()
+                    .is_ok_and(|a| a.temperature() == Some(0.7))
+            })
+            .await;
+            assert_eq!(host.agent.lock().await.temperature(), Some(0.7));
+            // `persist_setting` stores `t as f64` for an `f32` input, so the value
+            // on disk is the widened f32 representation, not the decimal literal.
+            let cfg = toml::from_str::<toml::Value>(&config_contents()).expect("valid TOML");
+            assert_eq!(
+                cfg.get("temperature").and_then(|v| v.as_float()),
+                Some(0.7f32 as f64),
+                "{:?}",
+                config_contents()
+            );
+            hrdr_agent::remove_setting("temperature", false).expect("cleanup");
+        });
     }
 
     /// `/temp default` clears a set value: the agent goes back to `None` and
     /// the `temperature` key leaves the config file.
-    #[tokio::test]
-    async fn temp_default_clears_the_override() {
-        let _guard = CONFIG_LOCK.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
+    #[test]
+    fn temp_default_clears_the_override() {
+        with_isolated_config(async {
+            let _guard = CONFIG_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = TestHost::new(dir.path().to_path_buf());
 
-        // Set a value first so the clear has something to undo.
-        assert!(dispatch(&mut host, "/temp 0.5"));
-        settle(|| {
-            host.agent
-                .try_lock()
-                .is_ok_and(|a| a.temperature() == Some(0.5))
-        })
-        .await;
+            // Set a value first so the clear has something to undo.
+            assert!(dispatch(&mut host, "/temp 0.5"));
+            settle(|| {
+                host.agent
+                    .try_lock()
+                    .is_ok_and(|a| a.temperature() == Some(0.5))
+            })
+            .await;
 
-        assert!(dispatch(&mut host, "/temp default"));
-        settle(|| {
-            host.agent
-                .try_lock()
-                .is_ok_and(|a| a.temperature().is_none())
-        })
-        .await;
-        assert!(
-            !config_contents().contains("temperature"),
-            "the key must be removed: {:?}",
-            config_contents()
-        );
+            assert!(dispatch(&mut host, "/temp default"));
+            settle(|| {
+                host.agent
+                    .try_lock()
+                    .is_ok_and(|a| a.temperature().is_none())
+            })
+            .await;
+            assert!(
+                !config_contents().contains("temperature"),
+                "the key must be removed: {:?}",
+                config_contents()
+            );
+        });
     }
 
     /// A file named `*.json` is exported as JSON even without the flag.
@@ -2328,81 +2353,87 @@ mod tests {
 
     /// `/effort high` applies the level by value (the picker's own match rule)
     /// and persists it as the config default.
-    #[tokio::test]
-    async fn effort_applies_a_valid_value() {
-        let _guard = CONFIG_LOCK.lock().await;
-        hrdr_agent::remove_setting("effort", false).expect("clean slate");
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
+    #[test]
+    fn effort_applies_a_valid_value() {
+        with_isolated_config(async {
+            let _guard = CONFIG_LOCK.lock().await;
+            hrdr_agent::remove_setting("effort", false).expect("clean slate");
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = TestHost::new(dir.path().to_path_buf());
 
-        assert!(dispatch(&mut host, "/effort high"));
-        assert!(
-            host.info_log
-                .iter()
-                .any(|l| l.contains("effort → High (high)")),
-            "{:?}",
-            host.info_log
-        );
-        assert!(
-            config_contents().contains("effort = \"high\""),
-            "{:?}",
-            config_contents()
-        );
-        hrdr_agent::remove_setting("effort", false).expect("cleanup");
+            assert!(dispatch(&mut host, "/effort high"));
+            assert!(
+                host.info_log
+                    .iter()
+                    .any(|l| l.contains("effort → High (high)")),
+                "{:?}",
+                host.info_log
+            );
+            assert!(
+                config_contents().contains("effort = \"high\""),
+                "{:?}",
+                config_contents()
+            );
+            hrdr_agent::remove_setting("effort", false).expect("cleanup");
+        });
     }
 
     /// `/effort default` clears the override: the `effort` key leaves the
     /// config file.
-    #[tokio::test]
-    async fn effort_default_clears_the_override() {
-        let _guard = CONFIG_LOCK.lock().await;
-        hrdr_agent::remove_setting("effort", false).expect("clean slate");
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
+    #[test]
+    fn effort_default_clears_the_override() {
+        with_isolated_config(async {
+            let _guard = CONFIG_LOCK.lock().await;
+            hrdr_agent::remove_setting("effort", false).expect("clean slate");
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = TestHost::new(dir.path().to_path_buf());
 
-        assert!(dispatch(&mut host, "/effort default"));
-        assert!(
-            host.info_log
-                .iter()
-                .any(|l| l.contains("effort → default (the model/provider default)")),
-            "{:?}",
-            host.info_log
-        );
-        assert!(
-            !config_contents().contains("effort"),
-            "{:?}",
-            config_contents()
-        );
+            assert!(dispatch(&mut host, "/effort default"));
+            assert!(
+                host.info_log
+                    .iter()
+                    .any(|l| l.contains("effort → default (the model/provider default)")),
+                "{:?}",
+                host.info_log
+            );
+            assert!(
+                !config_contents().contains("effort"),
+                "{:?}",
+                config_contents()
+            );
+        });
     }
 
     /// An unknown level is refused with a list of what IS available (the
     /// FALLBACK ladder for the local test model), and nothing is persisted.
-    #[tokio::test]
-    async fn effort_unknown_value_lists_the_available_levels() {
-        let _guard = CONFIG_LOCK.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
+    #[test]
+    fn effort_unknown_value_lists_the_available_levels() {
+        with_isolated_config(async {
+            let _guard = CONFIG_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = TestHost::new(dir.path().to_path_buf());
 
-        assert!(dispatch(&mut host, "/effort zzz"));
-        assert!(
-            host.info_log
-                .iter()
-                .any(|l| l.contains("unknown effort 'zzz'")),
-            "{:?}",
-            host.info_log
-        );
-        assert!(
-            host.info_log
-                .iter()
-                .any(|l| l.contains("available: Default, High, Medium, Low, Minimal")),
-            "{:?}",
-            host.info_log
-        );
-        assert!(
-            !config_contents().contains("effort"),
-            "{:?}",
-            config_contents()
-        );
+            assert!(dispatch(&mut host, "/effort zzz"));
+            assert!(
+                host.info_log
+                    .iter()
+                    .any(|l| l.contains("unknown effort 'zzz'")),
+                "{:?}",
+                host.info_log
+            );
+            assert!(
+                host.info_log
+                    .iter()
+                    .any(|l| l.contains("available: Default, High, Medium, Low, Minimal")),
+                "{:?}",
+                host.info_log
+            );
+            assert!(
+                !config_contents().contains("effort"),
+                "{:?}",
+                config_contents()
+            );
+        });
     }
 
     /// `/doctor` keeps the filesystem probes (git, auth file) off the UI

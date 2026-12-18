@@ -446,7 +446,7 @@ mod tests {
         // needs to cover the store-reading `Agent::new` — dropped before the await.
         // This keyless `openai` must resolve WITHOUT the auth-derived OAuth switch,
         // so no sibling may have a credential seeded while it is built.
-        let agent = {
+        let agent = hrdr_test_support::with_test_env(|_| {
             let _gate = OPENAI_OAUTH_GATE.lock().unwrap_or_else(|e| e.into_inner());
             set_openai_oauth(false); // ensure the store has no usable openai credential
             let config = hrdr_agent::AgentConfig {
@@ -456,7 +456,7 @@ mod tests {
                 ..Default::default()
             };
             Arc::new(Mutex::new(hrdr_agent::Agent::new(config).unwrap()))
-        };
+        });
         let warning = endpoint_health_warning(
             agent,
             "gpt-5".to_string(),
@@ -510,7 +510,7 @@ mod tests {
         // dropped before the await. `chatgpt://` folds onto `openai`; with a stored
         // OAuth credential and no key, the auth-derived switch resolves it to
         // ChatGptOAuth/Codex.
-        let agent = {
+        let agent = hrdr_test_support::with_test_env(|_| {
             let _gate = OPENAI_OAUTH_GATE.lock().unwrap_or_else(|e| e.into_inner());
             set_openai_oauth(true);
             let config = hrdr_agent::AgentConfig {
@@ -525,7 +525,7 @@ mod tests {
                 "the auth-derived switch made this trusted ChatGPT OAuth"
             );
             Arc::new(Mutex::new(agent))
-        };
+        });
         let warning = endpoint_health_warning(
             agent,
             "gpt-5.5".to_string(),
