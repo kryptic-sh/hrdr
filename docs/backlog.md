@@ -1052,6 +1052,20 @@ live here:
   store), and note the status-bar badge only shows the first two windows while
   `/usage` shows all. Not implemented.
 
+- **Main-agent tool to switch the model on a sub-agent.** Requested 2026-12-18:
+  the main agent needs a tool to change the model/provider of an existing
+  sub-agent (like `task_steer` but for identity), rather than only choosing a
+  model at spawn time (`task`'s `model` argument via `apply_task_overrides`).
+  Watch out for: live sub-agents hold their `Agent` behind `Arc<Mutex<Agent>>`
+  in the delegation worker, so a switch must be delivered to the worker/agent
+  safely (or queued until the turn ends), validated through
+  `Agent::validate_ref` / `set_model_ref`/`switch_model_ref` (provider auth,
+  model catalog, context window, compaction), and reflected in the registry
+  entry, pane chrome, saved session/`PersistedSubagentRun`, and read-only
+  sub-agent rules. Define whether it applies to retained/restored/finished runs,
+  and whether it takes a `task#N` id like `task_steer`/`task_release`. Not
+  implemented or planned in detail.
+
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
   that generates or edits images (not pasting/reading existing files), decide
