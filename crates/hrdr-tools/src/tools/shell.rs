@@ -538,6 +538,65 @@ pub(crate) fn reject_timeout_ms(args: &serde_json::Value) -> Result<()> {
     bail!("`timeout_ms` is gone — timeouts are seconds now; pass `timeout_secs`{hint}");
 }
 
+/// Option labels presented via [`crate::AskQueue`] for approval-gated
+/// guardrails. `"Deny"` comes first so pressing Enter without moving selection
+/// fails closed.
+const GUARDRAIL_APPROVAL_DENY: &str = "Deny";
+const GUARDRAIL_APPROVAL_ALLOW_ONCE: &str = "Allow once";
+
+/// Prompt the interactive user for one-shot approval of a command that tripped
+/// an [`crate::GuardrailAction::Ask`] guardrail. Fails closed whenever no
+/// interactive user is attached, the channel closes, or the user picks anything
+/// other than [`GUARDRAIL_APPROVAL_ALLOW_ONCE`].
+async fn request_guardrail_approval(
+    command: &str,
+    reason: &str,
+    ask: Option<&crate::AskQueue>,
+) -> Result<()> {
+    let Some(queue) = ask else {
+        bail!(
+            "command blocked (requires interactive user approval, but no interactive user is \
+             attached): {reason}"
+        );
+    };
+    let question = format!("Allow destructive shell command?\n`{command}`\n\nReason: {reason}");
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    queue
+        .send(crate::AskRequest {
+            question,
+            options: vec![
+                GUARDRAIL_APPROVAL_DENY.to_string(),
+                GUARDRAIL_APPROVAL_ALLOW_ONCE.to_string(),
+            ],
+            reply: reply_tx,
+        })
+        .map_err(|_| {
+            anyhow::anyhow!("command blocked (interactive approval channel closed): {reason}")
+        })?;
+    match reply_rx.await {
+        Ok(crate::AskReply::Chosen { option: 2, text })
+            if text == GUARDRAIL_APPROVAL_ALLOW_ONCE =>
+        {
+            Ok(())
+        }
+        Ok(crate::AskReply::Chosen { .. }) => {
+            bail!("command blocked: user denied approval for `{command}` ({reason})");
+        }
+        Ok(crate::AskReply::ChatAboutIt) => {
+            bail!(
+                "command blocked: user wants to chat about `{command}` instead of approving \
+                 ({reason})"
+            );
+        }
+        Ok(crate::AskReply::Cancelled) => {
+            bail!("command blocked: user cancelled approval for `{command}` ({reason})");
+        }
+        Err(_) => {
+            bail!("command blocked (interactive approval channel closed): {reason}");
+        }
+    }
+}
+
 #[async_trait]
 impl Tool for ShellTool {
     fn name(&self) -> &'static str {
@@ -609,9 +668,17 @@ impl Tool for ShellTool {
         // session still checks them before confinement does anything: a blocked
         // command never runs.
         if ctx.sandbox.mode != crate::SandboxMode::None
-            && let Some(msg) = crate::check_guardrails(&a.command, &ctx.guardrails)
+            && let Some(verdict) = crate::check_guardrail_match(&a.command, &ctx.guardrails)
         {
-            bail!("command blocked: {msg}");
+            match verdict.action {
+                crate::GuardrailAction::Block => {
+                    bail!("command blocked: {}", verdict.message);
+                }
+                crate::GuardrailAction::Ask => {
+                    request_guardrail_approval(&a.command, verdict.message, ctx.ask.as_ref())
+                        .await?;
+                }
+            }
         }
         let mut cmd = crate::sandbox::sandboxed_shell_command(
             shell,
@@ -3179,5 +3246,237 @@ mod tests {
             "spool file holds the complete output"
         );
         let _ = std::fs::remove_file(&spool);
+    }
+
+    fn run_git_checked(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn git_branch_exists(dir: &std::path::Path, branch: &str) -> bool {
+        std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["rev-parse", "--verify", &format!("refs/heads/{branch}")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn init_git_repo_with_unmerged_branches(dir: &std::path::Path, branches: &[&str]) {
+        run_git_checked(dir, &["init", "-b", "main"]);
+        std::fs::write(dir.join("README.md"), "init\n").unwrap();
+        run_git_checked(dir, &["add", "README.md"]);
+        run_git_checked(dir, &["commit", "-m", "initial"]);
+        for branch in branches {
+            run_git_checked(dir, &["checkout", "-b", branch, "main"]);
+            let file = format!("{branch}.txt");
+            std::fs::write(dir.join(&file), "unmerged\n").unwrap();
+            run_git_checked(dir, &["add", &file]);
+            run_git_checked(dir, &["commit", "-m", branch]);
+        }
+        run_git_checked(dir, &["checkout", "main"]);
+    }
+
+    fn confined_ctx(dir: &std::path::Path) -> ToolContext {
+        let mut ctx = ToolContext::new(dir);
+        ctx.enforce_timeout_floor = false;
+        ctx.sandbox = std::sync::Arc::new(crate::SandboxPolicy::for_agent(
+            crate::SandboxMode::Write,
+            dir,
+            &[],
+        ));
+        ctx
+    }
+
+    #[tokio::test]
+    async fn destructive_git_branch_delete_without_ask_queue_is_blocked() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new(shell);
+        let ctx = confined_ctx(dir.path());
+        assert!(ctx.ask.is_none());
+
+        for cmd in [
+            "git branch -D task-x",
+            "git push origin --delete task-x",
+            "git push origin :task-x",
+        ] {
+            let err = tool
+                .execute(json!({ "command": cmd }), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("command blocked"), "{cmd}: {err}");
+            assert!(err.contains("no interactive user"), "{cmd}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn destructive_git_branch_delete_executes_when_approved_and_prompts_again_next_call() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_with_unmerged_branches(dir.path(), &["unmerged-1", "unmerged-2"]);
+        let tool = ShellTool::new(shell);
+        let mut ctx = confined_ctx(dir.path());
+        let (queue, mut rx) = crate::AskQueue::channel();
+        ctx.ask = Some(queue);
+
+        let approver = tokio::spawn(async move {
+            for expected_cmd in ["git branch -D unmerged-1", "git branch -D unmerged-2"] {
+                let req = rx.recv().await.expect("expected approval prompt");
+                assert!(req.question.contains(expected_cmd), "{}", req.question);
+                assert_eq!(req.options, vec!["Deny", "Allow once"]);
+                req.reply
+                    .send(crate::AskReply::Chosen {
+                        option: 2,
+                        text: "Allow once".into(),
+                    })
+                    .unwrap();
+            }
+        });
+
+        let out1 = tool
+            .execute(json!({ "command": "git branch -D unmerged-1" }), &ctx)
+            .await
+            .expect("first approved force-delete should succeed");
+        assert!(out1.contains("Deleted branch unmerged-1"), "{out1}");
+        assert!(!git_branch_exists(dir.path(), "unmerged-1"));
+
+        // Second call MUST prompt again (per-call approval, never remembered).
+        let out2 = tool
+            .execute(json!({ "command": "git branch -D unmerged-2" }), &ctx)
+            .await
+            .expect("second approved force-delete should succeed");
+        assert!(out2.contains("Deleted branch unmerged-2"), "{out2}");
+        assert!(!git_branch_exists(dir.path(), "unmerged-2"));
+
+        approver.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn destructive_git_branch_delete_does_not_execute_when_denied_or_cancelled() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_with_unmerged_branches(dir.path(), &["keep-me"]);
+        let tool = ShellTool::new(shell);
+        let mut ctx = confined_ctx(dir.path());
+        let (queue, mut rx) = crate::AskQueue::channel();
+        ctx.ask = Some(queue);
+
+        let responder = tokio::spawn(async move {
+            // 1. Explicit Deny
+            let req = rx.recv().await.expect("deny prompt");
+            assert_eq!(req.options, vec!["Deny", "Allow once"]);
+            req.reply
+                .send(crate::AskReply::Chosen {
+                    option: 1,
+                    text: "Deny".into(),
+                })
+                .unwrap();
+
+            // 2. Cancelled (Esc)
+            let req = rx.recv().await.expect("cancel prompt");
+            req.reply.send(crate::AskReply::Cancelled).unwrap();
+
+            // 3. ChatAboutIt
+            let req = rx.recv().await.expect("chat prompt");
+            req.reply.send(crate::AskReply::ChatAboutIt).unwrap();
+
+            // 4. Dropped reply channel
+            let req = rx.recv().await.expect("dropped prompt");
+            drop(req.reply);
+        });
+
+        for expected_substr in ["denied", "cancelled", "chat", "channel closed"] {
+            let err = tool
+                .execute(json!({ "command": "git branch -D keep-me" }), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("command blocked"), "{err}");
+            assert!(err.contains(expected_substr), "{err}");
+            assert!(
+                git_branch_exists(dir.path(), "keep-me"),
+                "denied/cancelled delete must not execute"
+            );
+        }
+
+        responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn plain_git_branch_delete_runs_without_prompting_ask_queue() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_with_unmerged_branches(dir.path(), &[]);
+        run_git_checked(dir.path(), &["branch", "merged-branch"]);
+        let tool = ShellTool::new(shell);
+        let mut ctx = confined_ctx(dir.path());
+        let (queue, mut rx) = crate::AskQueue::channel();
+        ctx.ask = Some(queue);
+
+        let out = tool
+            .execute(json!({ "command": "git branch -d merged-branch" }), &ctx)
+            .await
+            .expect("plain git branch -d must run without prompting");
+        assert!(out.contains("Deleted branch merged-branch"), "{out}");
+        assert!(!git_branch_exists(dir.path(), "merged-branch"));
+        assert!(
+            rx.try_recv().is_err(),
+            "plain git branch -d must not send any AskRequest"
+        );
+    }
+
+    #[tokio::test]
+    async fn hard_blocked_command_combining_branch_delete_never_prompts_ask_queue() {
+        let Some(shell) = Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new(shell);
+        let mut ctx = confined_ctx(dir.path());
+        let (queue, mut rx) = crate::AskQueue::channel();
+        ctx.ask = Some(queue);
+
+        let err = tool
+            .execute(
+                json!({ "command": "git push --force --delete origin task-x" }),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("command blocked"), "{err}");
+        assert!(err.contains("force-push"), "{err}");
+        assert!(
+            rx.try_recv().is_err(),
+            "hard-blocked command must not prompt AskQueue"
+        );
     }
 }

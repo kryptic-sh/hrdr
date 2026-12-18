@@ -21,20 +21,50 @@
 
 use regex::Regex;
 
-/// One command rule: a regex matched against the whole shell command line and
-/// the corrective message returned to the model when it matches.
+/// What a matching [`Guardrail`] requires before the shell tool may run the
+/// command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardrailAction {
+    /// Reject the command outright with the guardrail's corrective message.
+    Block,
+    /// Require explicit per-call user approval via [`crate::AskQueue`]; reject
+    /// when no interactive user is attached or when the user denies or cancels.
+    Ask,
+}
+
+/// Outcome of checking a command against a set of [`Guardrail`]s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuardrailMatch<'a> {
+    pub action: GuardrailAction,
+    pub message: &'a str,
+}
+
+/// One command rule: a regex matched against the whole shell command line, the
+/// corrective message returned to the model when it matches, and whether the
+/// match is a hard block or requires per-call interactive user approval.
 #[derive(Debug, Clone)]
 pub struct Guardrail {
     pub pattern: Regex,
     pub message: String,
+    pub action: GuardrailAction,
 }
 
 impl Guardrail {
-    /// Build from a user-supplied pattern; `Err` on invalid regex.
+    /// Build a hard-blocking rule from a user-supplied pattern; `Err` on invalid regex.
     pub fn new(pattern: &str, message: impl Into<String>) -> Result<Self, regex::Error> {
         Ok(Self {
             pattern: Regex::new(pattern)?,
             message: message.into(),
+            action: GuardrailAction::Block,
+        })
+    }
+
+    /// Build an approval-gated rule from a pattern; `Err` on invalid regex.
+    pub fn ask(pattern: &str, message: impl Into<String>) -> Result<Self, regex::Error> {
+        Ok(Self {
+            pattern: Regex::new(pattern)?,
+            message: message.into(),
+            action: GuardrailAction::Ask,
         })
     }
 }
@@ -62,13 +92,14 @@ fn git_rule(rest: &str) -> String {
 /// (compound `a && b` commands included). Kept deliberately narrow: they block
 /// the exact foot-gun spellings, not whole subcommands.
 pub fn default_guardrails() -> Vec<Guardrail> {
-    // (pattern, message); patterns are hand-checked below in the unit tests.
+    // (pattern, message, action); patterns are hand-checked below in the unit tests.
     // NB: the regex crate has no lookaround — `--force` must not also match
     // `--force-with-lease`, so it's anchored to a non-word boundary manually.
-    let rules: Vec<(String, &str)> = vec![
+    let rules: Vec<(String, &str, GuardrailAction)> = vec![
         (
             git_rule(r"add\b[^&|;]*(\s-[a-zA-Z]*A|\s--all\b|\s\.(/)?(\s|$|['\x22;&|]))"),
             "blanket staging is disabled — stage the files you actually changed: `git add <path> …`",
+            GuardrailAction::Block,
         ),
         // A trailing slash is an unambiguous directory, and staging one sweeps in
         // whatever else lives under it — same hazard as `git add -A`, one level
@@ -93,26 +124,32 @@ pub fn default_guardrails() -> Vec<Guardrail> {
             "staging a directory is blanket staging — it sweeps every file under it, \
              including anything you did not intend. Name the files: `git add <path> …` \
              (`git status --short` lists them)",
+            GuardrailAction::Block,
         ),
         (
-            git_rule(r"push\b[^&|;]*\s(--force(\s|$|['\x22;&|])|-[a-zA-Z]*f\b)"),
+            git_rule(r"push\b[^&|;]*\s(--force(\s|$|['\x22;&|])|-[a-zA-Z]*f[a-zA-Z]*\b)"),
             "force-push is disabled — if the remote rejected the push, reconcile with fetch/rebase instead",
+            GuardrailAction::Block,
         ),
         (
             git_rule(r"commit\b[^&|;]*\s(--no-verify\b|-[a-zA-Z]*n[a-zA-Z]*\b)"),
             "skipping commit hooks is disabled — fix what the hook reports instead",
+            GuardrailAction::Block,
         ),
         (
             git_rule(r"push\b[^&|;]*\s--no-verify\b"),
             "skipping push hooks is disabled — fix what the hook reports instead",
+            GuardrailAction::Block,
         ),
         (
             git_rule(r"reset\b[^&|;]*\s--hard\b"),
             "`git reset --hard` discards uncommitted work — ask the user before running destructive git commands",
+            GuardrailAction::Block,
         ),
         (
             git_rule(r"clean\b[^&|;]*\s-[a-zA-Z]*[fd]"),
             "`git clean` deletes untracked files — ask the user before running destructive git commands",
+            GuardrailAction::Block,
         ),
         (
             // Whole-TREE checkout/restore, in every spelling: the pathspec that
@@ -128,6 +165,7 @@ pub fn default_guardrails() -> Vec<Guardrail> {
             // safely. Only the pathspec that cannot be read first is refused.
             git_rule(r"(checkout|restore)\b[^&|;]*\s(\.\./|\.\.|\./|\.|:/)(\s|$|['\x22;&|])"),
             "this discards all uncommitted changes — ask the user before running destructive git commands",
+            GuardrailAction::Block,
         ),
         (
             // `-i`/`--interactive` and `-p`/`--patch` (patch mode is interactive
@@ -150,6 +188,7 @@ pub fn default_guardrails() -> Vec<Guardrail> {
                 r"(rebase|add|commit|checkout|restore|reset)\b[^&|;]*\s(--interactive\b|--patch\b|-[a-zA-Z]*[ip]\b)",
             ),
             "interactive git commands need a TTY, which this shell doesn't have — use the non-interactive form",
+            GuardrailAction::Block,
         ),
         (
             // Rebasing a branch onto its own tip: always a no-op, and it reads as
@@ -163,6 +202,7 @@ pub fn default_guardrails() -> Vec<Guardrail> {
              and with `-C <dir>` the HEAD it reads is that directory's, not yours, so it reports \
              success and moves nothing. Name the target you actually mean: a branch, or \
              `$(git rev-parse HEAD)` evaluated in the checkout you mean",
+            GuardrailAction::Block,
         ),
         (
             // `rm` aimed at a whole-tree target: root, home, the workspace
@@ -180,6 +220,7 @@ pub fn default_guardrails() -> Vec<Guardrail> {
             // typed out is one it can.
             r"\brm\s+[^&|;]*\s(/|/\*|~|~/|~/\*|\$HOME(/\*?)?|\.|\./|\.\.|\.\./|\*)(\s|$|['\x22;&|])".to_string(),
             "this would delete far more than any task needs — remove specific paths instead, or ask the user",
+            GuardrailAction::Block,
         ),
         (
             // A delete whose target is a whole `$VAR`, `${VAR}`, `$(…)` or
@@ -203,6 +244,7 @@ pub fn default_guardrails() -> Vec<Guardrail> {
              victims AND killing them — nothing reads the list in between, and an unset or \
              stale value is not what you checked. Run the `ls`/glob alone, read the list, then \
              delete the paths by name",
+            GuardrailAction::Block,
         ),
         (
             // The same hazard spelled as a pipeline: `find` deleting what it just
@@ -213,6 +255,7 @@ pub fn default_guardrails() -> Vec<Guardrail> {
             "this both chooses what to delete and deletes it in one command — nothing reads the \
              list in between. Run the `find`/`ls` alone, read what it matched, then remove those \
              paths by name",
+            GuardrailAction::Block,
         ),
         (
             // `git commit -a` / `--all` / `-am` auto-stages every tracked
@@ -224,23 +267,47 @@ pub fn default_guardrails() -> Vec<Guardrail> {
             "`git commit -a`/`--all` stages every tracked change — stage the files you \
              changed by name (`git add <path> …`), then `git commit`, so you don't sweep \
              in edits you didn't mean to include",
+            GuardrailAction::Block,
         ),
         (
-            // `-D` anywhere in a short-flag cluster (`-D`, `-Df`, `-fD`, …) or the
-            // long-flag equivalent `--delete --force` in either order. Matched
-            // as three top-level alternatives (no lookaround in this crate).
-            // Lowercase `-d` alone is untouched — git itself refuses `-d` on an
-            // unmerged branch, so it isn't a foot-gun that needs a guardrail.
+            // Local force-delete in every flag combination: `-D` anywhere in a
+            // short-flag cluster (`-D`, `-Df`, `-fD`, …), a combined `-df`/`-fd`
+            // short-flag cluster, or separate delete (`-d`/`--delete`) + force
+            // (`-f`/`--force`) flags in either order. Lowercase `-d`/`--delete`
+            // without force stays unprompted — git itself refuses `-d` on an
+            // unmerged branch.
             format!(
-                "{}|{}|{}",
+                "{}|{}|{}|{}|{}",
                 git_rule(r"branch\b[^&|;]*\s-[a-zA-Z]*D[a-zA-Z]*\b"),
-                git_rule(r"branch\b[^&|;]*\s--delete\b[^&|;]*\s--force\b"),
-                git_rule(r"branch\b[^&|;]*\s--force\b[^&|;]*\s--delete\b"),
+                git_rule(r"branch\b[^&|;]*\s-[a-zA-Z]*d[a-zA-Z]*f[a-zA-Z]*\b"),
+                git_rule(r"branch\b[^&|;]*\s-[a-zA-Z]*f[a-zA-Z]*d[a-zA-Z]*\b"),
+                git_rule(
+                    r"branch\b[^&|;]*\s(?:--delete\b|-[a-zA-Z]*d[a-zA-Z]*\b)[^&|;]*\s(?:--force\b|-[a-zA-Z]*f[a-zA-Z]*\b)",
+                ),
+                git_rule(
+                    r"branch\b[^&|;]*\s(?:--force\b|-[a-zA-Z]*f[a-zA-Z]*\b)[^&|;]*\s(?:--delete\b|-[a-zA-Z]*d[a-zA-Z]*\b)",
+                ),
             ),
             "force-deleting a branch destroys any unmerged commits on it — try `git branch -d` \
-             first: git deletes the branch itself when its commits are merged or already on its \
-             upstream, and refuses only what would be lost. When it refuses, the user has to run \
-             `-D` — an approval given in chat cannot unblock this guard",
+             first (it deletes merged/pushed branches without prompting and refuses only what \
+             would be lost); force-deleting requires per-call user approval",
+            GuardrailAction::Ask,
+        ),
+        (
+            // Remote branch/ref delete: `git push ... --delete`, `git push ... -d`
+            // (including in a short-flag cluster), and colon-delete refspec
+            // `git push <remote> :<ref>` (or `+:<ref>`). Anchoring `:` to leading
+            // whitespace avoids URLs (`https://…`, `git@host:org/repo`) and
+            // non-delete refspecs (`HEAD:main`, `main:main`).
+            format!(
+                "{}|{}|{}",
+                git_rule(r"push\b[^&|;]*\s--delete\b"),
+                git_rule(r"push\b[^&|;]*\s-[a-zA-Z]*d[a-zA-Z]*\b"),
+                git_rule(r"push\b[^&|;]*\s\+?:[^\s&|;]+"),
+            ),
+            "deleting a remote branch or ref (`git push --delete` / `-d` / `:<ref>`) removes \
+             shared history on the remote and requires per-call user approval",
+            GuardrailAction::Ask,
         ),
         (
             // `--force`/`-f` anywhere on a `git worktree remove` line (before or
@@ -248,6 +315,7 @@ pub fn default_guardrails() -> Vec<Guardrail> {
             git_rule(r"worktree\s+remove\b[^&|;]*\s(--force\b|-[a-zA-Z]*f\b)"),
             "force-removing a worktree discards its uncommitted changes — drop --force so git \
              itself refuses when the worktree is dirty, or ask the user",
+            GuardrailAction::Block,
         ),
         (
             // `git stash drop` / `git stash clear` — `stash pop`, `stash list`,
@@ -255,13 +323,15 @@ pub fn default_guardrails() -> Vec<Guardrail> {
             git_rule(r"stash\s+(drop|clear)\b"),
             "this discards stashed work that may not be yours — ask the user before dropping \
              or clearing a stash",
+            GuardrailAction::Block,
         ),
     ];
     let mut rails: Vec<Guardrail> = rules
         .iter()
-        .map(|(p, m)| Guardrail {
+        .map(|(p, m, action)| Guardrail {
             pattern: Regex::new(p).expect("built-in guardrail regex"),
             message: (*m).to_string(),
+            action: *action,
         })
         .collect();
 
@@ -290,6 +360,7 @@ pub fn default_guardrails() -> Vec<Guardrail> {
         )
         .expect("built-in guardrail regex"),
         message: pipe_message.clone(),
+        action: GuardrailAction::Block,
     });
     rails.push(Guardrail {
         pattern: Regex::new(
@@ -297,6 +368,7 @@ pub fn default_guardrails() -> Vec<Guardrail> {
         )
         .expect("built-in guardrail regex"),
         message: pipe_message,
+        action: GuardrailAction::Block,
     });
     rails
 }
@@ -359,15 +431,32 @@ fn extract_shell_c_args(cmd: &str) -> Vec<String> {
     results
 }
 
-/// First matching rule's message, if `command` trips any guardrail. The command
-/// is word-split the way the shell will split it, then matched — so a rule fires
-/// on the program+flags actually being run, and a blocked pattern that merely
-/// appears inside a quoted string *argument* (e.g. `rg 'git add -A'`) does not
-/// false-positive, while a quoted *flag* (`git push "--force"`) is still caught.
-/// Nested `sh -c '...'` payloads are extracted and re-scanned recursively
-/// (capped by cumulative payload size, not depth) so a model cannot bypass the
-/// rules by wrapping them in a subshell.
+/// First matching rule's message, if `command` trips any guardrail (either a
+/// hard block or an approval-gated rule). See [`check_guardrail_match`] to
+/// distinguish [`GuardrailAction::Block`] from [`GuardrailAction::Ask`].
 pub fn check_guardrails<'a>(command: &str, rails: &'a [Guardrail]) -> Option<&'a str> {
+    check_guardrail_match(command, rails).map(|m| m.message)
+}
+
+/// Check `command` against `rails`, returning both the required
+/// [`GuardrailAction`] and the rule's message.
+///
+/// The command is word-split the way the shell will split it, then matched — so
+/// a rule fires on the program+flags actually being run, and a blocked pattern
+/// that merely appears inside a quoted string *argument* (e.g.
+/// `rg 'git add -A'`) does not false-positive, while a quoted *flag*
+/// (`git push "--force"`) is still caught. Nested `sh -c '...'` payloads are
+/// extracted and re-scanned recursively (capped by cumulative payload size, not
+/// depth) so a model cannot bypass the rules by wrapping them in a subshell.
+///
+/// Hard blocks ([`GuardrailAction::Block`]) always take precedence over
+/// approval-gated rules ([`GuardrailAction::Ask`]), even across compound
+/// commands or nested `sh -c` payloads — a command that matches both is never
+/// offered for approval.
+pub fn check_guardrail_match<'a>(
+    command: &str,
+    rails: &'a [Guardrail],
+) -> Option<GuardrailMatch<'a>> {
     check_guardrails_depth(command, rails, 0)
 }
 
@@ -516,23 +605,40 @@ fn check_guardrails_depth<'a>(
     command: &str,
     rails: &'a [Guardrail],
     accumulated: usize,
-) -> Option<&'a str> {
+) -> Option<GuardrailMatch<'a>> {
     // A `task_*` hrdr tool shelled out (a background-task poll) — parsed with
     // quote/operator awareness rather than a regex, so a quoted or argument
     // mention doesn't false-positive. `&'static` coerces to the rails lifetime.
     if shells_out_to_task_tool(command) {
-        return Some(TASK_TOOL_POLL_MSG);
+        return Some(GuardrailMatch {
+            action: GuardrailAction::Block,
+            message: TASK_TOOL_POLL_MSG,
+        });
     }
     // Match against the word-split command so quoting a flag can't hide it
     // (`git push "--force"`) yet a blocked pattern quoted whole as one argument
     // (`rg 'git add -A'`) doesn't false-positive.
+    //
+    // Hard blocks win over approval-gated matches, so keep scanning after an
+    // `Ask` hit in case a later rule (or a nested `sh -c` payload) hard-blocks
+    // the same command.
     let normalized = tokenized_for_match(command);
-    if let Some(msg) = rails
-        .iter()
-        .find(|r| r.pattern.is_match(&normalized))
-        .map(|r| r.message.as_str())
-    {
-        return Some(msg);
+    let mut ask_match: Option<GuardrailMatch<'a>> = None;
+    for rail in rails {
+        if rail.pattern.is_match(&normalized) {
+            let hit = GuardrailMatch {
+                action: rail.action,
+                message: rail.message.as_str(),
+            };
+            match rail.action {
+                GuardrailAction::Block => return Some(hit),
+                GuardrailAction::Ask => {
+                    if ask_match.is_none() {
+                        ask_match = Some(hit);
+                    }
+                }
+            }
+        }
     }
     // Re-scan nested shell -c payloads so a model cannot bypass the rules by
     // wrapping them in a subshell (e.g. `bash -c 'git add -A'`). Legitimate
@@ -543,12 +649,19 @@ fn check_guardrails_depth<'a>(
     let new_accumulated = accumulated + command.len();
     if new_accumulated <= MAX_NESTED_PAYLOAD_BYTES {
         for payload in extract_shell_c_args(command) {
-            if let Some(msg) = check_guardrails_depth(&payload, rails, new_accumulated) {
-                return Some(msg);
+            if let Some(hit) = check_guardrails_depth(&payload, rails, new_accumulated) {
+                match hit.action {
+                    GuardrailAction::Block => return Some(hit),
+                    GuardrailAction::Ask => {
+                        if ask_match.is_none() {
+                            ask_match = Some(hit);
+                        }
+                    }
+                }
             }
         }
     }
-    None
+    ask_match
 }
 
 /// Reconstruct the command as the shell will word-split it, so a rule matches
@@ -848,37 +961,146 @@ mod tests {
         assert!(!blocked("git rebase main"));
     }
 
-    #[test]
-    fn branch_force_delete_blocked_but_plain_delete_allowed() {
-        assert!(blocked("git branch -D task-x"));
-        assert!(blocked("git branch -D hrdr/task-abc123"));
-        assert!(blocked("git branch --delete --force task-x"));
-        assert!(blocked("git branch --force --delete task-x"));
-        // Combined short-flag clusters, D in either position.
-        assert!(blocked("git branch -Df task-x"));
-        assert!(blocked("git branch -fD task-x"));
-        // sudo prefix and nested `sh -c` don't launder it.
-        assert!(blocked("sudo git branch -D task-x"));
-        assert!(blocked("bash -c 'git branch -D task-x'"));
-        // Lowercase `-d` is git's own safe form (refuses on unmerged branches).
-        assert!(!blocked("git branch -d task-x"));
-        assert!(!blocked("git branch --delete task-x"));
-        assert!(!blocked("git branch"));
-        assert!(!blocked("git branch -a"));
+    fn action_for(cmd: &str) -> Option<GuardrailAction> {
+        check_guardrail_match(cmd, &default_guardrails()).map(|m| m.action)
     }
 
-    /// The refusal has to name the step that actually unblocks the caller: git's
-    /// own `-d` (which deletes a merged or fully-pushed branch and refuses only
-    /// what would be lost), and the fact that an approval in chat cannot reach
-    /// this guard. The old message said only "ask the user", which the caller had
-    /// already done — a dead end.
+    #[test]
+    fn branch_force_delete_requires_approval_while_plain_delete_is_unprompted() {
+        for cmd in [
+            "git branch -D task-x",
+            "git branch -D hrdr/task-abc123",
+            "git branch --delete --force task-x",
+            "git branch --force --delete task-x",
+            // Combined short-flag clusters in every order.
+            "git branch -Df task-x",
+            "git branch -fD task-x",
+            "git branch -df task-x",
+            "git branch -fd task-x",
+            // Separate short/long delete + force combinations in either order.
+            "git branch -d -f task-x",
+            "git branch -f -d task-x",
+            "git branch -d --force task-x",
+            "git branch --force -d task-x",
+            "git branch -f --delete task-x",
+            "git branch --delete -f task-x",
+            // Global flags, sudo prefix, quoted flag, and nested `sh -c`.
+            "git -C /repo branch -D task-x",
+            "git -C /repo branch -d -f task-x",
+            "sudo git branch -D task-x",
+            "bash -c 'git branch -D task-x'",
+            r#"git branch "-D" task-x"#,
+        ] {
+            assert_eq!(
+                action_for(cmd),
+                Some(GuardrailAction::Ask),
+                "expected per-call approval for {cmd:?}"
+            );
+        }
+
+        // Lowercase `-d` / `--delete` without force stays unprompted — git
+        // itself refuses `-d` on an unmerged branch.
+        for cmd in [
+            "git branch -d task-x",
+            "git branch --delete task-x",
+            "git branch -d -r origin/task-x",
+            "git branch -f main HEAD~1",
+            "git branch",
+            "git branch -a",
+        ] {
+            assert_eq!(
+                action_for(cmd),
+                None,
+                "safe branch command must not prompt or block: {cmd:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_branch_delete_requires_approval_without_false_positives() {
+        for cmd in [
+            "git push --delete origin task-x",
+            "git push origin --delete task-x",
+            "git push origin task-x --delete",
+            "git push -d origin task-x",
+            "git push origin -d task-x",
+            "git push -vd origin task-x",
+            "git push origin :task-x",
+            "git push origin :refs/heads/task-x",
+            "git push origin +:task-x",
+            "git push origin main :old-branch",
+            "git -C /repo push origin --delete task-x",
+            "git -C /repo push origin :task-x",
+            "sudo git push origin --delete task-x",
+            "bash -c 'git push origin --delete task-x'",
+            r#"git push origin ":task-x""#,
+        ] {
+            assert_eq!(
+                action_for(cmd),
+                Some(GuardrailAction::Ask),
+                "expected per-call approval for {cmd:?}"
+            );
+        }
+
+        // Normal pushes, explicit src:dst refspecs, and remote URLs containing
+        // colons must not false-positive.
+        for cmd in [
+            "git push origin main",
+            "git push origin main:main",
+            "git push origin HEAD:main",
+            "git push origin HEAD:refs/heads/feature",
+            "git push https://github.com/org/repo.git main",
+            "git push git@github.com:org/repo.git main",
+            "git push ssh://git@host:22/repo.git main",
+            "git push --dry-run origin main",
+            "git push -n origin main",
+            "git push --force-with-lease origin feature",
+        ] {
+            assert_eq!(
+                action_for(cmd),
+                None,
+                "normal git push must not prompt or block: {cmd:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hard_block_takes_precedence_over_approval_gated_guardrails() {
+        for cmd in [
+            "git push --force --delete origin task-x",
+            "git push -f --delete origin task-x",
+            "git push -fd origin task-x",
+            "git push -df origin task-x",
+            "git push -f -d origin task-x",
+            "git push --force origin :task-x",
+            "git branch -D task-x && git reset --hard HEAD~1",
+            "git reset --hard HEAD~1 && git branch -D task-x",
+            "git branch -D task-x && bash -c 'git reset --hard HEAD~1'",
+            "bash -c 'git branch -D task-x' && git stash drop",
+        ] {
+            assert_eq!(
+                action_for(cmd),
+                Some(GuardrailAction::Block),
+                "hard block must win over approval prompt for {cmd:?}"
+            );
+        }
+        assert_eq!(
+            action_for("git push --force-with-lease origin task-x"),
+            None,
+            "lease push must stay unblocked"
+        );
+    }
+
+    /// The message names the safe unprompted alternative (`git branch -d`) and
+    /// states that force-deleting requires per-call user approval.
     #[test]
     fn branch_force_delete_message_names_the_safe_form() {
         let rails = default_guardrails();
-        let msg =
-            check_guardrails("git branch -D task-x", &rails).expect("force-delete is blocked");
-        assert!(msg.contains("git branch -d"), "{msg}");
-        assert!(msg.contains("cannot unblock"), "{msg}");
+        let hit =
+            check_guardrail_match("git branch -D task-x", &rails).expect("force-delete is guarded");
+        assert_eq!(hit.action, GuardrailAction::Ask);
+        assert!(hit.message.contains("git branch -d"), "{}", hit.message);
+        assert!(hit.message.contains("approval"), "{}", hit.message);
     }
 
     #[test]
@@ -1171,6 +1393,8 @@ mod tests {
             // `git branch -D` / `--delete --force` (force-deletes an unmerged
             // branch)
             ("git branch -D task-x", "git branch -d task-x"),
+            // `git push --delete` / `-d` / `:<ref>` (deletes a remote branch/ref)
+            ("git push origin --delete task-x", "git push origin task-x"),
             // `git worktree remove --force`/`-f` (discards uncommitted worktree
             // changes)
             (

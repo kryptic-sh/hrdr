@@ -39,7 +39,10 @@ mod verification;
 mod web;
 
 pub use gate::{Gate, GateCheck, GateOs, GateSource};
-pub use guardrails::{Guardrail, check_guardrails, default_guardrails};
+pub use guardrails::{
+    Guardrail, GuardrailAction, GuardrailMatch, check_guardrail_match, check_guardrails,
+    default_guardrails,
+};
 pub use hooks::{
     DEFAULT_HOOK_TIMEOUT_SECS, EventHook, Hook, HookEvent, HookOutcome, run_event_hooks,
     run_file_hooks,

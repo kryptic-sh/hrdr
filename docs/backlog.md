@@ -30,10 +30,6 @@ Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
 tagged on `d6eedc2`):
 
 1. **Quick UX & safety wins:**
-   - **Per-call approval for destructive git branch deletes:** prompt via
-     `AskQueue` for `git branch -D` and `git push --delete`, keeping
-     `git branch -d` allowed without a prompt
-     ([details](#session-coordination-and-queued-work--2026-10-08)).
    - **Plan 04 closeout**
      ([04-background-panel.md](plan/04-background-panel.md)): live-refreshing
      `/background <id>` popup, `F3` / keyboard selection in the `/background`
@@ -428,17 +424,7 @@ push each verified slice to `main` before proceeding to the next slice.
    (missing/mis-categorized/miscounted)? adopt `x-codex-turn-state` /
    `x-openai-subagent`? Then implement evidenced parity, and never log tokens or
    send private request contents as diagnostics.
-6. **`git branch -D` guard — decided 2026-12-18.**
-   `branch -D`/`--delete --force` is still blocked
-   (`crates/hrdr-tools/src/guardrails.rs:228-244`). Plain `-d` is the intended
-   safe path: git deletes a fully pushed branch itself — its commits are on the
-   upstream — and refuses only what would be lost. `git push origin --delete`
-   remains unguarded (the push rules match only `--force` and `--no-verify`,
-   `guardrails.rs:98-108`). **Decision:** add per-call user approval via
-   `AskQueue` for destructive git branch deletes (`git branch -D` and
-   `git push --delete`), keeping `git branch -d` allowed without a prompt and
-   without opening a hole that makes an unapproved delete one flag away.
-7. **Background commands panel — presentation closeout (decided 2026-12-18).**
+6. **Background commands panel — presentation closeout (decided 2026-12-18).**
    Slices 1 and 2 shipped (2026-12-11, 2026-12-12): a status-bar running count
    (`StatusRole::Background`, rendered only while one runs, with its click rect
    computed from the laid-out bar), a live panel of running
@@ -453,103 +439,101 @@ push each verified slice to `main` before proceeding to the next slice.
    with a live-refreshing `/background <id>` popup, `F3` / keyboard selection in
    the `/background` list, and session-wide commands (including sub-agent
    commands). Plan: [04-background-panel.md](plan/04-background-panel.md).
-8. **Let a sub-agent be restarted from its persisted transcript.** Only the main
+7. **Let a sub-agent be restarted from its persisted transcript.** Only the main
    agent resumes; a sub-agent's transcript is never read back and the id counter
    restarts per process. Needs a way to re-open a finished/interrupted run's
    transcript (the background-task registry would carry the path), a decision on
    continue-same-agent vs fresh-seeded, and how a resumed run appends to a file
    whose id counter restarted.
-9. **Gemini provider — ToS-compliant paths (decided 2026-12-18).** Path B
+8. **Gemini provider — ToS-compliant paths (decided 2026-12-18).** Path B
    (unmodified `agy acp` / `gemini --acp` via ACP) shipped in Plan 13
    (2026-12-16). **Decision:** build Path A — native `gemini://` API-key
    provider (`crates/hrdr-llm/src/gemini.rs`: SSE, `thoughtSignature`,
    effort→`thinkingConfig`, `inlineData`) for direct Google AI Studio keys.
    Never reuse consumer OAuth (Google Clause 6).
-10. **Persistent error/notice log and errors panel — decided 2026-12-18.** The
-    transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
-    persist: a client warning and sandbox degradation each emit one
-    (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds
-    it into `Entry::system` (`crates/hrdr-agent/src/transcript.rs:702-706`),
-    `AgentRegistry::record` writes every transcript-bearing event, `Notice`
-    included, to the agent's jsonl
-    (`crates/hrdr-agent/src/registry.rs:421-487`), and `Session::load_path`
-    replays that jsonl through the same reducer
-    (`crates/hrdr-agent/src/session.rs:1393-1410`) — so a replay renders it as
-    `System`: `AgentEvent::Notice` carries only its text
-    (`crates/hrdr-agent/src/events.rs:73-74`), so neither a severity nor a
-    source survives into the replay. Tool failures persist as
-    `EntryKind::Tool { ok: false }`
-    (`crates/hrdr-agent/src/transcript.rs:91-98`). Frontend-originated errors do
-    not: the turn error is a frontend `push_entry(Entry::system("[error] …"))`
-    (`crates/hrdr-tui/src/app.rs:3600`, into the local transcript through
-    `push_entry` at `:2770-2774`), save failures are toasts
-    (`crates/hrdr-tui/src/app/session.rs:27-34`). There is no error store and no
-    panel. Wanted: a durable log of errors and warnings, and a panel like the
-    TODO/sub-agent panels so errors are findable instead of scrolled past in the
-    transcript. **Proposed design (recorded, not decided):** an `ErrorLog` in
-    `hrdr-app`, session-scoped rather than per-pane (so headless can use the
-    same log), of
-    `ErrorRecord { id, ts, severity, source, summary, detail, anchor }`. **Note
-    (2026-12-12):** the name `ErrorLog` is now taken by the shipped `tracing`
-    ring (`crates/hrdr-app/src/error_log.rs`), so this model needs a different
-    name. The anchor is the transcript **message index**, not an `EntryId` or
-    pane id — both are process-local and never persisted
-    (`crates/hrdr-agent/src/transcript.rs:18-23`, `:58-67`; pane ids are
-    per-process registry keys, `crates/hrdr-agent/src/pane.rs:29`) — and a
-    record whose anchor no longer exists opens its detail popup instead of
-    jumping; the `/find` jump is likewise by message number
-    (`crates/hrdr-app/src/transcript.rs:37-41`). Keep a bounded ring for records
-    with no transcript entry — the newest 500 records or 30 days, whichever
-    first — with each record's detail capped at 4 KiB and a truncated marker,
-    stored with the session state so it resumes with the session. A one-time
-    derive at load can rebuild failed-tool entries
-    (`EntryKind::Tool { ok: false }`), plus a legacy embedded transcript in an
-    old `.json`, a deliberate, bounded exception that legitimately finds nothing
-    on most sessions. It cannot rebuild the persisted `Notice` records: the load
-    replays those into the transcript as `System`, so neither their severity nor
-    their source survives and the derive excludes them. Pre-existing turn errors
-    are unrecoverable: `SessionState.transcript` is not serialized
-    (`crates/hrdr-agent/src/session.rs:147-159`) and the turn error is pushed
-    frontend-only, never recorded as an event. The fix is a persisted structured
-    failure event going forward, and capturing new errors at the source (turn
-    error, `ToolEnd { ok: false }`, save failure,
-    hook/guardrail/startup/preflight config warnings, toast `error`/`warn`, and
-    the invalid-config reload error that is an info toast today (`app.rs:3032`))
-    rather than scraping `[error]` strings. The log covers errors and warnings;
-    lifecycle chrome stays out — config-reload and session-saved lines are
-    toasts through `App::system`, which lands in `toasts.info`
-    (`crates/hrdr-tui/src/app.rs:2372-2374`); the reload lines call it directly
-    (`app.rs:3026-3030`; `:3032` is the captured error listed above) and
-    session-saved from `crates/hrdr-tui/src/app/session.rs:318`, `:459`.
-    `TurnMsg::System` (`app.rs:3562-3565`) is another producer into the same
-    toast stack, not the reload path. `EntryKind::Notice` is UI and message
-    chrome — the startup notices (`app.rs:1018-1032`), the attachment note
-    (`:2062-2081`), `/clear`'s reloaded notice and the refused-default notice
-    (`crates/hrdr-tui/src/app/commands.rs:108`, `:706`, `:711`), and the
-    resume-repair notices (`crates/hrdr-agent/src/session.rs:499`, `:506`) —
-    never persisted. `AgentEvent::Notice` records are left out of the log not
-    because they are absent — they persist — but because they carry no severity
-    or source; a structured `Notice` event would have to gain both first
-    (`EntryKind::Notice` chrome is separate). Capturing them at the source means
-    replacing those generic emissions with the structured record at those call
-    sites. `hrdr run` has no pane set (`apps/hrdr/src/main.rs`'s
-    `run_headless`), so with the log session-scoped, headless writes it to
-    stderr as NDJSON alongside its existing chrome (its `--json` events stay on
-    stdout). Dedupe identical source+message into one row with a count; the
-    panel lists newest-first, Enter/click jumps to the anchored message,
-    non-anchored errors open their detail popup, `d` clears the unread badge but
-    keeps the record, filters for errors/warnings. **Decision (2026-12-18):**
-    build the durable session-scoped error/warning panel on `F2` + `/errors`,
-    capturing turn/tool/save/config failures, deduped, newest-first, with
-    Enter/click jumping to the message anchor and a persisted bounded 500-entry
-    ring. **Suggested slices:** the `ErrorLog` model plus derive-from-transcript
-    and tests; structured capture, bounded persistence and dedupe; the panel,
-    jump and unread count; README and e2e. The slice that adds the error log
-    also corrects the stale `EntryKind::Notice` doc comment
-    (`crates/hrdr-agent/src/transcript.rs:100-104`), which still lists "resumed
-    session", "session saved as" and "config reloaded" as `Notice` examples
-    although those are toasts now (`app/session.rs:738-740`, `:318`, `:459`,
-    `app.rs:3026-3032`), so the tree does not contradict this entry.
+9. **Persistent error/notice log and errors panel — decided 2026-12-18.** The
+   transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
+   persist: a client warning and sandbox degradation each emit one
+   (`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds
+   it into `Entry::system` (`crates/hrdr-agent/src/transcript.rs:702-706`),
+   `AgentRegistry::record` writes every transcript-bearing event, `Notice`
+   included, to the agent's jsonl (`crates/hrdr-agent/src/registry.rs:421-487`),
+   and `Session::load_path` replays that jsonl through the same reducer
+   (`crates/hrdr-agent/src/session.rs:1393-1410`) — so a replay renders it as
+   `System`: `AgentEvent::Notice` carries only its text
+   (`crates/hrdr-agent/src/events.rs:73-74`), so neither a severity nor a source
+   survives into the replay. Tool failures persist as
+   `EntryKind::Tool { ok: false }`
+   (`crates/hrdr-agent/src/transcript.rs:91-98`). Frontend-originated errors do
+   not: the turn error is a frontend `push_entry(Entry::system("[error] …"))`
+   (`crates/hrdr-tui/src/app.rs:3600`, into the local transcript through
+   `push_entry` at `:2770-2774`), save failures are toasts
+   (`crates/hrdr-tui/src/app/session.rs:27-34`). There is no error store and no
+   panel. Wanted: a durable log of errors and warnings, and a panel like the
+   TODO/sub-agent panels so errors are findable instead of scrolled past in the
+   transcript. **Proposed design (recorded, not decided):** an `ErrorLog` in
+   `hrdr-app`, session-scoped rather than per-pane (so headless can use the same
+   log), of `ErrorRecord { id, ts, severity, source, summary, detail, anchor }`.
+   **Note (2026-12-12):** the name `ErrorLog` is now taken by the shipped
+   `tracing` ring (`crates/hrdr-app/src/error_log.rs`), so this model needs a
+   different name. The anchor is the transcript **message index**, not an
+   `EntryId` or pane id — both are process-local and never persisted
+   (`crates/hrdr-agent/src/transcript.rs:18-23`, `:58-67`; pane ids are
+   per-process registry keys, `crates/hrdr-agent/src/pane.rs:29`) — and a record
+   whose anchor no longer exists opens its detail popup instead of jumping; the
+   `/find` jump is likewise by message number
+   (`crates/hrdr-app/src/transcript.rs:37-41`). Keep a bounded ring for records
+   with no transcript entry — the newest 500 records or 30 days, whichever first
+   — with each record's detail capped at 4 KiB and a truncated marker, stored
+   with the session state so it resumes with the session. A one-time derive at
+   load can rebuild failed-tool entries (`EntryKind::Tool { ok: false }`), plus
+   a legacy embedded transcript in an old `.json`, a deliberate, bounded
+   exception that legitimately finds nothing on most sessions. It cannot rebuild
+   the persisted `Notice` records: the load replays those into the transcript as
+   `System`, so neither their severity nor their source survives and the derive
+   excludes them. Pre-existing turn errors are unrecoverable:
+   `SessionState.transcript` is not serialized
+   (`crates/hrdr-agent/src/session.rs:147-159`) and the turn error is pushed
+   frontend-only, never recorded as an event. The fix is a persisted structured
+   failure event going forward, and capturing new errors at the source (turn
+   error, `ToolEnd { ok: false }`, save failure,
+   hook/guardrail/startup/preflight config warnings, toast `error`/`warn`, and
+   the invalid-config reload error that is an info toast today (`app.rs:3032`))
+   rather than scraping `[error]` strings. The log covers errors and warnings;
+   lifecycle chrome stays out — config-reload and session-saved lines are toasts
+   through `App::system`, which lands in `toasts.info`
+   (`crates/hrdr-tui/src/app.rs:2372-2374`); the reload lines call it directly
+   (`app.rs:3026-3030`; `:3032` is the captured error listed above) and
+   session-saved from `crates/hrdr-tui/src/app/session.rs:318`, `:459`.
+   `TurnMsg::System` (`app.rs:3562-3565`) is another producer into the same
+   toast stack, not the reload path. `EntryKind::Notice` is UI and message
+   chrome — the startup notices (`app.rs:1018-1032`), the attachment note
+   (`:2062-2081`), `/clear`'s reloaded notice and the refused-default notice
+   (`crates/hrdr-tui/src/app/commands.rs:108`, `:706`, `:711`), and the
+   resume-repair notices (`crates/hrdr-agent/src/session.rs:499`, `:506`) —
+   never persisted. `AgentEvent::Notice` records are left out of the log not
+   because they are absent — they persist — but because they carry no severity
+   or source; a structured `Notice` event would have to gain both first
+   (`EntryKind::Notice` chrome is separate). Capturing them at the source means
+   replacing those generic emissions with the structured record at those call
+   sites. `hrdr run` has no pane set (`apps/hrdr/src/main.rs`'s `run_headless`),
+   so with the log session-scoped, headless writes it to stderr as NDJSON
+   alongside its existing chrome (its `--json` events stay on stdout). Dedupe
+   identical source+message into one row with a count; the panel lists
+   newest-first, Enter/click jumps to the anchored message, non-anchored errors
+   open their detail popup, `d` clears the unread badge but keeps the record,
+   filters for errors/warnings. **Decision (2026-12-18):** build the durable
+   session-scoped error/warning panel on `F2` + `/errors`, capturing
+   turn/tool/save/config failures, deduped, newest-first, with Enter/click
+   jumping to the message anchor and a persisted bounded 500-entry ring.
+   **Suggested slices:** the `ErrorLog` model plus derive-from-transcript and
+   tests; structured capture, bounded persistence and dedupe; the panel, jump
+   and unread count; README and e2e. The slice that adds the error log also
+   corrects the stale `EntryKind::Notice` doc comment
+   (`crates/hrdr-agent/src/transcript.rs:100-104`), which still lists "resumed
+   session", "session saved as" and "config reloaded" as `Notice` examples
+   although those are toasts now (`app/session.rs:738-740`, `:318`, `:459`,
+   `app.rs:3026-3032`), so the tree does not contradict this entry.
 
 **Foreign-user / remote-client `local_ipc` denial is unexercised:** the unix
 test is synthetic, Windows has ACL-validator tests only, and

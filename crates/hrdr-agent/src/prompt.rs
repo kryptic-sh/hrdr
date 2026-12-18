@@ -2860,6 +2860,7 @@ mod tests {
             &["git commit -a", "git commit -am"],
         ),
         ("force-deleting a branch", &["branch -D"]),
+        ("deleting a remote branch or ref", &["git push --delete"]),
         ("force-removing a worktree", &["worktree remove --force"]),
         ("discards stashed work", &["stash drop", "stash clear"]),
         (
@@ -2978,6 +2979,10 @@ mod tests {
             Enforced::By("git worktree remove --force /tmp/wt"),
         ),
         ("branch -D", Enforced::By("git branch -D task-x")),
+        (
+            "git push --delete",
+            Enforced::By("git push origin --delete task-x"),
+        ),
         (
             "`git rebase HEAD` is always a no-op",
             Enforced::By("git rebase HEAD"),
