@@ -1220,11 +1220,18 @@ live here:
       `session_message` or equivalent) to message sub-agents.
     - **Main agent** can message other main agents directly (existing
       cross-session main→main path, keyed by `session_id`+`cwd`/peer), and can
-      message **its own sub-agents directly**. A main→sub-agent message must
-      arrive as **pure instructions from the orchestrator**, treated by the
-      sub-agent as if those instructions came from the user (user-instruction
-      delivery semantics on the sub-agent, not untrusted peer framing), while
-      still queuing/waking the sub-agent's run.
+      message **its own sub-agents directly**. A main→own-sub-agent message is
+      sent **as if the user sent it** and arrives as **pure instructions from
+      the orchestrator**, treated by the sub-agent as user instructions (not
+      peer/untrusted framing), while still queuing/waking the sub-agent's run.
+    - **Main → other main sessions** is an **agent message**: verified sender
+      identity, trusted-but-verified, **not** fully user-trusted — it must be
+      clearly marked as from another agent, not delivered as user input.
+    - **Sub-agent → main agent** must carry clear markers of who sent it
+      (verified agent identity) so the main agent does **not** treat it as user
+      instruction; delivered through the seam onto the main mailbox.
+    - **Sub-agent → sibling sub-agent** must also carry clear sender markers
+      (verified sender identity / agent-message framing).
     - **Sub-agents** can message **their own main agent** (ask/answer questions
       via the seam, without ending their run) and **their siblings** (other
       sub-agents of the same parent). Sub-agents must **not** be able to message
@@ -1233,13 +1240,19 @@ live here:
     - The message/list tools need to expose the right targets per role (main:
       other main sessions + own sub-agents; sub-agent: own main + siblings) and
       enforce those role boundaries (tests for allowed/refused targets).
+    - The Message seam/origin model must represent all four scenarios
+      explicitly: user-like orchestrator instruction (main→own sub-agent),
+      verified agent message (main→main), marked sub-agent→main, and marked
+      sibling→sibling, instead of collapsing them into one untrusted-peer path.
   - Need design/implementation: same-session main mailbox delivery with a
     verified `PeerIdentity`/`Envelope` (sub-agent → main), idle wake, queue
     bounds/attachments, `PeerRelayed`/`PeerDelivered` notices; main→sub
     orchestrator-instruction delivery replacing `agent_steer`; role-based tool
-    permissions; update prompts/templates/docs/tests that mention `agent_steer`;
-    decide whether existing `agent_peer_access` still gates sibling DMs (it must
-    not gate main→own-sub-agent instructions). Not implemented.
+    permissions; an origin/framing distinction so agent messages are trusted but
+    verified and never mistaken for user input; update
+    prompts/templates/docs/tests that mention `agent_steer`; decide whether
+    existing `agent_peer_access` still gates sibling DMs (it must not gate
+    main→own-sub-agent instructions). Not implemented.
 
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
