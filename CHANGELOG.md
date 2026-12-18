@@ -6,6 +6,63 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-18
+
+### Added
+
+- **Session-wide background panel, `F3` list popup, and live detail refresh
+  (Plan 04).** Aggregated background commands across the whole session (main
+  agent and sub-agents via `AgentRegistry::background_task_sources`), bound `F3`
+  to an interactive keyboard-navigable `/background` list popup, and added live
+  refreshing of open `/background <id>` detail popups as output arrives or
+  commands exit while preserving exact owner matching across panel clicks, list
+  selection, and refreshes. (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`).
+- **Per-call approval prompts for destructive git deletes.** Added
+  `GuardrailAction::Ask` and per-call `AskQueue` approval in `ShellTool` for
+  destructive local force-deletes (`git branch -D` and flag equivalents) and
+  remote deletes (`git push --delete`, `-d`, and colon-delete refspecs), keeping
+  plain `git branch -d` unprompted. Hard-block guardrails (including
+  `git push -fd`) take precedence over approval-gated rules, and headless,
+  declined, or cancelled prompts fail closed without caching approvals across
+  calls. (`crates/hrdr-tools`, `crates/hrdr-agent`).
+- **Built-in `/grill-me [topic]` slash command.** Registered `/grill-me [topic]`
+  in `SLASH_COMMANDS` and `HELP_GROUPS` alongside `/init`, sending a hidden
+  design-interview prompt that explores the codebase first, asks one question at
+  a time via the `ask` tool (falling back to plain numbered chat questions when
+  `ask` is unavailable), and summarizes agreed decisions without editing files.
+  (`crates/hrdr-app`).
+
+### Changed
+
+- **Migrate `chrono` to `jiff` 1.** Replaced `chrono` with `jiff` across
+  `hrdr-agent`, `hrdr-app`, `hrdr-tools`, and `hrdr-tui`, removing `chrono` from
+  the dependency tree and dropping the `RUSTSEC-2026-0543` ignore from
+  `deny.toml`. Preserved `USER_TIMESTAMP_FMT` formatting and parsing for
+  existing session transcripts, migrated elapsed-time calculations to
+  `jiff::Timestamp`, and updated the cron scheduler (`cron.rs`) to use calendar
+  stepping with midnight spring-forward fallback. (`Cargo.toml`, `deny.toml`,
+  `crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tools`,
+  `crates/hrdr-tui`).
+- **Replace `serde_yaml_ng` with `serde-saphyr` 3.** Switched YAML parsing and
+  frontmatter emission in `hrdr-tools` and `hrdr-agent` from `serde_yaml_ng` to
+  pure-Rust `serde-saphyr`, removing `unsafe-libyaml` from the dependency tree
+  and dropping the `RUSTSEC-2024-0449` ignore from `deny.toml`, while keeping
+  YAML 1.2 Core Schema semantics (`strict_booleans`), concise single-line
+  diagnostics (`with_snippet: false`), and `gate.rs` recursion and byte caps.
+  (`Cargo.toml`, `deny.toml`, `crates/hrdr-tools`, `crates/hrdr-agent`,
+  `apps/hrdr`).
+
+### Fixed
+
+- **Fail closed on blocking hook errors.** Made `pre_tool` and `user_prompt`
+  hooks fail closed when a matching hook times out, fails to spawn, exits
+  non-zero, terminates by signal, or has no available shell, stopping the hook
+  chain and returning an error with a `config.toml` recovery hint. Non-blocking
+  lifecycle hooks (`post_tool`, `turn_end`, `session_start`, `session_end`) keep
+  their fail-open behavior with warning notes. (`crates/hrdr-tools`,
+  `crates/hrdr-agent`).
+
 ## [0.29.0] - 2026-12-17
 
 ### Added
@@ -9424,7 +9481,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/kryptic-sh/hrdr/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/kryptic-sh/hrdr/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/kryptic-sh/hrdr/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/kryptic-sh/hrdr/compare/v0.26.1...v0.27.0
