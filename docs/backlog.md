@@ -1123,21 +1123,15 @@ live here:
   must bound latency/network use). Should report errors/staleness explicitly and
   never include secrets. Not implemented.
 
-- **Command Code preset exists but its models.dev catalog key is unmapped.**
-  Verified 2026-12-18: the built-in direct API preset `command-code`
-  (`https://api.commandcode.ai/provider/v1`, `COMMAND_CODE_API_KEY`, in
-  `BUILTIN_PROVIDERS`, login label "Command Code") and ACP preset
-  `command-code-acp` (`cmd acp` on Unix, `cmdc acp` on Windows) are supported
-  and tested (`acp_agent_turn.rs`). But `ProviderName::is_builtin()` and
-  `ProviderName::catalog_key()` omit `command-code`, so
-  `catalog_provider_key("command-code")` returns `"command-code"` while
-  models.dev's provider key is `commandcode` (the cached catalog carries 91
-  models under `commandcode` with the matching API URL). Catalog metadata
-  (friendly labels, pricing, context windows, input modalities, free split) is
-  therefore missed for the preset. Map `"command-code" => "commandcode"` in
-  `ProviderName` (`is_builtin` + `catalog_key`) and add a `builtin_catalog_key`
-  test. `provider_usage.rs` also has no Command Code usage/quota fetcher. Not
-  fixed.
+- **Command Code cache-auto and usage gaps.** After the catalog key mapping,
+  session header and Claude `/messages` routing shipped (2026-12-18): (a)
+  `resolve_cache_mode`/`is_anthropic_native` detect Anthropic host-only, so
+  Command Code's Claude models (`detect_backend_for_model` →
+  `Backend::Anthropic`) do **not** auto-enable prompt caching; explicit
+  `prompt_cache = "on"` works. (b) `provider_usage.rs` has no Command Code
+  usage/quota fetcher; Command Code bills credits in its Studio/console and
+  exposes no usage route under `/zen/go/v1` — `/usage` shows local ledger totals
+  only. Not fixed.
 
 - **Running shell-tail preview jiggles on narrow terminals when lines wrap.**
   Reported 2026-12-18: while a shell command runs, the live tail block changes
