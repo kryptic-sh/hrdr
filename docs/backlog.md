@@ -1222,8 +1222,11 @@ live here:
     peer messages use), enforce `peer_access`/sandbox/queue bounds/attachments,
     record `PeerRelayed`/`PeerDelivered` consistently, and test the full round
     trip including TUI wake and `Origin::Peer` framing. Review whether main→sub
-    should remain `agent_steer` (Origin::User) or also gain a peer tool. Not
-    implemented.
+    should remain `agent_steer` (Origin::User) or also gain a peer tool.
+  - Confirmed by user, 2026-12-18: **sub-agents must be able to message the main
+    agent as well**, so a sub-agent can ask the main agent questions (and the
+    main agent can answer) or answer questions the main agent sends it, without
+    ending its run; this is the same-session main route above. Not implemented.
 
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
