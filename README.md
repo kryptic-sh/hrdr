@@ -1098,18 +1098,17 @@ model.
 
 ### Remote control (`hrdr hub`)
 
-Run `hrdr hub` on an always-on machine (for example behind `tailscale serve`
-with `--tailscale-auth`, or with a `--token` / auto-generated bearer token) to
-view and control live `hrdr` sessions across all of your machines from a single
-desktop or mobile browser. `hrdr hub` serves both the HTTP/1.1 + SSE API
-(`/api/sessions`, `/api/sessions/:hub_session_id/stream`, `prompt`, `cancel`,
-`ask`, `approval`) and an embedded, zero-CDN Web / Mobile PWA at `/` and
-`/manifest.webmanifest`. Each `/api/sessions` entry carries a collision-free
-`hub_session_id` (`hs_<64 hex>`) derived from the node's authenticated Noise
-fingerprint and its local session slug, alongside the node-local `session_id`
-and the node's `node_fingerprint`; callers address every route by
-`hub_session_id` (read it from `/api/sessions`), and node-local `session_id`
-values are not accepted as route identifiers.
+Run `hrdr hub` on an always-on machine to view and control live `hrdr` sessions
+across all of your machines from a single desktop or mobile browser. `hrdr hub`
+serves both the HTTP/1.1 + SSE API (`/api/sessions`,
+`/api/sessions/:hub_session_id/stream`, `prompt`, `cancel`, `ask`, `approval`)
+and an embedded, zero-CDN Web / Mobile PWA at `/` and `/manifest.webmanifest`.
+Each `/api/sessions` entry carries a collision-free `hub_session_id`
+(`hs_<64 hex>`) derived from the node's authenticated Noise fingerprint and its
+local session slug, alongside the node-local `session_id` and the node's
+`node_fingerprint`; callers address every route by `hub_session_id` (read it
+from `/api/sessions`), and node-local `session_id` values are not accepted as
+route identifiers.
 
 Each `hrdr` session connects **outbound** to the hub over TCP + mutual Noise IK
 with a pinned hub `InstallKey` configured under `[hub]` in `config.toml` (as
@@ -1117,6 +1116,40 @@ printed by `hrdr hub` on startup), and verifies Ed25519 signatures on every
 inbound `Origin::User` command. Enable per session with
 `/remote-control [on|off|status]` or `--remote-control` (or
 `auto_connect = true` under `[hub]`).
+
+Node authentication is **fail-closed**: the hub refuses every Noise IK node
+handshake unless the node's Noise static-key fingerprint is allowed. On each
+node run `hrdr hub --print-node` to print its install public key, Noise public
+key, Noise fingerprint, and an example `hrdr hub --allow-node <fingerprint>`
+command (only public keys are printed). Pass `--allow-node <KEY|FINGERPRINT>`
+(repeatable; base64 Noise key or `sha256:<hex>`) to make it the complete
+allowlist, or omit it to allow paired `[[peers]]` entries whose Ed25519 and
+Noise public keys both decode. The `hrdr hub` CLI refuses to start when the
+final allowlist is empty (the library `HubServer` may still start for HTTP-only
+use, rejecting every node handshake).
+
+Bearer HTTP auth is loopback-only by default: a bearer-mode `hrdr hub` with a
+non-loopback `--http-listen` address is refused unless you explicitly pass
+`--allow-insecure-http`. Prefer a loopback listener behind a TLS reverse proxy.
+If you do pass `--allow-insecure-http`, the server prints a warning because the
+bearer token and API travel in cleartext; the token is shell-equivalent local
+control of connected sessions (it can drive prompts and shell escapes), and
+`--token` / `$HRDR_HUB_TOKEN` values must not be leaked or committed. When no
+token is configured, `hrdr hub` generates and prints one once at startup.
+
+Tailscale header auth is loopback-only and requires an explicit user policy:
+`--tailscale-auth` must be paired with `--tailscale-user <LOGIN>` (exact login
+match) or `--allow-any-tailscale-user`. Place it behind trusted
+`tailscale serve` or a local proxy bound to loopback: local processes can forge
+`Tailscale-User-Login`, and `--allow-any-tailscale-user` lets every login on
+your tailnet control sessions. The hub prints a warning explaining this at
+startup.
+
+All HTTP/SSE and API auth uses the `Authorization: Bearer <token>` header (or
+`Tailscale-User-Login` in Tailscale mode). Query-string token auth (`?token=`)
+is refused with `400 Bad Request` on `/api/...` routes and must not be used; the
+embedded PWA streams SSE with a header-authenticated `fetch` request so the
+token stays out of URLs.
 
 ### Asking the user
 

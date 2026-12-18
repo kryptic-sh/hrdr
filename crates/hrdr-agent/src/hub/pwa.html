@@ -881,9 +881,139 @@
     </form>
   </div>
 
+  <script id="hrdr-stream-core">
+    (function (root) {
+      "use strict";
+
+      const STREAM_RETRY_INITIAL_MS = 1000;
+      const STREAM_RETRY_MAX_MS = 30000;
+      const STREAM_STABLE_LIVE_MS = 5000;
+
+      function computeRetryDelay(attempt) {
+        const exponent = Math.min(Math.max(attempt || 0, 0), 5);
+        return Math.min(
+          STREAM_RETRY_MAX_MS,
+          STREAM_RETRY_INITIAL_MS * Math.pow(2, exponent)
+        );
+      }
+
+      function nextRetryState(attempt, stable) {
+        const effective = stable ? 0 : Math.max(attempt || 0, 0);
+        return {
+          delay_ms: computeRetryDelay(effective),
+          next_attempt: effective + 1
+        };
+      }
+
+      function applyStreamEnvelope(raw, state, renderEvent) {
+        let env;
+        try {
+          env = JSON.parse(raw);
+        } catch (_) {
+          return false;
+        }
+        if (!env || typeof env !== "object" || Array.isArray(env)) {
+          return false;
+        }
+        if (!env.event || typeof env.event !== "object") {
+          return false;
+        }
+        if (typeof env.seq === "number" && env.seq <= state.lastSeq) {
+          return false;
+        }
+        if (typeof env.seq === "number") {
+          state.lastSeq = env.seq;
+        }
+        renderEvent(env.event);
+        return true;
+      }
+
+      function createSseParser(onData) {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let dataLines = [];
+
+        function dispatch() {
+          if (!dataLines.length) {
+            return;
+          }
+          const raw = dataLines.join("\n");
+          dataLines = [];
+          onData(raw);
+        }
+
+        function processLine(rawLine) {
+          const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+          if (line === "") {
+            dispatch();
+            return;
+          }
+          if (line.startsWith(":")) {
+            return;
+          }
+          const colon = line.indexOf(":");
+          const field = colon === -1 ? line : line.slice(0, colon);
+          if (field !== "data") {
+            return;
+          }
+          let value = colon === -1 ? "" : line.slice(colon + 1);
+          if (value.startsWith(" ")) {
+            value = value.slice(1);
+          }
+          dataLines.push(value);
+        }
+
+        function processText(text, flush) {
+          buffer += text;
+          let newline = buffer.indexOf("\n");
+          while (newline !== -1) {
+            processLine(buffer.slice(0, newline));
+            buffer = buffer.slice(newline + 1);
+            newline = buffer.indexOf("\n");
+          }
+          if (flush) {
+            if (buffer.length > 0) {
+              processLine(buffer);
+              buffer = "";
+            }
+            dispatch();
+          }
+        }
+
+        return {
+          push(chunk) {
+            if (chunk && chunk.length) {
+              processText(decoder.decode(chunk, { stream: true }), false);
+            }
+          },
+          finish() {
+            processText(decoder.decode(), true);
+          }
+        };
+      }
+
+      root.__hrdrHubStreamCore = {
+        STREAM_RETRY_INITIAL_MS,
+        STREAM_RETRY_MAX_MS,
+        STREAM_STABLE_LIVE_MS,
+        computeRetryDelay,
+        nextRetryState,
+        applyStreamEnvelope,
+        createSseParser
+      };
+    })(typeof globalThis !== "undefined" ? globalThis : this);
+  </script>
+
   <script>
     (function () {
       "use strict";
+
+      const {
+        STREAM_STABLE_LIVE_MS,
+        nextRetryState,
+        applyStreamEnvelope,
+        createSseParser
+      } = globalThis.__hrdrHubStreamCore;
 
       const TOKEN_KEY = "hrdr_hub_token";
       const POLL_MS = 4000;
@@ -892,7 +1022,8 @@
         token: sessionStorage.getItem(TOKEN_KEY) || "",
         sessions: [],
         selectedHubSessionId: null,
-        eventSource: null,
+        streamAbort: null,
+        streamGeneration: 0,
         lastSeq: 0,
         pollTimer: null,
         steerManual: false,
@@ -990,13 +1121,17 @@
         return headers;
       }
 
+      function handleUnauthorized() {
+        stopStream();
+        showAuthModal(state.token ? "Invalid or expired bearer token." : "");
+      }
+
       async function apiFetch(path, options) {
         const opts = Object.assign({}, options || {});
         opts.headers = authHeaders(opts.headers);
         const resp = await fetch(path, opts);
         if (resp.status === 401) {
-          stopStream();
-          showAuthModal(state.token ? "Invalid or expired bearer token." : "");
+          handleUnauthorized();
           throw new Error("unauthorized");
         }
         return resp;
@@ -1165,13 +1300,18 @@
         }
       }
 
+      function setStreamBadge(text, live) {
+        el.streamBadge.textContent = text;
+        el.streamBadge.classList.toggle("live", Boolean(live));
+      }
+
       function stopStream() {
-        if (state.eventSource) {
-          state.eventSource.close();
-          state.eventSource = null;
+        state.streamGeneration += 1;
+        if (state.streamAbort) {
+          state.streamAbort.abort();
+          state.streamAbort = null;
         }
-        el.streamBadge.textContent = "Disconnected";
-        el.streamBadge.classList.remove("live");
+        setStreamBadge("Disconnected", false);
       }
 
       function resetTranscript() {
@@ -1186,7 +1326,7 @@
       }
 
       function selectSession(hubSessionId) {
-        if (state.selectedHubSessionId === hubSessionId && state.eventSource) {
+        if (state.selectedHubSessionId === hubSessionId && state.streamAbort) {
           return;
         }
         state.selectedHubSessionId = hubSessionId;
@@ -1198,39 +1338,160 @@
         startStream(hubSessionId);
       }
 
+      function sleepAbortable(ms, signal) {
+        return new Promise((resolve) => {
+          if (signal.aborted) {
+            resolve();
+            return;
+          }
+          let timer = null;
+          const onAbort = () => {
+            if (timer !== null) {
+              clearTimeout(timer);
+            }
+            resolve();
+          };
+          timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, ms);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+
+      function discardResponseBody(resp) {
+        try {
+          if (resp && resp.body && typeof resp.body.cancel === "function") {
+            return Promise.resolve(resp.body.cancel()).catch(() => {});
+          }
+        } catch (_) {}
+        return Promise.resolve();
+      }
+
+      async function readSseStream(body, isCurrent, onData) {
+        const reader = body.getReader();
+        const parser = createSseParser((raw) => {
+          if (!isCurrent()) {
+            return;
+          }
+          if (onData) {
+            if (applyStreamEnvelope(raw, state, renderHubEvent)) {
+              onData();
+            }
+          } else {
+            applyStreamEnvelope(raw, state, renderHubEvent);
+          }
+        });
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (!isCurrent()) {
+              try {
+                await reader.cancel();
+              } catch (_) {}
+              break;
+            }
+            if (done) {
+              parser.finish();
+              break;
+            }
+            parser.push(value);
+          }
+        } finally {
+          try {
+            await reader.cancel();
+          } catch (_) {}
+          try {
+            reader.releaseLock();
+          } catch (_) {}
+          try {
+            if (body && typeof body.cancel === "function") {
+              await body.cancel();
+            }
+          } catch (_) {}
+        }
+      }
+
+      async function runStreamLoop(hubSessionId, generation, controller) {
+        const isCurrent = () =>
+          generation === state.streamGeneration &&
+          state.streamAbort === controller &&
+          !controller.signal.aborted;
+        let retryAttempt = 0;
+
+        try {
+          while (isCurrent()) {
+            setStreamBadge(
+              retryAttempt > 0 ? "Reconnecting…" : "Connecting…",
+              false
+            );
+            let liveStartedAt = 0;
+            let receivedData = false;
+            try {
+              const resp = await fetch(
+                "/api/sessions/" + encodeURIComponent(hubSessionId) + "/stream",
+                {
+                  method: "GET",
+                  headers: authHeaders({ Accept: "text/event-stream" }),
+                  signal: controller.signal,
+                  cache: "no-store"
+                }
+              );
+              if (!isCurrent()) {
+                await discardResponseBody(resp);
+                return;
+              }
+              if (resp.status === 401) {
+                await discardResponseBody(resp);
+                handleUnauthorized();
+                return;
+              }
+              if (!resp.ok || !resp.body) {
+                await discardResponseBody(resp);
+                throw new Error("HTTP " + resp.status);
+              }
+              liveStartedAt = Date.now();
+              setStreamBadge("Live", true);
+              await readSseStream(resp.body, isCurrent, () => {
+                receivedData = true;
+              });
+              if (!isCurrent()) {
+                return;
+              }
+              setStreamBadge("Reconnecting…", false);
+            } catch (err) {
+              if (!isCurrent()) {
+                return;
+              }
+              if (err && err.name === "AbortError") {
+                return;
+              }
+              setStreamBadge("Reconnecting…", false);
+            }
+            if (!isCurrent()) {
+              return;
+            }
+            const stable =
+              receivedData ||
+              (liveStartedAt > 0 &&
+                Date.now() - liveStartedAt >= STREAM_STABLE_LIVE_MS);
+            const retry = nextRetryState(retryAttempt, stable);
+            retryAttempt = retry.next_attempt;
+            await sleepAbortable(retry.delay_ms, controller.signal);
+          }
+        } finally {
+          if (state.streamAbort === controller) {
+            state.streamAbort = null;
+          }
+        }
+      }
+
       function startStream(hubSessionId) {
         stopStream();
-        const tokenQuery = state.token ? "?token=" + encodeURIComponent(state.token) : "";
-        const url = "/api/sessions/" + encodeURIComponent(hubSessionId) + "/stream" + tokenQuery;
-        const es = new EventSource(url);
-        state.eventSource = es;
-        el.streamBadge.textContent = "Connecting…";
-
-        es.onopen = () => {
-          el.streamBadge.textContent = "Live";
-          el.streamBadge.classList.add("live");
-        };
-
-        es.onmessage = (msg) => {
-          let env;
-          try {
-            env = JSON.parse(msg.data);
-          } catch (_) {
-            return;
-          }
-          if (typeof env.seq === "number" && env.seq <= state.lastSeq) {
-            return;
-          }
-          if (typeof env.seq === "number") {
-            state.lastSeq = env.seq;
-          }
-          renderHubEvent(env.event);
-        };
-
-        es.onerror = () => {
-          el.streamBadge.textContent = "Reconnecting…";
-          el.streamBadge.classList.remove("live");
-        };
+        const generation = state.streamGeneration;
+        const controller = new AbortController();
+        state.streamAbort = controller;
+        void runStreamLoop(hubSessionId, generation, controller);
       }
 
       function getOrCreateToolCard(id, name) {
@@ -1657,7 +1918,7 @@
         updateSignoutVisibility();
         el.authTokenInput.value = "";
         await refreshSessions();
-        if (state.selectedHubSessionId && !state.eventSource) {
+        if (state.selectedHubSessionId && !state.streamAbort) {
           startStream(state.selectedHubSessionId);
         }
       });

@@ -76,13 +76,19 @@ const HUB_PWA_CSP: &str =
 /// Client authentication mode for the hub's HTTP/SSE API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubHttpAuth {
-    /// Require `Authorization: Bearer <token>` or `?token=<token>` (for browser
-    /// `EventSource` SSE streams), verified in constant time.
+    /// Require `Authorization: Bearer <token>` (verified in constant time).
+    /// Query-string token auth is not supported.
     Bearer(String),
-    /// Trust Tailscale's reverse-proxy identity header (`Tailscale-User-Login`),
-    /// optionally restricted to a specific Tailscale login. Intended for
-    /// loopback behind `tailscale serve`.
-    Tailscale { allowed_user: Option<String> },
+    /// Trust Tailscale's reverse-proxy identity header (`Tailscale-User-Login`)
+    /// when it matches an exact non-empty login, compared in constant time.
+    /// Intended for a loopback listener behind trusted `tailscale serve`; local
+    /// processes can forge `Tailscale-User-Login`.
+    Tailscale { allowed_user: String },
+    /// Trust any non-empty `Tailscale-User-Login` (explicit opt-in). Intended
+    /// for a loopback listener behind trusted `tailscale serve`; local
+    /// processes can forge `Tailscale-User-Login`, and every tailnet login can
+    /// control sessions.
+    TailscaleAnyUser,
 }
 
 /// Configuration for starting a [`HubServer`].
@@ -94,14 +100,22 @@ pub struct HubServerConfig {
     pub http_listen_addr: SocketAddr,
     /// Client authentication mode for the HTTP/SSE API.
     pub http_auth: HubHttpAuth,
-    /// Optional allowlist of remote node Noise static key fingerprints
+    /// Allowlist of remote node Noise static key fingerprints
     /// (`sha256:<hex>` of the node's 32-byte X25519 Noise static public key).
-    /// When `Some`, nodes not in this set are refused during Noise IK handshake.
-    pub allowed_node_fingerprints: Option<HashSet<String>>,
+    /// Nodes not in this set are refused during the Noise IK handshake; an
+    /// empty set rejects every node (fail-closed).
+    pub allowed_node_fingerprints: HashSet<String>,
+    /// Explicit opt-in to serve bearer-authenticated HTTP in cleartext on a
+    /// non-loopback `http_listen_addr` (the token is shell-equivalent local
+    /// control and can be observed on the network path). Rejected when combined
+    /// with Tailscale auth.
+    pub allow_insecure_http: bool,
 }
 
 impl HubServerConfig {
-    /// Build a [`HubServerConfig`] with no node allowlist restriction.
+    /// Build a [`HubServerConfig`] with an empty node allowlist (which rejects
+    /// every node handshake until nodes are pinned) and cleartext non-loopback
+    /// bearer HTTP disallowed.
     pub fn new(
         node_listen_addr: SocketAddr,
         http_listen_addr: SocketAddr,
@@ -111,19 +125,21 @@ impl HubServerConfig {
             node_listen_addr,
             http_listen_addr,
             http_auth,
-            allowed_node_fingerprints: None,
+            allowed_node_fingerprints: HashSet::new(),
+            allow_insecure_http: false,
         }
     }
 
-    /// Populate `allowed_node_fingerprints` from paired `[[peers]]` entries
-    /// whose `noise_public_key` decodes cleanly.
+    /// Add the Noise static-key fingerprints of paired `[[peers]]` entries
+    /// whose Ed25519 and X25519 keys both decode cleanly.
     pub fn allow_peers(&mut self, peers: &[PeerConfig]) {
-        let set = self
-            .allowed_node_fingerprints
-            .get_or_insert_with(HashSet::new);
         for peer in peers {
+            if !peer.is_paired() {
+                continue;
+            }
             if let Ok(Some(noise_pk)) = peer.decode_noise_public_key() {
-                set.insert(fingerprint_from_bytes(&noise_pk));
+                self.allowed_node_fingerprints
+                    .insert(fingerprint_from_bytes(&noise_pk));
             }
         }
     }
@@ -263,7 +279,7 @@ struct HubServerState {
     install_key: InstallKey,
     hub_noise_keypair: NoiseKeypair,
     http_auth: HubHttpAuth,
-    allowed_node_fingerprints: Option<HashSet<String>>,
+    allowed_node_fingerprints: HashSet<String>,
     sessions: Mutex<HashMap<String, HubSessionRecord>>,
     pending_acks: Mutex<HashMap<String, PendingAck>>,
     next_connection_id: AtomicU64,
@@ -444,8 +460,15 @@ impl HubServer {
     /// and spawn their accept loops.
     pub async fn start(
         install_key: InstallKey,
-        config: HubServerConfig,
+        mut config: HubServerConfig,
     ) -> io::Result<HubServerHandle> {
+        config.http_auth = match config.http_auth {
+            HubHttpAuth::Bearer(token) => HubHttpAuth::Bearer(token.trim().to_string()),
+            HubHttpAuth::Tailscale { allowed_user } => HubHttpAuth::Tailscale {
+                allowed_user: allowed_user.trim().to_string(),
+            },
+            HubHttpAuth::TailscaleAnyUser => HubHttpAuth::TailscaleAnyUser,
+        };
         match &config.http_auth {
             HubHttpAuth::Bearer(tok) if tok.trim().is_empty() => {
                 return Err(io::Error::new(
@@ -453,10 +476,34 @@ impl HubServer {
                     "hub bearer token must not be empty",
                 ));
             }
-            HubHttpAuth::Tailscale { .. } if !config.http_listen_addr.ip().is_loopback() => {
+            HubHttpAuth::Tailscale { allowed_user } if allowed_user.trim().is_empty() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "hub tailscale allowed_user must not be empty",
+                ));
+            }
+            HubHttpAuth::Tailscale { .. } | HubHttpAuth::TailscaleAnyUser
+                if !config.http_listen_addr.ip().is_loopback() =>
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "tailscale auth requires a loopback http_listen_addr",
+                ));
+            }
+            HubHttpAuth::Tailscale { .. } | HubHttpAuth::TailscaleAnyUser
+                if config.allow_insecure_http =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--allow-insecure-http cannot be combined with tailscale auth",
+                ));
+            }
+            HubHttpAuth::Bearer(_)
+                if !config.http_listen_addr.ip().is_loopback() && !config.allow_insecure_http =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "bearer auth over cleartext HTTP requires a loopback http_listen_addr behind a TLS reverse proxy, or explicit --allow-insecure-http",
                 ));
             }
             _ => {}
@@ -594,14 +641,11 @@ async fn handle_node_connection(
     state: Arc<HubServerState>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let allowed = state.allowed_node_fingerprints.as_ref();
+    let allowed = &state.allowed_node_fingerprints;
     let Ok((noise_stream, remote_static)) = noise_accept_node(
         stream,
         &state.hub_noise_keypair,
-        |remote_pk| match allowed {
-            None => true,
-            Some(set) => set.contains(&fingerprint_from_bytes(remote_pk)),
-        },
+        |remote_pk| allowed.contains(&fingerprint_from_bytes(remote_pk)),
         HUB_NODE_HANDSHAKE_TIMEOUT,
     )
     .await
@@ -903,35 +947,69 @@ async fn handle_http_connection(
     let mut content_length: Option<usize> = None;
     let mut has_transfer_encoding = false;
     for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            let name = name.trim();
-            let value = value.trim();
-            if name.eq_ignore_ascii_case("authorization") {
-                authorization = Some(value);
-            } else if name.eq_ignore_ascii_case("tailscale-user-login") {
-                tailscale_user_login = Some(value);
-            } else if name.eq_ignore_ascii_case("transfer-encoding") {
-                has_transfer_encoding = true;
-            } else if name.eq_ignore_ascii_case("content-length") {
-                let Ok(len) = value.parse::<usize>() else {
-                    send_json_error(&mut stream, 400, "Bad Request", "invalid Content-Length")
-                        .await?;
-                    return Ok(());
-                };
-                if let Some(prev) = content_length
-                    && prev != len
-                {
-                    send_json_error(
-                        &mut stream,
-                        400,
-                        "Bad Request",
-                        "conflicting Content-Length headers",
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                content_length = Some(len);
+        if line.starts_with(' ') || line.starts_with('\t') {
+            send_json_error(
+                &mut stream,
+                400,
+                "Bad Request",
+                "obs-fold header continuation is not supported",
+            )
+            .await?;
+            return Ok(());
+        }
+        let Some((name, raw_value)) = line.split_once(':') else {
+            send_json_error(&mut stream, 400, "Bad Request", "malformed header line").await?;
+            return Ok(());
+        };
+        if name.is_empty() || !name.bytes().all(is_http_token_byte) {
+            send_json_error(&mut stream, 400, "Bad Request", "invalid header name").await?;
+            return Ok(());
+        }
+        let value = raw_value.trim();
+        if name.eq_ignore_ascii_case("authorization") {
+            if authorization.is_some() {
+                send_json_error(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "duplicate Authorization header",
+                )
+                .await?;
+                return Ok(());
             }
+            authorization = Some(value);
+        } else if name.eq_ignore_ascii_case("tailscale-user-login") {
+            if tailscale_user_login.is_some() {
+                send_json_error(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "duplicate Tailscale-User-Login header",
+                )
+                .await?;
+                return Ok(());
+            }
+            tailscale_user_login = Some(value);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            has_transfer_encoding = true;
+        } else if name.eq_ignore_ascii_case("content-length") {
+            let Ok(len) = value.parse::<usize>() else {
+                send_json_error(&mut stream, 400, "Bad Request", "invalid Content-Length").await?;
+                return Ok(());
+            };
+            if let Some(prev) = content_length
+                && prev != len
+            {
+                send_json_error(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "conflicting Content-Length headers",
+                )
+                .await?;
+                return Ok(());
+            }
+            content_length = Some(len);
         }
     }
 
@@ -943,6 +1021,21 @@ async fn handle_http_connection(
             "Transfer-Encoding is not supported",
         )
         .await?;
+        return Ok(());
+    }
+
+    if (path == "/api" || path.starts_with("/api/"))
+        && query.is_some_and(|q| query_has_param(q, "token"))
+    {
+        let message = match &state.http_auth {
+            HubHttpAuth::Bearer(_) => {
+                "query-string token authentication is not supported; use the Authorization: Bearer <token> header"
+            }
+            HubHttpAuth::Tailscale { .. } | HubHttpAuth::TailscaleAnyUser => {
+                "query-string token authentication is not supported; Tailscale auth uses the Tailscale-User-Login header"
+            }
+        };
+        send_json_error(&mut stream, 400, "Bad Request", message).await?;
         return Ok(());
     }
 
@@ -1011,13 +1104,7 @@ async fn handle_http_connection(
         _ => {}
     }
 
-    let query_token = query.and_then(|q| extract_query_param(q, "token"));
-    if !is_http_authorized(
-        &state.http_auth,
-        authorization,
-        query_token.as_deref(),
-        tailscale_user_login,
-    ) {
+    if !is_http_authorized(&state.http_auth, authorization, tailscale_user_login) {
         send_json_error(&mut stream, 401, "Unauthorized", "unauthorized").await?;
         return Ok(());
     }
@@ -1347,61 +1434,73 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 fn is_http_authorized(
     auth: &HubHttpAuth,
     authorization_header: Option<&str>,
-    query_token: Option<&str>,
     tailscale_user_login: Option<&str>,
 ) -> bool {
     match auth {
         HubHttpAuth::Bearer(expected) => {
-            if expected.is_empty() {
+            if expected.trim().is_empty() {
                 return false;
             }
-            if let Some(value) = authorization_header
-                && let Some((scheme, provided)) = value.trim().split_once(' ')
-                && scheme.eq_ignore_ascii_case("bearer")
-            {
-                let provided = provided.trim();
-                if !provided.is_empty()
-                    && constant_time_eq(provided.as_bytes(), expected.as_bytes())
-                {
-                    return true;
-                }
+            let Some(value) = authorization_header else {
+                return false;
+            };
+            let Some((scheme, provided)) = value.trim().split_once(' ') else {
+                return false;
+            };
+            if !scheme.eq_ignore_ascii_case("bearer") {
+                return false;
             }
-            if let Some(provided) = query_token
-                && !provided.is_empty()
-                && constant_time_eq(provided.as_bytes(), expected.as_bytes())
-            {
-                return true;
-            }
-            false
+            let provided = provided.trim();
+            !provided.is_empty() && constant_time_eq(provided.as_bytes(), expected.as_bytes())
         }
         HubHttpAuth::Tailscale { allowed_user } => {
+            if allowed_user.trim().is_empty() {
+                return false;
+            }
             let Some(login) = tailscale_user_login
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             else {
                 return false;
             };
-            match allowed_user.as_deref() {
-                None => true,
-                Some(expected) => constant_time_eq(login.as_bytes(), expected.as_bytes()),
-            }
+            constant_time_eq(login.as_bytes(), allowed_user.as_bytes())
         }
+        HubHttpAuth::TailscaleAnyUser => tailscale_user_login
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty()),
     }
+}
+
+fn is_http_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-fn extract_query_param(query: &str, key: &str) -> Option<String> {
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k == key
-        {
-            return percent_decode(v).ok();
-        }
-    }
-    None
+fn query_has_param(query: &str, key: &str) -> bool {
+    query.split('&').any(|pair| {
+        let raw_key = pair.split_once('=').map_or(pair, |(k, _)| k);
+        raw_key == key || percent_decode(raw_key).is_ok_and(|decoded| decoded == key)
+    })
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -1484,6 +1583,8 @@ mod tests {
     use tokio::io::AsyncBufReadExt;
     use tokio::time::sleep;
 
+    use std::process::Command;
+
     use super::*;
     use crate::hub::client::{HubClient, HubClientConfig, HubClientHandle, HubConnectionStatus};
     use crate::hub::protocol::{HubNoiseStream, noise_connect_to_hub};
@@ -1560,7 +1661,7 @@ mod tests {
     ) -> tokio::io::BufReader<TcpStream> {
         let mut sse_stream = TcpStream::connect(addr).await.expect("connect sse");
         let sse_req = format!(
-            "GET /api/sessions/{hub_session_id}/stream?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            "GET /api/sessions/{hub_session_id}/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"
         );
         sse_stream
             .write_all(sse_req.as_bytes())
@@ -1649,6 +1750,36 @@ mod tests {
         }
     }
 
+    fn config_allowing_nodes(
+        auth: HubHttpAuth,
+        node_fingerprints: impl IntoIterator<Item = String>,
+    ) -> HubServerConfig {
+        let mut cfg = HubServerConfig::new(loopback_addr(), loopback_addr(), auth);
+        cfg.allowed_node_fingerprints = node_fingerprints.into_iter().collect();
+        cfg
+    }
+
+    async fn send_raw_http(addr: SocketAddr, request: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(addr).await.expect("connect raw http");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write raw http request");
+        stream.flush().await.expect("flush raw http request");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .await
+            .expect("read raw http response");
+        let status = response
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .expect("parse raw http status");
+        (status, response)
+    }
+
     #[tokio::test]
     async fn hub_server_registers_node_streams_sse_replay_and_dispatches_signed_prompt_and_cancel()
     {
@@ -1660,10 +1791,9 @@ mod tests {
 
         let server = HubServer::start(
             hub_key,
-            HubServerConfig::new(
-                loopback_addr(),
-                loopback_addr(),
+            config_allowing_nodes(
                 HubHttpAuth::Bearer(token.clone()),
+                [expected_node_fp.clone()],
             ),
         )
         .await
@@ -1730,7 +1860,7 @@ mod tests {
         assert_eq!(sessions[0].event_count, 1);
         let hub_session_id = sessions[0].hub_session_id.clone();
 
-        // Open raw TCP SSE stream using `?token=` query auth (just like browser EventSource).
+        // Open raw TCP SSE stream with header auth (no query-string token).
         let mut sse_reader = open_sse_stream(server.http_addr(), &hub_session_id, &token).await;
 
         // Read first SSE event (replayed seq 1).
@@ -1926,24 +2056,38 @@ mod tests {
             .expect("valid bearer header");
         assert_eq!(ok_header.status().as_u16(), 200);
 
-        // Valid ?token= query param -> 200.
+        // Query-string token auth -> 400 pointing at Authorization header.
         let ok_query = http
             .get(format!("{bearer_base}/api/sessions?token={token}"))
             .send()
             .await
-            .expect("valid bearer query");
-        assert_eq!(ok_query.status().as_u16(), 200);
+            .expect("bearer query token");
+        assert_eq!(ok_query.status().as_u16(), 400);
+        let query_body = ok_query.text().await.expect("query token response body");
+        assert!(
+            query_body.contains("Authorization: Bearer"),
+            "unexpected query-token error body: {query_body}"
+        );
+
+        // Bearer mode ignores Tailscale-User-Login.
+        let bearer_ts = http
+            .get(format!("{bearer_base}/api/sessions"))
+            .header("Tailscale-User-Login", "alice@example.com")
+            .send()
+            .await
+            .expect("bearer with tailscale header");
+        assert_eq!(bearer_ts.status().as_u16(), 401);
 
         drop(bearer_hub);
 
-        // 2. Tailscale identity header mode with allowed_user.
+        // 2. Tailscale identity header mode with an exact allowed_user.
         let ts_hub = HubServer::start(
             InstallKey::generate(),
             HubServerConfig::new(
                 loopback_addr(),
                 loopback_addr(),
                 HubHttpAuth::Tailscale {
-                    allowed_user: Some("alice@example.com".to_string()),
+                    allowed_user: "alice@example.com".to_string(),
                 },
             ),
         )
@@ -1968,6 +2112,14 @@ mod tests {
             .expect("wrong tailscale user");
         assert_eq!(ts_wrong.status().as_u16(), 401);
 
+        // Whitespace-only Tailscale-User-Login -> 401.
+        let (ts_blank_status, _) = send_raw_http(
+            ts_hub.http_addr(),
+            "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nTailscale-User-Login:    \r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(ts_blank_status, 401);
+
         // Matching Tailscale-User-Login -> 200.
         let ts_ok = http
             .get(format!("{ts_base}/api/sessions"))
@@ -1976,6 +2128,41 @@ mod tests {
             .await
             .expect("valid tailscale user");
         assert_eq!(ts_ok.status().as_u16(), 200);
+
+        // 3. Tailscale any-user mode accepts any non-empty login.
+        let ts_any_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::TailscaleAnyUser,
+            ),
+        )
+        .await
+        .expect("start tailscale any-user hub");
+        let ts_any_base = format!("http://{}", ts_any_hub.http_addr());
+
+        let ts_any_missing = http
+            .get(format!("{ts_any_base}/api/sessions"))
+            .send()
+            .await
+            .expect("missing any-user tailscale header");
+        assert_eq!(ts_any_missing.status().as_u16(), 401);
+
+        let (ts_any_blank_status, _) = send_raw_http(
+            ts_any_hub.http_addr(),
+            "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nTailscale-User-Login:    \r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(ts_any_blank_status, 401);
+
+        let ts_any_ok = http
+            .get(format!("{ts_any_base}/api/sessions"))
+            .header("Tailscale-User-Login", "bob@example.com")
+            .send()
+            .await
+            .expect("valid any-user tailscale header");
+        assert_eq!(ts_any_ok.status().as_u16(), 200);
     }
 
     #[tokio::test]
@@ -1983,8 +2170,34 @@ mod tests {
         assert!(!is_http_authorized(
             &HubHttpAuth::Bearer(String::new()),
             Some("Bearer "),
-            Some(""),
             None
+        ));
+        assert!(is_http_authorized(
+            &HubHttpAuth::Bearer("tok".to_string()),
+            Some("Bearer tok"),
+            None
+        ));
+        assert!(!is_http_authorized(
+            &HubHttpAuth::Bearer(String::new()),
+            Some("Bearer "),
+            Some("alice@example.com")
+        ));
+        assert!(!is_http_authorized(
+            &HubHttpAuth::Tailscale {
+                allowed_user: "   ".to_string(),
+            },
+            None,
+            Some("alice@example.com")
+        ));
+        assert!(!is_http_authorized(
+            &HubHttpAuth::TailscaleAnyUser,
+            None,
+            Some("   ")
+        ));
+        assert!(is_http_authorized(
+            &HubHttpAuth::TailscaleAnyUser,
+            None,
+            Some("bob@example.com")
         ));
 
         let empty_err = match HubServer::start(
@@ -2002,21 +2215,112 @@ mod tests {
         };
         assert_eq!(empty_err.kind(), io::ErrorKind::InvalidInput);
 
-        let non_loopback: SocketAddr = "0.0.0.0:0".parse().unwrap();
-        let ts_err = match HubServer::start(
+        let empty_ts_user_err = match HubServer::start(
             InstallKey::generate(),
             HubServerConfig::new(
                 loopback_addr(),
-                non_loopback,
-                HubHttpAuth::Tailscale { allowed_user: None },
+                loopback_addr(),
+                HubHttpAuth::Tailscale {
+                    allowed_user: "  ".to_string(),
+                },
             ),
         )
         .await
         {
-            Ok(_) => panic!("non-loopback tailscale auth must be rejected"),
+            Ok(_) => panic!("empty tailscale allowed_user must be rejected"),
             Err(err) => err,
         };
-        assert_eq!(ts_err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(empty_ts_user_err.kind(), io::ErrorKind::InvalidInput);
+
+        let non_loopback: SocketAddr = "0.0.0.0:0".parse().unwrap();
+        for auth in [
+            HubHttpAuth::Tailscale {
+                allowed_user: "alice@example.com".to_string(),
+            },
+            HubHttpAuth::TailscaleAnyUser,
+        ] {
+            let ts_err = match HubServer::start(
+                InstallKey::generate(),
+                HubServerConfig::new(loopback_addr(), non_loopback, auth),
+            )
+            .await
+            {
+                Ok(_) => panic!("non-loopback tailscale auth must be rejected"),
+                Err(err) => err,
+            };
+            assert_eq!(ts_err.kind(), io::ErrorKind::InvalidInput);
+            assert!(ts_err.to_string().contains("loopback"), "{ts_err}");
+        }
+
+        let conflict_err = match HubServer::start(InstallKey::generate(), {
+            let mut cfg = HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::TailscaleAnyUser,
+            );
+            cfg.allow_insecure_http = true;
+            cfg
+        })
+        .await
+        {
+            Ok(_) => panic!("allow_insecure_http with tailscale auth must be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(conflict_err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            conflict_err.to_string().contains("--allow-insecure-http"),
+            "{conflict_err}"
+        );
+
+        // Validation runs before binding any listener: reusing a bound node
+        // address must still report InvalidInput, not AddrInUse.
+        let held_listener = TcpListener::bind(loopback_addr())
+            .await
+            .expect("bind held listener");
+        let non_loopback_err = match HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                held_listener.local_addr().expect("held listener addr"),
+                non_loopback,
+                HubHttpAuth::Bearer("secret-token".to_string()),
+            ),
+        )
+        .await
+        {
+            Ok(_) => panic!("non-loopback cleartext bearer must be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(non_loopback_err.kind(), io::ErrorKind::InvalidInput);
+        let message = non_loopback_err.to_string();
+        assert!(message.contains("loopback"), "{message}");
+        assert!(message.contains("TLS reverse proxy"), "{message}");
+        assert!(message.contains("--allow-insecure-http"), "{message}");
+
+        // Explicit opt-in allows cleartext bearer on a non-loopback address.
+        let mut insecure_cfg = HubServerConfig::new(
+            loopback_addr(),
+            non_loopback,
+            HubHttpAuth::Bearer("secret-token".to_string()),
+        );
+        insecure_cfg.allow_insecure_http = true;
+        let insecure_hub = HubServer::start(InstallKey::generate(), insecure_cfg)
+            .await
+            .expect("opt-in non-loopback bearer hub should start");
+        assert!(
+            !insecure_hub.http_addr().ip().is_loopback(),
+            "opt-in hub should bind non-loopback, got {}",
+            insecure_hub.http_addr()
+        );
+        let resp = http_client()
+            .get(format!(
+                "http://127.0.0.1:{}/api/sessions",
+                insecure_hub.http_addr().port()
+            ))
+            .header("Authorization", "Bearer secret-token")
+            .send()
+            .await
+            .expect("GET sessions on opt-in hub");
+        assert_eq!(resp.status().as_u16(), 200);
     }
 
     #[tokio::test]
@@ -2032,7 +2336,7 @@ mod tests {
             loopback_addr(),
             HubHttpAuth::Bearer(token.clone()),
         );
-        cfg.allowed_node_fingerprints = Some(HashSet::from([allowed_fp.clone()]));
+        cfg.allowed_node_fingerprints = HashSet::from([allowed_fp.clone()]);
 
         let server = HubServer::start(hub_key, cfg)
             .await
@@ -2100,6 +2404,244 @@ mod tests {
         );
     }
 
+    #[test]
+    fn allow_peers_accepts_only_paired_peers() {
+        let paired_key = InstallKey::generate();
+        let other_key = InstallKey::generate();
+        let paired_fp = node_fingerprint(&paired_key);
+        let peer =
+            |name: &str, public_key: Option<String>, noise_public_key: Option<String>| PeerConfig {
+                name: name.to_string(),
+                host: "127.0.0.1".to_string(),
+                port: 45850,
+                public_key,
+                noise_public_key,
+                transport: crate::messaging::peers::PeerTransport::default(),
+            };
+        let peers = vec![
+            peer(
+                "paired",
+                Some(paired_key.public_key_b64()),
+                Some(paired_key.noise_keypair().public_key_b64()),
+            ),
+            peer(
+                "noise-only",
+                None,
+                Some(other_key.noise_keypair().public_key_b64()),
+            ),
+            peer("install-only", Some(other_key.public_key_b64()), None),
+            peer(
+                "invalid-noise",
+                Some(other_key.public_key_b64()),
+                Some("not-a-key".to_string()),
+            ),
+            peer(
+                "invalid-install",
+                Some("not-a-key".to_string()),
+                Some(other_key.noise_keypair().public_key_b64()),
+            ),
+        ];
+        let mut cfg = HubServerConfig::new(
+            loopback_addr(),
+            loopback_addr(),
+            HubHttpAuth::Bearer("tok".to_string()),
+        );
+        assert!(cfg.allowed_node_fingerprints.is_empty());
+        cfg.allow_peers(&peers);
+        assert_eq!(cfg.allowed_node_fingerprints, HashSet::from([paired_fp]));
+    }
+
+    #[tokio::test]
+    async fn default_hub_config_rejects_all_nodes() {
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("empty-allowlist hub still starts for HTTP-only use");
+
+        let node_key = InstallKey::generate();
+        let client_cfg = HubClientConfig {
+            addr: server.node_addr().to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+        let client = HubClient::start(
+            node_key,
+            client_cfg,
+            sample_registration("sess-default-rejected"),
+        );
+        timeout(Duration::from_secs(5), async {
+            loop {
+                match client.status() {
+                    HubConnectionStatus::Reconnecting { attempt, .. } if attempt >= 1 => break,
+                    HubConnectionStatus::Connected => {
+                        panic!("node must not connect to a default fail-closed hub")
+                    }
+                    _ => sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("default hub must reject node and drive client to reconnecting");
+
+        let resp = http_client()
+            .get(format!("http://{}/api/sessions", server.http_addr()))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("GET /api/sessions");
+        assert_eq!(resp.status().as_u16(), 200);
+        let sessions: Vec<HubSessionSummary> = resp.json().await.expect("sessions json");
+        assert!(sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hub_http_rejects_duplicate_identity_headers_and_query_tokens() {
+        let token = generate_hub_bearer_token();
+        let bearer_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start bearer hub");
+        let bearer_addr = bearer_hub.http_addr();
+
+        let duplicate_auth = format!(
+            "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nauthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        let (status, body) = send_raw_http(bearer_addr, &duplicate_auth).await;
+        assert_eq!(status, 400);
+        assert!(
+            body.contains("duplicate Authorization header"),
+            "unexpected duplicate-auth body: {body}"
+        );
+
+        for (request, needle) in [
+            (
+                "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nHeader : value\r\nConnection: close\r\n\r\n",
+                "invalid header name",
+            ),
+            (
+                "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n Authorization: Bearer tok\r\nConnection: close\r\n\r\n",
+                "obs-fold header continuation",
+            ),
+            (
+                "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\tAuthorization: Bearer tok\r\nConnection: close\r\n\r\n",
+                "obs-fold header continuation",
+            ),
+        ] {
+            let (status, body) = send_raw_http(bearer_addr, request).await;
+            assert_eq!(status, 400, "request={request:?}");
+            assert!(
+                body.contains(needle),
+                "unexpected strict-header body for {request:?}: {body}"
+            );
+        }
+
+        for path in [
+            format!("/api/health?token={token}"),
+            format!("/api/sessions?foo=bar&token={token}"),
+            format!("/api/sessions?%74oken={token}"),
+            format!("/api/sessions/hs_fake/stream?token={token}"),
+        ] {
+            let request = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            );
+            let (status, body) = send_raw_http(bearer_addr, &request).await;
+            assert_eq!(status, 400, "path={path}");
+            assert!(
+                body.contains("Authorization: Bearer"),
+                "unexpected query-token body for {path}: {body}"
+            );
+        }
+
+        let ts_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Tailscale {
+                    allowed_user: "alice@example.com".to_string(),
+                },
+            ),
+        )
+        .await
+        .expect("start tailscale hub");
+        let duplicate_ts = "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nTailscale-User-Login: alice@example.com\r\ntailscale-user-login: alice@example.com\r\nConnection: close\r\n\r\n";
+        let (status, body) = send_raw_http(ts_hub.http_addr(), duplicate_ts).await;
+        assert_eq!(status, 400);
+        assert!(
+            body.contains("duplicate Tailscale-User-Login header"),
+            "unexpected duplicate-ts body: {body}"
+        );
+
+        let ts_query = format!(
+            "GET /api/sessions?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\nTailscale-User-Login: alice@example.com\r\nConnection: close\r\n\r\n"
+        );
+        let (status, body) = send_raw_http(ts_hub.http_addr(), &ts_query).await;
+        assert_eq!(status, 400);
+        assert!(
+            body.contains("Tailscale-User-Login"),
+            "tailscale query-token error should name its auth mode: {body}"
+        );
+        assert!(
+            !body.contains("Authorization: Bearer"),
+            "tailscale query-token error must not suggest bearer auth: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hub_server_trims_padded_bearer_and_tailscale_config() {
+        let bearer_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer("  padded-token  ".to_string()),
+            ),
+        )
+        .await
+        .expect("start padded bearer hub");
+        let resp = http_client()
+            .get(format!("http://{}/api/sessions", bearer_hub.http_addr()))
+            .header("Authorization", "Bearer padded-token")
+            .send()
+            .await
+            .expect("GET sessions with trimmed bearer");
+        assert_eq!(resp.status().as_u16(), 200);
+
+        let ts_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Tailscale {
+                    allowed_user: "  alice@example.com  ".to_string(),
+                },
+            ),
+        )
+        .await
+        .expect("start padded tailscale hub");
+        let resp = http_client()
+            .get(format!("http://{}/api/sessions", ts_hub.http_addr()))
+            .header("Tailscale-User-Login", "alice@example.com")
+            .send()
+            .await
+            .expect("GET sessions with trimmed tailscale user");
+        assert_eq!(resp.status().as_u16(), 200);
+    }
+
     #[tokio::test]
     async fn hub_serves_embedded_pwa_and_webmanifest_with_security_headers() {
         let token = generate_hub_bearer_token();
@@ -2148,6 +2690,42 @@ mod tests {
                 body.contains("/api/sessions"),
                 "missing /api/sessions call in {path}"
             );
+            assert!(
+                body.contains("id=\"hrdr-stream-core\""),
+                "PWA must embed the testable stream core"
+            );
+            assert!(
+                body.contains("createSseParser"),
+                "PWA must use the extracted SSE parser"
+            );
+            assert!(
+                body.contains("applyStreamEnvelope"),
+                "PWA must apply stream envelopes through the testable core"
+            );
+            assert!(
+                body.contains("text/event-stream"),
+                "PWA must request text/event-stream"
+            );
+            assert!(
+                body.contains("getReader"),
+                "PWA must read the SSE response body incrementally"
+            );
+            assert!(
+                body.contains("AbortController"),
+                "PWA must abort stale streams"
+            );
+            assert!(
+                !body.contains("new EventSource"),
+                "PWA must not use EventSource"
+            );
+            assert!(
+                !body.contains("?token="),
+                "PWA must keep tokens out of URLs"
+            );
+            assert!(
+                !body.contains("tokenQuery"),
+                "PWA must not build a query-string token"
+            );
         }
 
         let manifest_resp = http
@@ -2179,6 +2757,155 @@ mod tests {
             .await
             .expect("POST /");
         assert_eq!(post_root.status().as_u16(), 405);
+    }
+
+    fn extract_pwa_script(html: &str, id: &str) -> String {
+        let open = format!("<script id=\"{id}\">");
+        let start = html
+            .find(&open)
+            .unwrap_or_else(|| panic!("missing {open} in pwa.html"))
+            + open.len();
+        let rest = &html[start..];
+        let end = rest.find("</script>").expect("unterminated script block");
+        rest[..end].to_string()
+    }
+
+    #[test]
+    fn pwa_stream_core_parser_and_envelope_filter_execute_under_node() {
+        let core_script = extract_pwa_script(HUB_PWA_HTML, "hrdr-stream-core");
+        let harness = r##"
+const assert = require("assert");
+const core = globalThis.__hrdrHubStreamCore;
+assert.ok(core, "hrdr stream core global missing");
+const encoder = new TextEncoder();
+
+function collect(chunks) {
+  const out = [];
+  const parser = core.createSseParser((raw) => out.push(raw));
+  for (const chunk of chunks) {
+    parser.push(chunk);
+  }
+  parser.finish();
+  return out;
+}
+function bytes(text) {
+  return encoder.encode(text);
+}
+
+// Partial chunks split a line and multiple events arrive in one byte stream.
+const twoEvents = bytes('data: {"seq":1}\n\ndata: {"seq":2}\n\n');
+const smallChunks = [];
+for (let i = 0; i < twoEvents.length; i += 3) {
+  smallChunks.push(twoEvents.slice(i, i + 3));
+}
+assert.deepStrictEqual(collect(smallChunks), ['{"seq":1}', '{"seq":2}']);
+
+// Multibyte UTF-8 split across byte chunks decodes correctly.
+const utf8Chunks = [];
+const utf8Bytes = bytes('data: {"seq":1,"text":"café 🚀"}\n\n');
+for (let i = 0; i < utf8Bytes.length; i += 1) {
+  utf8Chunks.push(utf8Bytes.slice(i, i + 1));
+}
+assert.deepStrictEqual(collect(utf8Chunks), ['{"seq":1,"text":"café 🚀"}']);
+
+// CRLF delimiters are accepted.
+assert.deepStrictEqual(collect([bytes('data: {"seq":1}\r\n\r\n')]), ['{"seq":1}']);
+
+// Multi-line data is joined with newlines; comments/id/event are ignored.
+assert.deepStrictEqual(
+  collect([bytes(': keepalive\nid: 7\nevent: message\ndata: line1\ndata: line2\n\n')]),
+  ["line1\nline2"]
+);
+
+// EOF flush emits a trailing event without a final blank line.
+assert.deepStrictEqual(collect([bytes('data: tail')]), ["tail"]);
+assert.deepStrictEqual(collect([bytes('data: tail\n')]), ["tail"]);
+
+// Malformed JSON is ignored.
+const state = { lastSeq: 0 };
+const rendered = [];
+assert.strictEqual(
+  core.applyStreamEnvelope("{not json", state, (ev) => rendered.push(ev)),
+  false
+);
+assert.strictEqual(state.lastSeq, 0);
+assert.deepStrictEqual(rendered, []);
+
+// Non-object and structurally invalid envelopes are ignored without throwing.
+for (const raw of ["null", "42", '"text"', "true", "[]", "{}"]) {
+  assert.strictEqual(
+    core.applyStreamEnvelope(raw, state, (ev) => rendered.push(ev)),
+    false,
+    `non-object/malformed envelope accepted: ${raw}`
+  );
+}
+assert.strictEqual(state.lastSeq, 0);
+assert.deepStrictEqual(rendered, []);
+
+// Duplicate and out-of-order sequence numbers are filtered; newer ones render.
+assert.strictEqual(
+  core.applyStreamEnvelope('{"seq":2,"event":{"kind":"two"}}', state, (ev) => rendered.push(ev)),
+  true
+);
+assert.strictEqual(state.lastSeq, 2);
+assert.strictEqual(
+  core.applyStreamEnvelope('{"seq":2,"event":{"kind":"dup"}}', state, (ev) => rendered.push(ev)),
+  false
+);
+assert.strictEqual(
+  core.applyStreamEnvelope('{"seq":1,"event":{"kind":"old"}}', state, (ev) => rendered.push(ev)),
+  false
+);
+assert.strictEqual(
+  core.applyStreamEnvelope('{"seq":3,"event":{"kind":"three"}}', state, (ev) => rendered.push(ev)),
+  true
+);
+assert.strictEqual(state.lastSeq, 3);
+assert.deepStrictEqual(
+  rendered.map((ev) => ev.kind),
+  ["two", "three"]
+);
+
+// Reconnect backoff is bounded and only resets after a stable live stream.
+assert.deepStrictEqual(core.nextRetryState(0, false), {
+  delay_ms: 1000,
+  next_attempt: 1
+});
+assert.deepStrictEqual(core.nextRetryState(1, false), {
+  delay_ms: 2000,
+  next_attempt: 2
+});
+assert.deepStrictEqual(core.nextRetryState(5, false), {
+  delay_ms: 30000,
+  next_attempt: 6
+});
+assert.deepStrictEqual(core.nextRetryState(10, false), {
+  delay_ms: 30000,
+  next_attempt: 11
+});
+assert.deepStrictEqual(core.nextRetryState(7, true), {
+  delay_ms: 1000,
+  next_attempt: 1
+});
+console.log("hrdr-stream-core-tests: passed");
+"##;
+        let script = format!("{core_script}\n{harness}");
+        let output = Command::new("node")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .unwrap_or_else(|err| panic!("PWA stream core tests require `node` on PATH: {err}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "node PWA stream core test failed (status {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status.code()
+        );
+        assert!(
+            stdout.contains("hrdr-stream-core-tests: passed"),
+            "node PWA stream core test did not reach completion\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
     }
 
     #[test]
@@ -2214,12 +2941,16 @@ mod tests {
     async fn hub_server_keeps_same_local_slug_sessions_from_two_nodes_distinct() {
         let hub_key = InstallKey::generate();
         let token = generate_hub_bearer_token();
+        let node_a_key = InstallKey::generate();
+        let node_b_key = InstallKey::generate();
+        let fp_a = node_fingerprint(&node_a_key);
+        let fp_b = node_fingerprint(&node_b_key);
+        assert_ne!(fp_a, fp_b);
         let server = HubServer::start(
             hub_key,
-            HubServerConfig::new(
-                loopback_addr(),
-                loopback_addr(),
+            config_allowing_nodes(
                 HubHttpAuth::Bearer(token.clone()),
+                [fp_a.clone(), fp_b.clone()],
             ),
         )
         .await
@@ -2231,11 +2962,6 @@ mod tests {
             hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
         };
 
-        let node_a_key = InstallKey::generate();
-        let node_b_key = InstallKey::generate();
-        let fp_a = node_fingerprint(&node_a_key);
-        let fp_b = node_fingerprint(&node_b_key);
-        assert_ne!(fp_a, fp_b);
         let hub_a = derive_hub_session_id(&fp_a, "same-slug");
         let hub_b = derive_hub_session_id(&fp_b, "same-slug");
         assert_ne!(hub_a, hub_b);
@@ -2384,13 +3110,12 @@ mod tests {
     async fn hub_server_keeps_hub_session_id_stable_across_reconnect_and_takeover() {
         let hub_key = InstallKey::generate();
         let token = generate_hub_bearer_token();
+        let seed = [0x5a; 32];
+        let expected_fp = node_fingerprint(&InstallKey::from_bytes(&seed));
+        let expected_hub_id = derive_hub_session_id(&expected_fp, "sess-stable");
         let server = HubServer::start(
             hub_key,
-            HubServerConfig::new(
-                loopback_addr(),
-                loopback_addr(),
-                HubHttpAuth::Bearer(token.clone()),
-            ),
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [expected_fp.clone()]),
         )
         .await
         .expect("start hub server");
@@ -2400,9 +3125,6 @@ mod tests {
             hub_public_key: server.hub_public_key_b64().to_string(),
             hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
         };
-        let seed = [0x5a; 32];
-        let expected_fp = node_fingerprint(&InstallKey::from_bytes(&seed));
-        let expected_hub_id = derive_hub_session_id(&expected_fp, "sess-stable");
 
         let first = HubClient::start(
             InstallKey::from_bytes(&seed),
@@ -2526,7 +3248,7 @@ mod tests {
             install_key: key,
             hub_noise_keypair: noise_keypair,
             http_auth: HubHttpAuth::Bearer("tok".to_string()),
-            allowed_node_fingerprints: None,
+            allowed_node_fingerprints: HashSet::new(),
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -2606,11 +3328,7 @@ mod tests {
         let token = generate_hub_bearer_token();
         let server = HubServer::start(
             hub_key,
-            HubServerConfig::new(
-                loopback_addr(),
-                loopback_addr(),
-                HubHttpAuth::Bearer(token.clone()),
-            ),
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]),
         )
         .await
         .expect("start hub server");
@@ -2721,11 +3439,7 @@ mod tests {
         let token = generate_hub_bearer_token();
         let server = HubServer::start(
             hub_key,
-            HubServerConfig::new(
-                loopback_addr(),
-                loopback_addr(),
-                HubHttpAuth::Bearer(token.clone()),
-            ),
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]),
         )
         .await
         .expect("start hub server");
@@ -2807,11 +3521,7 @@ mod tests {
         let token = generate_hub_bearer_token();
         let server = HubServer::start(
             hub_key,
-            HubServerConfig::new(
-                loopback_addr(),
-                loopback_addr(),
-                HubHttpAuth::Bearer(token.clone()),
-            ),
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]),
         )
         .await
         .expect("start hub server");

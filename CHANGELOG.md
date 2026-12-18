@@ -18,6 +18,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the embedded PWA address sessions by `hub_session_id` (local slugs return
   404), while signed commands still carry the node-local `session_id`.
   (`crates/hrdr-agent`).
+- **Fail-closed hub node allowlist and `hrdr hub --print-node`.**
+  `HubServerConfig.allowed_node_fingerprints` is now a `HashSet` instead of an
+  optional accept-all list, so an empty allowlist rejects every Noise IK node
+  handshake. `allow_peers` adds only paired `[[peers]]` entries with valid
+  Ed25519 and Noise keys; the CLI treats `--allow-node` as the complete
+  allowlist when supplied, otherwise loads paired peers, refuses startup when
+  the final allowlist is empty, and adds `hrdr hub --print-node` to print the
+  node's install public key, Noise public key, Noise fingerprint, and example
+  `hrdr hub --allow-node <fingerprint>` command. (`crates/hrdr-agent`,
+  `apps/hrdr`).
+- **Hub HTTP auth hardening (bearer loopback, Tailscale user policy, duplicate
+  headers).** Bearer HTTP now rejects non-loopback `--http-listen` addresses
+  unless `--allow-insecure-http` is passed explicitly (printing a
+  cleartext/shell-equivalent-token warning). `HubHttpAuth::Tailscale` requires
+  an exact non-empty `allowed_user`, the new `HubHttpAuth::TailscaleAnyUser`
+  requires explicit `--allow-any-tailscale-user`, and `--tailscale-auth` now
+  requires `--tailscale-user <LOGIN>` or `--allow-any-tailscale-user` plus
+  loopback HTTP; both modes warn about loopback header spoofing. Duplicate
+  `Authorization` or `Tailscale-User-Login` headers are rejected with 400.
+  (`crates/hrdr-agent`, `apps/hrdr`).
+- **Query-string hub tokens removed; PWA streams SSE via header-authenticated
+  `fetch`.** `?token=` auth is no longer accepted (any `/api/...` request with a
+  `token` query parameter returns 400 with mode-appropriate auth guidance;
+  bearer mode points at the `Authorization: Bearer <token>` header), and
+  `is_http_authorized` accepts only the Authorization and Tailscale identity
+  headers. The embedded PWA replaces `EventSource` with a streaming `fetch`
+  reader and node-tested SSE parser using `AbortController`, incremental
+  decoding, bounded reconnect backoff, and the existing auth modal on 401,
+  keeping bearer tokens out of URLs. (`crates/hrdr-agent`, `apps/hrdr`).
 
 ## [0.31.0] - 2026-12-18
 
