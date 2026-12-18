@@ -1001,7 +1001,12 @@ live here:
   steer turn before `drain_pending_compaction`, and compaction blocks turns
   separately.) The queue must distinguish what each queued input is — a regular
   message, a command, or something else that needs ordering — and preserve
-  submission order instead of having separate side queues. Not implemented.
+  submission order instead of having separate side queues. Note the existing
+  message mailbox merges adjacent user messages into a single message
+  (`Mailbox::send` merge rule in `crates/hrdr-agent/src/seam.rs`): the typed
+  queue must not merge commands into surrounding user messages, and must decide
+  whether adjacent regular messages (e.g. queued after `/compact`) still merge
+  into one turn once they drain. Not implemented.
 
 - **Sub-agent file-change notices/diffs appear in the parent's main
   transcript.** Observed 2026-12-18 (not yet fixed or root-caused): while a
