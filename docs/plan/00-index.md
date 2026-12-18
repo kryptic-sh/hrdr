@@ -88,3 +88,11 @@ phase file says what is intended, in what order, and what is still open; the
   reverse JSONL transcript reading (`read_transcript_tail` /
   `read_transcript_prefix`, `open_latest_session_for_cwd_tail_first`) with
   viewport-preserving `TurnMsg::TranscriptBackfill`
+- [17 — `/buddy` companion](17-buddy.md) — planned — local terminal companion
+  hatched through `/buddy` with deterministic traits, picker and commands,
+  static/animated ASCII sprite beside the input with click-to-pet and hover,
+  local event-driven quips, and an optional opt-in provider-generated soul
+- [18 — Image and document input](18-images.md) — planned — pasted file paths
+  become `@path` mentions and attach on send; `read` returns
+  PNG/JPEG/GIF/WebP/PDF results as provider-parseable attachments with
+  modality/size/session handling

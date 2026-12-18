@@ -964,6 +964,100 @@ live here:
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.
 
+- **`/model` switches are refused mid-turn instead of queued; command input
+  bypasses the message queue.** Observed 2026-12-18 (not yet fixed):
+  `App::submit_input_routed` dispatches slash commands through `handle_slash`
+  before the `running() || compacting()` branch, so `/model` opens the picker
+  while a turn runs, but picking a row calls `hrdr_app::apply_choice` →
+  `repoint` and `CommandHost::is_busy` rejects the live switch (`busy_generic`);
+  Ctrl+D persists the default without switching live. Regular messages on a busy
+  main agent go through `queue_main` into the agent's `Steer` mailbox
+  (`AgentRegistry::enqueue`), drained by `Agent::run` or a turn-end relaunch;
+  `/compact` has its own `pending_compaction` queue (`queue_compaction` /
+  `drain_pending_compaction`) and the startup refused-default picker has
+  `held_startup_input`. Planned direction (user, 2026-12-18): queue a `/model`
+  switch so it runs right after the current turn or action ends, and unify input
+  handling for commands and regular messages so both go through the same queue
+  ordering and drain rules. Design still needed for ordering between queued
+  model switches, steered messages, `/compact` and startup-held input; not
+  implemented.
+
+- **Sub-agent file-change notices/diffs appear in the parent's main
+  transcript.** Observed 2026-12-18 (not yet fixed or root-caused): while a
+  sub-agent edits files, the change entries show in the parent main pane
+  transcript as well as the sub-agent's; they belong only in the sub-agent's
+  pane transcript. Relevant path to check: main `App::apply_event` drives
+  `FileWatchTracker::on_tool_start`/`on_tool_end` and
+  `emit_watched_file_changes` pushes `Entry::system` / `Entry::diff` into the
+  active (main) transcript, while sub-agent runs record their `AgentEvent`s on
+  their own `live_key` in `delegation.rs`. The file watcher is shared per cwd,
+  so a background sub-agent's edits can also be picked up by the main watcher's
+  flush; attribution/emission needs to be per pane (or restricted to the agent
+  whose tool call made the change).
+
+- **Clickable-target hover should be a background change, only on clickable
+  elements, with a clickable scrollbar.** Requested 2026-12-18: `draw_hover` →
+  `paint_hover` in `crates/hrdr-tui/src/ui.rs` currently adds
+  `Modifier::UNDERLINED` to every cell in the hit rect; it should instead change
+  each cell's background by taking its current background and making it slightly
+  different — 10% darker when the color is already light, 10% lighter when it is
+  already dark (dark/light decided from the color; no underline). The hover
+  effect must only apply to elements with a click/expand action: file-change
+  (`edit`/`replace`) panels are not collapsible or expandable and must not be
+  hover targets. The scrollbar should be clickable: clicking a position on it
+  scrolls the transcript to that position. Tests asserting underlining in
+  `app/e2e.rs` and `app/e2e/ask.rs` need updating to assert the background
+  change; scrollbar click and non-hoverable panel tests are needed. Not yet
+  implemented.
+
+- **System prompt should explain the user-message timestamp prefix.** Every
+  user-role turn is prefixed by `timestamped_user_message` with
+  `[YYYY-MM-DD HH:MM:SS ±HH:MM] `; the model should be told the stamp is context
+  only and not part of the actual message the user wrote. Add that note to the
+  base system prompt (`crates/hrdr-agent/src/templates/base.md`). Not yet
+  implemented.
+
+- **Image/document input: pasted file paths become `@path` mentions and `read`
+  supports media.** Requested 2026-12-18; planned in
+  [plan 18](plan/18-images.md). Gaps verified: `App::on_paste` deliberately
+  leaves a pasted path as plain text even for an image (comment in
+  `crates/hrdr-tui/src/app.rs`); `App::paste_clipboard` (Ctrl+]) handles image
+  bytes and file URIs, and `/paste` inserts `@path` for a single-line existing
+  file path, but terminal text paste never does. The `read` tool
+  (`crates/hrdr-tools/src/tools/read.rs`) rejects non-UTF-8 as "not a text
+  file"; `Tool::execute` returns a `String` only, and `ChatMessage.attachments`
+  is gated to `Role::User` by
+  `hrdr_llm::media::check_attachments`/`Client::check_attachments`, so tool
+  results cannot carry image/PDF attachments. Needs paste-path detection +
+  mention insertion, media results from `read`, and provider-parseable
+  attachment plumbing for tool results (modality/size gates, session storage,
+  provider serializers). Not implemented.
+
+- **OpenCode Go usage limits are missing from `/usage`.** Requested 2026-12-18
+  from an OpenCode Go dashboard screenshot showing `Usage limits`: 5-hour window
+  (1% used, resets in 4h 43m), Weekly (0%, resets in 2d 15h), Monthly (0%,
+  resets in 30d 23h), each with a progress bar. Today `/usage` renders `go` as
+  `ProviderBilling::Metered` with local 7d/30d ledger totals only
+  (`collect_connected_provider_usage_with` / `provider_usage.rs`, no `go`
+  branch): the remote fetchers cover only DeepSeek balance and OpenRouter key
+  usage, and `QuotaWindow { label, used_pct, resets_at }` plus
+  `format_progress_bar`/`format_reset_countdown` can already render these
+  windows. OpenCode's console computes them from `LiteTable` via
+  `queryLiteSubscription` (`packages/console/core/src/subscription.ts`); the
+  model API `/zen/go/v1/*` exposes no usage route, only a 429
+  `GoUsageLimitError` carrying `Retry-After` and `metadata.limitName`. Need a
+  data-source/authentication decision (console/account endpoint vs partial 429
+  capture), a `go` fetcher returning `ProviderBilling::Subscription` with three
+  windows (keep `go` distinct from `zen` despite the shared `opencode` auth
+  store), and note the status-bar badge only shows the first two windows while
+  `/usage` shows all. Not implemented.
+
+- **Image generation/creation — scope undecided.** "Image creating" was raised
+  on 2026-12-18 alongside image input support; if this means a separate feature
+  that generates or edits images (not pasting/reading existing files), decide
+  the tool/command surface, provider API, output storage and TUI display before
+  planning it. The input/read plan is [plan 18](plan/18-images.md).
+
 - **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-02 and
   2026-12-03.** Repeated `main` runs ended red with macOS jobs `cancelled`
   rather than failed, with no code failure reported and all non-cancelled jobs
