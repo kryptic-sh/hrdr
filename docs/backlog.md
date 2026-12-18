@@ -983,11 +983,13 @@ live here:
   with the model or the transcript must go through the same queue as regular
   messages** — queue a `/model` switch so it runs right after the current turn
   or action ends, unify input handling for commands and messages so both follow
-  the same queue ordering and drain rules, and keep local UI-only commands
-  (help/usage/theme/popups/background listing etc.) immediate. Design still
-  needed: classify every slash command as model/transcript-touching vs UI-local,
-  and define ordering between queued commands, `/model` switches, steered
-  messages, `/compact` and startup-held input. Not implemented.
+  the same queue ordering and drain rules. Only slash commands that act on
+  settings or the TUI itself bypass the queue and run immediately; every slash
+  command that interacts with the model or the transcript queues. Design still
+  needed: classify every slash command as model/transcript-touching vs
+  settings/TUI-only, and define ordering between queued commands, `/model`
+  switches, steered messages, `/compact` and startup-held input. Not
+  implemented.
 
 - **Sub-agent file-change notices/diffs appear in the parent's main
   transcript.** Observed 2026-12-18 (not yet fixed or root-caused): while a
