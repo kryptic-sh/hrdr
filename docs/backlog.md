@@ -1054,8 +1054,8 @@ live here:
 
 - **Main-agent tool to switch the model on a sub-agent.** Requested 2026-12-18:
   the main agent needs a tool to change the model/provider of an existing
-  sub-agent (like `task_steer` but for identity), rather than only choosing a
-  model at spawn time (`task`'s `model` argument via `apply_task_overrides`).
+  sub-agent (like `agent_steer` but for identity), rather than only choosing a
+  model at spawn time (`agent`'s `model` argument via `apply_task_overrides`).
   Watch out for: live sub-agents hold their `Agent` behind `Arc<Mutex<Agent>>`
   in the delegation worker, so a switch must be delivered to the worker/agent
   safely (or queued until the turn ends), validated through
@@ -1063,8 +1063,23 @@ live here:
   model catalog, context window, compaction), and reflected in the registry
   entry, pane chrome, saved session/`PersistedSubagentRun`, and read-only
   sub-agent rules. Define whether it applies to retained/restored/finished runs,
-  and whether it takes a `task#N` id like `task_steer`/`task_release`. Not
-  implemented or planned in detail.
+  and whether it takes an id like `agent_steer`/`agent_release`. Not implemented
+  or planned in detail.
+
+- **Agent identity awareness: tell the model its `provider://model`, and report
+  the spawned sub-agent's model.** Requested 2026-12-18:
+  - At session start the system prompt/identity should tell the agent it is
+    running as `provider://model` (so it knows what a sub-agent inherits with
+    `model: inherit`).
+  - When the model/provider is switched mid-session, the next message sent to
+    the agent must carry the new `provider://model` identity (e.g., start on
+    `deepseek://deepseek-v4.1-flash`, then switch to `go://claude-opus-5.5` —
+    the model must know the switch before delegating with `model: inherit`).
+  - The sub-agent spawn tool (`agent`, referred to as `agent_new`) must return
+    the model that was spawned for that new agent. Needs work in
+    `prompt.rs`/system prompt rendering, `Agent::set_model_ref` /
+    `switch_model_ref` + next-request message injection, and the spawn tool's
+    response text; not implemented.
 
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
