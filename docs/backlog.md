@@ -1081,6 +1081,21 @@ live here:
     `switch_model_ref` + next-request message injection, and the spawn tool's
     response text; not implemented.
 
+- **`agent_usage` tool: expose `/usage` data to the orchestrator/main agent.**
+  Requested 2026-12-18: a new `agent_usage` tool giving the same information
+  `/usage` gives so the main agent can make decisions about which model/provider
+  to use. `/usage` currently renders (TUI-only `render_usage_page` in
+  `crates/hrdr-tui/src/app/commands.rs`) session totals (focused provider/model,
+  tokens in/out, context usage, sub-agents, cost, cache read/write) plus
+  `ProviderUsageSnapshot` rows from `collect_connected_provider_usage`
+  (`crates/hrdr-agent/src/provider_usage.rs`) — quota windows, balances, and
+  local 7d/30d ledger totals. Needs a shared data formatter in `hrdr-agent`/
+  `hrdr-app` (the TUI renderer cannot be called from the agent), a read-only
+  tool registered like `models`, and a decision on live refresh vs cached
+  snapshots (`/usage` refreshes asynchronously; a tool call is inside a turn and
+  must bound latency/network use). Should report errors/staleness explicitly and
+  never include secrets. Not implemented.
+
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
   that generates or edits images (not pasting/reading existing files), decide
