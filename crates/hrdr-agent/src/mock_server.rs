@@ -3521,6 +3521,87 @@ async fn user_prompt_hooks_inject_and_block() {
     );
 }
 
+/// Blocking hooks (`pre_tool` and `user_prompt`) fail closed on crash or
+/// timeout: the tool call / turn is blocked with a clear error instead of
+/// silently letting the action through.
+#[tokio::test]
+async fn blocking_hooks_fail_closed_on_crash_and_timeout() {
+    if no_hook_shell() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "file content").unwrap();
+    let args_json = serde_json::to_string(&json!({"path": test_file.to_string_lossy()})).unwrap();
+
+    // 1. A crashing `pre_tool` hook (exit 1) blocks the tool call instead of
+    //    failing open, and `post_tool` never runs.
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_c1", "read"),
+            tool_args_chunk("c1", &args_json),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Done"),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.hooks = vec![
+        event_hook_cfg("pre_tool", "read", &hook_stderr_exit("guard-crashed", 1)),
+        event_hook_cfg("post_tool", "read", &hook_stderr_exit("must-not-run", 1)),
+    ];
+    let mut agent = Agent::new(cfg).unwrap();
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("read the file", |ev| events.push(ev))
+        .await
+        .unwrap();
+    let blocked = events.iter().any(|e| {
+        matches!(e, AgentEvent::ToolEnd { name, ok: false, result, .. }
+            if name == "read"
+                && result.contains("blocked by pre_tool hook:")
+                && result.contains("guard-crashed")
+                && result.contains("config.toml")
+                && !result.contains("must-not-run"))
+    });
+    assert!(
+        blocked,
+        "a crashing pre_tool hook must fail closed and block the call: {events:?}"
+    );
+
+    // 2. A timing-out `user_prompt` hook blocks the turn before anything enters
+    //    history (the server is never hit).
+    let sleep_cmd = match hrdr_tools::Shell::detect().unwrap() {
+        hrdr_tools::Shell::Bash | hrdr_tools::Shell::Posix => "sleep 5",
+        hrdr_tools::Shell::PowerShell => "Start-Sleep -Seconds 5",
+    };
+    let mut slow_hook = event_hook_cfg("user_prompt", "*", sleep_cmd);
+    slow_hook.timeout_secs = Some(1);
+    let server = MockServer::start(vec![]).await;
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.hooks = vec![slow_hook];
+    let mut agent = Agent::new(cfg).unwrap();
+    let before = agent.messages_owned().len();
+    let err = agent.run_input("do the thing", |_| {}).await.unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("blocked by user_prompt hook:")
+            && msg.contains("timed out after 1s")
+            && msg.contains("config.toml"),
+        "a timing-out user_prompt hook must fail closed: {msg}"
+    );
+    assert_eq!(
+        agent.messages_owned().len(),
+        before,
+        "a timed-out user_prompt hook leaves history untouched"
+    );
+}
+
 /// `turn_end` fires before TurnDone, and the frontend-driven
 /// `session_start`/`session_end` hooks run via `run_session_hooks`.
 #[tokio::test]

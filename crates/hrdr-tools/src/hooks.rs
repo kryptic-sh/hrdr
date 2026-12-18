@@ -12,8 +12,11 @@
 //!   `session_start`, `session_end`). Each hook gets one JSON object on
 //!   stdin describing the event. Exit 0 proceeds (stdout of a `user_prompt`
 //!   hook is injected as context); **exit 2 blocks** the tool call / prompt
-//!   with the hook's stderr as the reason; any other failure is a
-//!   non-blocking warning.
+//!   with the hook's stderr as the reason. Blocking events (`pre_tool`,
+//!   `user_prompt`) fail closed — timeouts, spawn failures, and other non-zero
+//!   exits also block the action with an error instead of letting it through.
+//!   Non-blocking events (`post_tool`, `turn_end`, `session_start`,
+//!   `session_end`) fail open with a warning note.
 
 use std::path::Path;
 use std::time::Duration;
@@ -171,6 +174,18 @@ async fn run_hook(
     }
 }
 
+/// Recovery hint appended to fail-closed blocking hook errors so the user
+/// knows how to recover when a `pre_tool` or `user_prompt` hook is broken.
+const HOOK_RECOVERY_HINT: &str = "fix or remove the hook in config.toml and restart";
+
+fn hook_output_detail(o: &std::process::Output) -> String {
+    let mut detail = String::from_utf8_lossy(&o.stderr).trim().to_string();
+    if detail.is_empty() {
+        detail = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    }
+    crate::truncate_inline(&detail, 300)
+}
+
 /// The notes one failed hook produces — the same three strings in both hook
 /// families: a nonzero exit (stderr, or stdout when stderr is empty, inline-
 /// truncated), a spawn failure, or a timeout. Empty when the run succeeded.
@@ -178,11 +193,7 @@ fn hook_notes(run: &str, timeout_secs: u64, ran: HookRun) -> Vec<String> {
     match ran {
         HookRun::Done(o) if o.status.success() => Vec::new(),
         HookRun::Done(o) => {
-            let mut detail = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            if detail.is_empty() {
-                detail = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            }
-            let detail = crate::truncate_inline(&detail, 300);
+            let detail = hook_output_detail(&o);
             vec![format!(
                 "[hook `{run}` failed ({}){}]",
                 o.status,
@@ -200,17 +211,47 @@ fn hook_notes(run: &str, timeout_secs: u64, ran: HookRun) -> Vec<String> {
     }
 }
 
+/// Error message when a blocking lifecycle hook (`pre_tool`, `user_prompt`)
+/// fails to produce a clean allow/veto verdict (fail-closed).
+fn blocking_failure_reason(run: &str, timeout_secs: u64, ran: HookRun) -> String {
+    let reason = match ran {
+        HookRun::Done(o) => {
+            let detail = hook_output_detail(&o);
+            if detail.is_empty() {
+                format!("hook `{run}` failed ({}) ({HOOK_RECOVERY_HINT})", o.status)
+            } else {
+                format!(
+                    "hook `{run}` failed ({}): {detail} ({HOOK_RECOVERY_HINT})",
+                    o.status
+                )
+            }
+        }
+        HookRun::CouldntRun(e) => {
+            format!("hook `{run}` could not run: {e} ({HOOK_RECOVERY_HINT})")
+        }
+        HookRun::TimedOut => {
+            format!(
+                "hook `{run}` timed out after {timeout_secs}s and was killed ({HOOK_RECOVERY_HINT})"
+            )
+        }
+    };
+    crate::truncate_inline(&reason, 2_000)
+}
+
 // ── Lifecycle hooks ─────────────────────────────────────────────────────────
 
 /// The agent events a lifecycle hook can attach to (config `event = "…"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
-    /// Before a tool call executes. Exit 2 blocks the call.
+    /// Before a tool call executes. Exit 2 vetoes the call; timeouts, spawn
+    /// failures, and non-zero crashes also fail closed and block the call.
     PreTool,
     /// After a tool call finishes (its result is in the payload).
     PostTool,
     /// When a user message is submitted, before the turn starts. Exit 2
-    /// blocks the message; stdout is injected as extra context for the model.
+    /// vetoes the message; timeouts, spawn failures, and non-zero crashes also
+    /// fail closed and block the message; stdout on exit 0 is injected as
+    /// extra context for the model.
     UserPrompt,
     /// After a turn completes.
     TurnEnd,
@@ -245,6 +286,13 @@ impl HookEvent {
             Self::SessionEnd => "session_end",
         }
     }
+
+    /// Whether this event can block the agent action (`pre_tool` and
+    /// `user_prompt`). Blocking events fail closed on timeout, spawn failure,
+    /// missing shell, or non-zero crash.
+    pub fn can_block(self) -> bool {
+        matches!(self, Self::PreTool | Self::UserPrompt)
+    }
 }
 
 /// One configured lifecycle hook: run `run` when `event` fires (for the tool
@@ -265,11 +313,14 @@ pub struct EventHook {
 /// What a round of lifecycle hooks decided.
 #[derive(Debug, Default)]
 pub struct HookOutcome {
-    /// `Some(reason)` when a hook exited 2: block the tool call / prompt.
-    /// The first blocking hook wins; later hooks don't run.
+    /// `Some(reason)` when a hook blocked the tool call / prompt — either via
+    /// explicit exit 2, or (for blocking events `pre_tool` and `user_prompt`)
+    /// when a hook timed out, could not spawn, or crashed with another
+    /// non-zero status (fail-closed). The first blocking hook wins; later
+    /// hooks don't run.
     pub block: Option<String>,
-    /// One warning per hook that failed (nonzero exit other than 2, couldn't
-    /// spawn, or timed out) — non-blocking, surfaced to the model/user.
+    /// One warning per non-blocking hook that failed (nonzero exit other than
+    /// 2, couldn't spawn, or timed out) — surfaced to the model/user.
     pub notes: Vec<String>,
     /// Successful hooks' stdout (trimmed, non-empty only) — `user_prompt`
     /// hooks inject these as context for the model.
@@ -299,11 +350,13 @@ pub async fn run_event_hooks(
     }
     let matching = hooks.iter().filter(|h| matches(h));
     let Some(shell) = Shell::detect() else {
-        out.notes.push(
-            "lifecycle hooks skipped: no shell (bash or sh) on PATH to run them — on \
-             Windows, use WSL or Git Bash"
-                .to_string(),
-        );
+        let msg = "no shell (bash or sh) on PATH to run lifecycle hooks — on Windows, \
+                   use WSL or Git Bash";
+        if event.can_block() {
+            out.block = Some(format!("{msg} ({HOOK_RECOVERY_HINT})"));
+        } else {
+            out.notes.push(format!("lifecycle hooks skipped: {msg}"));
+        }
         return out;
     };
     let payload = payload.to_string();
@@ -333,6 +386,10 @@ pub async fn run_event_hooks(
                     reason = format!("hook `{}` exited 2", hook.run);
                 }
                 out.block = Some(crate::truncate_inline(&reason, 2_000));
+                break;
+            }
+            ran if event.can_block() => {
+                out.block = Some(blocking_failure_reason(&hook.run, hook.timeout_secs, ran));
                 break;
             }
             ran => out
@@ -601,5 +658,139 @@ mod tests {
             "the timeout note must carry the field's real unit: {}",
             out.notes[0]
         );
+    }
+
+    #[test]
+    fn blocking_event_classification_matches_pre_tool_and_user_prompt() {
+        assert!(HookEvent::PreTool.can_block());
+        assert!(HookEvent::UserPrompt.can_block());
+        assert!(!HookEvent::PostTool.can_block());
+        assert!(!HookEvent::TurnEnd.can_block());
+        assert!(!HookEvent::SessionStart.can_block());
+        assert!(!HookEvent::SessionEnd.can_block());
+    }
+
+    /// Blocking lifecycle hooks (`pre_tool` and `user_prompt`) fail closed on
+    /// non-zero crash, timeout, and spawn failure — setting `block` with a
+    /// clear error and recovery hint and stopping the rest of the chain.
+    #[tokio::test]
+    async fn blocking_hooks_fail_closed_on_crash_timeout_and_spawn_failure() {
+        if crate::test_env::shell().is_none() {
+            return;
+        }
+        let shell = crate::test_env::shell().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let missing_cwd = dir.path().join("does-not-exist");
+
+        for (event, tool) in [
+            (HookEvent::PreTool, Some("bash")),
+            (HookEvent::UserPrompt, None),
+        ] {
+            let payload = serde_json::json!({"event": event.as_str()});
+
+            // Non-zero crash (exit 1) blocks with stderr detail and stops the chain.
+            let hooks = vec![
+                event_hook(event, "*", &stderr_exit(shell, "boom", 1)),
+                event_hook(event, "*", &event_stdout(shell, "never-runs")),
+            ];
+            let out = run_event_hooks(&hooks, event, tool, &payload, dir.path()).await;
+            let block = out
+                .block
+                .as_deref()
+                .expect("crash on blocking hook must fail closed");
+            assert!(
+                block.contains("failed") && block.contains("boom") && block.contains("config.toml"),
+                "{block}"
+            );
+            assert!(out.notes.is_empty(), "{:?}", out.notes);
+            assert!(out.context.is_empty(), "the chain stopped at the block");
+
+            // Timeout blocks with the timeout duration and stops the chain.
+            let mut slow = event_hook(event, "*", &sleep_cmd(shell, 5));
+            slow.timeout_secs = 1;
+            let hooks = vec![
+                slow,
+                event_hook(event, "*", &event_stdout(shell, "never-runs")),
+            ];
+            let out = run_event_hooks(&hooks, event, tool, &payload, dir.path()).await;
+            let block = out
+                .block
+                .as_deref()
+                .expect("timeout on blocking hook must fail closed");
+            assert!(
+                block.contains("timed out after 1s") && block.contains("config.toml"),
+                "{block}"
+            );
+            assert!(out.notes.is_empty(), "{:?}", out.notes);
+            assert!(out.context.is_empty(), "the chain stopped at the block");
+
+            // Spawn failure (invalid cwd) blocks with the I/O error and stops the chain.
+            let hooks = vec![
+                event_hook(event, "*", &event_stdout(shell, "ok")),
+                event_hook(event, "*", &event_stdout(shell, "never-runs")),
+            ];
+            let out = run_event_hooks(&hooks, event, tool, &payload, &missing_cwd).await;
+            let block = out
+                .block
+                .as_deref()
+                .expect("spawn failure on blocking hook must fail closed");
+            assert!(
+                block.contains("could not run") && block.contains("config.toml"),
+                "{block}"
+            );
+            assert!(out.notes.is_empty(), "{:?}", out.notes);
+            assert!(out.context.is_empty(), "the chain stopped at the block");
+        }
+    }
+
+    /// Non-blocking lifecycle hooks (`post_tool`, etc.) keep their fail-open
+    /// behavior: failures become notes and subsequent hooks still run.
+    #[tokio::test]
+    async fn non_blocking_hooks_still_fail_open_with_notes() {
+        if crate::test_env::shell().is_none() {
+            return;
+        }
+        let shell = crate::test_env::shell().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let payload = serde_json::json!({"event": "post_tool", "tool": "bash"});
+
+        let hooks = vec![
+            event_hook(HookEvent::PostTool, "*", &stderr_exit(shell, "lint-err", 1)),
+            event_hook(HookEvent::PostTool, "*", &event_stdout(shell, "still-runs")),
+        ];
+        let out = run_event_hooks(
+            &hooks,
+            HookEvent::PostTool,
+            Some("bash"),
+            &payload,
+            dir.path(),
+        )
+        .await;
+        assert!(out.block.is_none(), "post_tool must fail open");
+        assert_eq!(out.notes.len(), 1);
+        assert!(out.notes[0].contains("lint-err"), "{}", out.notes[0]);
+        assert_eq!(out.context, vec!["still-runs".to_string()]);
+
+        // Spawn failure on a non-blocking event also fails open with a note.
+        let missing_cwd = dir.path().join("does-not-exist");
+        let hooks = vec![event_hook(
+            HookEvent::PostTool,
+            "*",
+            &event_stdout(shell, "ok"),
+        )];
+        let out = run_event_hooks(
+            &hooks,
+            HookEvent::PostTool,
+            Some("bash"),
+            &payload,
+            &missing_cwd,
+        )
+        .await;
+        assert!(
+            out.block.is_none(),
+            "post_tool spawn failure must fail open"
+        );
+        assert_eq!(out.notes.len(), 1);
+        assert!(out.notes[0].contains("couldn't run"), "{}", out.notes[0]);
     }
 }

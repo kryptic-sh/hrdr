@@ -2034,10 +2034,11 @@ impl Agent {
         // keys on what the user actually typed, not the expanded form.
         let query = sent.clone();
         // `user_prompt` hooks see the message before the turn starts: a block
-        // (exit 2) fails the turn before anything enters history; hook stdout
-        // rides along as extra context for the model (the frontend still displays
-        // only what the user typed). This fires for the turn opener, not for a
-        // mid-turn steer — preserving today's behavior.
+        // (exit 2, or fail-closed on timeout / spawn failure / crash) fails
+        // the turn before anything enters history; hook stdout rides along as
+        // extra context for the model (the frontend still displays only what
+        // the user typed). This fires for the turn opener, not for a mid-turn
+        // steer — preserving today's behavior.
         if opening
             && !sent.trim().is_empty()
             && self.has_event_hooks(hrdr_tools::HookEvent::UserPrompt)
@@ -2283,8 +2284,9 @@ impl Agent {
                                     }
                                 }
                             };
-                            // `pre_tool` hooks can veto the call (exit 2): the
-                            // model sees the hook's reason as the tool error.
+                            // `pre_tool` hooks can veto the call (exit 2) and
+                            // fail closed on timeout, spawn failure, or crash:
+                            // the model sees the hook's reason as the tool error.
                             if hooks
                                 .iter()
                                 .any(|h| h.event == hrdr_tools::HookEvent::PreTool)

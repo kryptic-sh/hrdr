@@ -30,9 +30,6 @@ Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
 tagged on `d6eedc2`):
 
 1. **Quick UX & safety wins:**
-   - **Fail-closed blocking hooks:** blocking `pre_tool` / `user_prompt` hooks
-     fail closed on timeout, spawn failure, or crash (block with a clear error
-     instead of fail-open with a note; [details](#known-behaviour-to-revisit)).
    - **Per-call approval for destructive git branch deletes:** prompt via
      `AskQueue` for `git branch -D` and `git push --delete`, keeping
      `git branch -d` allowed without a prompt
@@ -2039,19 +2036,6 @@ Not bugs; things whose surprise is worth having written down.
   worse. A resumed session sitting on the same model is also asked rather than
   failed loudly; that is deliberate — asking never substitutes a model.
 
-- **A blocking hook that cannot run lets the action through.** **[Decided
-  2026-12-18]** `run_event_hooks` (`hrdr-tools/src/hooks.rs`) blocks only on a
-  hook that exits 2. A timeout, a spawn failure or any other exit becomes a note
-  in `HookOutcome::notes`, and the tool call or user message goes ahead — so a
-  guard hook fails open exactly when the machine is loaded or its shell is
-  broken. Seen 2026-10-18:
-  `peer::tests::peer_delivery_bypasses_human_processing_and_preserves_provenance`
-  (an `exit 2` `user_prompt` hook) let the human message through once in a full
-  Windows workspace run beside other sessions' builds, then passed three times
-  alone. Which of the three outcomes it hit was not captured. **Decision:**
-  blocking `pre_tool` and `user_prompt` hooks fail closed on timeout, spawn
-  failure, or crash (block with a clear error instead of failing open with a
-  note). Keep a way for the user to recover from a broken hook.
 - **The memory cache can be off entirely on a Windows dev box.**
   `mtime_granularity_is_fine` (`hrdr-tools/src/memory.rs`) probes three rapid
   writes, and a root whose mtimes do not separate them is never cached, so
