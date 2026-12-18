@@ -1112,6 +1112,16 @@ live here:
   test. `provider_usage.rs` also has no Command Code usage/quota fetcher. Not
   fixed.
 
+- **Running shell-tail preview jiggles on narrow terminals when lines wrap.**
+  Reported 2026-12-18: while a shell command runs, the live tail block changes
+  height by 1–2 rows on a smaller terminal. `preview_tail` in
+  `crates/hrdr-tui/src/ui.rs` takes the last `TOOL_RESULT_PREVIEW_LINES` logical
+  lines without knowing the render width; the transcript wraps long lines, so
+  output changes alter the wrapped row count and shift/jiggle the layout below.
+  The tail should account for wrapping and render an exact, stable number of
+  display rows (measure/wrap at the available width and trim to the row budget,
+  or keep a fixed wrapped-row window), with tests at narrow widths. Not fixed.
+
 - **Image generation/creation — scope undecided.** "Image creating" was raised
   on 2026-12-18 alongside image input support; if this means a separate feature
   that generates or edits images (not pasting/reading existing files), decide
