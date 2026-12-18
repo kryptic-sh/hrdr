@@ -985,9 +985,12 @@ live here:
   or action ends, unify input handling for commands and messages so both follow
   the same queue ordering and drain rules. Only slash commands that act on
   settings or the TUI itself bypass the queue and run immediately; every slash
-  command that interacts with the model or the transcript queues. Design still
-  needed: classify every slash command as model/transcript-touching vs
-  settings/TUI-only, and define ordering between queued commands, `/model`
+  command that interacts with the model or the transcript queues. Examples
+  (user, 2026-12-18): `/model` opens/renders the list instantly, but the
+  selected switch is queued (and picking the model already in use is a no-op,
+  not a queued switch); `/usage`/`/cost` renders instantly and is never queued.
+  Audit every slash command in `SLASH_COMMANDS`/`HELP_GROUPS` and classify it as
+  instant vs queued, then define ordering between queued commands, `/model`
   switches, steered messages, `/compact` and startup-held input. Not
   implemented.
 
