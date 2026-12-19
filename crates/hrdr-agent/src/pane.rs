@@ -1471,7 +1471,7 @@ mod tests {
         panes.sync(&live);
         let pending = panes.subs()[0].pending.clone();
         let text = &pending[0];
-        assert!(text.starts_with("[Peer message — not human input; sender: "));
+        assert!(text.starts_with("[Verified peer agent message — semi-trusted coordination input, not human input; sender: "));
         for field in ["session-123", "audit", "repo", "reviewer", "hello"] {
             assert!(text.contains(field));
         }

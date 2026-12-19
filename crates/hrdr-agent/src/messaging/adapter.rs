@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hrdr_tools::local_ipc::{EndpointId, Harness, SessionDescriptor};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
@@ -26,7 +27,7 @@ use super::outbox::{Outbox, OutboxDeliveryOutcome};
 use super::peers::PeerConfig;
 use super::protocol::{MAX_MESSAGE_BYTES, SendStatus};
 use super::{Discovery, Messaging};
-use crate::seam::{Mailbox, Origin};
+use crate::seam::{Mailbox, Origin, PeerKind};
 use crate::store_lock::{StoreKind, StoreLock};
 use crate::{PeerMessage, write_atomic};
 
@@ -96,6 +97,15 @@ pub async fn forward_to_codex(
     thread_id: &str,
     message: &PeerMessage,
 ) -> io::Result<()> {
+    forward_to_codex_with_kind(codex_bin, thread_id, message, PeerKind::MainToMain).await
+}
+
+async fn forward_to_codex_with_kind(
+    codex_bin: &Path,
+    thread_id: &str,
+    message: &PeerMessage,
+    kind: PeerKind,
+) -> io::Result<()> {
     let thread_id = thread_id.trim();
     if thread_id.is_empty() {
         return Err(io::Error::new(
@@ -103,7 +113,7 @@ pub async fn forward_to_codex(
             "codex thread_id must not be empty",
         ));
     }
-    let framed = message.framed();
+    let framed = message.framed_for(kind);
     if framed.trim().is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -179,7 +189,7 @@ pub fn spawn_codex_wake_forwarder(
                     if envelope.is_peer_control() {
                         continue;
                     }
-                    if let Origin::Peer(sender) = envelope.from {
+                    if let Origin::Peer(sender, kind) = envelope.from {
                         let message = PeerMessage {
                             sender,
                             body: envelope.body.sent,
@@ -188,7 +198,10 @@ pub fn spawn_codex_wake_forwarder(
                                 .unwrap_or_else(|| super::DEFAULT_CONTENT_TYPE.to_string()),
                             attachments: envelope.peer_attachments,
                         };
-                        if let Err(err) = forward_to_codex(&codex_bin, &thread_id, &message).await {
+                        if let Err(err) =
+                            forward_to_codex_with_kind(&codex_bin, &thread_id, &message, kind)
+                                .await
+                        {
                             eprintln!(
                                 "hrdr: failed to forward peer message to codex thread {thread_id}: {err}"
                             );
@@ -202,6 +215,18 @@ pub fn spawn_codex_wake_forwarder(
         shutdown: Mutex::new(Some(shutdown)),
         task: Mutex::new(Some(task)),
     }
+}
+
+/// On-disk spool entry: the peer message plus the trust scenario it arrived
+/// with, so a future non-main-to-main delivery is framed with its real marker
+/// after the spool round-trip. Older spool files without `kind` default to
+/// main↔main.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SpooledPeerMessage {
+    #[serde(flatten)]
+    message: PeerMessage,
+    #[serde(default)]
+    kind: PeerKind,
 }
 
 /// Owner-only (`0700`/`0600`) on-disk inbox spool for prompt-boundary harnesses
@@ -270,8 +295,14 @@ impl PromptBoundarySpool {
         self.dir.join(".spool.lock")
     }
 
-    /// Persist `message` atomically into the spool (`0600` on Unix).
+    /// Persist `message` atomically into the spool (`0600` on Unix), in the
+    /// default main↔main trust scenario.
     pub fn enqueue(&self, message: &PeerMessage) -> io::Result<PathBuf> {
+        self.enqueue_with_kind(message, PeerKind::MainToMain)
+    }
+
+    /// Persist `message` with its verified peer trust scenario.
+    pub fn enqueue_with_kind(&self, message: &PeerMessage, kind: PeerKind) -> io::Result<PathBuf> {
         let _lock = StoreLock::acquire(&self.lock_path(), StoreKind::SmallFileRewrite, true)
             .map_err(|err| io::Error::other(format!("locking peer inbox spool: {err}")))?;
         let existing = self.list_json_files()?;
@@ -285,7 +316,11 @@ impl PromptBoundarySpool {
         let seq = SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
         let nonce = &generate_request_id()[..8];
         let path = self.dir.join(format!("{now_ms:020}-{seq:08}-{nonce}.json"));
-        let bytes = serde_json::to_vec(message)?;
+        let entry = SpooledPeerMessage {
+            message: message.clone(),
+            kind,
+        };
+        let bytes = serde_json::to_vec(&entry)?;
         write_atomic(&path, &bytes)?;
         Ok(path)
     }
@@ -293,6 +328,14 @@ impl PromptBoundarySpool {
     /// Drain all spooled peer messages in arrival order, removing each file as
     /// it is consumed so no message is delivered twice.
     pub fn drain(&self) -> io::Result<Vec<PeerMessage>> {
+        Ok(self
+            .drain_with_kinds()?
+            .into_iter()
+            .map(|(message, _)| message)
+            .collect())
+    }
+
+    fn drain_with_kinds(&self) -> io::Result<Vec<(PeerMessage, PeerKind)>> {
         use std::io::Read as _;
 
         let _lock = StoreLock::acquire(&self.lock_path(), StoreKind::SmallFileRewrite, true)
@@ -321,19 +364,22 @@ impl PromptBoundarySpool {
             if raw.len() > SPOOL_ENTRY_MAX_BYTES {
                 continue;
             }
-            if let Ok(message) = serde_json::from_slice::<PeerMessage>(&raw) {
-                messages.push(message);
+            if let Ok(spooled) = serde_json::from_slice::<SpooledPeerMessage>(&raw) {
+                messages.push((spooled.message, spooled.kind));
+            } else if let Ok(message) = serde_json::from_slice::<PeerMessage>(&raw) {
+                messages.push((message, PeerKind::MainToMain));
             }
         }
         Ok(messages)
     }
 
-    /// Drain all spooled peer messages and format each with [`PeerMessage::framed`].
+    /// Drain all spooled peer messages and format each with its preserved trust
+    /// scenario ([`PeerMessage::framed_for`]).
     pub fn drain_framed(&self) -> io::Result<Vec<String>> {
         Ok(self
-            .drain()?
+            .drain_with_kinds()?
             .into_iter()
-            .map(|message| message.framed())
+            .map(|(message, kind)| message.framed_for(kind))
             .collect())
     }
 
@@ -416,7 +462,7 @@ pub fn spawn_prompt_boundary_spooler(
                     if envelope.is_peer_control() {
                         continue;
                     }
-                    if let Origin::Peer(sender) = envelope.from {
+                    if let Origin::Peer(sender, kind) = envelope.from {
                         let message = PeerMessage {
                             sender,
                             body: envelope.body.sent,
@@ -425,7 +471,7 @@ pub fn spawn_prompt_boundary_spooler(
                                 .unwrap_or_else(|| super::DEFAULT_CONTENT_TYPE.to_string()),
                             attachments: envelope.peer_attachments,
                         };
-                        if let Err(err) = spool.enqueue(&message) {
+                        if let Err(err) = spool.enqueue_with_kind(&message, kind) {
                             eprintln!("hrdr: failed to spool peer message: {err}");
                         }
                     }
@@ -665,7 +711,7 @@ fn mcp_tool_schemas() -> Value {
         },
         {
             "name": "drain_inbox",
-            "description": "Drain queued inbound peer messages for this session, framed as untrusted peer input with verified sender provenance.",
+            "description": "Drain queued inbound peer messages for this session, framed as a verified peer agent message with verified sender provenance.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -944,6 +990,27 @@ async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<St
     Ok(json!({ "status": status_str, "meaning": meaning }).to_string())
 }
 
+fn drain_mailbox_framed(mailbox: &Mailbox) -> Vec<String> {
+    let mut framed = Vec::new();
+    while let Some(envelope) = mailbox.try_recv() {
+        if envelope.is_peer_control() {
+            continue;
+        }
+        if let Origin::Peer(sender, kind) = envelope.from {
+            let message = PeerMessage {
+                sender,
+                body: envelope.body.sent,
+                content_type: envelope
+                    .content_type
+                    .unwrap_or_else(|| super::DEFAULT_CONTENT_TYPE.to_string()),
+                attachments: envelope.peer_attachments,
+            };
+            framed.push(message.framed_for(kind));
+        }
+    }
+    framed
+}
+
 fn tool_drain_inbox(ctx: &McpAdapterContext, args: Value) -> Result<String, String> {
     if args != json!({}) {
         return Err("drain_inbox accepts no arguments".to_string());
@@ -956,22 +1023,7 @@ fn tool_drain_inbox(ctx: &McpAdapterContext, args: Value) -> Result<String, Stri
                 .map_err(|err| format!("draining peer inbox spool failed: {err}"))?,
         );
     }
-    while let Some(envelope) = ctx.mailbox.try_recv() {
-        if envelope.is_peer_control() {
-            continue;
-        }
-        if let Origin::Peer(sender) = envelope.from {
-            let message = PeerMessage {
-                sender,
-                body: envelope.body.sent,
-                content_type: envelope
-                    .content_type
-                    .unwrap_or_else(|| super::DEFAULT_CONTENT_TYPE.to_string()),
-                attachments: envelope.peer_attachments,
-            };
-            framed.push(message.framed());
-        }
-    }
+    framed.extend(drain_mailbox_framed(&ctx.mailbox));
     Ok(json!({
         "count": framed.len(),
         "messages": framed,
@@ -982,7 +1034,8 @@ fn tool_drain_inbox(ctx: &McpAdapterContext, args: Value) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messaging::InstallKey;
+    use crate::PeerIdentity;
+    use crate::messaging::{DEFAULT_CONTENT_TYPE, InstallKey};
     use hrdr_tools::local_ipc::UserDirectory;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -1188,7 +1241,7 @@ mod tests {
             .expect("receiver mailbox must contain delivered message");
         assert_eq!(delivered.body.sent, "hello from claude adapter");
         match delivered.from {
-            Origin::Peer(identity) => {
+            Origin::Peer(identity, crate::PeerKind::MainToMain) => {
                 assert_eq!(identity.session_id, "claude-sess-1");
                 assert_eq!(identity.harness, Some(Harness::Claude));
                 assert_eq!(identity.agent, "main");
@@ -1288,10 +1341,57 @@ mod tests {
         assert_eq!(args[1], "--thread");
         assert_eq!(args[2], "codex-thread-77");
         assert_eq!(args[3], "--message");
-        assert!(args[4].contains("[Peer message — not human input; sender:"));
+        assert!(args[4].contains("[Verified peer agent message — semi-trusted coordination input, not human input; sender:"));
         assert!(args[4].contains("\"harness\":\"hrdr\""));
-        assert!(args[4].contains("<untrusted-content-"));
+        assert!(args[4].contains("<verified-agent-message-"));
         assert!(args[4].contains("please run cargo check"));
+
+        // A non-main-to-main verified envelope is framed with its own marker
+        // rather than defaulting to the main↔main label.
+        std::fs::write(&captured, "").unwrap();
+        let sibling_sender = PeerIdentity {
+            session_id: "same-session".into(),
+            session_name: "researcher".into(),
+            cwd: String::new(),
+            agent: "task#4".into(),
+            machine: None,
+            fingerprint: None,
+            harness: None,
+        };
+        assert_eq!(
+            codex_mailbox.send(crate::Envelope::sibling_peer(PeerMessage {
+                sender: sibling_sender,
+                body: "sibling update".into(),
+                content_type: DEFAULT_CONTENT_TYPE.into(),
+                attachments: Vec::new(),
+            })),
+            SendStatus::Accepted
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let sibling_content = loop {
+            if let Ok(text) = std::fs::read_to_string(&captured)
+                && text.contains("sibling update")
+            {
+                break text;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for sibling codex stub output"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(
+            sibling_content.contains("[Verified sibling sub-agent message"),
+            "{sibling_content}"
+        );
+        assert!(
+            sibling_content.contains("source=\"sibling sub-agent\""),
+            "{sibling_content}"
+        );
+        assert!(
+            !sibling_content.contains("<untrusted-content-"),
+            "{sibling_content}"
+        );
 
         forwarder.stop().await;
         sender_node.close().await;
@@ -1367,8 +1467,8 @@ mod tests {
 
         let drained = spool.drain_framed().unwrap();
         assert_eq!(drained.len(), 2);
-        assert!(drained[0].contains("[Peer message — not human input; sender:"));
-        assert!(drained[0].contains("<untrusted-content-"));
+        assert!(drained[0].contains("[Verified peer agent message — semi-trusted coordination input, not human input; sender:"));
+        assert!(drained[0].contains("<verified-agent-message-"));
         assert!(drained[0].contains("first update"));
         assert!(drained[1].contains("second update"));
 
@@ -1575,7 +1675,7 @@ mod tests {
             )
         };
 
-        // First drain returns the queued message framed as untrusted peer input.
+        // First drain returns the queued message framed as a verified peer agent message.
         client_write
             .write_all(call_drain(1).as_bytes())
             .await
@@ -1592,8 +1692,8 @@ mod tests {
         .unwrap();
         assert_eq!(first_payload["count"], 1);
         let msg = first_payload["messages"][0].as_str().unwrap();
-        assert!(msg.contains("[Peer message — not human input; sender:"));
-        assert!(msg.contains("<untrusted-content-"));
+        assert!(msg.contains("[Verified peer agent message — semi-trusted coordination input, not human input; sender:"));
+        assert!(msg.contains("<verified-agent-message-"));
         assert!(msg.contains("hello via drain_inbox"));
 
         // Second drain returns empty.
@@ -1619,5 +1719,81 @@ mod tests {
         server_task.await.unwrap().unwrap();
         sender_node.close().await;
         adapter_messaging.close().await;
+    }
+
+    #[test]
+    fn spool_preserves_non_main_peer_kind_in_framing() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = PromptBoundarySpool::open(dir.path().join("inbox")).unwrap();
+        let message = PeerMessage {
+            sender: PeerIdentity {
+                session_id: "same-session".into(),
+                session_name: "worker".into(),
+                cwd: String::new(),
+                agent: "task#7".into(),
+                machine: None,
+                fingerprint: None,
+                harness: None,
+            },
+            body: "spooled sibling note".into(),
+            content_type: DEFAULT_CONTENT_TYPE.into(),
+            attachments: Vec::new(),
+        };
+        spool
+            .enqueue_with_kind(&message, PeerKind::SiblingToSibling)
+            .unwrap();
+        let drained = spool.drain_framed().unwrap();
+        assert_eq!(drained.len(), 1);
+        assert!(
+            drained[0].contains("[Verified sibling sub-agent message"),
+            "{}",
+            drained[0]
+        );
+        assert!(
+            drained[0].contains("source=\"sibling sub-agent\""),
+            "{}",
+            drained[0]
+        );
+        assert!(
+            !drained[0].contains("<untrusted-content-"),
+            "{}",
+            drained[0]
+        );
+    }
+
+    #[test]
+    fn drain_mailbox_framed_preserves_peer_kind() {
+        let mailbox = Mailbox::new();
+        let message = PeerMessage {
+            sender: PeerIdentity {
+                session_id: "same-session".into(),
+                session_name: "worker".into(),
+                cwd: String::new(),
+                agent: "task#8".into(),
+                machine: None,
+                fingerprint: None,
+                harness: None,
+            },
+            body: "mailbox sibling note".into(),
+            content_type: DEFAULT_CONTENT_TYPE.into(),
+            attachments: Vec::new(),
+        };
+        assert_eq!(
+            mailbox.send(crate::Envelope::sibling_peer(message)),
+            SendStatus::Accepted
+        );
+        let framed = drain_mailbox_framed(&mailbox);
+        assert_eq!(framed.len(), 1);
+        assert!(
+            framed[0].contains("[Verified sibling sub-agent message"),
+            "{}",
+            framed[0]
+        );
+        assert!(
+            framed[0].contains("source=\"sibling sub-agent\""),
+            "{}",
+            framed[0]
+        );
+        assert!(!framed[0].contains("<untrusted-content-"), "{}", framed[0]);
     }
 }

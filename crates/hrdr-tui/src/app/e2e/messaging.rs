@@ -3,9 +3,10 @@
 //! in the same process, registered in the suite's private discovery directory
 //! (`HRDR_IPC_DIR`, set by `hrdr-test-support`).
 
-use super::super::messaging_tools::{MessageSessionTool, RemoteMessaging, SessionsTool};
+use super::super::messaging_tools::RemoteMessaging;
 use super::*;
 use hrdr_agent::messaging::{Messaging, SendStatus};
+use hrdr_agent::session_tools::{CallerRole, MessagingView, SessionListTool, SessionMessageTool};
 use hrdr_tools::Tool;
 use hrdr_tools::local_ipc::{SessionDescriptor, UserDirectory};
 
@@ -77,8 +78,37 @@ fn peer_texts(h: &Harness) -> Vec<String> {
         .messages_owned()
         .iter()
         .filter_map(|message| message.content.clone())
-        .filter(|text| text.contains("[Peer message"))
+        .filter(|text| text.contains("[Verified peer agent message"))
         .collect()
+}
+
+fn list_tool(live: &hrdr_agent::AgentRegistry) -> SessionListTool {
+    SessionListTool {
+        live: live.clone(),
+        caller: CallerRole::Main,
+    }
+}
+
+fn message_tool(live: &hrdr_agent::AgentRegistry) -> SessionMessageTool {
+    SessionMessageTool {
+        live: live.clone(),
+        caller: CallerRole::Main,
+        max_attachment_bytes: None,
+    }
+}
+
+fn cross_registry(
+    view: MessagingView,
+    peer_discovery: Option<std::sync::Arc<hrdr_agent::messaging::PeerDiscovery>>,
+    remote: Option<RemoteMessaging>,
+) -> hrdr_agent::AgentRegistry {
+    let live = hrdr_agent::AgentRegistry::new();
+    live.set_cross_session_messaging(Some(hrdr_agent::CrossSessionPeerContext {
+        messaging: view,
+        peer_discovery,
+        remote,
+    }));
+    live
 }
 
 #[tokio::test]
@@ -113,7 +143,17 @@ async fn a_peer_message_wakes_an_idle_session_with_its_provenance() {
 
     let texts = peer_texts(&h);
     assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(
+        texts[0].contains("[Verified peer agent message"),
+        "{}",
+        texts[0]
+    );
     assert!(texts[0].contains("not human input"), "{}", texts[0]);
+    assert!(
+        texts[0].contains("semi-trusted coordination input"),
+        "{}",
+        texts[0]
+    );
     assert!(texts[0].contains("build is green"), "{}", texts[0]);
     assert!(
         texts[0].contains("\"session_name\":\"sender\""),
@@ -440,14 +480,8 @@ async fn the_model_lists_other_sessions_and_messages_one_as_this_session() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     let id = started(&mut h, "tool sender").await;
-    let sessions = SessionsTool {
-        view: h.app.messaging.view(),
-        peer_discovery: None,
-    };
-    let send = MessageSessionTool {
-        view: h.app.messaging.view(),
-        remote: None,
-    };
+    let sessions = list_tool(&h.app.registry);
+    let send = message_tool(&h.app.registry);
     let recipient = peer("recipient").await;
     let recipient_id = recipient.descriptor().session_id;
 
@@ -474,7 +508,7 @@ async fn the_model_lists_other_sessions_and_messages_one_as_this_session() {
     let delivered = recipient.next().expect("the message was queued");
     assert_eq!(delivered.body.sent, "rebase done");
     let sender = match delivered.from {
-        hrdr_agent::Origin::Peer(sender) => sender,
+        hrdr_agent::Origin::Peer(sender, _) => sender,
         other => panic!("the delivered message must carry its sender, got {other:?}"),
     };
     assert_eq!(sender.session_id, id, "the runtime names the sender");
@@ -503,9 +537,7 @@ async fn a_send_to_a_session_that_did_not_answer_says_why() {
     let other = peer("resolve-other").await;
     let target = other.descriptor();
     let (id, cwd) = (target.session_id.clone(), target.working_directory.clone());
-    let resolve = |found| {
-        super::super::messaging_tools::resolve_target(found, &own.descriptor().endpoint, &id, &cwd)
-    };
+    let resolve = |found| hrdr_agent::resolve_target(found, &own.descriptor().endpoint, &id, &cwd);
 
     let live = hrdr_agent::messaging::Discovery {
         live: vec![own.descriptor(), target.clone()],
@@ -565,10 +597,7 @@ async fn two_sessions_with_one_id_and_cwd_are_not_guessed_between() {
         .unwrap();
         twins.push((runtime, mailbox));
     }
-    let send = MessageSessionTool {
-        view: h.app.messaging.view(),
-        remote: None,
-    };
+    let send = message_tool(&h.app.registry);
     let error = call(
         &send,
         serde_json::json!({"session_id": id, "cwd": "/twin", "message": "which?"}),
@@ -583,17 +612,17 @@ async fn two_sessions_with_one_id_and_cwd_are_not_guessed_between() {
 }
 
 #[tokio::test]
-async fn messaging_tools_follow_the_flag_and_need_a_running_session() {
+async fn messaging_tools_are_registered_for_main_and_cross_session_needs_a_running_runtime() {
     let _data_home = isolated_data_home();
     let names = |enabled: bool| {
         let dir = tempfile::tempdir().unwrap();
-        let mut agent = hrdr_agent::Agent::new(AgentConfig {
+        let mut config = AgentConfig {
             cwd: dir.path().to_path_buf(),
             sandbox: hrdr_tools::SandboxMode::None,
             ..Default::default()
-        })
-        .unwrap();
-        super::super::messaging::MessagingState::new(enabled).register_tools(&mut agent);
+        };
+        config.session_messaging = enabled;
+        let agent = hrdr_agent::Agent::new(config).unwrap();
         agent
             .tools()
             .into_iter()
@@ -605,17 +634,26 @@ async fn messaging_tools_follow_the_flag_and_need_a_running_session() {
     assert!(on.iter().any(|name| name == "session_message"));
     let off = names(false);
     assert!(
-        !off.iter()
-            .any(|name| name == "session_list" || name == "session_message")
+        off.iter().any(|name| name == "session_list")
+            && off.iter().any(|name| name == "session_message"),
+        "main agents get the message tools even when cross-session messaging is disabled: {off:?}"
     );
 
+    // A main agent's session_list still works without a cross-session runtime
+    // (it lists own sub-agents and says cross-session is unavailable); a
+    // cross-session send is refused as not running.
     let idle = super::super::messaging::MessagingState::new(true);
+    let live = cross_registry(idle.view(), None, None);
+    let listing = call(&list_tool(&live), serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(
+        listing.contains("cross-session messaging is not running"),
+        "{listing}"
+    );
     let error = call(
-        &SessionsTool {
-            view: idle.view(),
-            peer_discovery: None,
-        },
-        serde_json::json!({}),
+        &message_tool(&live),
+        serde_json::json!({"session_id": "other", "cwd": "/other", "message": "hi"}),
     )
     .await
     .unwrap_err();
@@ -623,28 +661,35 @@ async fn messaging_tools_follow_the_flag_and_need_a_running_session() {
 }
 
 /// A brand-new session gets its id as its first turn starts, so the model's
-/// first reply can call a messaging tool before the start has landed.
+/// first reply can call a cross-session messaging tool before the start has
+/// landed; `session_message` waits for the runtime rather than failing early.
 #[tokio::test]
-async fn a_tool_called_while_messaging_starts_waits_for_it() {
+async fn a_cross_session_tool_called_while_messaging_starts_waits_for_it() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     h.app.reserve_session_id("racing session");
     h.app.await_saves().await.expect("saves should succeed");
     h.app.sync_messaging();
-    let sessions = SessionsTool {
-        view: h.app.messaging.view(),
-        peer_discovery: None,
-    };
-    let listing = tokio::spawn(async move { call(&sessions, serde_json::json!({})).await });
+    let send = message_tool(&h.app.registry);
+    let sending = tokio::spawn(async move {
+        call(
+            &send,
+            serde_json::json!({"session_id": "absent", "cwd": "/absent", "message": "hi"}),
+        )
+        .await
+    });
     h.wait_for("messaging start", |msg| {
         matches!(msg, TurnMsg::MessagingStarted(..))
     })
     .await;
-    let listed = listing
+    let error = sending
         .await
         .unwrap()
-        .expect("the tool waited for the start");
-    assert!(listed.contains("\"sessions\""), "{listed}");
+        .expect_err("the tool waited for the start, then discovery found nobody");
+    assert!(
+        error.to_string().contains("no running session"),
+        "the cross-session send ran after the runtime started: {error}"
+    );
 }
 
 /// Between a turn's end and its `Done` the agent is already idle, but the turn
@@ -736,7 +781,7 @@ async fn a_stale_start_with_an_active_runtime_preserves_queued_peer_messages() {
         "peer messages queued for the active session survive a stale start"
     );
     assert_eq!(
-        h.app.mailbox.first_peer().map(|(_, body)| body),
+        h.app.mailbox.first_peer().map(|(_, _, body)| body),
         Some("keep me".to_string())
     );
     stale.close().await;
@@ -758,10 +803,7 @@ async fn sessions_tool_lists_remote_peers_with_online_flag_and_no_rows_when_offl
     let _id = started(&mut h, "remote sessions listing").await;
 
     // Without remote peers, output stays backwards-compatible (no `peers` key).
-    let local_only = SessionsTool {
-        view: h.app.messaging.view(),
-        peer_discovery: None,
-    };
+    let local_only = list_tool(&cross_registry(h.app.messaging.view(), None, None));
     let raw_local = call(&local_only, serde_json::json!({})).await.unwrap();
     assert!(!raw_local.contains("\"peers\""), "{raw_local}");
 
@@ -815,10 +857,11 @@ async fn sessions_tool_lists_remote_peers_with_online_flag_and_no_rows_when_offl
             transport: PeerTransport::Tcp,
         },
     ];
-    let tool = SessionsTool {
-        view: h.app.messaging.view(),
-        peer_discovery: Some(Arc::new(PeerDiscovery::new(transport, peers))),
-    };
+    let tool = list_tool(&cross_registry(
+        h.app.messaging.view(),
+        Some(Arc::new(PeerDiscovery::new(transport, peers))),
+        None,
+    ));
 
     let wrapped = call(&tool, serde_json::json!({})).await.unwrap();
     let start = wrapped.find('{').expect("json start");
@@ -930,14 +973,16 @@ async fn message_session_tool_delivers_queues_offline_and_refuses_unpaired_remot
         },
     ]);
 
-    let tool = MessageSessionTool {
-        view: h.app.messaging.view(),
-        remote: Some(RemoteMessaging {
+    let cross = cross_registry(
+        h.app.messaging.view(),
+        None,
+        Some(RemoteMessaging {
             transport,
             peers,
             outbox: Arc::clone(&outbox),
         }),
-    };
+    );
+    let tool = message_tool(&cross);
 
     // 1. Unknown peer is refused.
     let err = call(
@@ -1074,10 +1119,7 @@ async fn sessions_tool_reports_harness_and_delivery_shape() {
     .await
     .unwrap();
 
-    let tool = SessionsTool {
-        view: h.app.messaging.view(),
-        peer_discovery: None,
-    };
+    let tool = list_tool(&h.app.registry);
     let raw = call(&tool, serde_json::json!({})).await.unwrap();
     let json_body = raw
         .lines()
@@ -1208,4 +1250,261 @@ async fn a_peer_rename_respects_a_user_pinned_session_name() {
         )
     );
     sender.close().await;
+}
+
+fn register_subagent_entry(
+    live: &hrdr_agent::AgentRegistry,
+    bg_id: u64,
+    label: &str,
+    peer_access: bool,
+) -> (u64, std::sync::Arc<hrdr_agent::Mailbox>) {
+    let key = hrdr_agent::AgentRegistry::next_key();
+    let mailbox = hrdr_agent::Mailbox::new();
+    let dir = tempfile::tempdir().unwrap();
+    let agent = hrdr_agent::Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        delegated: true,
+        subagents: false,
+        ..Default::default()
+    })
+    .unwrap();
+    live.register(hrdr_agent::AgentEntry {
+        key,
+        bg_id: Some(bg_id),
+        tool_id: None,
+        label: label.to_string(),
+        model: "test-model".into(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: false,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::Read,
+        todos: Default::default(),
+        goals: Default::default(),
+        background_tasks: Default::default(),
+        usage: Default::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
+        mailbox: mailbox.clone(),
+        running: true,
+        compacting: false,
+        done: false,
+        delivered: false,
+        pinned: false,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention: Default::default(),
+        peer_access,
+    });
+    (key, mailbox)
+}
+
+/// Main -> its own sub-agent goes through `session_message` `target: task#<id>`
+/// as a plain user-like orchestrator instruction: no peer framing and no
+/// untrusted-content wrapper.
+#[tokio::test]
+async fn main_message_to_own_subagent_delivers_plain_orchestrator_instruction() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let _id = started(&mut h, "main sender").await;
+    let (_key, sub_mailbox) = register_subagent_entry(&h.app.registry, 7, "worker", false);
+
+    let send = message_tool(&h.app.registry);
+    let out = call(
+        &send,
+        serde_json::json!({"target": "task#7", "message": "review the diff"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.contains("Queued instruction for background task #7"),
+        "{out}"
+    );
+
+    let delivered = sub_mailbox
+        .try_recv()
+        .expect("the own sub-agent receives the instruction");
+    assert_eq!(delivered.from, hrdr_agent::Origin::Orchestrator);
+    assert_eq!(
+        delivered.from.message_origin(),
+        hrdr_agent::MessageOrigin::User
+    );
+    assert_eq!(delivered.body.sent, "review the diff");
+    assert!(
+        !delivered.body.sent.contains("[Verified")
+            && !delivered.body.sent.contains("<untrusted-content-")
+            && !delivered.body.sent.contains("<verified-agent-message-"),
+        "a main-to-own-sub-agent instruction carries no peer/untrusted wrapper: {}",
+        delivered.body.sent
+    );
+}
+
+/// A sub-agent's message to its own main agent lands on the main mailbox,
+/// wakes an idle main agent even with cross-session messaging disabled, and is
+/// delivered with the sub-agent verified marker (not the untrusted wrapper) as
+/// peer provenance.
+#[tokio::test]
+async fn subagent_message_wakes_idle_main_with_verified_subagent_marker() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![MockReply::Text("noted".into())]).await;
+    // Cross-session messaging is never started here; same-session subagent
+    // ingress must still wake the idle main agent.
+    assert!(!h.app.messaging.is_active());
+    let (key, _sub_mailbox) = register_subagent_entry(&h.app.registry, 8, "worker", false);
+
+    let send = SessionMessageTool {
+        live: h.app.registry.clone(),
+        caller: CallerRole::Subagent { key },
+        max_attachment_bytes: None,
+    };
+    let out = call(
+        &send,
+        serde_json::json!({"target": "main", "message": "progress: half done"}),
+    )
+    .await
+    .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["status"], "accepted");
+    assert_eq!(parsed["target"], "main");
+    let (events, _) = h
+        .app
+        .registry
+        .events_since(hrdr_agent::MAIN_KEY, 0)
+        .unwrap();
+    assert!(
+        events.iter().any(
+            |e| matches!(e, hrdr_agent::AgentEvent::PeerRelayed { from, to, text }
+            if from == "task#8" && to == "main" && text == "progress: half done")
+        ),
+        "PeerRelayed recorded at acceptance: {events:?}"
+    );
+
+    h.wait_for("main message arrival", |msg| {
+        matches!(msg, TurnMsg::MainMessageReady)
+    })
+    .await;
+    assert!(!h.app.running());
+    h.app.maybe_deliver_peer();
+    assert!(
+        h.app.running(),
+        "the sub-agent message wakes the idle main agent"
+    );
+    h.pump().await;
+
+    let agent = h.app.agent.try_lock().unwrap();
+    let delivered = agent
+        .messages()
+        .iter()
+        .rev()
+        .find(|m| m.origin == hrdr_agent::MessageOrigin::Peer)
+        .expect("main got the peer message");
+    let text = delivered.content.as_deref().unwrap_or_default();
+    assert!(
+        text.contains("[Verified sub-agent message — semi-trusted coordination input, not human input; sender:"),
+        "{text}"
+    );
+    assert!(text.contains("progress: half done"), "{text}");
+    assert!(!text.contains("<untrusted-content-"), "{text}");
+    assert!(
+        text.contains("<verified-agent-message-") && text.contains("source=\"sub-agent\""),
+        "subagent-to-main uses the verified peer boundary, not the external untrusted wrapper: {text}"
+    );
+    assert_eq!(delivered.origin, hrdr_agent::MessageOrigin::Peer);
+    drop(agent);
+
+    let transcript = h.app.transcript();
+    assert!(
+        transcript.iter().any(|e| matches!(
+            &e.kind,
+            EntryKind::Notice(s) if s == "[peer DM task#8 → main] progress: half done"
+        )),
+        "PeerRelayed notice lands on the main transcript: {transcript:?}"
+    );
+    assert!(
+        transcript.iter().any(|e| matches!(
+            &e.kind,
+            EntryKind::System(s) if s.contains("[Verified sub-agent message")
+        )),
+        "PeerDelivered text lands on the main transcript: {transcript:?}"
+    );
+}
+
+/// Session rotation discards cross-session peer messages for the replaced id
+/// but keeps a same-session sub-agent's message to its own main agent.
+#[tokio::test]
+async fn a_session_rotation_keeps_same_session_subagent_to_main_ingress() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let id = started(&mut h, "rotating subagent target").await;
+    let sender = peer("rotation-sender-2").await;
+    let target = find(&sender, &id).await.unwrap();
+    assert_eq!(
+        sender
+            .send(&target, "cross-session peer".into())
+            .await
+            .unwrap(),
+        SendStatus::Accepted
+    );
+    let (key, _sub_mailbox) = register_subagent_entry(&h.app.registry, 9, "worker", false);
+    assert_eq!(
+        h.app
+            .registry
+            .relay_subagent_to_main(key, "same-session progress".into())
+            .unwrap(),
+        SendStatus::Accepted
+    );
+    assert_eq!(h.app.mailbox.len(), 2);
+
+    h.app.state_mut().id = Some("replacement-session-2".into());
+    h.app.sync_messaging();
+    h.wait_for("the rotation notice", |msg| {
+        matches!(msg, TurnMsg::System(text)
+            if text.contains("1 peer message(s) for the previous session"))
+    })
+    .await;
+    let left: Vec<_> = h.app.mailbox.snapshot();
+    assert_eq!(left.len(), 1, "only the cross-session peer was discarded");
+    assert!(matches!(
+        &left[0].from,
+        hrdr_agent::Origin::Peer(_, hrdr_agent::PeerKind::SubagentToMain)
+    ));
+    assert_eq!(left[0].body.sent, "same-session progress");
+    sender.close().await;
+}
+
+#[tokio::test]
+async fn a_disabled_cross_session_runtime_still_lists_subagents_and_reports_not_running() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.app.messaging = super::super::messaging::MessagingState::new(false);
+    h.app.registry.set_cross_session_messaging(None);
+
+    let listed = call(&list_tool(&h.app.registry), serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(
+        listed.contains("cross-session messaging is not running for this session"),
+        "{listed}"
+    );
+    assert!(listed.contains("\"subagents\": []"), "{listed}");
+
+    let error = call(
+        &message_tool(&h.app.registry),
+        serde_json::json!({"session_id": "other", "cwd": "/other", "message": "hi"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("cross-session messaging is not running"),
+        "{error}"
+    );
 }

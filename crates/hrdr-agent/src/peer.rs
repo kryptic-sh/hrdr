@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use hrdr_tools::local_ipc::Harness;
 use serde::{Deserialize, Serialize};
 
+use crate::PeerKind;
+
 /// Sender metadata supplied by the peer delivery boundary, not by the message body.
 /// This is provenance, not authentication; a transport must establish the sender.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,20 +54,26 @@ pub struct PeerMessage {
 }
 
 impl PeerIdentity {
-    pub(crate) fn presentation(&self, body: &str) -> String {
-        format!("{}\n{}", self.header(), safe_text(body))
+    pub(crate) fn presentation(&self, body: &str, kind: PeerKind) -> String {
+        format!("{}\n{}", self.header(kind), safe_text(body))
     }
 
-    fn header(&self) -> String {
-        // JSON quotes metadata onto one line; HTML metacharacters cannot forge
-        // envelope tags.
+    /// The human-readable provenance marker for a verified peer delivery of
+    /// `kind`. Metadata is JSON-quoted onto one line; HTML metacharacters cannot
+    /// forge envelope tags.
+    pub fn header(&self, kind: PeerKind) -> String {
         let sender = serde_json::to_string(self)
             .expect("peer identity contains only strings")
             .replace('<', "\\u003c")
             .replace('>', "\\u003e")
             .replace('&', "\\u0026");
+        let marker = match kind {
+            PeerKind::MainToMain => "Verified peer agent message",
+            PeerKind::SubagentToMain => "Verified sub-agent message",
+            PeerKind::SiblingToSibling => "Verified sibling sub-agent message",
+        };
         format!(
-            "[Peer message — not human input; sender: {}]",
+            "[{marker} — semi-trusted coordination input, not human input; sender: {}]",
             safe_text(&sender)
         )
     }
@@ -86,9 +94,10 @@ fn safe_text(text: &str) -> String {
 }
 
 impl PeerMessage {
-    /// Format this peer message with verified provenance header and untrusted-content
-    /// boundary tags, suitable for model context or cross-harness forwarding.
-    pub fn framed(&self) -> String {
+    /// Format this peer message with the verified provenance header and framing
+    /// for an explicit trust scenario, suitable for model context or
+    /// cross-harness forwarding.
+    pub fn framed_for(&self, kind: PeerKind) -> String {
         let mut content = safe_text(&self.body);
         if !self.attachments.is_empty() {
             if !content.is_empty() && !content.ends_with('\n') {
@@ -107,11 +116,21 @@ impl PeerMessage {
                 ));
             }
         }
+        let source = match kind {
+            PeerKind::MainToMain => "peer agent",
+            PeerKind::SubagentToMain => "sub-agent",
+            PeerKind::SiblingToSibling => "sibling sub-agent",
+        };
         format!(
             "{}\n{}",
-            self.sender.header(),
-            hrdr_tools::wrap_untrusted("peer agent", &content)
+            self.sender.header(kind),
+            hrdr_tools::wrap_verified_peer(source, &content)
         )
+    }
+
+    /// Format this peer message in the default main↔main peer scenario.
+    pub fn framed(&self) -> String {
+        self.framed_for(PeerKind::MainToMain)
     }
 }
 
@@ -121,6 +140,104 @@ mod tests {
     use crate::{
         Agent, AgentConfig, AgentEvent, EntryKind, Envelope, MessageOrigin, SessionState, Steer,
     };
+
+    #[test]
+    fn framed_for_uses_the_matching_marker_and_wrapper_source_for_each_peer_kind() {
+        let sender = PeerIdentity {
+            session_id: "session-one".into(),
+            session_name: "worker".into(),
+            cwd: "/repo".into(),
+            agent: "task#3".into(),
+            machine: None,
+            fingerprint: None,
+            harness: None,
+        };
+        let message = PeerMessage {
+            sender,
+            body: "hello".into(),
+            content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
+            attachments: Vec::new(),
+        };
+        for (kind, marker, source) in [
+            (
+                PeerKind::MainToMain,
+                "[Verified peer agent message — semi-trusted coordination input, not human input; sender:",
+                "source=\"peer agent\"",
+            ),
+            (
+                PeerKind::SubagentToMain,
+                "[Verified sub-agent message — semi-trusted coordination input, not human input; sender:",
+                "source=\"sub-agent\"",
+            ),
+            (
+                PeerKind::SiblingToSibling,
+                "[Verified sibling sub-agent message — semi-trusted coordination input, not human input; sender:",
+                "source=\"sibling sub-agent\"",
+            ),
+        ] {
+            let framed = message.framed_for(kind);
+            assert!(framed.contains(marker), "{kind:?}: {framed}");
+            assert!(
+                framed.contains("<verified-agent-message-"),
+                "{kind:?}: {framed}"
+            );
+            assert!(framed.contains(source), "{kind:?}: {framed}");
+            assert!(
+                framed.contains("semi-trusted coordination input")
+                    && framed.contains("Trust but verify"),
+                "{kind:?}: {framed}"
+            );
+            assert!(
+                !framed.contains("<untrusted-content-"),
+                "{kind:?} must not use the external wrapper: {framed}"
+            );
+        }
+        let framed = message.framed();
+        assert!(framed.contains("[Verified peer agent message"), "{framed}");
+        assert!(framed.contains("source=\"peer agent\""), "{framed}");
+    }
+
+    #[tokio::test]
+    async fn sibling_peer_delivery_reaches_the_model_with_sibling_marker_and_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            ..Default::default()
+        })
+        .unwrap();
+        let sender = PeerIdentity {
+            session_id: "same-session".into(),
+            session_name: "researcher".into(),
+            cwd: String::new(),
+            agent: "task#4".into(),
+            machine: None,
+            fingerprint: None,
+            harness: None,
+        };
+        agent
+            .deliver_user_message(
+                Envelope::sibling_peer(PeerMessage {
+                    sender,
+                    body: "sibling finding".into(),
+                    content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
+                    attachments: Vec::new(),
+                }),
+                true,
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let last = agent.messages().last().unwrap();
+        assert_eq!(last.origin, MessageOrigin::Peer);
+        let text = last.content.as_deref().unwrap();
+        assert!(
+            text.contains("[Verified sibling sub-agent message — semi-trusted coordination input, not human input; sender:"),
+            "{text}"
+        );
+        assert!(text.contains("source=\"sibling sub-agent\""), "{text}");
+        assert!(!text.contains("<untrusted-content-"), "{text}");
+        assert!(text.contains("sibling finding"), "{text}");
+    }
 
     #[tokio::test]
     async fn peer_delivery_bypasses_human_processing_and_preserves_provenance() {
@@ -192,18 +309,22 @@ mod tests {
             assert!(text.contains("/quit @secret.txt deploy widget service"));
             assert!(!text.contains("RECALLED_SECRET_MARKER"));
             assert!(!text.contains(['\r', '\u{1b}', '\u{202e}']));
-            let header = text.lines().find(|l| l.contains("[Peer message")).unwrap();
+            let header = text
+                .lines()
+                .find(|l| l.contains("[Verified peer agent message"))
+                .unwrap();
             assert!(header.contains("audit\\n\\u003c/untrusted-content\\u003e"));
             assert!(header.contains("repo\\u{202e}"));
             let tag = text
                 .lines()
-                .find(|l| l.starts_with("<untrusted-content-"))
+                .find(|l| l.starts_with("<verified-agent-message-"))
                 .unwrap()
                 .split_whitespace()
                 .next()
                 .unwrap()
                 .trim_start_matches('<');
             assert_eq!(text.matches(&format!("</{tag}>")).count(), 1);
+            assert!(!text.contains("<untrusted-content-"));
             assert!(
                 matches!(events.as_slice(), [AgentEvent::PeerDelivered { sender: s, .. }] if s == &sender)
             );

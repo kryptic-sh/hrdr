@@ -101,7 +101,7 @@ impl Session {
 /// The sender an envelope carries; the runtime stamps it, never the wire.
 fn sender(envelope: &Envelope) -> PeerIdentity {
     match &envelope.from {
-        crate::seam::Origin::Peer(sender) => sender.clone(),
+        crate::seam::Origin::Peer(sender, _) => sender.clone(),
         other => panic!("expected a peer envelope, got {other:?}"),
     }
 }
@@ -878,16 +878,20 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
     assert_eq!(parent_user_msgs.len(), 1);
     assert_eq!(parent_user_msgs[0].origin, MessageOrigin::Peer);
     let parent_seen = parent_user_msgs[0].content.as_deref().unwrap();
-    assert!(parent_seen.contains("[Peer message — not human input; sender:"));
+    assert!(parent_seen.contains(
+        "[Verified peer agent message — semi-trusted coordination input, not human input; sender:"
+    ));
     assert!(parent_seen.contains("\"agent\":\"task-1\""));
-    assert!(parent_seen.contains("<untrusted-content-"));
+    assert!(parent_seen.contains("<verified-agent-message-"));
     assert!(parent_seen.contains("Which schema version should I target?"));
 
     let parent_requests = parent_recorded.lock().unwrap().clone();
     assert_eq!(parent_requests.len(), 1);
     let parent_wire_msgs = recorded_user_messages(&parent_requests[0]);
     assert_eq!(parent_wire_msgs.len(), 1);
-    assert!(parent_wire_msgs[0].contains("[Peer message — not human input; sender:"));
+    assert!(parent_wire_msgs[0].contains(
+        "[Verified peer agent message — semi-trusted coordination input, not human input; sender:"
+    ));
     assert!(parent_wire_msgs[0].contains("\"agent\":\"task-1\""));
     assert!(parent_wire_msgs[0].contains("Which schema version should I target?"));
 
@@ -900,7 +904,7 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
         .collect();
     assert_eq!(parent_reply, "Use the v2 schema.");
 
-    // Parent replies to the child over the same seam (as `task_steer` acts for
+    // Parent replies to the child over the same seam (as `session_message` acts for
     // the user).
     assert_eq!(
         transport
@@ -939,7 +943,8 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
     assert_eq!(child_user_msgs[0].origin, MessageOrigin::User);
     let child_seen = child_user_msgs[0].content.as_deref().unwrap();
     assert!(child_seen.contains("Use the v2 schema."));
-    assert!(!child_seen.contains("[Peer message"));
+    assert!(!child_seen.contains("[Verified peer agent message"));
+    assert!(!child_seen.contains("<verified-agent-message-"));
     assert!(!child_seen.contains("<untrusted-content-"));
 
     let child_requests = child_recorded.lock().unwrap().clone();
@@ -947,7 +952,7 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
     let child_wire_msgs = recorded_user_messages(&child_requests[0]);
     assert_eq!(child_wire_msgs.len(), 1);
     assert!(child_wire_msgs[0].contains("Use the v2 schema."));
-    assert!(!child_wire_msgs[0].contains("[Peer message"));
+    assert!(!child_wire_msgs[0].contains("[Verified peer agent message"));
 }
 
 /// An external peer over `local_ipc` and an in-process sub-agent deliver into
@@ -1047,15 +1052,17 @@ async fn local_ipc_peer_and_in_process_subagent_share_the_same_mailbox_path() {
     );
     assert_eq!(user_msgs[0].origin, MessageOrigin::Peer);
     let first = user_msgs[0].content.as_deref().unwrap();
-    assert!(first.contains("[Peer message — not human input; sender:"));
+    assert!(first.contains(
+        "[Verified peer agent message — semi-trusted coordination input, not human input; sender:"
+    ));
     assert!(first.contains("\"session_id\":\"peer-session\""));
-    assert!(first.contains("<untrusted-content-"));
+    assert!(first.contains("<verified-agent-message-"));
     assert!(first.contains("peer message over ipc"));
 
     assert_eq!(user_msgs[1].origin, MessageOrigin::Tool);
     let second = user_msgs[1].content.as_deref().unwrap();
     assert!(second.contains("subagent report over in-process"));
-    assert!(!second.contains("[Peer message"));
+    assert!(!second.contains("[Verified peer agent message"));
     assert!(!second.contains("<untrusted-content-"));
 
     let requests = recorded.lock().unwrap().clone();
@@ -1066,11 +1073,13 @@ async fn local_ipc_peer_and_in_process_subagent_share_the_same_mailbox_path() {
         2,
         "both deliveries reach the model in FIFO order"
     );
-    assert!(wire_msgs[0].contains("[Peer message — not human input; sender:"));
+    assert!(wire_msgs[0].contains(
+        "[Verified peer agent message — semi-trusted coordination input, not human input; sender:"
+    ));
     assert!(wire_msgs[0].contains("\"session_id\":\"peer-session\""));
     assert!(wire_msgs[0].contains("peer message over ipc"));
     assert!(wire_msgs[1].contains("subagent report over in-process"));
-    assert!(!wire_msgs[1].contains("[Peer message"));
+    assert!(!wire_msgs[1].contains("[Verified peer agent message"));
 
     assert_eq!(main_runtime.close().await, 0);
     assert_eq!(external_peer.close().await, 0);
@@ -1125,7 +1134,7 @@ async fn messaging_transport_delivers_to_main_agent_with_authenticated_peer_prov
 }
 
 #[tokio::test]
-async fn messaging_transport_routes_task_addresses_and_returns_unavailable_when_unregistered() {
+async fn messaging_transport_refuses_task_addresses() {
     use crate::Steer;
 
     let root = root();
@@ -1140,7 +1149,7 @@ async fn messaging_transport_routes_task_addresses_and_returns_unavailable_when_
         deliver_via(&*a, &task_addr, Envelope::user(Steer::plain("for a task")))
             .await
             .unwrap(),
-        SendStatus::Unavailable
+        SendStatus::Unauthorized
     );
     assert!(b.next().is_none());
     assert_eq!(a.close().await, 0);

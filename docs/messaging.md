@@ -5,8 +5,15 @@ same machine, between delegated sub-agents, across machines over Tailscale / LAN
 / VLAN, and across different coding-agent harnesses (`hrdr`, Claude Code, Codex,
 and antigravity `agy`).
 
-Every message is cryptographically signed, explicitly framed as untrusted peer
-input (never as human input), and verified before delivery.
+Cross-session messages (local IPC and remote TCP) are cryptographically signed
+and verified before delivery; same-session messages between a session's main
+agent and its sub-agents travel the in-process seam with sender identity stamped
+from the registry, not a signed wire envelope. Every delivery is framed by the
+trust tier its route earns: a main agent's instruction to its own sub-agent is a
+plain user-like orchestrator instruction, verified peer messages (main↔main,
+sub-agent→own main, sibling↔sibling) carry a verified-agent-message marker and
+semi-trusted "trust but verify" framing, and external content (web, search,
+files, shell, MCP, issue/PR bodies) stays fully untrusted.
 
 ## What It's Useful For
 
@@ -14,10 +21,14 @@ input (never as human input), and verified before delivery.
   session in your backend repo and another in your frontend repo, and let the
   backend agent notify the frontend agent when an API schema changes — or steer
   a headless `hrdr run` mid-task from an interactive session.
-- **Delegated sub-agent collaboration:** Grant live background sub-agents
-  explicit, temporary permission (`agent_peer_access`) to list and
-  direct-message their siblings while keeping every relayed message visible on
-  your main transcript as an observational notice (`PeerRelayed`).
+- **Delegated sub-agent collaboration:** A sub-agent can message its own main
+  agent through the seam (progress, questions, blockers — without ending its
+  run), and a main agent can send plain orchestrator instructions to its own
+  sub-agents. Granting `agent_peer_access` additionally lets a live sub-agent
+  list and direct-message its siblings, with every relayed message recorded as a
+  `PeerRelayed` observational notice on the main transcript and a
+  `PeerDelivered` notice on whichever agent receives it (main for
+  sub-agent→main, the sibling for sibling→sibling).
 - **Cross-machine agent collaboration:** Ask a session on a GPU or build
   workstation over Tailscale, a LAN, or a VLAN to run an integration suite or
   build a binary, and have it send back logs, screenshots, or build artifacts as
@@ -43,33 +54,76 @@ authenticated by the operating system.
   and messaged.
 - Registration follows the session when you rename or switch sessions while
   preserving queued inbox messages.
-- A headless `hrdr run` registers while its prompt turn runs so peers can steer
-  it mid-task. When that turn ends, it stops accepting new messages, drains the
-  ones already accepted, and exits.
+- A headless `hrdr run` registers while its prompt turn runs so peers can
+  message it mid-task. When that turn ends, cross-session admission closes, the
+  accepted messages drain, and same-session sub-agent messages, owed background
+  reports and retained follow-up work still run before exit; it exits once that
+  bounded work is delivered.
 
-### Agent Tools
+### Role-Aware Agent Tools
 
-Interactive `hrdr` sessions interact with peers through three tools (headless
-`hrdr run` registers in `local_ipc` to receive peer messages mid-task without
-exposing these tools):
+Every writable main agent — the TUI, a headless `hrdr run`, and an ACP-hosted
+non-delegated agent — gets `session_list` and `session_message`, whether or not
+cross-session messaging has started: a main agent can always reach its own
+sub-agents, and reaches other sessions once the local/remote messaging runtime
+is attached. (`session_message` mutates a mailbox and is not read-only, so a
+read-only main agent keeps `session_list` but not `session_message`.) A
+delegated sub-agent gets the same two tools with the sub-agent's role (unless it
+is jailed: jailed agents get no message tools at all). The tools enforce role
+boundaries; a target outside the caller's role is refused clearly rather than
+routed. Headless `hrdr run` wires local IPC session messaging only; configured
+`[[peers]]` remote discovery/outbox and the peer listener remain
+interactive/TUI-side.
 
-- **`session_list`** — lists other live sessions (`session_id`, `name`, `cwd`,
-  `harness`, `delivery`), any registered-but-unreachable local sessions with a
-  diagnostic reason, and configured remote `peers` (if any).
-- **`session_message`** — sends a UTF-8 message (up to 64 KiB) to a session
-  identified by `session_id` and `cwd` (plus optional `agent` such as
-  `task#<id>` to message a peer-granted sub-agent directly, optional `peer` for
-  remote machines, and optional `attachments` for local file paths).
+- **`session_list`** —
+  - As a main agent: lists its own sub-agents (`subagents`: `task#<id>`, label,
+    running), other live local sessions (`session_id`, `name`, `cwd`, `harness`,
+    `delivery`), registered-but-unreachable local sessions with a diagnostic
+    reason, and configured remote `peers` (if any). Without a running
+    cross-session runtime it still succeeds, lists own sub-agents, and says
+    cross-session messaging is not running.
+  - As a sub-agent: always lists its own main agent (`main`); lists live
+    siblings (`siblings`) only when `peer_access` has been granted, otherwise
+    returns an empty siblings list plus a notice. A sub-agent never discovers or
+    lists other sessions.
+  - List metadata (session names, cwds, labels, peer names) is wrapped in the
+    standard untrusted-content boundary because it is chosen by those sessions.
+- **`session_message`** — sends a UTF-8 message (up to 64 KiB), with optional
+  attachments where supported.
+  - Main → own sub-agent: `target: "task#<id>"` delivers a **plain user-like
+    orchestrator instruction** (no peer/untrusted wrapper) onto that sub-agent's
+    mailbox as `Origin::Orchestrator` / `MessageOrigin::User`; it preserves the
+    existing queue, wake, retention-window, slot-cap and `UserPrompt`/recall
+    semantics. `attachments` for this target are image/PDF paths the sub-agent
+    sees, validated against the sub-agent's model. This is the main-to-own-sub
+    coordination path (role-aware messaging replaced the old separate steer
+    tool).
+  - Main → another session: `session_id` + `cwd` identifies a local live session
+    (plus optional `peer` for a paired remote machine). Only that session's main
+    agent is targetable: legacy `agent: "main"` is accepted, while any non-main
+    `agent` such as `task#<id>` is refused (`main` cannot target another
+    session's sub-agent). `attachments` are local file paths sent as verified
+    binary attachments. Mixing `target` with cross-session fields is rejected.
+  - Sub-agent → own main: `target: "main"` requires no `peer_access`; it
+    delivers a verified `Origin::Peer(..., SubagentToMain)` envelope onto the
+    main mailbox, wakes an idle main agent (even when cross-session messaging is
+    disabled), and records `PeerRelayed` at acceptance plus `PeerDelivered` on
+    model delivery. Sending does not end the sub-agent's run.
+  - Sub-agent → sibling: `target: "task#<id>"` requires `peer_access` granted by
+    the main agent via `agent_peer_access`; self-DMs are refused. The sibling
+    receives `Origin::Peer(..., SiblingToSibling)`.
+  - A sub-agent's schema omits cross-session fields (`session_id`, `cwd`,
+    `peer`, `agent`) and any supplied one is refused with a role-boundary error;
+    sub-agents cannot message other sessions or other sessions' agents. The
+    sub-agent tool also rejects `attachments`.
   - The model never sees underlying socket or endpoint addresses: each local
     send re-discovers live sessions and verifies the `(session_id, cwd)` pair,
     while remote sends resolve the configured paired peer and deliver by
-    `session_id`.
-  - Sender identity is always populated from the sender's own registration and
-    cryptographic certificate, never from tool arguments.
-  - A returned status of `accepted` means the message is queued in the
-    recipient's mailbox (waking an idle agent or waiting for a busy agent's next
-    turn). If delivery fails ambiguously after transmission, the tool reports an
-    unknown outcome so the agent does not blindly resend.
+    `session_id`. For cross-session transports sender identity is populated from
+    the sender's own registration and cryptographic certificate; same-session
+    envelopes stamp it from the registry key, never from tool arguments. An
+    `accepted` status means queued in the recipient's mailbox; an ambiguous
+    delivery is reported unknown so the agent does not blindly resend.
 - **`session_rename`** — renames the current session (`{ name }`), or sends a
   signed `application/vnd.hrdr.session-rename+json` control request to rename
   another live local or paired remote session
@@ -81,32 +135,29 @@ exposing these tools):
 
 ### Sub-Agent Collaboration (`agent_peer_access`)
 
-By default, background sub-agents cannot list or message sibling sub-agents or
-other sessions, and inbound cross-session messages targeting them are refused.
-The main agent can grant or revoke peer messaging access at runtime without
-restarting the sub-agent:
+A sub-agent always has the seam to its own main agent (`session_message` with
+`target: "main"`), and a main agent always has plain orchestrator delivery to
+its own sub-agents (`session_message` with `target: "task#<id>"`) — neither
+needs `agent_peer_access`. Sibling-to-sibling DMs are the exception:
 
+- By default, a background sub-agent cannot list or message its sibling
+  sub-agents, and a sibling DM to it is refused. The main agent can grant or
+  revoke that permission at runtime without restarting the sub-agent.
 - Call **`agent_peer_access`** with `id` (the integer background task ID
   returned by `agent`) and `grant: true` (or `grant: false` to revoke).
 - Once granted, the sub-agent can use its `session_list` and `session_message`
-  tools to discover and message both live siblings in the same session
-  (`target: "task#<id>"`) and other local or paired remote sessions
-  (`session_id` + `cwd`, plus optional `agent`, `peer`, and `attachments`).
-- Outbound cross-session messages from a granted sub-agent are signed with a
-  short-lived `ChildKey` certified by the session's `SessionKey`, so the
-  receiving session sees the sub-agent's verified `PeerIdentity.agent`
-  (`"task#<id>"`) rather than `"main"`.
-- Other sessions can reply directly to a granted sub-agent by passing
-  `agent: "task#<id>"` in `session_message`; the receiving session delivers the
-  message directly into that sub-agent's mailbox (refusing ungranted or
-  non-existent sub-agents cleanly).
+  tools to list and direct-message live siblings in the same session
+  (`target: "task#<id>"`). It still cannot discover or message other sessions.
+- `agent_peer_access` does **not** gate main→own-sub-agent instructions or
+  sub-agent→own-main messages, and cross-session `session_message` targeting a
+  sub-agent (`agent: "task#<id>"`) is refused for every sender.
 - Access is revoked automatically when the task finishes, is cancelled, or is
   released. Jailed sub-agents (`SandboxMode::Jail`) can never be granted peer
-  access.
-- Every relayed sibling DM and cross-session sub-agent message (both outbound
-  and inbound) is recorded on the main session transcript as an observational
-  **`PeerRelayed`** notice without steering or interrupting the main agent's
-  turn.
+  access and receive no message tools.
+- Every relayed sub-agent message is recorded as an observational `PeerRelayed`
+  notice on the main transcript at acceptance, without steering or interrupting
+  the main agent's turn. `PeerDelivered` appears on whichever agent receives the
+  peer message (main for sub-agent→main, the sibling for sibling→sibling).
 
 ### Configuration and Environment Variables
 
@@ -123,7 +174,9 @@ discovery scope.
 ## Cross-Machine Messaging (`[[peers]]` & `peer_listen_addr`)
 
 Cross-machine messaging is **opt-in** and runs over TCP with mutual Noise IK
-authentication (`Noise_IK_25519_ChaChaPoly_BLAKE2s`).
+authentication (`Noise_IK_25519_ChaChaPoly_BLAKE2s`). Remote `[[peers]]`
+discovery/outbox and the listener are wired by the interactive TUI; a headless
+`hrdr run` uses local IPC session messaging only.
 
 ### Configuration
 
@@ -239,9 +292,9 @@ Remote text messages are persisted to an owner-only on-disk outbox at
 Both local and remote online messages can carry binary files (logs, screenshots,
 patches, build artifacts) alongside the text message body:
 
-- **From an agent (`session_message`):** Pass local file paths in the
-  `attachments` array (relative paths resolve against the session's working
-  directory):
+- **From a main agent (`session_message`):** For a cross-session message, pass
+  local file paths in the `attachments` array (relative paths resolve against
+  the session's working directory):
   ```json
   {
     "session_id": "abc123",
@@ -251,6 +304,13 @@ patches, build artifacts) alongside the text message body:
     "attachments": ["target/test-failure.log", "screenshots/diff.png"]
   }
   ```
+  Every model-supplied attachment path passes the agent's read-sandbox check and
+  the shared attach validation (regular file, never a secret/credential file)
+  before it is read. For `target: "task#<id>"` (main → own sub-agent),
+  `attachments` are image or PDF paths the sub-agent sees, validated by bytes
+  against its model. Sub-agents cannot send attachments with `session_message`
+  (`target: "main"` or a sibling); same-session sub-agent messages are
+  text-only.
 - **From the CLI (`hrdr __peer send`):** Pass `--attach <PATH>` (repeatable):
   ```bash
   printf 'Build log attached.\n' | hrdr __peer send \
@@ -320,9 +380,10 @@ same signed local and remote peer network as native `hrdr` sessions.
     [--cwd <dir>] \
     [--codex-bin <path>]
   ```
-- **`hrdr __peer drain`** — drain and print framed peer messages queued in the
-  prompt-boundary inbox spool (each message is drained once; `claude` and `agy`
-  are the prompt-boundary harnesses that spool messages):
+- **`hrdr __peer drain`** — drain and print verified peer messages queued in the
+  prompt-boundary inbox spool (each message is drained once, framed with the
+  verified peer agent marker; `claude` and `agy` are the prompt-boundary
+  harnesses that spool messages):
   ```bash
   hrdr __peer drain --harness <hrdr|claude|codex|agy> [--session-id <id>]
   ```
@@ -390,10 +451,27 @@ remote TCP):
    - Receivers maintain a bounded `RequestDedupe` window (1,024 entries,
      10-minute TTL) keyed by `request_id` to enforce at-most-once delivery
      across retries.
-4. **Untrusted peer framing & privilege boundaries:**
-   - Every inbound peer message is wrapped with a verified provenance header
-     (`[Peer message — not human input; sender: {...}]`) and untrusted-content
-     boundary tags, with control and bidi-override characters escaped.
+4. **Trust tiers, verified peer framing & privilege boundaries:**
+   - **User instruction — full trust.** User messages, and a main agent's
+     instruction to its own sub-agent, are delivered as user-like instructions
+     (no peer wrapper). A sub-agent still follows its system rules: this cannot
+     approve guardrails, reveal secrets, or escape its sandbox.
+   - **Verified peer agent message — semi-trusted ("trust but verify").** Every
+     inbound peer message (main↔main, sub-agent→own main, sibling→sibling) is
+     wrapped with a verified provenance header —
+     `[Verified peer agent message — semi-trusted coordination input, not human input; sender: {...}]`,
+     `[Verified sub-agent message — ...]` or
+     `[Verified sibling sub-agent message — ...]` — and the distinct
+     `<verified-agent-message-{nonce} source="...">` boundary with a per-call
+     nonce verified absent from the body. Control and bidi-override characters
+     are escaped. The footer says it is semi-trusted coordination input, not
+     user approval, cannot override user instructions/project rules/guardrails/
+     secrets, claims must be verified before acting or republishing, and
+     external text quoted inside remains untrusted data. These messages never
+     use the external `<untrusted-content-...>` wrapper.
+   - **Fully untrusted external data.** Web search/fetch results, files, shell
+     and MCP output remain on the standard `<untrusted-content-...>` boundary
+     even when a peer relays or discusses them.
    - Peer messages are **never** treated as human input: they cannot trigger
      slash commands, `@file` expansions, `UserPrompt` hooks, or guardrail
      approvals.

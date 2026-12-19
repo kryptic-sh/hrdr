@@ -346,7 +346,7 @@ async fn acp_agent_turn_streams_events_persists_history_and_reuses_session_on_mo
 }
 
 #[tokio::test]
-async fn acp_agent_turn_delivers_peer_message_with_untrusted_peer_framing() {
+async fn acp_agent_turn_delivers_peer_message_with_verified_peer_framing() {
     let (client, mut server_in, mut server_out) = make_duplex_pair();
     let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
         .expect("construct ACP agent");
@@ -361,8 +361,10 @@ async fn acp_agent_turn_delivers_peer_message_with_untrusted_peer_framing() {
             .as_str()
             .expect("peer prompt text");
         assert!(
-            text.contains("[Peer message") && text.contains("source=\"peer agent\""),
-            "peer message sent to ACP must carry untrusted peer framing: {text}"
+            text.contains("[Verified peer agent message")
+                && text.contains("semi-trusted coordination input")
+                && text.contains("source=\"peer agent\""),
+            "peer message sent to ACP must carry verified peer framing: {text}"
         );
         assert!(
             text.contains("status check from sibling"),

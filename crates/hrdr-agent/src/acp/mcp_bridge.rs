@@ -26,7 +26,6 @@ pub(crate) const BRIDGED_HRDR_TOOLS: &[&str] = &[
     "session_message",
     "session_rename",
     "agent",
-    "agent_steer",
     "agent_cancel",
     "agent_peer_access",
     "agent_release",
@@ -112,7 +111,7 @@ impl AcpMcpBridge {
     pub(crate) fn system_prompt_append_hint(&self) -> String {
         let list = self.tool_names().join(", ");
         format!(
-            "You have access to hrdr's local session and sub-agent orchestration tools via the `hrdr` MCP server: {list}. Use these tools when coordinating across hrdr sessions or delegating and steering hrdr sub-agents."
+            "You have access to hrdr's local session and sub-agent orchestration tools via the `hrdr` MCP server: {list}. Use these tools when coordinating across hrdr sessions or delegating and coordinating hrdr sub-agents."
         )
     }
 }

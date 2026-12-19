@@ -6,6 +6,71 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Message seam trust tiers and verified peer framing.** `Origin` now models a
+  user-like orchestrator instruction (`Origin::Orchestrator`, delivered to a
+  main agent's own sub-agent as plain user input with no peer wrapper), plus
+  `Origin::Peer(identity, PeerKind)` with `PeerKind::MainToMain`,
+  `SubagentToMain` and `SiblingToSibling`. Verified peer messages use a distinct
+  wrapper (`wrap_verified_peer`: `<verified-agent-message-{nonce}>` with a
+  per-call nonce and trust-but-verify footer) and readable markers
+  (`[Verified peer agent message — semi-trusted coordination input, not human input; sender: ...]`,
+  `[Verified sub-agent message — ...]`,
+  `[Verified sibling sub-agent message — ...]`), while external web/search/file/
+  shell/MCP content stays on `wrap_untrusted`. (`crates/hrdr-agent`,
+  `crates/hrdr-tools`).
+- **Sub-agent → own-main messaging with idle wake and delivery notices.**
+  `AgentRegistry::relay_subagent_to_main` delivers a verified `SubagentToMain`
+  envelope onto the main mailbox (without ending the sub-agent run), records
+  `PeerRelayed` at acceptance and wakes an idle TUI main agent via `main_wake` /
+  `TurnMsg::MainMessageReady` even when cross-session messaging is disabled;
+  model delivery records `PeerDelivered`. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`).
+- **Capability-gated messaging and coordination prompt guidance.** A new
+  `messaging.md` prompt fragment (gated on `session_list` + `session_message`)
+  explains the three trust tiers, proactive peer coordination, role targets, and
+  that sub-agents can send progress via the seam without ending their run; base
+  prompt provenance now separates user/orchestrator instructions from
+  semi-trusted verified peer messages. (`crates/hrdr-agent`).
+
+### Changed
+
+- **Role-aware `session_list`/`session_message` tools.** Unified
+  `SessionListTool`/`SessionMessageTool` replace the split TUI main and
+  delegated sub-agent tool structs. Writable main agents (TUI, headless
+  `hrdr run`, ACP non-delegated) can list/message their own sub-agents via
+  `target: "task#<id>"` (plain orchestrator delivery) and other sessions' main
+  agents via `session_id`+`cwd`/`peer` (legacy `agent: "main"` accepted;
+  non-main targets refused); read-only main agents keep `session_list` but drop
+  the mutating `session_message`. Sub-agents always list main and, with
+  `agent_peer_access`, siblings; they can message `target: "main"` without peer
+  access and siblings only with it, and are refused cross-session fields and
+  attachments (same-session sub-agent messages remain text-only). Jailed agents
+  get no message tools; cross-session `task#<id>` recipients are refused
+  Unauthorized/Unavailable before touching mailboxes or attachments, and model
+  attachment paths pass the read sandbox + secret-file attach validation before
+  reading (the canonical validated path is what gets opened). Headless runs
+  register a `MAIN_KEY` entry, notice sink and `main_wake` waiter, and keep
+  processing while owed reports, retained follow-ups, or same-session sub-agent
+  messages remain (running an opener-less drain turn for finished reports) even
+  after a turn or with `session_messaging` off; `PeerRelayed` is emitted before
+  `PeerDelivered`. Headless wires local IPC only (remote `[[peers]]` remains
+  TUI-side). (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
+- **Main → own sub-agent instructions use `session_message`.** The existing
+  orchestrator delivery path (queue/wake/retention/cap/image-PDF attachments/
+  refusal semantics) is kept as `send_subagent_instruction` and delivered as
+  `Origin::Orchestrator` / `MessageOrigin::User`. (`crates/hrdr-agent`).
+
+### Removed
+
+- **`agent_steer` tool.** `SteerTool` and its registration/ACP bridge entry are
+  removed; main→own-sub-agent coordination uses `session_message` with
+  `target: task#<id>`. Prompt templates, delegation tests and mock-server tests
+  are updated; `agent_steer` stays only as a documented historical name in
+  `TASK_TOOLS` guardrail matching so a model still reaching for it is corrected.
+  (`crates/hrdr-agent`, `crates/hrdr-tools`, `crates/hrdr-app`).
+
 ## [0.32.0] - 2026-12-20
 
 ### Breaking

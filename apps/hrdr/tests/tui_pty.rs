@@ -1120,7 +1120,7 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
     };
     assert_eq!(message.body.sent, "PING_FROM_TUI");
     let sender = match message.from {
-        hrdr_agent::Origin::Peer(sender) => sender,
+        hrdr_agent::Origin::Peer(sender, _) => sender,
         other => panic!("the delivered message must carry its sender, got {other:?}"),
     };
     // Polled: under a loaded parallel run a live session's probe can miss its

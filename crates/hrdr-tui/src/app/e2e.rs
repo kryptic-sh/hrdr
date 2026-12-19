@@ -15539,11 +15539,10 @@ async fn a_message_with_no_attachments_is_unchanged() {
 /// A message typed into a **sub-agent's** pane carries its attachments too.
 ///
 /// Worth its own test because the two ways a sub-agent can be given work are not
-/// the same path: the model's own `task`/`task_steer` take a plain `String` and
-/// cannot carry an attachment at all, while this one — the user typing into a
-/// focused pane — goes through `send_to_subagent` and can. A comment claiming
-/// nothing ever puts an attachment on a sub-agent's message was true of the
-/// first path only, and nothing here contradicted it.
+/// the same path: the model's own `task` / `session_message` carry image or PDF
+/// `attachments` validated against the sub-agent's model, while this one — the
+/// user typing into a focused pane — goes through `send_to_subagent` and can
+/// carry the user's attachments.
 #[tokio::test]
 async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
     let mut h = Harness::new(vec![MockReply::Text("main reply".to_string())]).await;
@@ -15664,7 +15663,7 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
 
 /// A sub-agent whose retention window has passed is not steered from its pane.
 ///
-/// The same refusal `task_steer` gets: the run that held the finished agent's
+/// The same refusal `session_message` gets: the run that held the finished agent's
 /// context has been released, so there is nothing behind the pane to run a turn.
 /// The user is told, in the pane they typed into — and told it has been
 /// *released*, which is the state that refuses, not merely "finished", which is
@@ -15751,7 +15750,7 @@ async fn a_released_sub_agent_is_not_steered_and_the_draft_comes_back() {
 /// that finished and handed one over. The refusal reads the cancel off the
 /// registry entry, which is what still knows once the background row is pruned.
 #[tokio::test]
-async fn a_cancelled_sub_agent_steer_refusal_says_its_report_was_discarded() {
+async fn a_cancelled_subagent_followup_refusal_says_its_report_was_discarded() {
     let mut h = Harness::new(vec![]).await;
 
     let sub_key = 9_u64;
@@ -15879,7 +15878,7 @@ async fn a_never_release_refusal_quotes_no_window() {
 
 /// **Slice 2 from the pane's side.** A sub-agent that has finished but is still
 /// inside its retention window takes a message typed into its pane: the same
-/// `send_prompt` rule `task_steer` gets, and the message goes to *that* agent's
+/// `send_prompt` rule `session_message` gets, and the message goes to *that* agent's
 /// queue, where its waiting run drains it as another turn.
 #[tokio::test]
 async fn a_finished_sub_agent_inside_its_window_is_steered_from_its_pane() {

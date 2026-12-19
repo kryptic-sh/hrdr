@@ -13,6 +13,7 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrdr_llm::MessageOrigin;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::messaging::SendStatus;
@@ -27,6 +28,21 @@ pub const MAX_INBOX_MESSAGES: usize = 128;
 /// twice its length here. Attachments are **not** counted — they are the one
 /// part of a message this budget still ignores.
 pub const MAX_INBOX_BYTES: usize = 1024 * 1024;
+
+/// Which trust scenario a verified peer message belongs to. The transport knows
+/// the route; the model sees it in the framing so it can weigh the message the
+/// way the seam intends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerKind {
+    /// A message between two sessions' main agents.
+    #[default]
+    MainToMain,
+    /// A same-session sub-agent messaging its own main agent.
+    SubagentToMain,
+    /// A same-session sub-agent messaging a sibling sub-agent.
+    SiblingToSibling,
+}
 
 /// Who an [`Address`] names within a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,11 +113,14 @@ impl Address {
 /// records through [`Origin::message_origin`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
-    /// The user speaking — in a pane, or through the main agent acting for them.
+    /// The user speaking — in a pane, or through a main agent acting for them.
     User,
-    /// A verified peer send: framed as untrusted peer input, never run through
-    /// human prompt processing.
-    Peer(PeerIdentity),
+    /// A main agent instructing one of its own sub-agents: delivered as a plain
+    /// user-like instruction, with no peer or untrusted framing.
+    Orchestrator,
+    /// A verified peer send, framed as a verified peer agent message, never run
+    /// through human prompt processing.
+    Peer(PeerIdentity, PeerKind),
     /// A background task's report. Context, not a turn: it reaches history as
     /// [`MessageOrigin::Tool`] and is never user-processed.
     Tool(u64),
@@ -112,14 +131,37 @@ pub enum Origin {
 impl Origin {
     /// Whether this is a peer send, which the mailbox never merges.
     pub fn is_peer(&self) -> bool {
-        matches!(self, Self::Peer(_))
+        matches!(self, Self::Peer(..))
+    }
+
+    /// Whether this delivery is treated as a user-like instruction (the user
+    /// speaking or a main agent's pure orchestrator instruction to its own
+    /// sub-agent).
+    pub fn delivers_as_user(&self) -> bool {
+        matches!(self, Self::User | Self::Orchestrator)
+    }
+
+    /// The verified peer identity on a peer send, if this is one.
+    pub fn peer_sender(&self) -> Option<&PeerIdentity> {
+        match self {
+            Self::Peer(sender, _) => Some(sender),
+            _ => None,
+        }
+    }
+
+    /// The trust scenario on a peer send, if this is one.
+    pub fn peer_kind(&self) -> Option<PeerKind> {
+        match self {
+            Self::Peer(_, kind) => Some(*kind),
+            _ => None,
+        }
     }
 
     /// The provenance history records for a message from here.
     pub fn message_origin(&self) -> MessageOrigin {
         match self {
-            Self::User => MessageOrigin::User,
-            Self::Peer(_) => MessageOrigin::Peer,
+            Self::User | Self::Orchestrator => MessageOrigin::User,
+            Self::Peer(..) => MessageOrigin::Peer,
             Self::Tool(_) => MessageOrigin::Tool,
             Self::System => MessageOrigin::Nudge,
         }
@@ -147,10 +189,38 @@ impl Envelope {
         }
     }
 
-    /// A message a verified peer sent, whose provenance is the sender it names.
-    pub fn peer(message: PeerMessage) -> Self {
+    /// A main agent's instructing one of its own sub-agents: delivered as a
+    /// user-like instruction from the orchestrator, never as a peer message.
+    pub fn orchestrator(body: Steer) -> Self {
         Self {
-            from: Origin::Peer(message.sender),
+            from: Origin::Orchestrator,
+            body,
+            content_type: None,
+            peer_attachments: Vec::new(),
+        }
+    }
+
+    /// A message a verified peer sent, whose provenance is the sender it names.
+    /// Defaults to the main↔main peer scenario; use [`Self::peer_with_kind`] for
+    /// the others.
+    pub fn peer(message: PeerMessage) -> Self {
+        Self::peer_with_kind(message, PeerKind::MainToMain)
+    }
+
+    /// A same-session sub-agent's verified message to its own main agent.
+    pub fn subagent_to_main(message: PeerMessage) -> Self {
+        Self::peer_with_kind(message, PeerKind::SubagentToMain)
+    }
+
+    /// A same-session sub-agent's verified message to a sibling sub-agent.
+    pub fn sibling_peer(message: PeerMessage) -> Self {
+        Self::peer_with_kind(message, PeerKind::SiblingToSibling)
+    }
+
+    /// A verified peer message carrying an explicit trust scenario.
+    pub fn peer_with_kind(message: PeerMessage, kind: PeerKind) -> Self {
+        Self {
+            from: Origin::Peer(message.sender, kind),
             body: Steer::plain(message.body),
             content_type: Some(message.content_type),
             peer_attachments: message.attachments,
@@ -211,24 +281,35 @@ impl Mailbox {
     /// Queue `envelope`, merging it into the previous one where the policy says
     /// to, or refuse it when the mailbox is closed or the envelope does not fit.
     pub fn send(&self, envelope: Envelope) -> SendStatus {
+        self.send_with_before(envelope, || {})
+    }
+
+    /// Like [`Self::send`], but runs `before_visible` after admission is decided
+    /// and while the mailbox lock is still held, before the envelope can be
+    /// observed by a receiver. Use it for ordering side effects that must precede
+    /// delivery, such as recording an acceptance notice before waking the
+    /// consumer; the hook must not call back into this mailbox or take a lock
+    /// that another mailbox send could hold while waiting for this one.
+    pub fn send_with_before<F: FnOnce()>(
+        &self,
+        envelope: Envelope,
+        before_visible: F,
+    ) -> SendStatus {
         let mut state = self.lock();
         if state.closed {
             return SendStatus::Unavailable;
         }
-        // When the user types multiple lines while the agent is running, each
-        // push is a separate message on the queue. Merging adjacent user
-        // messages avoids splitting them into separate user turns — each of
-        // which carries the full system prompt and tool definitions, and would
-        // be delivered as a separate round-trip — for a burst of lines that are
-        // really one thought. Only two user envelopes merge: a peer message's
-        // framing must reach the model as its own message, and a tool report or
-        // harness nudge is a distinct event whose provenance the merge would
-        // overwrite with the queue's back entry's origin.
-        let merge = envelope.from == Origin::User
+        // Two adjacent user-like envelopes of the same origin merge: a burst of
+        // typed lines is one thought, and so is consecutive orchestrator
+        // instructions to a sub-agent. A peer message's framing must reach the
+        // model as its own message, and a tool report or harness nudge is a
+        // distinct event whose provenance the merge would overwrite with the
+        // queue's back entry's origin.
+        let merge = envelope.from.delivers_as_user()
             && state
                 .queue
                 .back()
-                .is_some_and(|last| last.from == Origin::User);
+                .is_some_and(|last| last.from == envelope.from);
         // The count bound is on queued messages, and a merge adds none — so it
         // applies only where the envelope would be pushed.
         if !merge && state.queue.len() >= MAX_INBOX_MESSAGES {
@@ -240,6 +321,7 @@ impl Mailbox {
         if state.bytes + envelope.len_bytes() + separator > MAX_INBOX_BYTES {
             return SendStatus::QueueFull;
         }
+        before_visible();
         let incoming = envelope.len_bytes();
         if merge && let Some(last) = state.queue.back_mut() {
             last.body.display.push('\n');
@@ -363,15 +445,17 @@ impl Mailbox {
         Some(envelope)
     }
 
-    /// The oldest queued non-control peer envelope's sender and text, without
-    /// cloning the queue.
-    pub fn first_peer(&self) -> Option<(PeerIdentity, String)> {
+    /// The oldest queued non-control peer envelope's sender, trust scenario and
+    /// text, without cloning the queue.
+    pub fn first_peer(&self) -> Option<(PeerIdentity, PeerKind, String)> {
         self.lock().queue.iter().find_map(|envelope| {
             if envelope.is_peer_control() {
                 return None;
             }
             match &envelope.from {
-                Origin::Peer(sender) => Some((sender.clone(), envelope.body.sent.clone())),
+                Origin::Peer(sender, kind) => {
+                    Some((sender.clone(), *kind, envelope.body.sent.clone()))
+                }
                 _ => None,
             }
         })
@@ -493,17 +577,105 @@ mod tests {
     #[test]
     fn each_origin_maps_to_the_provenance_history_records() {
         assert_eq!(Origin::User.message_origin(), MessageOrigin::User);
+        assert_eq!(Origin::Orchestrator.message_origin(), MessageOrigin::User);
         assert_eq!(
-            Origin::Peer(peer_identity()).message_origin(),
+            Origin::Peer(peer_identity(), PeerKind::MainToMain).message_origin(),
+            MessageOrigin::Peer
+        );
+        assert_eq!(
+            Origin::Peer(peer_identity(), PeerKind::SubagentToMain).message_origin(),
+            MessageOrigin::Peer
+        );
+        assert_eq!(
+            Origin::Peer(peer_identity(), PeerKind::SiblingToSibling).message_origin(),
             MessageOrigin::Peer
         );
         assert_eq!(Origin::Tool(3).message_origin(), MessageOrigin::Tool);
         assert_eq!(Origin::System.message_origin(), MessageOrigin::Nudge);
 
-        assert!(Origin::Peer(peer_identity()).is_peer());
+        assert!(Origin::Peer(peer_identity(), PeerKind::MainToMain).is_peer());
+        assert_eq!(
+            Origin::Peer(peer_identity(), PeerKind::MainToMain).peer_sender(),
+            Some(&peer_identity())
+        );
+        assert_eq!(
+            Origin::Peer(peer_identity(), PeerKind::SubagentToMain).peer_kind(),
+            Some(PeerKind::SubagentToMain)
+        );
+        assert!(Origin::Orchestrator.delivers_as_user());
+        assert!(Origin::User.delivers_as_user());
+        assert!(!Origin::Tool(3).delivers_as_user());
+        assert!(!Origin::Peer(peer_identity(), PeerKind::MainToMain).delivers_as_user());
         assert!(!Origin::User.is_peer());
         assert!(!Origin::Tool(3).is_peer());
         assert!(!Origin::System.is_peer());
+        assert!(Origin::User.peer_sender().is_none());
+    }
+
+    #[test]
+    fn envelope_constructors_preserve_the_trust_scenario() {
+        let message = || PeerMessage {
+            sender: peer_identity(),
+            body: "hello".into(),
+            content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
+            attachments: Vec::new(),
+        };
+        assert_eq!(
+            Envelope::orchestrator(Steer::plain("do it")).from,
+            Origin::Orchestrator
+        );
+        assert_eq!(
+            Envelope::peer(message()).from,
+            Origin::Peer(peer_identity(), PeerKind::MainToMain)
+        );
+        assert_eq!(
+            Envelope::subagent_to_main(message()).from,
+            Origin::Peer(peer_identity(), PeerKind::SubagentToMain)
+        );
+        assert_eq!(
+            Envelope::sibling_peer(message()).from,
+            Origin::Peer(peer_identity(), PeerKind::SiblingToSibling)
+        );
+        assert_eq!(
+            Envelope::peer_with_kind(message(), PeerKind::SiblingToSibling).from,
+            Origin::Peer(peer_identity(), PeerKind::SiblingToSibling)
+        );
+    }
+
+    #[test]
+    fn orchestrator_instructions_merge_with_each_other_but_not_with_user_messages() {
+        let mailbox = Mailbox::new();
+        assert_eq!(
+            mailbox.send(Envelope::orchestrator(Steer::plain("first"))),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send(Envelope::orchestrator(Steer::plain("second"))),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.len(),
+            1,
+            "two adjacent orchestrator instructions are one queued turn"
+        );
+        assert_eq!(
+            mailbox.try_recv().expect("one merged envelope").body.sent,
+            "first\nsecond"
+        );
+
+        assert_eq!(
+            mailbox.send(Envelope::orchestrator(Steer::plain("orchestrator"))),
+            SendStatus::Accepted
+        );
+        assert_eq!(mailbox.send(user_envelope("user")), SendStatus::Accepted);
+        assert_eq!(
+            mailbox.len(),
+            2,
+            "an orchestrator instruction and a user message keep their own origins"
+        );
+        let envelopes = drain(&mailbox);
+        assert_eq!(envelopes[0].from, Origin::Orchestrator);
+        assert_eq!(envelopes[1].from, Origin::User);
     }
 
     #[test]
@@ -745,7 +917,7 @@ mod tests {
         let delivered = mailbox.try_recv().expect("one envelope");
         assert_eq!(
             delivered.from,
-            Origin::Peer(peer_identity()),
+            Origin::Peer(peer_identity(), PeerKind::MainToMain),
             "a peer envelope keeps the sender it named"
         );
         assert_eq!(delivered.body.sent, "peer one");
@@ -829,22 +1001,34 @@ mod tests {
         let half = MAX_INBOX_BYTES / 2;
         let mailbox = Mailbox::new();
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), half)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                half
+            )),
             SendStatus::Accepted
         );
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), half)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                half
+            )),
             SendStatus::Accepted
         );
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), 1)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                1
+            )),
             SendStatus::QueueFull,
             "the second envelope must count against the first"
         );
 
         mailbox.try_recv().expect("the first envelope");
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), 1)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                1
+            )),
             SendStatus::Accepted,
             "try_recv must release the received envelope's bytes"
         );
@@ -852,20 +1036,32 @@ mod tests {
         // The awaiting receive path keeps the same account.
         let mailbox = Mailbox::new();
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), half)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                half
+            )),
             SendStatus::Accepted
         );
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), half)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                half
+            )),
             SendStatus::Accepted
         );
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), 1)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                1
+            )),
             SendStatus::QueueFull
         );
         mailbox.recv().await.expect("the first envelope");
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), 1)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                1
+            )),
             SendStatus::Accepted,
             "recv must release the received envelope's bytes"
         );
@@ -906,12 +1102,18 @@ mod tests {
         let half = MAX_INBOX_BYTES / 2;
         for _ in 0..2 {
             assert_eq!(
-                mailbox.send(sized_envelope(Origin::Peer(peer_identity()), half)),
+                mailbox.send(sized_envelope(
+                    Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                    half
+                )),
                 SendStatus::Accepted
             );
         }
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), 1)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                1
+            )),
             SendStatus::QueueFull
         );
         assert_eq!(
@@ -920,7 +1122,7 @@ mod tests {
         );
         assert_eq!(
             mailbox.send(sized_envelope(
-                Origin::Peer(peer_identity()),
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
                 MAX_INBOX_BYTES
             )),
             SendStatus::Accepted,
@@ -946,8 +1148,9 @@ mod tests {
             SendStatus::Accepted
         );
 
-        let (sender, text) = mailbox.first_peer().expect("a peer envelope");
+        let (sender, kind, text) = mailbox.first_peer().expect("a peer envelope");
         assert_eq!(sender, peer_identity());
+        assert_eq!(kind, PeerKind::MainToMain);
         assert_eq!(text, "from one", "the oldest peer, not the newest");
         assert_eq!(mailbox.len(), 3, "first_peer removes nothing");
     }
@@ -968,7 +1171,10 @@ mod tests {
             "the merged pair plus its separators fills the budget exactly"
         );
         assert_eq!(
-            mailbox.send(sized_envelope(Origin::Peer(peer_identity()), 1)),
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                1
+            )),
             SendStatus::QueueFull,
             "the separators are part of what the queue holds"
         );

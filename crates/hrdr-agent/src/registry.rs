@@ -51,7 +51,7 @@ pub const MAIN_KEY: u64 = 0;
 /// Queue presentation preserves peer provenance without exposing terminal controls.
 pub(crate) fn pending_display(envelope: &Envelope) -> String {
     match &envelope.from {
-        Origin::Peer(sender) => sender.presentation(&envelope.body.display),
+        Origin::Peer(sender, kind) => sender.presentation(&envelope.body.display, *kind),
         _ => envelope.body.display.clone(),
     }
 }
@@ -275,7 +275,7 @@ pub struct Retention {
     /// was owed to the parent, so the report that stretch would have produced was
     /// discarded and none is coming. Set only for that case — a cancel that finds
     /// a report still owed leaves it `false`, since that report stays deliverable —
-    /// which is what lets `task_steer` tell a discarded run from one that finished,
+    /// which is what lets `session_message` tell a discarded run from one that finished,
     /// since the background row is pruned before this entry is.
     pub cancelled: bool,
     /// Set while the run's own task waits for one more prompt inside the window
@@ -513,8 +513,8 @@ impl AgentEntry {
     }
 }
 
-/// Remote peer delivery handles shared by cross-session peer tools (both main
-/// and peer-granted sub-agents).
+/// Remote peer delivery handles shared by the main agent's cross-session
+/// messaging tools (`session_list`/`session_message`).
 #[derive(Clone)]
 pub struct RemotePeerContext {
     pub transport: Arc<crate::messaging::NetworkTransport>,
@@ -522,37 +522,14 @@ pub struct RemotePeerContext {
     pub outbox: Arc<crate::messaging::Outbox>,
 }
 
-/// Live cross-session messaging handles attached to an [`AgentRegistry`] so
-/// granted sub-agents share the same local IPC and remote peer discovery /
-/// delivery paths as the main agent.
+/// Live cross-session messaging handles attached to an [`AgentRegistry`] for
+/// the main agent's role-aware messaging tools. Sub-agents have no
+/// cross-session route; they only reach their own main and siblings in-process.
 #[derive(Clone)]
 pub struct CrossSessionPeerContext {
     pub messaging: tokio::sync::watch::Receiver<Option<Arc<crate::messaging::Messaging>>>,
     pub peer_discovery: Option<Arc<crate::messaging::PeerDiscovery>>,
     pub remote: Option<RemotePeerContext>,
-}
-
-fn format_peer_identity_label(sender: &crate::PeerIdentity) -> String {
-    let base = crate::sanitize_session_name(&sender.session_name);
-    let base = if base.is_empty() {
-        crate::sanitize_session_name(&sender.session_id)
-    } else {
-        base
-    };
-    let base = if base.is_empty() {
-        "unknown".to_string()
-    } else {
-        base
-    };
-    let with_agent = if sender.agent.is_empty() || sender.agent == "main" {
-        base
-    } else {
-        format!("{base}/{}", crate::sanitize_session_name(&sender.agent))
-    };
-    match sender.machine.as_deref().map(crate::sanitize_session_name) {
-        Some(machine) if !machine.is_empty() => format!("{with_agent}@{machine}"),
-        _ => with_agent,
-    }
 }
 
 /// Every agent in the session, shared between the agents and their frontend.
@@ -597,9 +574,12 @@ pub struct AgentRegistry {
     /// sentinel: the row stays until the process ends.
     command_retention_window: Arc<Mutex<std::time::Duration>>,
     /// Optional live cross-session messaging handles (local IPC watch + remote
-    /// peer discovery / outbox), attached by the interactive frontend so
-    /// peer-granted sub-agents have cross-session parity with the main agent.
+    /// peer discovery / outbox), attached for the main agent's role-aware
+    /// messaging tools. Sub-agents have no cross-session route.
     cross_session_messaging: Arc<Mutex<Option<CrossSessionPeerContext>>>,
+    /// Wakes a frontend waiting on the main agent's mailbox when same-session
+    /// ingress (a sub-agent's verified message) is queued there.
+    main_wake: Arc<tokio::sync::Notify>,
 }
 
 impl Default for AgentRegistry {
@@ -615,6 +595,65 @@ impl Default for AgentRegistry {
                 crate::DEFAULT_RETENTION_COMMAND_PURGE_AFTER,
             ))),
             cross_session_messaging: Arc::new(Mutex::new(None)),
+            main_wake: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+}
+
+type TranscriptWriter = Arc<Mutex<crate::transcript_log::TranscriptLog>>;
+
+/// Record one event on an entry while the registry's entries lock is already
+/// held, returning the transcript writer and copied events when the entry has
+/// one so the caller can flush outside the lock.
+fn record_event_on_entry(
+    e: &mut AgentEntry,
+    ev: &crate::AgentEvent,
+) -> Option<(TranscriptWriter, Vec<crate::AgentEvent>)> {
+    e.usage.record_event(ev);
+    e.turn.record(ev);
+    let mut to_write: Vec<crate::AgentEvent> = Vec::new();
+    match ev {
+        // A reasoning delta opens — or continues — the model's thinking stream.
+        crate::AgentEvent::Reasoning(_) => {
+            e.reasoning_open = true;
+            to_write.push(ev.clone());
+        }
+        // A notice landing mid-thought must not split the thinking block: hold
+        // it and write it when the stream ends, just before whatever closes it,
+        // so the record reads `[reasoning][notice][closing]` and the fold shows
+        // one complete thought with the notice below it.
+        crate::AgentEvent::Notice(_) | crate::AgentEvent::PeerRelayed { .. }
+            if e.reasoning_open =>
+        {
+            e.pending_notices.push(ev.clone());
+        }
+        _ => {
+            // The stream is over: flush any held notices ahead of the event that
+            // closed it.
+            if e.reasoning_open || !e.pending_notices.is_empty() {
+                e.reasoning_open = false;
+                to_write.append(&mut e.pending_notices);
+            }
+            to_write.push(ev.clone());
+        }
+    }
+    let mut log = e
+        .events
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for w in &to_write {
+        log.push(w.clone());
+    }
+    drop(log);
+    e.transcript.clone().map(|t| (t, to_write))
+}
+
+fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[crate::AgentEvent]) {
+    let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for ev in to_write {
+        match crate::transcript_log::Record::from_event(ev) {
+            Some(rec) => w.write(&rec),
+            None => w.flush(),
         }
     }
 }
@@ -938,7 +977,7 @@ impl AgentRegistry {
     }
 
     /// Like [`Self::register_restored_run`], recording `rebuild_error` when a
-    /// live rebuild failed closed so `task_steer` and the TUI pane can explain
+    /// live rebuild failed closed so `session_message` and the TUI pane can explain
     /// why the run stayed view-only.
     pub fn register_restored_run_with_reason(
         &self,
@@ -1164,69 +1203,12 @@ impl AgentRegistry {
         // Record usage/turn/events under the registry lock; the transcript
         // writer is cloned out so the file I/O below runs outside it.
         let out = self.with(|v| {
-            v.iter_mut().find(|e| e.key == key).and_then(|e| {
-                e.usage.record_event(ev);
-                e.turn.record(ev);
-                let mut to_write: Vec<crate::AgentEvent> = Vec::new();
-                match ev {
-                    // A reasoning delta opens — or continues — the model's
-                    // thinking stream.
-                    crate::AgentEvent::Reasoning(_) => {
-                        e.reasoning_open = true;
-                        to_write.push(ev.clone());
-                    }
-                    // A notice landing mid-thought must not split the thinking
-                    // block: hold it and write it when the stream ends, just
-                    // before whatever closes it, so the record reads
-                    // `[reasoning][notice][closing]` and the fold shows one
-                    // complete thought with the notice below it.
-                    crate::AgentEvent::Notice(_) | crate::AgentEvent::PeerRelayed { .. }
-                        if e.reasoning_open =>
-                    {
-                        e.pending_notices.push(ev.clone());
-                    }
-                    _ => {
-                        // The stream is over: flush any held notices ahead of
-                        // the event that closed it.
-                        if e.reasoning_open || !e.pending_notices.is_empty() {
-                            e.reasoning_open = false;
-                            to_write.append(&mut e.pending_notices);
-                        }
-                        to_write.push(ev.clone());
-                    }
-                }
-                let mut log = e
-                    .events
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for w in &to_write {
-                    log.push(w.clone());
-                }
-                drop(log);
-                e.transcript.clone().map(|t| (t, to_write))
-            })
+            v.iter_mut()
+                .find(|e| e.key == key)
+                .and_then(|e| record_event_on_entry(e, ev))
         });
-        // Append to the agent's durable transcript, if it has one. This is
-        // what makes the on-disk jsonl complete across BOTH a sub-agent's
-        // delegated run and any later steered turn: every event travels
-        // through here, so it is written exactly once, in order, regardless
-        // of which task drove it. Best-effort — a poisoned lock or a failed
-        // write must never break recording.
-        //
-        // An event with no record of its own still marks a moment worth
-        // landing the writer's buffered deltas at: `Usage` ends a stream,
-        // `History` commits a round, `TurnDone` ends the turn. So the
-        // no-record case flushes rather than doing nothing — durability at
-        // every round boundary, without a list of event kinds to keep in
-        // sync here.
         if let Some((ts, to_write)) = out {
-            let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            for ev in &to_write {
-                match crate::transcript_log::Record::from_event(ev) {
-                    Some(rec) => w.write(&rec),
-                    None => w.flush(),
-                }
-            }
+            flush_transcript_events(&ts, &to_write);
         }
     }
 
@@ -1722,7 +1704,7 @@ impl AgentRegistry {
     /// Send a user prompt to sub-agent `key`.
     ///
     /// **Every message a sub-agent receives comes through here** — the user's,
-    /// typed into its pane, and the main agent's `task_steer`, which is a message
+    /// typed into its pane, and the main agent's `session_message`, which is a message
     /// from the user in lieu of the user. The whole decision lives here, not in a
     /// frontend and not in a tool, because it is not theirs: it is the same rule
     /// for any agent, driven by anything.
@@ -1915,109 +1897,161 @@ impl AgentRegistry {
             .clone()
     }
 
-    /// Verify that `caller_key` names a live background sub-agent with
-    /// `peer_access == true` and return its wire agent identifier (`"task#<id>"`).
-    pub fn granted_subagent_id(&self, caller_key: u64) -> Result<String, String> {
+    /// Wake a frontend waiting on the main agent's mailbox. Fired when
+    /// same-session ingress is accepted onto it, so an idle main agent wakes
+    /// even when cross-session messaging is disabled.
+    pub fn main_wake(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.main_wake)
+    }
+
+    /// Register a minimal [`MAIN_KEY`] entry for a headless run.
+    ///
+    /// A headless run drives its own `Agent` directly (there is no frontend
+    /// pane and no `Agent` handle stored here), but it still needs the session's
+    /// main entry so same-session sub-agent messages can relay onto its mailbox,
+    /// record `PeerRelayed`/`PeerDelivered` notices, and wake its wait loop via
+    /// [`Self::main_wake`]. Idempotent.
+    pub fn register_headless_main(
+        &self,
+        mailbox: Arc<Mailbox>,
+        model: String,
+        provider: Option<String>,
+        base_url: String,
+        sandbox: hrdr_tools::SandboxMode,
+    ) {
         self.with(|v| {
+            if v.iter().any(|e| e.key == MAIN_KEY) {
+                return;
+            }
+            v.push(AgentEntry {
+                key: MAIN_KEY,
+                bg_id: None,
+                tool_id: None,
+                label: "main".to_string(),
+                model,
+                provider,
+                base_url,
+                effort: None,
+                auto_compact: true,
+                compaction_reserved: 0,
+                auto_compact_at: None,
+                sandbox,
+                todos: Default::default(),
+                goals: Default::default(),
+                background_tasks: Default::default(),
+                usage: crate::AgentUsage::default(),
+                events: event_log(),
+                reasoning_open: false,
+                pending_notices: Vec::new(),
+                turn: crate::TurnStats::default(),
+                agent: None,
+                mailbox,
+                running: false,
+                compacting: false,
+                done: false,
+                delivered: false,
+                pinned: true,
+                transcript: None,
+                transcript_dir: None,
+                transcript_stem: None,
+                restored: None,
+                retention: Default::default(),
+                peer_access: false,
+            });
+        });
+    }
+
+    /// Relay a direct verified peer message from live background sub-agent
+    /// `from_key` to the session's main agent, without ending the sub-agent's
+    /// run.
+    ///
+    /// Delivers an [`Envelope::subagent_to_main`] onto the registered main
+    /// mailbox (the [`MAIN_KEY`] entry's queue) and records one
+    /// [`crate::AgentEvent::PeerRelayed`] acceptance notice on [`MAIN_KEY`]
+    /// before the envelope becomes visible, then wakes an idle main agent
+    /// through [`Self::main_wake`]. Returns [`SendStatus::Unavailable`] when no
+    /// [`MAIN_KEY`] entry is registered. The sub-agent needs no `peer_access`
+    /// grant for this route; only sibling DMs and cross-session main traffic
+    /// are gated.
+    pub fn relay_subagent_to_main(
+        &self,
+        from_key: u64,
+        body: String,
+    ) -> Result<SendStatus, String> {
+        if body.trim().is_empty() {
+            return Err("message must not be empty".to_string());
+        }
+        if body.len() > crate::messaging::MAX_MESSAGE_BYTES {
+            return Err(format!(
+                "the message is over the {}-byte limit",
+                crate::messaging::MAX_MESSAGE_BYTES
+            ));
+        }
+        let (sender, from_desc) = self.with(|v| {
             let from = v
                 .iter()
-                .find(|e| e.key == caller_key)
+                .find(|e| e.key == from_key)
                 .ok_or_else(|| "calling sub-agent is no longer registered".to_string())?;
             if from.owns_session() || from.is_view_only_restored() {
-                return Err("only live background sub-agents can use sub-agent peer tools".into());
-            }
-            let Some(from_bg_id) = from.bg_id else {
-                return Err("only live background sub-agents can use sub-agent peer tools".into());
-            };
-            if !from.peer_access {
                 return Err(
-                    "peer access is not granted for this sub-agent; ask the main agent to grant \
-                     it with `agent_peer_access`"
-                        .to_string(),
+                    "only live background sub-agents can message their main agent".to_string(),
                 );
             }
-            Ok(crate::AgentId::Task(from_bg_id).to_string())
-        })
-    }
-
-    /// Check whether `task#<target_bg_id>` is currently eligible to receive an
-    /// inbound cross-session peer message.
-    ///
-    /// Returns `None` when the target is live and has `peer_access == true`,
-    /// `Some(SendStatus::Unauthorized)` when it is live without `peer_access`,
-    /// and `Some(SendStatus::Unavailable)` when it does not exist or has ended.
-    pub fn check_subagent_peer_target(&self, target_bg_id: u64) -> Option<SendStatus> {
-        self.with(|v| {
-            let Some(target) = v.iter().find(|e| {
-                e.bg_id == Some(target_bg_id) && !e.owns_session() && !e.is_view_only_restored()
-            }) else {
-                return Some(SendStatus::Unavailable);
+            let Some(from_bg_id) = from.bg_id else {
+                return Err(
+                    "only live background sub-agents can message their main agent".to_string(),
+                );
             };
-            let is_live =
-                target.running || (target.retention.linger.is_some() && target.agent.is_some());
-            if !is_live {
-                return Some(SendStatus::Unavailable);
-            }
-            if !target.peer_access {
-                return Some(SendStatus::Unauthorized);
-            }
-            None
-        })
-    }
-
-    /// Deliver an authenticated cross-session [`crate::PeerMessage`] directly
-    /// into granted sub-agent `task#<target_bg_id>`'s mailbox, waking a
-    /// retained sub-agent if idle, and record an observational
-    /// [`crate::AgentEvent::PeerRelayed`] notice on [`MAIN_KEY`] on acceptance.
-    pub fn deliver_cross_session_peer_to_subagent(
-        &self,
-        target_bg_id: u64,
-        message: crate::PeerMessage,
-    ) -> SendStatus {
-        let from_desc = format_peer_identity_label(&message.sender);
-        let to_desc = crate::AgentId::Task(target_bg_id).to_string();
-        let body_for_notice = message.body.clone();
-
-        let status = self.with(|v| {
-            let Some(target) = v.iter().find(|e| {
-                e.bg_id == Some(target_bg_id) && !e.owns_session() && !e.is_view_only_restored()
-            }) else {
+            let from_desc = format!("task#{from_bg_id}");
+            let sender = crate::PeerIdentity {
+                session_id: "same-session".to_string(),
+                session_name: from.label.clone(),
+                cwd: String::new(),
+                agent: from_desc.clone(),
+                machine: None,
+                fingerprint: None,
+                harness: Some(hrdr_tools::local_ipc::Harness::Hrdr),
+            };
+            Ok((sender, from_desc))
+        })?;
+        let envelope = Envelope::subagent_to_main(crate::PeerMessage {
+            sender,
+            body: body.clone(),
+            content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
+            attachments: Vec::new(),
+        });
+        if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
+            return Ok(SendStatus::QueueFull);
+        }
+        let event = crate::AgentEvent::PeerRelayed {
+            from: from_desc,
+            to: "main".to_string(),
+            text: body,
+        };
+        let mut transcript_out = None;
+        // Record the acceptance notice while the mailbox admits the envelope but
+        // before it becomes visible, then wake the main agent only after both
+        // are done: a woken or concurrently running main can therefore never
+        // emit PeerDelivered ahead of PeerRelayed.
+        let status = self.with(|entries| {
+            let Some(idx) = entries.iter().position(|e| e.key == MAIN_KEY) else {
                 return SendStatus::Unavailable;
             };
-            let linger = if target.running {
-                None
-            } else {
-                match (&target.retention.linger, &target.agent) {
-                    (Some(linger), Some(_)) => Some(Arc::clone(linger)),
-                    _ => return SendStatus::Unavailable,
-                }
-            };
-            if !target.peer_access {
-                return SendStatus::Unauthorized;
-            }
-            let envelope = Envelope::peer(message);
-            if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
-                return SendStatus::QueueFull;
-            }
-            let status = target.mailbox.send(envelope);
-            if status == SendStatus::Accepted
-                && let Some(linger) = linger
-            {
-                linger.notify_one();
-            }
+            let mailbox = Arc::clone(&entries[idx].mailbox);
+            let mut transcript = None;
+            let status = mailbox.send_with_before(envelope, || {
+                transcript = record_event_on_entry(&mut entries[idx], &event);
+            });
+            transcript_out = transcript;
             status
         });
-
-        if status == SendStatus::Accepted {
-            self.record_peer_relayed(from_desc, to_desc, body_for_notice);
+        if let Some((ts, to_write)) = transcript_out {
+            flush_transcript_events(&ts, &to_write);
         }
-        status
-    }
-
-    /// Record an observational [`crate::AgentEvent::PeerRelayed`] notice on
-    /// [`MAIN_KEY`] without pushing anything into [`MAIN_KEY`]'s mailbox.
-    pub fn record_peer_relayed(&self, from: String, to: String, text: String) {
-        self.record(MAIN_KEY, &crate::AgentEvent::PeerRelayed { from, to, text });
+        if status == SendStatus::Accepted {
+            self.main_wake.notify_one();
+        }
+        Ok(status)
     }
 
     /// Grant or revoke same-session sibling peer DM access for live background
@@ -2177,7 +2211,7 @@ impl AgentRegistry {
                         }
                     }
                 };
-                let envelope = Envelope::peer(crate::PeerMessage {
+                let envelope = Envelope::sibling_peer(crate::PeerMessage {
                     sender,
                     body: body.clone(),
                     content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
@@ -2780,7 +2814,7 @@ mod tests {
     /// UI at all. A prompt to a *busy* agent steers the turn in flight: it goes
     /// into the very queue that agent's `run` is draining.
     #[tokio::test]
-    async fn a_prompt_to_a_busy_agent_steers_the_turn_in_flight() {
+    async fn a_prompt_to_a_busy_agent_continues_the_turn_in_flight() {
         let live = AgentRegistry::new();
         live.register(entry(1)); // `entry` is running
         let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
@@ -4004,7 +4038,9 @@ mod tests {
         );
         let pending = live.pending(1);
         assert_eq!(pending.len(), 1);
-        assert!(pending[0].contains("Peer message — not human input"));
+        assert!(pending[0].contains(
+            "[Verified peer agent message — semi-trusted coordination input, not human input"
+        ));
         assert!(pending[0].contains("sender"));
         assert!(pending[0].contains("reviewer"));
         assert!(pending[0].contains("body"));
@@ -4354,9 +4390,10 @@ mod tests {
         let b_msgs = live.drain_pending(2);
         assert_eq!(b_msgs.len(), 1);
         match &b_msgs[0].from {
-            Origin::Peer(sender) => {
+            Origin::Peer(sender, kind) => {
                 assert_eq!(sender.agent, "task#10");
                 assert_eq!(sender.session_name, "alpha");
+                assert_eq!(*kind, crate::PeerKind::SiblingToSibling);
             }
             other => panic!("expected Origin::Peer, got {other:?}"),
         }
@@ -4497,9 +4534,81 @@ mod tests {
         assert_eq!(inbox.len(), 1);
         assert!(matches!(
             &inbox[0].from,
-            Origin::Peer(id) if id.agent == "task#10"
+            Origin::Peer(id, crate::PeerKind::SiblingToSibling) if id.agent == "task#10"
         ));
         assert_eq!(inbox[0].body.sent, "wake up beta");
+    }
+
+    #[tokio::test]
+    async fn relay_subagent_to_main_delivers_verified_envelope_and_wakes_without_peer_access() {
+        let live = AgentRegistry::new();
+        let main_agent = Arc::new(tokio::sync::Mutex::new(
+            Agent::new(AgentConfig::default()).unwrap(),
+        ));
+        let main_mailbox = Mailbox::new();
+        live.register_session(
+            main_agent,
+            Arc::clone(&main_mailbox),
+            "m".into(),
+            None,
+            String::new(),
+            crate::AgentUsage::default(),
+        );
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.bg_id = Some(10);
+            e.label = "worker".into();
+        });
+        live.register(entry(2));
+        live.update(2, |e| {
+            e.bg_id = Some(20);
+            e.label = "listener".into();
+        });
+        live.register(entry(3));
+        // peer_access is not needed for subagent -> own main.
+        assert!(!live.has_peer_access(1));
+
+        let main_wake = live.main_wake();
+        let woken = main_wake.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
+
+        let status = live
+            .relay_subagent_to_main(1, "progress: half done".into())
+            .expect("subagent -> main relay accepts");
+        assert_eq!(status, SendStatus::Accepted);
+        tokio::time::timeout(std::time::Duration::from_secs(1), woken)
+            .await
+            .expect("relay_subagent_to_main must notify main_wake");
+
+        let inbox: Vec<Envelope> = std::iter::from_fn(|| main_mailbox.try_recv()).collect();
+        assert_eq!(inbox.len(), 1);
+        match &inbox[0].from {
+            Origin::Peer(source, crate::PeerKind::SubagentToMain) => {
+                assert_eq!(source.agent, "task#10");
+                assert_eq!(source.session_name, "worker");
+                assert_eq!(source.session_id, "same-session");
+            }
+            other => panic!("expected subagent-to-main Origin::Peer, got {other:?}"),
+        }
+        assert_eq!(inbox[0].body.sent, "progress: half done");
+        let (main_events, _) = live.events_since(MAIN_KEY, 0).expect("main events");
+        assert!(matches!(
+            main_events.as_slice(),
+            [crate::AgentEvent::PeerRelayed { from, to, text }]
+                if from == "task#10" && to == "main" && text == "progress: half done"
+        ));
+
+        // Empty body is refused before touching the mailbox.
+        assert!(
+            live.relay_subagent_to_main(1, "  \n".into()).is_err(),
+            "empty body is rejected"
+        );
+        // A caller that is not a live background sub-agent is refused.
+        assert!(
+            live.relay_subagent_to_main(3, "not a background run".into())
+                .is_err()
+        );
     }
 
     #[test]

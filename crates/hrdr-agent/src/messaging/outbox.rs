@@ -287,7 +287,7 @@ impl Outbox {
     }
 
     /// Like [`Self::enqueue_offline`], carrying optional `sender_agent` and
-    /// `target_agent` identifiers for sub-agent peer parity.
+    /// `target_agent` identifiers; non-main targets are rejected on delivery.
     pub fn enqueue_offline_as(
         &self,
         peer_name: &str,
@@ -1418,7 +1418,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_enqueue_preserves_sender_and_target_agent_across_reload_and_resigns_with_child_key()
+    async fn offline_enqueue_preserves_sender_and_target_agent_across_reload_and_refuses_subagent_target()
      {
         let dir = tempfile::tempdir().unwrap();
         let outbox_dir = dir.path().join("outbox");
@@ -1459,8 +1459,9 @@ mod tests {
         assert_eq!(reloaded_sub.sender_agent.as_deref(), Some("task#5"));
         assert_eq!(reloaded_sub.target_agent.as_deref(), Some("task#9"));
 
-        // Receiver comes online (with no registry attached, so `main` accepts and `task#9`
-        // returns Unavailable, proving `target_agent` is respected on re-sign).
+        // Receiver comes online: the main-targeted entry is delivered, while the
+        // entry targeting `task#9` is refused (cross-session sub-agent targets are
+        // unauthorized and never touch a mailbox).
         let mailbox = Mailbox::new();
         let listener = bind_receiver(
             "remote-sess-child",
@@ -1487,16 +1488,17 @@ mod tests {
             .unwrap();
         assert_eq!(report.delivered, 1, "entry targeting main must deliver");
         assert_eq!(
-            report.deferred, 1,
-            "entry targeting unregistered task#9 must defer (Unavailable)"
+            report.rejected, 1,
+            "entry targeting another session's task#9 must be refused as unauthorized"
         );
+        assert_eq!(report.deferred, 0);
 
         let delivered = mailbox.try_recv().expect("flushed child message delivered");
         assert_eq!(delivered.body.sent, "offline from task 5");
         assert!(
             matches!(
                 &delivered.from,
-                crate::Origin::Peer(id) if id.agent == "task#5" && id.session_id == "sender-sess"
+                crate::Origin::Peer(id, crate::PeerKind::MainToMain) if id.agent == "task#5" && id.session_id == "sender-sess"
             ),
             "re-signed outbox retry must carry verified ChildKey identity task#5, got {:?}",
             delivered.from

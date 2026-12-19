@@ -1960,9 +1960,10 @@ impl Agent {
         crate::record_usage_ledger_entry(&entry);
     }
 
-    /// Deliver one queued envelope into the turn: a peer send is framed as
-    /// untrusted input and recorded as peer provenance, with no human prompt
-    /// processing; a background report is context recorded as tool provenance,
+    /// Deliver one queued envelope into the turn: a verified peer send is framed
+    /// for its trust scenario (never the external untrusted wrapper) and recorded
+    /// as peer provenance, with no human prompt processing; a background report
+    /// is context recorded as tool provenance,
     /// with no hook, recall or [`AgentEvent::Steered`]; a user message is
     /// (opening only) run through the `user_prompt` hook, then emitted as
     /// [`AgentEvent::Steered`] carrying the display form and pushed — with its
@@ -1999,7 +2000,7 @@ impl Agent {
         // the nudge origin still has none — the debug suite trips the moment one
         // is sent.
         match &from {
-            Origin::Peer(sender) => {
+            Origin::Peer(sender, kind) => {
                 let text = PeerMessage {
                     sender: sender.clone(),
                     body: msg.sent,
@@ -2007,7 +2008,7 @@ impl Agent {
                         .unwrap_or_else(|| crate::messaging::DEFAULT_CONTENT_TYPE.to_string()),
                     attachments: peer_attachments,
                 }
-                .framed();
+                .framed_for(*kind);
                 on_event(AgentEvent::PeerDelivered {
                     sender: sender.clone(),
                     text: text.clone(),
@@ -2022,7 +2023,7 @@ impl Agent {
                 self.push_user_message(msg.sent, from.message_origin());
                 return Ok(());
             }
-            Origin::User => {}
+            Origin::User | Origin::Orchestrator => {}
             Origin::System => debug_assert!(
                 false,
                 "a harness nudge reached the user delivery path: it would run user_prompt \

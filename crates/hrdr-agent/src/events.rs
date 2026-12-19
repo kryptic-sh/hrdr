@@ -81,11 +81,13 @@ pub enum AgentEvent {
     /// conversation — the frontend shows it as a user message at this point, so
     /// display order matches the model's view.
     Steered(String),
-    /// An attributed message from another session, not human input.
+    /// A verified peer message delivered into the model's context: main↔main,
+    /// sub-agent→own main, or sibling↔sibling. Attributed to its sender, not
+    /// human input.
     PeerDelivered { sender: PeerIdentity, text: String },
-    /// A same-session peer DM relayed between two sibling sub-agents, recorded
-    /// on the main agent's transcript as an observational notice (never pushed
-    /// to the main agent's mailbox).
+    /// An observational notice of a relayed peer message recorded on the main
+    /// agent's transcript: a sibling DM between sub-agents, or a sub-agent's
+    /// message to its own main agent. Never pushed into the main mailbox itself.
     PeerRelayed {
         from: String,
         to: String,
