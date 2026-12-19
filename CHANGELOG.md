@@ -73,6 +73,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Hub startup advertises a concrete node address and `[hub]` block.**
+  `hrdr hub` gains `--advertise-addr <HOST[:PORT]>` and
+  `$HRDR_HUB_ADVERTISE_ADDR` (the port defaults to the bound node port, handling
+  `--listen ...:0`). Startup now prints the advertised address and a `[hub]`
+  block with `addr` set to that advertised address (a concrete `host:port`, or
+  the `<hub-host-or-ip>:<port>` placeholder on an unspecified bind without an
+  advertise address) instead of the bound listen address; an unspecified bind
+  (`0.0.0.0` / `::`) warns to pass `--advertise-addr <HOST[:PORT]>` or set
+  `$HRDR_HUB_ADVERTISE_ADDR`, and a loopback bind prints a note that it is
+  reachable only by local nodes. (`apps/hrdr`).
+- **Bearer token ergonomics for `hrdr hub`.** Added `--token-file <PATH>` and
+  made token resolution order `--token`, `--token-file`, `$HRDR_HUB_TOKEN`, then
+  a generated token printed once at startup. `--token` now trims outer
+  whitespace and rejects empty values or internal whitespace/control characters
+  (an empty or whitespace-only `--token` errors instead of falling back to
+  `$HRDR_HUB_TOKEN` or a generated token), and warns that it exposes the token
+  in process listings and shell history. `--token-file` trims outer whitespace,
+  rejects an empty path or file and internal whitespace/control characters, and
+  conflicts with `--token` and `--tailscale-auth`; `$HRDR_HUB_TOKEN` trims outer
+  whitespace, treats empty as unset, and rejects internal whitespace/control
+  characters. Configured token values are never printed in the startup summary,
+  and generated tokens are not auto-persisted. (`apps/hrdr`).
 - **Bounded hub server memory, sessions, and command queues.** `HubServerConfig`
   now carries `max_connected_sessions` (`DEFAULT_HUB_MAX_CONNECTED_SESSIONS`,
   256), `replay_capacity` (`DEFAULT_HUB_REPLAY_CAPACITY`, 500), and
@@ -177,6 +199,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`[hub] addr` validation rejects malformed targets consistently.** Shared
+  `parse_hub_host_port` and `validate_hub_node_addr` in
+  `crates/hrdr-agent/src/hub/client.rs` now reject URL schemes, paths,
+  queries/fragments, userinfo, whitespace and control characters, malformed
+  hostnames and IPv4 literals (quotes, backslashes, percent escapes, empty
+  labels, leading/trailing hyphens, overlong labels/hosts), unbracketed IPv6
+  (with a bracket hint), and non-numeric, zero, or out-of-range ports;
+  `parse_hub_host_port` returns the port as optional while
+  `validate_hub_node_addr` requires it. `HubConfig::validate`, `HRDR_HUB_ADDR`,
+  and `HubClientConfig::from_hub_config` all use the shared validation, with
+  `HubClientConfig` reporting `hub.addr = ... is invalid; <reason>` and
+  returning the normalized `host:port`. (`crates/hrdr-agent`).
 - **TUI→hub state stays in sync through session lifecycle changes.**
   `App::sync_hub_registration` validates and pushes the current registration
   before a `StatusUpdate`, deduping identical snapshots. Turn events sync in

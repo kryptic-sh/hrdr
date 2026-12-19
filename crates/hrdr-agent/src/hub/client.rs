@@ -46,6 +46,160 @@ pub const HUB_CLIENT_COMMAND_QUEUE_CAPACITY: usize = 32;
 /// Capacity of the outbound command-ack channel.
 pub const HUB_CLIENT_ACK_QUEUE_CAPACITY: usize = 64;
 
+/// Parse a hub `HOST[:PORT]` or `HOST:port` target without DNS resolution.
+///
+/// The host must be a valid IPv4 literal, a bracketed IPv6 literal, or a
+/// hostname: non-empty dot-separated labels of at most 63 ASCII characters each,
+/// total host at most 253 bytes, characters `A-Z`, `a-z`, `0-9`, `-`, or `_`
+/// (underscore is accepted for Docker service names), with no leading or
+/// trailing hyphen in a label. Bracketed IPv6 hosts are normalized to their
+/// compressed form and kept bracketed so `format!("{host}:{port}")` is a valid
+/// address.
+///
+/// Rejects empty input, whitespace and control characters, URL schemes
+/// (`://`), paths/queries/fragments, userinfo (`@`), malformed hosts or
+/// unbracketed IPv6 literals, and non-numeric or out-of-range ports. Returns the
+/// normalized host and an optional validated port (`1..=65535`); use
+/// [`validate_hub_node_addr`] when the port is required.
+pub fn parse_hub_host_port(raw: &str) -> Result<(String, Option<u16>), String> {
+    if raw.is_empty() {
+        return Err("must not be empty".to_string());
+    }
+    if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("must not contain whitespace or control characters".to_string());
+    }
+    if raw.contains("://") {
+        return Err("must be a bare \"host:port\" without a URL scheme (\"://\")".to_string());
+    }
+    if raw.contains('/') || raw.contains('?') || raw.contains('#') {
+        return Err("must be a bare \"host:port\" with no path, query, or fragment".to_string());
+    }
+    if raw.contains('@') {
+        return Err("must not include userinfo (\"@\")".to_string());
+    }
+    if let Some(rest) = raw.strip_prefix('[') {
+        let Some(close) = rest.find(']') else {
+            return Err("missing closing \"]\" for bracketed IPv6 address".to_string());
+        };
+        let inner = &rest[..close];
+        let after = &rest[close + 1..];
+        let ip = inner
+            .parse::<std::net::Ipv6Addr>()
+            .map_err(|_| format!("invalid bracketed IPv6 address {inner:?}"))?;
+        let host = format!("[{ip}]");
+        let port = match after {
+            "" => None,
+            _ => {
+                let Some(port_raw) = after.strip_prefix(':') else {
+                    return Err(
+                        "unexpected characters after the bracketed IPv6 address".to_string()
+                    );
+                };
+                Some(parse_hub_port(port_raw)?)
+            }
+        };
+        return Ok((host, port));
+    }
+    if raw.contains('[') || raw.contains(']') {
+        return Err("brackets are only valid around an IPv6 address".to_string());
+    }
+    let colon_count = raw.matches(':').count();
+    if colon_count > 1 {
+        return Err("bracket IPv6 addresses, e.g. \"[fd7a::1]:45850\"".to_string());
+    }
+    if colon_count == 1 {
+        let (host, port_raw) = raw.split_once(':').expect("one colon");
+        if host.is_empty() {
+            return Err("host must not be empty".to_string());
+        }
+        validate_hub_host(host)?;
+        let port = parse_hub_port(port_raw)?;
+        Ok((host.to_string(), Some(port)))
+    } else {
+        validate_hub_host(raw)?;
+        Ok((raw.to_string(), None))
+    }
+}
+
+fn validate_hub_host(host: &str) -> Result<(), String> {
+    if host.is_empty() {
+        return Err("host must not be empty".to_string());
+    }
+    if host.len() > 253 {
+        return Err(format!(
+            "host {host:?} is too long ({} bytes, maximum 253)",
+            host.len()
+        ));
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    // Treat four all-numeric labels as an IPv4 candidate so a malformed dotted
+    // quad like `999.999.999.999` is reported as invalid IPv4, not a hostname.
+    if labels.len() == 4
+        && labels
+            .iter()
+            .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return host
+            .parse::<std::net::Ipv4Addr>()
+            .map(|_| ())
+            .map_err(|_| format!("host {host:?} is not a valid IPv4 address"));
+    }
+    for label in labels {
+        if label.is_empty() {
+            return Err(format!("host {host:?} contains an empty label"));
+        }
+        if label.len() > 63 {
+            return Err(format!(
+                "host {host:?} has a label longer than 63 characters"
+            ));
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(format!(
+                "host {host:?} has a label starting or ending with a hyphen"
+            ));
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(format!(
+                "host {host:?} contains an invalid character; expected ASCII letters, digits, '-', or '_'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_hub_port(raw: &str) -> Result<u16, String> {
+    if raw.is_empty() {
+        return Err("port must not be empty".to_string());
+    }
+    if !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("port {raw:?} must be numeric (1..=65535)"));
+    }
+    let parsed: u32 = raw
+        .parse()
+        .map_err(|_| format!("port {raw:?} is out of range (1..=65535)"))?;
+    if parsed == 0 || parsed > u16::MAX as u32 {
+        return Err(format!("port {raw:?} is out of range (1..=65535)"));
+    }
+    Ok(parsed as u16)
+}
+
+/// Validate a hub node address, requiring an explicit port.
+///
+/// Returns the normalized `host:port` string.
+pub fn validate_hub_node_addr(raw: &str) -> Result<String, String> {
+    let (host, port) = parse_hub_host_port(raw)?;
+    let Some(port) = port else {
+        return Err(
+            "missing a port; expected \"host:port\" with port 1..=65535 (e.g. \"hub.tailnet.ts.net:9877\")"
+                .to_string(),
+        );
+    };
+    Ok(format!("{host}:{port}"))
+}
+
 /// Validated connection target and pinned identity for a remote `hrdr hub`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubClientConfig {
@@ -73,13 +227,11 @@ impl HubClientConfig {
 
     /// Resolve and validate a [`HubClientConfig`] from `[hub]` in `config.toml`.
     pub fn from_hub_config(cfg: &HubConfig) -> Result<Self, String> {
-        let addr = cfg
-            .addr
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "hub.addr is not configured".to_string())?
-            .to_string();
+        let Some(raw) = cfg.addr.as_deref() else {
+            return Err("hub.addr is not configured".to_string());
+        };
+        let addr = validate_hub_node_addr(raw)
+            .map_err(|reason| format!("hub.addr = {raw:?} is invalid; {reason}"))?;
         let hub_public_key = cfg
             .public_key
             .as_deref()
@@ -1035,6 +1187,239 @@ mod tests {
             model: "gpt-5".to_string(),
             run_state: HubRunState::Idle,
             capabilities: HubCapabilities::default(),
+        }
+    }
+
+    #[test]
+    fn hub_host_port_accepts_hosts_ipv4_bracketed_ipv6_and_ports() {
+        let cases: [(&str, (&str, Option<u16>)); 12] = [
+            ("hub.tailnet.ts.net", ("hub.tailnet.ts.net", None)),
+            (
+                "hub.tailnet.ts.net:9877",
+                ("hub.tailnet.ts.net", Some(9877)),
+            ),
+            (
+                "hub-1.tailnet.ts.net:9877",
+                ("hub-1.tailnet.ts.net", Some(9877)),
+            ),
+            ("my_hub:9877", ("my_hub", Some(9877))),
+            ("localhost:45850", ("localhost", Some(45850))),
+            ("127.0.0.1:45850", ("127.0.0.1", Some(45850))),
+            ("0.0.0.0:45850", ("0.0.0.0", Some(45850))),
+            ("[fd7a::1]", ("[fd7a::1]", None)),
+            ("[fd7a::1]:45850", ("[fd7a::1]", Some(45850))),
+            ("[fd7a:0::1]:45850", ("[fd7a::1]", Some(45850))),
+            ("example.com:1", ("example.com", Some(1))),
+            ("example.com:65535", ("example.com", Some(65535))),
+        ];
+        for (raw, (host, port)) in cases {
+            assert_eq!(
+                parse_hub_host_port(raw),
+                Ok((host.to_string(), port)),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hub_host_port_rejects_malformed_targets_and_unbracketed_ipv6() {
+        for raw in ["", " ", " hub:1", "hub:1 ", "hub :1", "hub:1\n", "hub\t:1"] {
+            let err = parse_hub_host_port(raw).expect_err(raw);
+            assert!(
+                err.contains("empty") || err.contains("whitespace"),
+                "{raw:?}: {err}"
+            );
+        }
+        for (raw, expected) in [
+            ("http://hub:9877", "scheme"),
+            ("https://hub.tailnet.ts.net:9877", "scheme"),
+            ("hub:9877/api", "path"),
+            ("hub:9877?token=1", "path"),
+            ("hub:9877#frag", "path"),
+            ("user@hub:9877", "userinfo"),
+            (":45850", "host"),
+            ("hub:", "port"),
+            ("[fd7a::1", "closing"),
+            ("[]:1", "IPv6"),
+            ("[not-ipv6]:1", "IPv6"),
+            ("[fd7a::1]junk", "bracketed"),
+            ("hub]:1", "brackets"),
+            ("hub\":9877", "invalid character"),
+            ("a\\b:9877", "invalid character"),
+            ("%2f:9877", "invalid character"),
+            ("..:9877", "empty label"),
+            ("-:9877", "hyphen"),
+            ("a..b:9877", "empty label"),
+            (".a:9877", "empty label"),
+            ("a.:9877", "empty label"),
+            ("-a:9877", "hyphen"),
+            ("a-:9877", "hyphen"),
+            ("999.999.999.999:9877", "IPv4"),
+        ] {
+            let err = parse_hub_host_port(raw).expect_err(raw);
+            assert!(err.contains(expected), "{raw:?}: {err}");
+        }
+        for raw in ["hub\"", "a\\b", "%2f", "..", "-"] {
+            let err = parse_hub_host_port(raw).expect_err(raw);
+            assert!(!err.is_empty(), "{raw:?}: {err}");
+        }
+        let long_label = format!("{}:9877", "a".repeat(64));
+        assert!(
+            parse_hub_host_port(&long_label)
+                .expect_err("label over 63 chars")
+                .contains("longer than 63"),
+            "{long_label}"
+        );
+        let long_host = format!(
+            "{}.{}.{}.{}:1",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(62)
+        );
+        assert!(
+            parse_hub_host_port(&long_host)
+                .expect_err("host over 253 bytes")
+                .contains("too long"),
+            "{long_host}"
+        );
+        for raw in ["fd7a::1", "::1", "fd7a::1:45850"] {
+            let err = parse_hub_host_port(raw).expect_err(raw);
+            assert!(
+                err.contains(r#"bracket IPv6 addresses, e.g. "[fd7a::1]:45850""#),
+                "{raw:?}: {err}"
+            );
+        }
+        for raw in ["hub:0", "hub:65536", "hub:999999"] {
+            let err = parse_hub_host_port(raw).expect_err(raw);
+            assert!(err.contains("range"), "{raw:?}: {err}");
+        }
+        for raw in ["hub:abc", "hub:12a", "hub:-1", "hub:+1", "hub:１２"] {
+            let err = parse_hub_host_port(raw).expect_err(raw);
+            assert!(err.contains("numeric"), "{raw:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn hub_node_addr_requires_a_port_and_returns_normalized_host_port() {
+        let missing = r#"missing a port; expected "host:port" with port 1..=65535 (e.g. "hub.tailnet.ts.net:9877")"#;
+        for raw in ["hub.tailnet.ts.net", "[fd7a::1]"] {
+            assert_eq!(
+                validate_hub_node_addr(raw),
+                Err(missing.to_string()),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            validate_hub_node_addr("hub.tailnet.ts.net:9877"),
+            Ok("hub.tailnet.ts.net:9877".to_string())
+        );
+        assert_eq!(
+            validate_hub_node_addr("my_hub:9877"),
+            Ok("my_hub:9877".to_string())
+        );
+        assert_eq!(
+            validate_hub_node_addr("[fd7a:0::1]:45850"),
+            Ok("[fd7a::1]:45850".to_string())
+        );
+        assert!(
+            validate_hub_node_addr("http://hub:9877")
+                .expect_err("scheme must be rejected")
+                .contains("scheme")
+        );
+        assert!(
+            validate_hub_node_addr("hub:0")
+                .expect_err("port 0 must be rejected")
+                .contains("range")
+        );
+        assert!(
+            validate_hub_node_addr("hub\":9877")
+                .expect_err("host quote must be rejected")
+                .contains("invalid character")
+        );
+    }
+
+    #[test]
+    fn from_hub_config_validates_and_normalizes_hub_addr() {
+        let hub_key = InstallKey::generate();
+        let mut cfg = HubConfig {
+            addr: Some("[fd7a:0::1]:45850".to_string()),
+            public_key: Some(hub_key.public_key_b64()),
+            noise_public_key: Some(hub_key.noise_keypair().public_key_b64()),
+            fingerprint: None,
+            auto_connect: false,
+        };
+        let resolved = HubClientConfig::from_hub_config(&cfg).expect("valid hub config");
+        assert_eq!(resolved.addr, "[fd7a::1]:45850");
+
+        for bad in [
+            "hub.tailnet.ts.net",
+            "http://hub:9877",
+            "hub:0",
+            "fd7a::1",
+            "hub\":9877",
+            "a\\b:9877",
+            "..:9877",
+        ] {
+            cfg.addr = Some(bad.to_string());
+            let err = HubClientConfig::from_hub_config(&cfg).expect_err(bad);
+            assert!(
+                err.starts_with(&format!("hub.addr = {bad:?} is invalid; ")),
+                "{bad:?}: {err}"
+            );
+        }
+        cfg.addr = Some("   ".to_string());
+        assert_eq!(
+            HubClientConfig::from_hub_config(&cfg),
+            Err(
+                "hub.addr = \"   \" is invalid; must not contain whitespace or control characters"
+                    .to_string()
+            )
+        );
+        cfg.addr = Some(String::new());
+        assert_eq!(
+            HubClientConfig::from_hub_config(&cfg),
+            Err("hub.addr = \"\" is invalid; must not be empty".to_string())
+        );
+        cfg.addr = None;
+        assert_eq!(
+            HubClientConfig::from_hub_config(&cfg),
+            Err("hub.addr is not configured".to_string())
+        );
+    }
+
+    #[test]
+    fn accepted_hub_hosts_yield_parseable_hub_toml() {
+        #[derive(serde::Deserialize)]
+        struct ConfigRoot {
+            hub: HubConfig,
+        }
+
+        let hub_key = InstallKey::generate();
+        let noise_public_key = hub_key.noise_keypair().public_key_b64();
+        let fingerprint = hub_key.fingerprint();
+        for host in [
+            "hub.tailnet.ts.net",
+            "hub-1.tailnet.ts.net",
+            "my_hub",
+            "localhost",
+            "127.0.0.1",
+            "[fd7a::1]",
+        ] {
+            let addr = validate_hub_node_addr(&format!("{host}:9877"))
+                .unwrap_or_else(|err| panic!("{host}: {err}"));
+            let block = format!(
+                "[hub]\naddr = \"{addr}\"\npublic_key = \"{}\"\nnoise_public_key = \"{noise_public_key}\"\nfingerprint = \"{fingerprint}\"",
+                hub_key.public_key_b64(),
+            );
+            let parsed: ConfigRoot =
+                toml::from_str(&block).unwrap_or_else(|err| panic!("{host}: {block}: {err}"));
+            assert_eq!(parsed.hub.addr.as_deref(), Some(addr.as_str()), "{host}");
+            assert!(
+                parsed.hub.validate().is_empty(),
+                "{host}: {:?}",
+                parsed.hub.validate()
+            );
         }
     }
 

@@ -1110,11 +1110,26 @@ callers address every route by `hub_session_id` (read it from `/api/sessions`),
 and node-local `session_id` values are not accepted as route identifiers.
 
 Each `hrdr` session connects **outbound** to the hub over TCP + mutual Noise IK
-with a pinned hub `InstallKey` configured under `[hub]` in `config.toml` (as
-printed by `hrdr hub` on startup), and verifies Ed25519 signatures on every
-inbound `Origin::User` command. Enable per session with
+with a pinned hub `InstallKey` configured under `[hub]` in `config.toml`. On
+startup `hrdr hub` prints a `[hub]` block with `addr` set to the advertised
+address (a concrete `host:port`, or the `<hub-host-or-ip>:<port>` placeholder on
+an unspecified bind with no advertise address), `public_key`,
+`noise_public_key`, and `fingerprint`; paste it into `config.toml` on each node,
+filling in the placeholder if one is printed. The node verifies Ed25519
+signatures on every inbound `Origin::User` command. Enable per session with
 `/remote-control [on|off|status]` or `--remote-control` (or
 `auto_connect = true` under `[hub]`).
+
+The advertised node address comes from `--advertise-addr <HOST[:PORT]>` (or
+`$HRDR_HUB_ADVERTISE_ADDR`), where the port defaults to the bound `--listen`
+port (handy with `--listen ...:0`). When `--advertise-addr` is omitted, a
+concrete bound address is advertised as-is, a loopback bind prints a note that
+only local nodes can reach it, and an unspecified bind (`0.0.0.0` or `::`)
+prints a `<hub-host-or-ip>:<port>` placeholder plus a warning to pass
+`--advertise-addr <HOST[:PORT]>` or set `$HRDR_HUB_ADVERTISE_ADDR` (for example
+a Tailscale MagicDNS name). The startup summary lists the bound node and
+HTTP/SSE addresses, the advertised address, the HTTP auth mode, and the pinned
+allowed-node count.
 
 Node authentication is **fail-closed**: the hub refuses every Noise IK node
 handshake unless the node's Noise static-key fingerprint is allowed. On each
@@ -1133,8 +1148,21 @@ non-loopback `--http-listen` address is refused unless you explicitly pass
 If you do pass `--allow-insecure-http`, the server prints a warning because the
 bearer token and API travel in cleartext; the token is shell-equivalent local
 control of connected sessions (it can drive prompts and shell escapes), and
-`--token` / `$HRDR_HUB_TOKEN` values must not be leaked or committed. When no
-token is configured, `hrdr hub` generates and prints one once at startup.
+configured tokens must not be leaked or committed. Token resolution order is
+`--token`, then `--token-file <PATH>`, then `$HRDR_HUB_TOKEN`, otherwise a
+random 32-byte hex token is generated for the run and printed once at startup
+(it is never persisted; set `HRDR_HUB_TOKEN` or pass `--token-file` to keep it
+across restarts). `--token` trims outer whitespace, rejects empty values and
+internal whitespace or control characters, and prints a warning because the
+value is exposed in process listings and shell history; prefer `--token-file` or
+`HRDR_HUB_TOKEN`. An explicit empty or whitespace-only `--token` is an error
+rather than falling back to `$HRDR_HUB_TOKEN` or a generated token.
+`--token-file` trims outer whitespace, rejects an empty path or empty file and
+internal whitespace or control characters, and conflicts with `--token` and
+`--tailscale-auth`. `$HRDR_HUB_TOKEN` trims outer whitespace, treats an empty
+value as unset, and rejects internal whitespace or control characters. Startup
+summaries and warnings name only the token source, never the configured token
+value.
 
 Tailscale header auth is loopback-only and requires an explicit user policy:
 `--tailscale-auth` must be paired with `--tailscale-user <LOGIN>` (exact login
@@ -1306,8 +1334,10 @@ Remote command semantics:
 - **Token warning:** the bearer token (and Tailscale identity) is
   shell-equivalent local control of connected sessions — remote `prompt` routes
   slash commands and `!command` shell escapes exactly like local input. Keep
-  `--token` / `$HRDR_HUB_TOKEN` out of logs, URLs, and commits, and prefer a
-  loopback listener behind a TLS reverse proxy.
+  configured tokens out of logs, URLs, process listings, and commits: prefer
+  `--token-file` or `$HRDR_HUB_TOKEN` over `--token`, keep a loopback listener
+  behind a TLS reverse proxy, and remember that a generated token is printed
+  only once at startup.
 
 ### Asking the user
 

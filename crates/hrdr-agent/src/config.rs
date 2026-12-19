@@ -459,11 +459,9 @@ impl HubConfig {
             errors.push("hub.noise_public_key is required when [hub] is configured".to_string());
         }
         if let Some(addr) = &self.addr
-            && (addr.trim().is_empty() || addr.chars().any(|c| c.is_whitespace() || c.is_control()))
+            && let Err(reason) = crate::hub::validate_hub_node_addr(addr)
         {
-            errors.push(format!(
-                "hub.addr = {addr:?} is invalid; expected \"host:port\" with no whitespace"
-            ));
+            errors.push(format!("hub.addr = {addr:?} is invalid; {reason}"));
         }
         let decoded_pk = match self.public_key.as_deref() {
             Some(raw) => match crate::messaging::peers::decode_ed25519_public_key(raw) {
@@ -3126,13 +3124,8 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
         let trimmed = v.trim();
         if trimmed.is_empty() {
             c.hub.addr = None;
-        } else if trimmed
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-        {
-            return Err("expected \"host:port\" with no whitespace".to_string());
         } else {
-            c.hub.addr = Some(trimmed.to_string());
+            c.hub.addr = Some(crate::hub::validate_hub_node_addr(trimmed)?);
         }
         Ok(())
     }),
@@ -5385,5 +5378,115 @@ bogus_key = true
         assert_eq!(agy.command, "/custom/bin/agy");
         let gemini = specs.iter().find(|s| s.name == "gemini-acp").unwrap();
         assert_eq!(gemini.command, "gemini");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_hub_config() -> HubConfig {
+        let key = crate::messaging::InstallKey::generate();
+        HubConfig {
+            addr: Some("hub.tailnet.ts.net:9877".to_string()),
+            public_key: Some(key.public_key_b64()),
+            noise_public_key: Some(key.noise_keypair().public_key_b64()),
+            fingerprint: None,
+            auto_connect: false,
+        }
+    }
+
+    #[test]
+    fn hub_config_validate_accepts_valid_hosts_ipv4_bracketed_ipv6_and_ports() {
+        let base = valid_hub_config();
+        for addr in [
+            "hub.tailnet.ts.net:9877",
+            "127.0.0.1:45850",
+            "[fd7a::1]:45850",
+            "[fd7a:0::1]:1",
+            "example.com:65535",
+        ] {
+            let cfg = HubConfig {
+                addr: Some(addr.to_string()),
+                ..base.clone()
+            };
+            assert!(cfg.validate().is_empty(), "{addr:?}: {:?}", cfg.validate());
+        }
+    }
+
+    #[test]
+    fn hub_config_validate_rejects_invalid_hub_addr_with_shared_reason() {
+        let base = valid_hub_config();
+        let missing_port = format!(
+            "hub.addr = {:?} is invalid; missing a port; expected \"host:port\" with port 1..=65535 (e.g. \"hub.tailnet.ts.net:9877\")",
+            "hub.tailnet.ts.net"
+        );
+        for (addr, needle) in [
+            ("", "must not be empty"),
+            ("   ", "whitespace"),
+            ("http://hub:9877", "scheme"),
+            ("hub:9877/api", "path"),
+            ("hub:9877?x=1", "path"),
+            ("hub:9877#frag", "path"),
+            ("user@hub:9877", "userinfo"),
+            ("hub :9877", "whitespace"),
+            ("hub:9877\n", "whitespace"),
+            ("fd7a::1:45850", "bracket IPv6 addresses"),
+            ("hub\":9877", "invalid character"),
+            ("a\\b:9877", "invalid character"),
+            ("%2f:9877", "invalid character"),
+            ("..:9877", "empty label"),
+            ("-:9877", "hyphen"),
+            ("hub.tailnet.ts.net", "missing a port"),
+            ("hub:0", "range"),
+            ("hub:65536", "range"),
+            ("hub:abc", "numeric"),
+        ] {
+            let cfg = HubConfig {
+                addr: Some(addr.to_string()),
+                ..base.clone()
+            };
+            let errors = cfg.validate();
+            assert_eq!(errors.len(), 1, "{addr:?}: {errors:?}");
+            let prefix = format!("hub.addr = {addr:?} is invalid; ");
+            assert!(errors[0].starts_with(&prefix), "{addr:?}: {}", errors[0]);
+            assert!(errors[0].contains(needle), "{addr:?}: {}", errors[0]);
+            if addr == "hub.tailnet.ts.net" {
+                assert_eq!(errors[0], missing_port);
+            }
+        }
+    }
+
+    #[test]
+    fn hrdr_hub_addr_env_uses_shared_validation_and_clears_on_empty() {
+        let (_, setter) = ENV_SETTERS
+            .iter()
+            .find(|(name, _)| *name == "HRDR_HUB_ADDR")
+            .expect("HRDR_HUB_ADDR registered in ENV_SETTERS");
+        let mut cfg = AgentConfig::default();
+        setter(&mut cfg, "  hub.tailnet.ts.net:9877  ").unwrap();
+        assert_eq!(cfg.hub.addr.as_deref(), Some("hub.tailnet.ts.net:9877"));
+
+        setter(&mut cfg, "[fd7a:0::1]:45850").unwrap();
+        assert_eq!(cfg.hub.addr.as_deref(), Some("[fd7a::1]:45850"));
+
+        for bad in [
+            "hub.tailnet.ts.net",
+            "http://hub:9877",
+            "fd7a::1:45850",
+            "hub:0",
+            "hub:abc",
+            "hub tailnet:9877",
+        ] {
+            assert!(setter(&mut cfg, bad).is_err(), "{bad:?} must be rejected");
+            assert_eq!(
+                cfg.hub.addr.as_deref(),
+                Some("[fd7a::1]:45850"),
+                "failed env update must not clobber the previous value"
+            );
+        }
+
+        setter(&mut cfg, "   ").unwrap();
+        assert_eq!(cfg.hub.addr, None);
     }
 }

@@ -8,7 +8,7 @@ pub use client::{
     HUB_CLIENT_ACK_QUEUE_CAPACITY, HUB_CLIENT_COMMAND_QUEUE_CAPACITY, HUB_HEARTBEAT_INTERVAL,
     HUB_IO_DEADLINE, HUB_RECONNECT_INITIAL_DELAY, HUB_RECONNECT_MAX_DELAY, HUB_REPLAY_CAPACITY,
     HUB_REPLAY_MAX_BYTES, HubClient, HubClientConfig, HubClientHandle, HubClientMetrics,
-    HubConnectionStatus, VerifiedHubCommand,
+    HubConnectionStatus, VerifiedHubCommand, parse_hub_host_port, validate_hub_node_addr,
 };
 pub use protocol::{
     HUB_EVENT_MAX_BYTES, HUB_EVENT_OPTION_MAX_BYTES, HUB_EVENT_OPTIONS_MAX,
