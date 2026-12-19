@@ -8081,7 +8081,7 @@ async fn agent_run_incomplete_stream_then_retry() {
 
 // ── (e) sub-agent transcript persistence ──────────────────────────────
 
-use super::{ChildDirCell, SteerTool, SubagentTool, TaskCancelTool, transcript_log};
+use super::{ChildDirCell, SubagentTool, TaskCancelTool, transcript_log};
 
 /// Build a `task` tool whose spawned sub-agents talk to `base_url` and
 /// whose transcripts land in `ts_dir`.
@@ -9033,7 +9033,7 @@ async fn a_steered_turn_persists_to_the_durable_transcript() {
 }
 
 /// **Slice 2's point.** A finished sub-agent is still addressable inside its
-/// retention window: `task_steer` is accepted, its waiting run starts another
+/// retention window: `session_message` is accepted, its waiting run starts another
 /// turn **on the same `Agent`**, and that turn's request carries the first
 /// turn's messages — the context is preserved, nothing is rehydrated.
 ///
@@ -9105,15 +9105,22 @@ async fn a_retained_sub_agent_takes_more_work_and_keeps_its_context() {
         "the report is out and the agent is still addressable"
     );
 
-    let steer = SteerTool {
+    let steer = crate::session_tools::SessionMessageTool {
         live: live.clone(),
+        caller: crate::session_tools::CallerRole::Main,
         max_attachment_bytes: None,
     };
     let out = steer
-        .execute(json!({"id": id, "prompt": "and now do more"}), &ctx)
+        .execute(
+            json!({"target": format!("task#{id}"), "message": "and now do more"}),
+            &ctx,
+        )
         .await
         .expect("a finished run inside its window is steerable");
-    assert_eq!(out, format!("Steered background task #{id}."));
+    assert_eq!(
+        out,
+        format!("Queued instruction for background task #{id}.")
+    );
 
     // The waiting run drains the prompt as the next turn's opening and runs it.
     let mut second = String::new();
@@ -9235,16 +9242,20 @@ async fn a_steer_before_the_parent_drains_keeps_the_first_stretch_report() {
 
     // The steer lands BEFORE the parent drains: with the report owed but not yet
     // read, this is the moment the answer used to be wiped.
-    let steer = SteerTool {
+    let steer = crate::session_tools::SessionMessageTool {
         live: live.clone(),
+        caller: crate::session_tools::CallerRole::Main,
         max_attachment_bytes: None,
     };
     assert_eq!(
         steer
-            .execute(json!({"id": id, "prompt": "and now do more"}), &parent.ctx)
+            .execute(
+                json!({"target": format!("task#{id}"), "message": "and now do more"}),
+                &parent.ctx
+            )
             .await
             .expect("a retained run is steerable inside its window"),
-        format!("Steered background task #{id}.")
+        format!("Queued instruction for background task #{id}.")
     );
 
     // Wait until the steered stretch is in flight — its request is the point by
@@ -9363,16 +9374,20 @@ async fn a_continuation_settling_before_the_drain_keeps_both_reports() {
     );
     let id = live.with(|v| v[0].bg_id.expect("a delegated run is named"));
 
-    let steer = SteerTool {
+    let steer = crate::session_tools::SessionMessageTool {
         live: live.clone(),
+        caller: crate::session_tools::CallerRole::Main,
         max_attachment_bytes: None,
     };
     assert_eq!(
         steer
-            .execute(json!({"id": id, "prompt": "and now do more"}), &parent.ctx)
+            .execute(
+                json!({"target": format!("task#{id}"), "message": "and now do more"}),
+                &parent.ctx
+            )
             .await
             .expect("a retained run is steerable inside its window"),
-        format!("Steered background task #{id}.")
+        format!("Queued instruction for background task #{id}.")
     );
 
     // The second stretch settles with nothing delivered in between: the row is
@@ -9626,16 +9641,20 @@ async fn cancelling_a_running_continuation_keeps_its_owed_report() {
     assert_eq!(await_background(&tool, ctx).await, "first report");
     let id = live.with(|v| v[0].bg_id.expect("a delegated run is named"));
 
-    let steer = SteerTool {
+    let steer = crate::session_tools::SessionMessageTool {
         live: live.clone(),
+        caller: crate::session_tools::CallerRole::Main,
         max_attachment_bytes: None,
     };
     assert_eq!(
         steer
-            .execute(json!({"id": id, "prompt": "and now do more"}), ctx)
+            .execute(
+                json!({"target": format!("task#{id}"), "message": "and now do more"}),
+                ctx
+            )
             .await
             .expect("a retained run is steerable inside its window"),
-        format!("Steered background task #{id}.")
+        format!("Queued instruction for background task #{id}.")
     );
     for _ in 0..1_000 {
         if second_started.load(Ordering::SeqCst) {
@@ -9818,7 +9837,7 @@ async fn a_run_released_mid_turn_still_closes_its_transcript() {
 /// again, would run beside a newly spawned one, which is exactly what the cap
 /// exists to prevent.
 ///
-/// The test holds the only write slot (cap 1) across a `task_steer`: the queued
+/// The test holds the only write slot (cap 1) across a `session_message`: the queued
 /// follow-up must not reach the model while it is held, and must run as soon as
 /// it is handed back.
 #[tokio::test]
@@ -9894,15 +9913,22 @@ async fn a_steered_write_sub_agent_waits_for_the_cap_before_its_turn() {
     }
     let held = held.expect("the settled run hands its write slot back");
 
-    let steer = SteerTool {
+    let steer = crate::session_tools::SessionMessageTool {
         live: live.clone(),
+        caller: crate::session_tools::CallerRole::Main,
         max_attachment_bytes: None,
     };
     let out = steer
-        .execute(json!({"id": id, "prompt": "and now do more"}), &ctx)
+        .execute(
+            json!({"target": format!("task#{id}"), "message": "and now do more"}),
+            &ctx,
+        )
         .await
         .expect("a retained run is steerable inside its window");
-    assert_eq!(out, format!("Steered background task #{id}."));
+    assert_eq!(
+        out,
+        format!("Queued instruction for background task #{id}.")
+    );
 
     // Queued, but it cannot run while the cap is spent: no second request
     // exists, and the agent is not running.
@@ -10031,16 +10057,20 @@ async fn a_continuation_waiting_for_the_cap_keeps_its_row_past_the_window() {
     }
     let held = held.expect("the settled run hands its write slot back");
 
-    let steer = SteerTool {
+    let steer = crate::session_tools::SessionMessageTool {
         live: live.clone(),
+        caller: crate::session_tools::CallerRole::Main,
         max_attachment_bytes: None,
     };
     assert_eq!(
         steer
-            .execute(json!({"id": id, "prompt": "and now do more"}), ctx)
+            .execute(
+                json!({"target": format!("task#{id}"), "message": "and now do more"}),
+                ctx
+            )
             .await
             .expect("a retained run is steerable inside its window"),
-        format!("Steered background task #{id}.")
+        format!("Queued instruction for background task #{id}.")
     );
 
     // The window closes while the continuation is still waiting for the slot.
@@ -10106,7 +10136,7 @@ async fn a_continuation_waiting_for_the_cap_keeps_its_row_past_the_window() {
 }
 
 /// The window is a window: once it closes the run is released, and the same
-/// `task_steer` is refused with the retention named — nothing is queued into a
+/// `session_message` is refused with the retention named — nothing is queued into a
 /// task that has left.
 #[tokio::test]
 async fn a_retained_sub_agent_is_released_when_its_window_closes() {
@@ -10165,12 +10195,16 @@ async fn a_retained_sub_agent_is_released_when_its_window_closes() {
         "the run stops waiting when its window closes"
     );
 
-    let steer = SteerTool {
+    let steer = crate::session_tools::SessionMessageTool {
         live: live.clone(),
+        caller: crate::session_tools::CallerRole::Main,
         max_attachment_bytes: None,
     };
     let err = steer
-        .execute(json!({"id": id, "prompt": "too late"}), &ctx)
+        .execute(
+            json!({"target": format!("task#{id}"), "message": "too late"}),
+            &ctx,
+        )
         .await
         .expect_err("a released run cannot be steered")
         .to_string();

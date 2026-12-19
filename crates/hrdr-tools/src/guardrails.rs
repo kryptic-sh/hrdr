@@ -472,6 +472,10 @@ const MAX_NESTED_PAYLOAD_BYTES: usize = 64 * 1024;
 /// `task_list` by name, and shelling out a tool that no longer exists produces
 /// `command not found` — which reads as a broken machine rather than as a tool it
 /// should not be shelling out at all. Both mistakes want the same correction.
+///
+/// `agent_steer` stays here as a removed historical name for the same reason:
+/// `session_message` with `target`: `task#<id>` replaced it, and a model still
+/// reaching for `agent_steer` needs the correction rather than a shell error.
 const TASK_TOOLS: &[&str] = &[
     "agent",
     "agent_steer",
@@ -501,14 +505,15 @@ const TRANSPARENT_PREFIXES: &[&str] =
 const TASK_TOOL_POLL_MSG: &str = "the `agent_*` / `task_*` names are hrdr tools, not shell commands — running one in a shell does \
      nothing. There is no way to poll a background task and no need for one: it delivers its \
      result and wakes you automatically when it finishes. (`task_output`, `task_list`, \
-     `task_transcript` and `task_revive` no longer exist at all — `agent`, `agent_steer`, \
-     `agent_cancel`, `agent_release` and `agent_peer_access` are the current family.) If you \
+     `task_transcript`, `task_revive` and `agent_steer` no longer exist at all — `agent`, \
+     `agent_cancel`, `agent_release` and `agent_peer_access` are the current family, and \
+     `session_message` with `target`: `task#<id>` gives a sub-agent more instructions.) If you \
      have nothing else to do until then, tell the user in one line what it is doing and end \
      your turn.";
 
 /// Whether `command` runs one of hrdr's `agent_*` / `task_*` tools as a program. Splits on
 /// UNQUOTED shell control operators (`| & ; ( )` and newlines) so a quoted or
-/// argument occurrence is not mistaken for a program call — `grep 'x&' agent_steer`
+/// argument occurrence is not mistaken for a program call — `grep 'x&' agent_cancel`
 /// (the `&` is inside quotes) and `cat task_list.md` (an argument) are both left
 /// alone — then compares each segment's leading program word (an exact match, so
 /// `task_output.sh` or `/usr/bin/task_output` are different programs) against the
@@ -1134,6 +1139,8 @@ mod tests {
         assert!(blocked(
             "task_output 1 2>&1 | grep -q done || task_output 1 2>&1 | grep -q finished || false"
         ));
+        // Removed historical name still recognized so a model reaching for it is
+        // corrected instead of getting a shell "command not found".
         assert!(blocked("agent_steer 2"));
         assert!(blocked("agent_cancel 1 && echo stopped"));
         assert!(blocked("agent_release 1"));

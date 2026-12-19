@@ -97,13 +97,11 @@ phase file says what is intended, in what order, and what is still open; the
   become `@path` mentions and attach on send; `read` returns
   PNG/JPEG/GIF/WebP/PDF results as provider-parseable attachments with
   modality/size/session handling
-- [19 — Message seam trust and coordination](19-message-seam.md) — planned —
-  unify model-to-model messaging (remove `agent_steer`; main↔main, main→own
-  sub-agent as user instruction, sub-agent→own main and siblings with verified
-  sender markers; sub-agents cannot message other sessions), give verified peer
-  messages a semi-trusted "trust but verify" framing while web search/fetch
-  stays fully untrusted, and prompt agents to reply proactively to peer
-  coordination messages
+- 19 — Message seam trust and coordination — shipped 2026-12-20 — trust tiers
+  and verified peer framing (`PeerKind`, `Origin::Orchestrator`,
+  `wrap_verified_peer`), role-aware `session_list`/`session_message` with
+  sub-agent→main delivery and idle wake, the old steer tool removed, and
+  capability-gated coordination guidance
 - [20 — Remote-control hub ready for real deployment](20-hub-remote.md) — in
   progress — PWA completion/tests (auth metadata, bearer/Tailscale UX, icons,
   static-shell service worker, offline selection/cursor) shipped 2026-12-20;

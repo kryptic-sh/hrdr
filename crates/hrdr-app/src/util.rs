@@ -117,7 +117,7 @@ pub fn expand_mentions(input: &str, cwd: &Path, unix_style_paths: bool) -> Strin
 ///
 /// The label block itself is rendered by
 /// [`hrdr_agent::Steer::with_labelled_attachments`] — the same call the main
-/// agent's own `task` / `task_steer` messages go through, so a sub-agent's
+/// agent's own `task` / `session_message` messages go through, so a sub-agent's
 /// message reads the same whoever sent it.
 #[derive(Debug, Clone, Default)]
 pub struct Outgoing {
@@ -178,7 +178,7 @@ impl Outgoing {
     /// attachments it names, together. `display` is what the user typed.
     ///
     /// The labelling is [`hrdr_agent::Steer::with_labelled_attachments`], the
-    /// one renderer of that block: the same call `task` and `task_steer` make
+    /// one renderer of that block: the same call `task` and `session_message` make
     /// for a message the main agent sends on the user's behalf. Nothing about
     /// the message a sub-agent receives may depend on which of the two sent it.
     pub fn into_steer(self, display: impl Into<String>) -> hrdr_agent::Steer {
@@ -1826,11 +1826,12 @@ mod tests {
     /// * the user's side is the real thing: `expand_mentions_tracked` on typed
     ///   input, then `into_steer`.
     /// * the model's side is `Steer::plain(prompt).with_labelled_attachments(…)`
-    ///   over `read_attach_media`, which is what `task` and `task_steer` do with
-    ///   their `prompt` and `attachments` arguments. That those tools do exactly
-    ///   this — and add nothing of their own — is pinned next to them, by
-    ///   `hrdr_agent`'s `a_steer_is_the_shared_builders_own_output`; their
-    ///   `SteerTool` is crate-private and cannot be driven from here.
+    ///   over `read_attach_media`, which is what `task` and `session_message`
+    ///   (own-sub-agent target) do with their `prompt`/`message` and
+    ///   `attachments` arguments. That those tools do exactly this — and add
+    ///   nothing of their own — is pinned next to them, by `hrdr_agent`'s
+    ///   `a_steer_is_the_shared_builders_own_output`; their public
+    ///   `SessionMessageTool` lives in hrdr-agent and cannot be driven from here.
     #[test]
     fn the_two_paths_build_the_same_message() {
         let dir = tempfile::tempdir().unwrap();

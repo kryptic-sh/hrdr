@@ -1503,6 +1503,9 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
                 .flatten();
     }
     let session_messaging = config.session_messaging;
+    let headless_model = config.model.model().to_string();
+    let headless_provider = Some(config.model.provider().to_string());
+    let headless_base_url = config.base_url.clone();
     let session_id = headless_messaging::session_id();
     // Point sub-agent transcripts at this run's session directory (matching the
     // TUI layout) regardless of whether IPC session messaging is enabled.
@@ -1575,7 +1578,39 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
         quiet,
     )
     .await;
+    let registry = agent.registry();
+    let sandbox_mode = agent.sandbox_policy().mode;
+    registry.register_headless_main(
+        mailbox.clone(),
+        headless_model,
+        headless_provider,
+        headless_base_url,
+        sandbox_mode,
+    );
+    if let Some(messaging) = &messaging {
+        // Headless runs wire local IPC session messaging only; `[[peers]]`
+        // remote discovery/outbox is set up by the interactive frontend.
+        registry.set_cross_session_messaging(Some(hrdr_agent::CrossSessionPeerContext {
+            messaging: messaging.view(),
+            peer_discovery: None,
+            remote: None,
+        }));
+    }
+    let main_wake = registry.main_wake();
+    let background_tasks = agent.background_tasks();
+    let main_notices = std::sync::Arc::new(std::sync::Mutex::new(
+        headless_messaging::MainNoticeSink::new(registry.clone()),
+    ));
+    let event_notices = std::sync::Arc::clone(&main_notices);
+    let recorder = registry.clone();
     let mut on_event = |ev| {
+        if matches!(ev, AgentEvent::PeerDelivered { .. }) {
+            // An accepted message's `PeerRelayed` notice is recorded before the
+            // turn delivers it, so emit it before the `PeerDelivered` event
+            // reaches the output (and before the turn ends).
+            drain_headless_notices(&event_notices, json, quiet);
+            recorder.record(hrdr_agent::MAIN_KEY, &ev);
+        }
         if json {
             println!("{}", event_json(&ev));
             let _ = std::io::stdout().flush();
@@ -1652,14 +1687,39 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
             _ => {}
         }
     };
-    // The prompt's turn, then one more per peer message it accepted (see
-    // `headless_messaging`): the command ends once that bounded queue drains.
+    // The prompt's turn, then any queued accepted peer or sub-agent message:
+    // the command ends once that bounded queue drains. Cross-session admission
+    // closes after the prompt's turn; same-session sub-agent ingress keeps the
+    // main mailbox (and `main_wake`) live while a background sub-agent runs.
     let mut result = agent.run(mailbox.clone(), &mut on_event).await;
-    if let Some(messaging) = &messaging {
-        while result.is_ok() && messaging.next_turn(&mailbox).await {
-            result = agent.run(mailbox.clone(), &mut on_event).await;
+    let mut messaging_closed = false;
+    loop {
+        drain_headless_notices(&main_notices, json, quiet);
+        if result.is_err() {
+            break;
         }
+        if !messaging_closed {
+            if let Some(messaging) = &messaging {
+                let _ = messaging.next_turn(&mailbox).await;
+            }
+            messaging_closed = true;
+        }
+        if !headless_messaging::main_has_deliverable_work(&mailbox, &background_tasks) {
+            headless_messaging::wait_for_main_work(
+                &mailbox,
+                &registry,
+                &background_tasks,
+                &main_wake,
+            )
+            .await;
+            drain_headless_notices(&main_notices, json, quiet);
+        }
+        if !headless_messaging::main_has_deliverable_work(&mailbox, &background_tasks) {
+            break;
+        }
+        result = agent.run(mailbox.clone(), &mut on_event).await;
     }
+    drain_headless_notices(&main_notices, json, quiet);
     if let Some(messaging) = messaging {
         let undelivered = messaging.finish().await;
         if undelivered > 0 && !quiet {
@@ -1688,6 +1748,40 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
         return Err(e);
     }
     Ok(())
+}
+
+fn drain_headless_notices(
+    sink: &std::sync::Mutex<headless_messaging::MainNoticeSink>,
+    json: bool,
+    quiet: bool,
+) {
+    let notices = sink
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .drain_notices();
+    emit_headless_main_notices(notices, json, quiet);
+}
+
+/// Print accepted-message notices for a headless run. `PeerRelayed` is
+/// recorded outside the turn's event stream on `MAIN_KEY` (so the turn never
+/// printed it); `PeerDelivered` already travelled through the turn's `on_event`
+/// sink (and was recorded there), so it is not printed twice.
+fn emit_headless_main_notices(notices: Vec<AgentEvent>, json: bool, quiet: bool) {
+    for event in notices {
+        if !matches!(event, AgentEvent::PeerRelayed { .. }) {
+            continue;
+        }
+        if json {
+            println!("{}", event_json(&event));
+            let _ = std::io::stdout().flush();
+        } else if !quiet && let AgentEvent::PeerRelayed { from, to, text } = &event {
+            chrome_line(
+                crossterm::style::Color::DarkGrey,
+                &sanitize_terminal_text(&format!("[peer DM {from} → {to}] {text}")),
+                "",
+            );
+        }
+    }
 }
 
 #[test]

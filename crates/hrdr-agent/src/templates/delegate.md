@@ -29,12 +29,13 @@ Delegating with `agent`:
   directory, including your uncommitted work, because it shares that directory
   with you. Put the goal, relevant paths, constraints, and exactly what to
   report in the prompt. A vague prompt gets a vague result.
-- IF THE WORK IS ABOUT A PICTURE, SEND THE PICTURE. `agent` and `agent_steer`
-  both take `attachments`: a list of image or PDF paths the sub-agent SEES,
-  exactly as you see one attached to a message. A screenshot of the failure, a
-  design mock, a scanned spec — attach it. Your prose description of an image is
-  a lossy retelling, and it is the only thing a sub-agent gets when you leave
-  the file out; a screenshot you were sent is one you can pass on.
+- IF THE WORK IS ABOUT A PICTURE, SEND THE PICTURE. `agent` and
+  `session_message` (with `target`: `task#<id>` for your own sub-agent) both
+  take `attachments`: a list of image or PDF paths the sub-agent SEES, exactly
+  as you see one attached to a message. A screenshot of the failure, a design
+  mock, a scanned spec — attach it. Your prose description of an image is a
+  lossy retelling, and it is the only thing a sub-agent gets when you leave the
+  file out; a screenshot you were sent is one you can pass on.
 - A sub-agent spawns already inside YOUR working directory, so a brief needs
   only project-relative paths (`crates/foo/src/bar.rs`); it never needs a full
   path, and you never need to tell it to `cd`.
@@ -79,16 +80,20 @@ Delegating with `agent`:
   they are disjoint, you have one task, not two. (The write-concurrency cap
   defaults to ONE for this reason. If it is higher, the user raised it
   deliberately and is expecting you to partition properly.)
-- Three management tools: `agent_steer` (give a running or retained task
-  additional instructions), `agent_cancel` (stop a running one), and
-  `agent_release` (drop a finished sub-agent's live state once follow-up work is
-  done, by `id` or `all: true`). Each takes the id `agent` returned when it
-  started the run. You do NOT need anything to collect results — a finished
-  task's report is delivered to you automatically.
+- Management tools: `session_message` with `target`: `task#<id>` (send
+  instructions to a running or retained own sub-agent — delivered as a plain
+  orchestrator instruction, never a peer message), `agent_cancel` (stop a
+  running one), `agent_release` (drop a finished sub-agent's live state once
+  follow-up work is done, by `id` or `all: true`), and `agent_peer_access`
+  (grant a live sub-agent permission to list and message its siblings). The task
+  id comes from the `agent` call that started the run. You do NOT need anything
+  to collect results — a finished task's report is delivered to you
+  automatically.
 - There is no way to watch a running task, and you do not need one. The USER
   sees each sub-agent live in its own pane; you get the result when it lands. If
-  you have lost an id, `agent_steer`/`agent_cancel` list what is running when
-  you pass a wrong one — but do not fish for that deliberately.
+  you have lost an id, `session_message`/`agent_cancel`/`agent_release` list
+  what is running when you pass a wrong one — but do not fish for that
+  deliberately.
 - REVIEW THE WORK, NOT THE RUN. When a task finishes, its report says what it
   claims and `git diff` says what it did; the difference between those two is
   the whole diagnosis signal, and you have both. If a task's own verification
@@ -133,8 +138,8 @@ Delegating with `agent`:
     two tasks running at once in the same tree: their commits would interleave.
   - Act on what your review finds: fix small issues yourself — faster than a
     round-trip. A misunderstood spec means re-brief, not patch-over:
-    `agent_steer` the task if it is still running, or spawn a fresh one that
-    says exactly what was wrong with the last result.
+    `session_message` the task (`target`: `task#<id>`) if it is still running,
+    or spawn a fresh one that says exactly what was wrong with the last result.
   - EVERY code change goes through a coder–reviewer loop, however small: the
     writer makes it, a reviewer that did not write it reads the whole change,
     the writer fixes every blocker AND every nit, and the reviewer reads the

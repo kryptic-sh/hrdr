@@ -50,6 +50,19 @@ pub enum Chat {
     /// the sender), then stream these payloads like [`Chat::Sse`] — so a test
     /// can act while a turn is provably mid-request.
     Gated(std::sync::mpsc::Receiver<()>, Vec<String>),
+    /// Answer only a chat request whose JSON body satisfies the predicate, leaving
+    /// the other scripted chats for the matching requests. Consumed once matched.
+    When {
+        matches: Box<dyn Fn(&str) -> bool + Send>,
+        lines: Vec<String>,
+    },
+    /// Like [`Chat::When`], but holds the matching request open until the test
+    /// sends on `release` (so the test can order side effects around it).
+    WhenGated {
+        matches: Box<dyn Fn(&str) -> bool + Send>,
+        release: std::sync::mpsc::Receiver<()>,
+        lines: Vec<String>,
+    },
 }
 
 /// A running mock endpoint. Dropping it stops the listener thread.
@@ -161,13 +174,33 @@ fn handle(mut stream: TcpStream, queue: &Mutex<VecDeque<Chat>>, chat_bodies: &Mu
 
     if path.contains("/chat/completions") {
         let end = (headers_end + content_len).min(buf.len());
-        chat_bodies
-            .lock()
-            .unwrap()
-            .push(String::from_utf8_lossy(&buf[headers_end..end]).into_owned());
-        let next = queue.lock().unwrap().pop_front();
+        let body_text = String::from_utf8_lossy(&buf[headers_end..end]).into_owned();
+        chat_bodies.lock().unwrap().push(body_text.clone());
+        let next = {
+            let mut q = queue.lock().unwrap();
+            let matched = q.iter().position(|chat| match chat {
+                Chat::When { matches, .. } | Chat::WhenGated { matches, .. } => matches(&body_text),
+                _ => false,
+            });
+            if let Some(pos) = matched {
+                q.remove(pos)
+            } else if let Some(pos) = q
+                .iter()
+                .position(|chat| !matches!(chat, Chat::When { .. } | Chat::WhenGated { .. }))
+            {
+                q.remove(pos)
+            } else {
+                None
+            }
+        };
         match next {
-            Some(Chat::Sse(lines)) => write_sse(&mut stream, &lines),
+            Some(Chat::When { lines, .. }) | Some(Chat::Sse(lines)) => {
+                write_sse(&mut stream, &lines)
+            }
+            Some(Chat::WhenGated { release, lines, .. }) => {
+                let _ = release.recv_timeout(std::time::Duration::from_secs(120));
+                write_sse(&mut stream, &lines);
+            }
             Some(Chat::Gated(release, lines)) => {
                 let _ = release.recv_timeout(std::time::Duration::from_secs(120));
                 write_sse(&mut stream, &lines);

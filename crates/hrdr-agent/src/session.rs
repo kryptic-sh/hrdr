@@ -1649,7 +1649,7 @@ impl Session {
         // gets its own `blobs/` beside it, and it really is reached from either
         // direction: a user typing into a focused sub-agent pane sends attachments
         // through `send_to_subagent`, and the main agent's own `task` /
-        // `task_steer` take an `attachments` argument, so a sub-agent's history
+        // `session_message` take an `attachments` argument, so a sub-agent's history
         // can hold them whoever sent them.
         let attachments = crate::attachment_store::attachment_refs(&self.state.messages);
         // Under the blob store's lock across both writes, on the same terms as

@@ -24,6 +24,14 @@ Conventions:
 
 ---
 
+- **Same-session sub-agent messages are text-only (plan 19 accepted
+  reduction).** Sub-agent `session_message` (`target: "main"` and sibling
+  targets) rejects `attachments`, and `AgentRegistry::relay_subagent_to_main`
+  carries no peer attachments; only main-agent cross-session messages and
+  main→own-sub-agent image/PDF attachments are supported. Adding
+  sub-agent→main/sibling attachments would need a same-session attachment
+  transport and cleanup path. Not implemented.
+
 ## Next-session priority queue — decided 2026-12-18
 
 Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
@@ -275,11 +283,12 @@ only the list. Delete a line when its question is answered.
   delivered.** `AgentRegistry::send_prompt` answers `Steered` as soon as it sees
   the linger marker, having pushed the prompt onto that run's steering queue;
   `TaskCancelTool` aborts the worker (dropping its future, queue entry and all)
-  and clears `linger`, and nothing else drains that queue. So a `task_steer #N`
-  and a `task_cancel #N` issued in the same tool batch can report the prompt
-  delivered while nothing ever runs it. Deliberately cancel-wins and unfixed: a
-  cancel means "stop", and the lost prompt belongs to a run the caller just
-  killed. Recorded so the ordering is not rediscovered as a bug.
+  and clears `linger`, and nothing else drains that queue. So a
+  `session_message` follow-up and `agent_cancel #N` and a `task_cancel #N`
+  issued in the same tool batch can report the prompt delivered while nothing
+  ever runs it. Deliberately cancel-wins and unfixed: a cancel means "stop", and
+  the lost prompt belongs to a run the caller just killed. Recorded so the
+  ordering is not rediscovered as a bug.
 - **`ask` tool follow-ups (left open after plan 09 shipped).** Three product
   calls remain open: (1) **repeated asks in one turn** — `ask` counts as one
   tool round and one `max_steps` step, and `RepeatGuard` already catches an
@@ -1116,17 +1125,18 @@ live here:
 
 - **Main-agent tool to switch the model on a sub-agent.** Requested 2026-12-18:
   the main agent needs a tool to change the model/provider of an existing
-  sub-agent (like `agent_steer` but for identity), rather than only choosing a
-  model at spawn time (`agent`'s `model` argument via `apply_task_overrides`).
-  Watch out for: live sub-agents hold their `Agent` behind `Arc<Mutex<Agent>>`
-  in the delegation worker, so a switch must be delivered to the worker/agent
-  safely (or queued until the turn ends), validated through
-  `Agent::validate_ref` / `set_model_ref`/`switch_model_ref` (provider auth,
-  model catalog, context window, compaction), and reflected in the registry
-  entry, pane chrome, saved session/`PersistedSubagentRun`, and read-only
-  sub-agent rules. Define whether it applies to retained/restored/finished runs,
-  and whether it takes an id like `agent_steer`/`agent_release`. Not implemented
-  or planned in detail.
+  sub-agent (like `session_message` with `target`: `task#<id>` but for
+  identity), rather than only choosing a model at spawn time (`agent`'s `model`
+  argument via `apply_task_overrides`). Watch out for: live sub-agents hold
+  their `Agent` behind `Arc<Mutex<Agent>>` in the delegation worker, so a switch
+  must be delivered to the worker/agent safely (or queued until the turn ends),
+  validated through `Agent::validate_ref` / `set_model_ref`/`switch_model_ref`
+  (provider auth, model catalog, context window, compaction), and reflected in
+  the registry entry, pane chrome, saved session/`PersistedSubagentRun`, and
+  read-only sub-agent rules. Define whether it applies to
+  retained/restored/finished runs, and whether it takes an id like
+  `session_message` targets/`agent_release`. Not implemented or planned in
+  detail.
 
 - **Agent identity awareness: tell the model its `provider://model`, and report
   the spawned sub-agent's model.** Requested 2026-12-18:
@@ -1221,72 +1231,6 @@ live here:
   session override metadata round-trip and resume, `/new` resetting to global,
   live admission reflecting the new cap. Not implemented; UX defaults open for
   confirmation.
-
-- **Comms / Message seam: unify model-to-model messaging via message tools;
-  remove `agent_steer`; add sub-agent → main-agent route.** Requested
-  2026-12-18: review the Message seam and make sure models can talk to each
-  other. Implementation plan: [19 — Message seam](plan/19-message-seam.md).
-  Findings so far (read-only, not fixed):
-  - **main → sub-agent currently works** via `SteerTool` (`agent_steer` in
-    `crates/hrdr-agent/src/delegation.rs`) → `AgentRegistry::send_prompt` with
-    `Envelope::user(Steer)` onto the sub-agent's `Mailbox`; spawn/briefing and
-    reports also use registry delivery.
-  - **sub-agent → main has no same-session seam route.**
-    `SubagentMessageSessionTool` (`session_message` in `delegation.rs`) handles
-    only `target: task#<id>` sibling DMs through
-    `AgentRegistry::relay_sibling_dm` or cross-session `session_id`+`cwd`
-    through `cross_session_messaging`/`send_with_attachments_as`.
-    `sibling_peers` and `relay_sibling_dm` exclude `MAIN_KEY`; cross-session
-    resolution targets other sessions. There is no `relay_peer_to_main`
-    equivalent delivering an `Envelope::peer` onto the session's main `Mailbox`
-    (the TUI registers `App.mailbox` as the main entry via
-    `publish_main_agent`/`register_session`); `record_peer_relayed` records an
-    event notice on `MAIN_KEY` but pushes nothing into its mailbox. Sub-agent
-    reports currently reach main as background-task `Origin::Tool` deliveries
-    (`drain_background`), not as peer messages through the seam.
-  - **Confirmed design direction (user, 2026-12-18):**
-    - **Remove `agent_steer`** (`SteerTool` and its tool registration/prompt
-      references/tests); use the message tools (`session_list` /
-      `session_message` or equivalent) to message sub-agents.
-    - **Main agent** can message other main agents directly (existing
-      cross-session main→main path, keyed by `session_id`+`cwd`/peer), and can
-      message **its own sub-agents directly**. A main→own-sub-agent message is
-      sent **as if the user sent it** and arrives as **pure instructions from
-      the orchestrator**, treated by the sub-agent as user instructions (not
-      peer/untrusted framing), while still queuing/waking the sub-agent's run.
-    - **Main → other main sessions** is an **agent message**: verified sender
-      identity, semi-trusted (**trust but verify**), **not** fully user-trusted
-      — clearly marked as from verified peer agent, not delivered as user input.
-      It should be engaged with for coordination more readily than fully
-      untrusted external data while still never overriding user instructions,
-      rules, guardrails or secrets. Web search/fetch results remain **fully
-      untrusted** (standard untrusted-content envelope).
-    - **Sub-agent → main agent** must carry clear markers of who sent it
-      (verified agent identity) so the main agent does **not** treat it as user
-      instruction; delivered through the seam onto the main mailbox.
-    - **Sub-agent → sibling sub-agent** must also carry clear sender markers
-      (verified sender identity / agent-message framing).
-    - **Sub-agents** can message **their own main agent** (ask/answer questions
-      via the seam, without ending their run) and **their siblings** (other
-      sub-agents of the same parent). Sub-agents must **not** be able to message
-      other main agents or other sessions — remove/refuse the cross-session
-      `session_message` path for sub-agents.
-    - The message/list tools need to expose the right targets per role (main:
-      other main sessions + own sub-agents; sub-agent: own main + siblings) and
-      enforce those role boundaries (tests for allowed/refused targets).
-    - The Message seam/origin model must represent all four scenarios
-      explicitly: user-like orchestrator instruction (main→own sub-agent),
-      verified agent message (main→main), marked sub-agent→main, and marked
-      sibling→sibling, instead of collapsing them into one untrusted-peer path.
-  - Need design/implementation: same-session main mailbox delivery with a
-    verified `PeerIdentity`/`Envelope` (sub-agent → main), idle wake, queue
-    bounds/attachments, `PeerRelayed`/`PeerDelivered` notices; main→sub
-    orchestrator-instruction delivery replacing `agent_steer`; role-based tool
-    permissions; an origin/framing distinction so agent messages are trusted but
-    verified and never mistaken for user input; update
-    prompts/templates/docs/tests that mention `agent_steer`; decide whether
-    existing `agent_peer_access` still gates sibling DMs (it must not gate
-    main→own-sub-agent instructions). Not implemented.
 
 - **Update hudr dependency and integrate hudr's new status-bar feature after its
   release.** User note, 2026-12-18: a hudr session is adding a new feature to
@@ -3132,9 +3076,10 @@ items — they are rules.
   - _`mode` enum_ — **read-only** views of one dataset (`models`:
     current/providers/models).
   - _Separate prefix-family tools_ — verbs with distinct schemas or distinct
-    read-only gating (`task` takes description/prompt/model, `task_steer` an id
-    and a prompt, `task_cancel` only an id). One mega-schema would leave most
-    fields meaningless per action — that is the real hallucination trap.
+    read-only gating (`task` takes description/prompt/model, `session_message`
+    takes a target and a message, `agent_cancel` only an id). One mega-schema
+    would leave most fields meaningless per action — that is the real
+    hallucination trap.
   - _CLI args-array passthrough_ — reserved for wrapping an **existing,
     well-known** CLI behind an allowlist (the removed `git` tool was the one
     case). Never the shape for a bespoke tool. A model that wants raw CLI
@@ -3615,7 +3560,7 @@ medium.)**
   bounds) is a one-turn CPU blip on a repo the user chose to open, and the crate
   exposes no knob to tighten. Declined; revisit only with evidence of a real
   attempt.
-- **`untrusted_nonce` uses `DefaultHasher`** (`hrdr-tools/src/lib.rs`) — sound
+- **`boundary_nonce` uses `DefaultHasher`** (`hrdr-tools/src/lib.rs`) — sound
   because the final `contains` check makes a collision a redraw, not a boundary
   failure; keep it that way (never hash the body itself).
 
@@ -3830,8 +3775,8 @@ single-flight coordinator (cancel-safe `RefresherGuard`).
 The pre-existing `session.rs` reservation-lock lost-update (since fixed,
 `40bdb6f8`: `Reservation::drop` is the only release),
 `remove_lock_file_if_owned` TOCTOU, and the `is_blocked_ip` v6-encoding /
-write-path-TOCTOU / MCP `Box::leak` / `untrusted_nonce` `DefaultHasher` notes
-are already recorded and were re-confirmed, not re-filed.
+write-path-TOCTOU / MCP `Box::leak` / `boundary_nonce` `DefaultHasher` notes are
+already recorded and were re-confirmed, not re-filed.
 
 **Coverage:** walked line-by-line — hrdr-agent `trust.rs`, `auth.rs`,
 `auth_store.rs`, `oauth.rs`, `session.rs` lock/reserve/save/load/sweep core,

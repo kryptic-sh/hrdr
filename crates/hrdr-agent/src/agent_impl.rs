@@ -171,13 +171,13 @@ impl Agent {
                 registry.clone(),
             );
             tools.register(Arc::new(subagent_tool));
-            // Three management tools, and only three: the ones the MODEL needs and
-            // nothing substitutes for. `task_steer` redirects a running or retained
-            // sub-agent on something the model just learned (the spec was wrong, a
-            // sibling's finding changed the brief); `task_cancel` stops one that
-            // became redundant; `task_release` drops a finished sub-agent's live
-            // state once follow-up work is done. `@agent` is the *user* steering —
-            // a different actor, not a replacement.
+            // Background management tools: `agent_cancel` stops a running
+            // sub-agent, `agent_release` drops a finished one's live state once
+            // follow-up work is done, and `agent_peer_access` grants sibling
+            // messaging. Instructions to a running or retained own sub-agent go
+            // through the shared `session_message` tool (`target`:
+            // `task#<id>`), not a separate steer tool; `@agent` is the *user*
+            // steering — a different actor, not a replacement.
             //
             // What used to be here answered questions nobody asked. `task_list` and
             // `task_output`: the user watches each sub-agent's own pane live, and the
@@ -189,10 +189,8 @@ impl Agent {
             // exactly a run whose context holds the wrong reasoning, and models anchor
             // on their own prior output — starting fresh with a better brief is
             // cheaper to reason about and likelier to work.
-            tools.register(Arc::new(SteerTool {
-                live: registry.clone(),
-                max_attachment_bytes: config.max_attachment_bytes,
-            }));
+            // Main-to-own-sub-agent instructions go through `session_message`
+            // (`target`: `task#<id>`), sharing the message tools both roles use.
             tools.register(Arc::new(TaskCancelTool {
                 bg_handles: Arc::clone(&bg_handles),
                 live: registry.clone(),
@@ -237,6 +235,22 @@ impl Agent {
         // this early because two things below depend on it: the tool set, and
         // whether the working tree's own instruction files are read at all.
         let sandbox_mode = crate::config::effective_sandbox(config.sandbox, config.read_only);
+        // Main agents get the role-aware message tools even without a frontend
+        // starting cross-session messaging: they can always reach their own
+        // sub-agents, and other sessions when the runtime is attached later.
+        // Jailed agents get no message tools; sub-agents get theirs registered
+        // when they are spawned, with the caller's registry key.
+        if !config.delegated && sandbox_mode != hrdr_tools::SandboxMode::Jail {
+            tools.register(Arc::new(crate::session_tools::SessionListTool {
+                live: registry.clone(),
+                caller: crate::session_tools::CallerRole::Main,
+            }));
+            tools.register(Arc::new(crate::session_tools::SessionMessageTool {
+                live: registry.clone(),
+                caller: crate::session_tools::CallerRole::Main,
+                max_attachment_bytes: config.max_attachment_bytes,
+            }));
+        }
         // **A jailed agent loads no instruction from the working tree.** Built-ins
         // plus the operator's own global config, nothing else. The trade that keeps
         // `AGENTS.md` loadable everywhere else — a project legitimately carries

@@ -1864,7 +1864,7 @@ impl AgentConfig {
     ///
     /// The live window is the ordinary sub-agent retention setting,
     /// [`retention_subagent_purge_after`](Self::retention_subagent_purge_after):
-    /// counted from the settle, so one more prompt (`task_steer`, or a message
+    /// counted from the settle, so one more prompt (`session_message`, or a message
     /// typed into its pane) runs another turn on the same agent instead of
     /// starting a fresh one. `None` or `0` disables the purge, which for a live
     /// run means **never release**: it stays steerable until the process ends.

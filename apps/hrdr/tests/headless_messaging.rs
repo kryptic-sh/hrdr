@@ -11,14 +11,35 @@ extern crate hrdr_test_support;
 
 mod common;
 
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{Chat, MockServer, stop_chunk, text_chunk, write_config};
+use common::{
+    Chat, MockServer, stop_chunk, text_chunk, tool_args_chunk, tool_calls_stop_chunk,
+    tool_start_chunk, write_config,
+};
 use hrdr_agent::messaging::{Messaging, SendStatus};
 use hrdr_tools::local_ipc::{SessionDescriptor, UserDirectory};
 
 const WAIT: Duration = Duration::from_secs(60);
+
+/// Returns `true` once `dir` contains a `.json` snapshot AND its matching-stem
+/// `.jsonl` transcript already carries the `"t":"end"` settle frame.
+fn has_settled_artifacts(dir: &Path) -> bool {
+    std::fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                return false;
+            }
+            let jsonl = path.with_extension("jsonl");
+            std::fs::read_to_string(&jsonl)
+                .ok()
+                .is_some_and(|raw| raw.contains("\"t\":\"end\""))
+        })
+    })
+}
 
 fn text(id: &str, reply: &str) -> Vec<String> {
     vec![text_chunk(id, reply), stop_chunk(id), "[DONE]".to_string()]
@@ -31,12 +52,34 @@ struct Run {
 }
 
 fn spawn_run(server: &MockServer, env: &[(&str, &str)]) -> Run {
+    spawn_run_args(server, env, &["run", "summarize the repository"], false)
+}
+
+fn spawn_run_args(
+    server: &MockServer,
+    env: &[(&str, &str)],
+    args: &[&str],
+    trusted_project: bool,
+) -> Run {
     let home = tempfile::tempdir().unwrap();
     write_config(home.path(), &server.base_url());
     let project = tempfile::tempdir().unwrap();
+    if trusted_project {
+        #[cfg(unix)]
+        let canonical =
+            std::fs::canonicalize(project.path()).unwrap_or_else(|_| project.path().to_path_buf());
+        #[cfg(not(unix))]
+        let canonical = project.path().to_path_buf();
+        std::fs::create_dir_all(home.path().join("hrdr")).unwrap();
+        std::fs::write(
+            home.path().join("hrdr").join("trusted-dirs"),
+            format!("{}\n", canonical.display()),
+        )
+        .expect("seed trusted-dirs");
+    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_hrdr"));
     command
-        .args(["run", "summarize the repository"])
+        .args(args)
         .current_dir(project.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -174,4 +217,447 @@ async fn a_headless_run_with_messaging_off_is_not_discoverable() {
     release.send(()).unwrap();
     assert!(finish(run).await.status.success());
     peer.close().await;
+}
+
+/// A delegated sub-agent's `session_message` to its own main agent wakes an
+/// idle headless run, is delivered into the model request with the verified
+/// sub-agent framing (not the external untrusted wrapper), and records the
+/// `PeerRelayed`/`PeerDelivered` notices even with cross-session messaging off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() {
+    let agent_call_args = serde_json::json!({
+        "agent": "explore",
+        "description": "worker",
+        "prompt": "SUBAGENT_WORKER_PROMPT"
+    })
+    .to_string();
+    let message_call_args = serde_json::json!({
+        "target": "main",
+        "message": "progress from worker"
+    })
+    .to_string();
+    let sse = |lines: Vec<String>| Chat::Sse(lines);
+    let server = MockServer::start(vec![
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn a worker")
+                    && !body.contains("Started background task")
+                    && !body.contains("progress from worker")
+            }),
+            lines: vec![
+                tool_start_chunk("m1", "call_agent", "agent"),
+                tool_args_chunk("m1", &agent_call_args),
+                tool_calls_stop_chunk("m1"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn a worker") && body.contains("progress from worker")
+            }),
+            lines: vec![
+                text_chunk("m3", "main handled worker progress"),
+                stop_chunk("m3"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn a worker")
+                    && body.contains("Started background task")
+                    && !body.contains("progress from worker")
+            }),
+            lines: vec![
+                text_chunk("m2", "main first turn done"),
+                stop_chunk("m2"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                !body.contains("spawn a worker")
+                    && body.contains("SUBAGENT_WORKER_PROMPT")
+                    && !body.contains("progress from worker")
+            }),
+            lines: vec![
+                tool_start_chunk("s1", "call_message", "session_message"),
+                tool_args_chunk("s1", &message_call_args),
+                tool_calls_stop_chunk("s1"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                !body.contains("spawn a worker")
+                    && body.contains("SUBAGENT_WORKER_PROMPT")
+                    && body.contains("progress from worker")
+            }),
+            lines: vec![
+                text_chunk("s2", "worker done"),
+                stop_chunk("s2"),
+                "[DONE]".to_string(),
+            ],
+        },
+        sse(vec![
+            text_chunk("x", "fallback"),
+            stop_chunk("x"),
+            "[DONE]".to_string(),
+        ]),
+    ]);
+
+    let run = spawn_run_args(
+        &server,
+        &[("HRDR_SESSION_MESSAGING", "0")],
+        &["run", "--json", "spawn a worker"],
+        true,
+    );
+    let output = finish(run).await;
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("main handled worker progress"),
+        "main processed the sub-agent message: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"type\":\"peer_relayed\"")
+            && stdout.contains("\"to\":\"main\"")
+            && stdout.contains("progress from worker"),
+        "PeerRelayed notice recorded/emitted: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"type\":\"peer\"") && stdout.contains("[Verified sub-agent message"),
+        "PeerDelivered recorded/emitted: {stdout}"
+    );
+    let bodies = server.chat_bodies();
+    let delivered = bodies
+        .iter()
+        .map(|body| body.to_string())
+        .find(|body| body.contains("[Verified sub-agent message"));
+    let delivered = delivered.unwrap_or_else(|| panic!("no verified subagent request: {bodies:?}"));
+    assert!(
+        delivered.contains("semi-trusted coordination input")
+            && delivered.contains("progress from worker")
+            && !delivered.contains("<untrusted-content-"),
+        "{delivered}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_subagent_normal_report_reaches_headless_main() {
+    let agent_args = serde_json::json!({
+        "agent": "explore",
+        "description": "reporter",
+        "prompt": "NORMAL_REPORT_TASK"
+    })
+    .to_string();
+    let server = MockServer::start(vec![
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn a reporter")
+                    && !body.contains("Started background task")
+                    && !body.contains("normal worker report")
+            }),
+            lines: vec![
+                tool_start_chunk("m1", "call_agent", "agent"),
+                tool_args_chunk("m1", &agent_args),
+                tool_calls_stop_chunk("m1"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn a reporter") && body.contains("normal worker report")
+            }),
+            lines: vec![
+                text_chunk("m3", "main handled normal report"),
+                stop_chunk("m3"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn a reporter")
+                    && body.contains("Started background task")
+                    && !body.contains("normal worker report")
+            }),
+            lines: vec![
+                text_chunk("m2", "main first turn done"),
+                stop_chunk("m2"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                !body.contains("spawn a reporter") && body.contains("NORMAL_REPORT_TASK")
+            }),
+            lines: vec![
+                text_chunk("s1", "normal worker report"),
+                stop_chunk("s1"),
+                "[DONE]".to_string(),
+            ],
+        },
+    ]);
+
+    let run = spawn_run_args(
+        &server,
+        &[("HRDR_SESSION_MESSAGING", "0")],
+        &["run", "--json", "spawn a reporter"],
+        true,
+    );
+    let output = finish(run).await;
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("main handled normal report"),
+        "headless main must run a drain turn for the owed sub-agent report: {stdout}"
+    );
+    let bodies = server.chat_bodies();
+    let delivered_report = bodies.iter().any(|body| {
+        let body = body.to_string();
+        body.contains("spawn a reporter") && body.contains("normal worker report")
+    });
+    assert!(
+        delivered_report,
+        "the main model request must carry the sub-agent's normal report: {bodies:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retained_subagent_followup_runs_before_headless_exit_and_delivers_progress_and_report() {
+    let agent_args = serde_json::json!({
+        "agent": "explore",
+        "description": "retained worker",
+        "prompt": "RETAINED_WORKER_TASK"
+    })
+    .to_string();
+    let followup_args = serde_json::json!({
+        "target": "task#1",
+        "message": "follow up work"
+    })
+    .to_string();
+    let progress_args = serde_json::json!({
+        "target": "main",
+        "message": "follow-up progress"
+    })
+    .to_string();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let server = MockServer::start(vec![
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn retained worker")
+                    && !body.contains("Started background task")
+                    && !body.contains("follow up work")
+            }),
+            lines: vec![
+                tool_start_chunk("m1", "call_agent", "agent"),
+                tool_args_chunk("m1", &agent_args),
+                tool_calls_stop_chunk("m1"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::WhenGated {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn retained worker")
+                    && body.contains("Started background task")
+                    && !body.contains("follow up work")
+            }),
+            release: release_rx,
+            lines: vec![
+                tool_start_chunk("m2", "call_followup", "session_message"),
+                tool_args_chunk("m2", &followup_args),
+                tool_calls_stop_chunk("m2"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn retained worker") && body.contains("follow-up final report")
+            }),
+            lines: vec![
+                text_chunk("m5", "main handled final follow-up report"),
+                stop_chunk("m5"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn retained worker") && body.contains("follow-up progress")
+            }),
+            lines: vec![
+                text_chunk("m4", "main handled follow-up progress"),
+                stop_chunk("m4"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("spawn retained worker") && body.contains("follow up work")
+            }),
+            lines: vec![
+                text_chunk("m3", "main after followup tool"),
+                stop_chunk("m3"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                !body.contains("spawn retained worker")
+                    && body.contains("RETAINED_WORKER_TASK")
+                    && !body.contains("follow up work")
+            }),
+            lines: vec![
+                text_chunk("s1", "worker first report"),
+                stop_chunk("s1"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                !body.contains("spawn retained worker")
+                    && body.contains("RETAINED_WORKER_TASK")
+                    && body.contains("follow up work")
+                    && !body.contains("follow-up progress")
+            }),
+            lines: vec![
+                tool_start_chunk("s2", "call_progress", "session_message"),
+                tool_args_chunk("s2", &progress_args),
+                tool_calls_stop_chunk("s2"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                !body.contains("spawn retained worker")
+                    && body.contains("RETAINED_WORKER_TASK")
+                    && body.contains("follow-up progress")
+            }),
+            lines: vec![
+                text_chunk("s3", "follow-up final report"),
+                stop_chunk("s3"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|_| true),
+            lines: vec![
+                text_chunk("x", "UNROUTED_REQUEST"),
+                stop_chunk("x"),
+                "[DONE]".to_string(),
+            ],
+        },
+    ]);
+
+    let run = spawn_run_args(
+        &server,
+        &[("HRDR_SESSION_MESSAGING", "0")],
+        &["run", "--json", "spawn retained worker"],
+        true,
+    );
+    // Wait until the worker has made its first request and main is sitting in
+    // its gated post-tool request, then wait for the worker's settled transcript
+    // and snapshot artifacts — proving it reached retention (running=false,
+    // linger armed) — before releasing main's follow-up.
+    let pid = run.child.id();
+    let session_id = format!("run-{pid}");
+    #[cfg(unix)]
+    let cwd = std::fs::canonicalize(run._project.path())
+        .unwrap_or_else(|_| run._project.path().to_path_buf());
+    #[cfg(not(unix))]
+    let cwd = run._project.path().to_path_buf();
+    let rel = hrdr_agent::child_transcript_dir(&cwd.display().to_string(), &session_id)
+        .strip_prefix(hrdr_agent::sessions_dir())
+        .expect("child_transcript_dir nests under sessions_dir")
+        .to_path_buf();
+    let subagent_dir = run._home.path().join("hrdr").join("sessions").join(&rel);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let bodies = server.chat_bodies();
+        let worker_seen = bodies.iter().any(|body| {
+            let body = body.to_string();
+            body.contains("RETAINED_WORKER_TASK")
+                && !body.contains("spawn retained worker")
+                && !body.contains("follow up work")
+        });
+        let main_post_tool = bodies.iter().any(|body| {
+            let body = body.to_string();
+            body.contains("spawn retained worker")
+                && body.contains("Started background task")
+                && !body.contains("follow up work")
+        });
+        if worker_seen && main_post_tool {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for worker/main"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let settle_deadline = Instant::now() + WAIT;
+    while !has_settled_artifacts(&subagent_dir) {
+        assert!(
+            Instant::now() < settle_deadline,
+            "timed out waiting for retained worker to settle in {}",
+            subagent_dir.display()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    release_tx.send(()).unwrap();
+
+    let output = finish(run).await;
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("UNROUTED_REQUEST"),
+        "all model requests must take a scripted route: {stdout}"
+    );
+    assert!(
+        stdout.contains("main handled final follow-up report"),
+        "headless main must receive the follow-up's final report: {stdout}"
+    );
+    let relayed = stdout
+        .find("\"type\":\"peer_relayed\"")
+        .expect("PeerRelayed notice emitted");
+    let delivered = stdout
+        .find("\"type\":\"peer\"")
+        .expect("PeerDelivered event emitted");
+    assert!(
+        relayed < delivered,
+        "PeerRelayed must precede PeerDelivered: {stdout}"
+    );
+
+    let bodies = server.chat_bodies();
+    let has = |needle_a: &str, needle_b: &str| {
+        bodies.iter().any(|body| {
+            let body = body.to_string();
+            body.contains(needle_a) && body.contains(needle_b)
+        })
+    };
+    assert!(
+        has("RETAINED_WORKER_TASK", "follow up work"),
+        "the retained worker ran the queued follow-up: {bodies:?}"
+    );
+    assert!(
+        has("spawn retained worker", "follow-up progress"),
+        "main received the follow-up progress message: {bodies:?}"
+    );
+    assert!(
+        has("spawn retained worker", "follow-up final report"),
+        "main received the follow-up final report: {bodies:?}"
+    );
 }

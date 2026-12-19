@@ -835,15 +835,16 @@ says so and ends its turn, and the delivered result wakes it.
 A finished sub-agent is **not gone yet**: for its configured retention window —
 `retention_subagent_purge_after`, seven days by default, with `0` meaning it is
 never released — counted from the moment it settles, not from when you read its
-report, it stays addressable, so `agent_steer` — or a message typed into its
-pane — runs another turn on the _same_ agent, with the context it already built
-instead of a cold start. That is the way to send follow-up work to a reviewer
-that has read the change, or to ask the explorer that found the file one more
-question. Once the window closes the run is released (its agent dropped, its row
-pruned like a finished command's), and an `agent_steer` to it says so; spawn a
-fresh `agent` for anything after that. A report is delivered the moment the run
-settles — the window never delays it, and a continuation still waiting for a
-sub-agent slot keeps its row past the window so its own report is not lost.
+report, it stays addressable, so `session_message` with `target: "task#<id>"` —
+or a message typed into its pane — runs another turn on the _same_ agent, with
+the context it already built instead of a cold start. That is the way to send
+follow-up work to a reviewer that has read the change, or to ask the explorer
+that found the file one more question. Once the window closes the run is
+released (its agent dropped, its row pruned like a finished command's), and a
+`session_message` to it says so; spawn a fresh `agent` for anything after that.
+A report is delivered the moment the run settles — the window never delays it,
+and a continuation still waiting for a sub-agent slot keeps its row past the
+window so its own report is not lost.
 
 Six **built-in agents** ship out of the box, selected with the `agent` tool's
 `agent` argument:
@@ -1085,10 +1086,14 @@ file / 20 MiB total), and across harnesses (`hrdr`, Claude Code, Codex, and
 antigravity `agy`) via `hrdr __peer mcp` / `list` / `send` / `drain`.
 
 Agents list peers with `session_list` and send messages (and optional
-`attachments`) with `session_message`. Headless `hrdr run` sessions register
-while their turn runs so peers can steer them mid-task. Every inbound peer
-message is verified and framed as untrusted peer input — never treated as human
-input or allowed to approve guardrails.
+`attachments`) with `session_message`: a main agent can reach its own sub-agents
+(plain orchestrator instruction) and other main sessions, while a sub-agent can
+message its own main agent and (with `agent_peer_access`) its siblings. Headless
+`hrdr run` sessions register for local IPC while their turn runs so peers can
+message them mid-task (remote `[[peers]]` transport is TUI-side). Verified peer
+messages are framed with their verified-agent-message marker and
+trust-but-verify wording — never treated as human input or allowed to approve
+guardrails; external tool/web content stays on the fully untrusted wrapper.
 
 Turn local messaging off with `session_messaging = false` in config or
 `$HRDR_SESSION_MESSAGING=0`, or scope local discovery with `$HRDR_IPC_DIR`. See

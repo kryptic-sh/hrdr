@@ -102,7 +102,12 @@ pub mod acp;
 pub mod hub;
 pub mod messaging;
 pub mod seam;
-pub use seam::{Address, AgentId, Envelope, InProcess, Mailbox, Origin, Transport};
+pub use seam::{Address, AgentId, Envelope, InProcess, Mailbox, Origin, PeerKind, Transport};
+pub mod session_tools;
+pub use session_tools::{
+    CallerRole, MessagingView, SessionListTool, SessionMessageTool, format_send_status,
+    resolve_target, resolve_target_optional, running, send_remote_text, send_remote_text_as,
+};
 mod peer;
 pub use peer::{PeerAttachment, PeerIdentity, PeerMessage};
 mod compaction;
@@ -127,8 +132,8 @@ pub(crate) use delegation::{
     resolve_child_dir,
 };
 pub(crate) use delegation::{
-    BgHandles, SteerTool, SubagentSlots, SubagentTool, TaskCancelTool, TaskPeerAccessTool,
-    TaskReleaseTool, bg_handles, subagent_base_config,
+    BgHandles, SubagentSlots, SubagentTool, TaskCancelTool, TaskPeerAccessTool, TaskReleaseTool,
+    bg_handles, subagent_base_config,
 };
 pub use delegation::{
     builtin_subagent_profiles, config_for_agent_profile, in_git_repo, list_provider_models,
@@ -5053,6 +5058,18 @@ mod tests {
         tools.register(std::sync::Arc::new(super::skills::SkillTool {
             skills: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }));
+        let messaging_live = super::AgentRegistry::new();
+        tools.register(std::sync::Arc::new(super::session_tools::SessionListTool {
+            live: messaging_live.clone(),
+            caller: super::session_tools::CallerRole::Main,
+        }));
+        tools.register(std::sync::Arc::new(
+            super::session_tools::SessionMessageTool {
+                live: messaging_live,
+                caller: super::session_tools::CallerRole::Main,
+                max_attachment_bytes: None,
+            },
+        ));
         let skills = vec![super::Skill {
             name: "pdf-fill".to_string(),
             description: "fill in a PDF form".to_string(),
@@ -5137,6 +5154,8 @@ mod tests {
             // describing how to do exactly those
             "write_main",
             "committing_main",
+            // the message seam: trust tiers, role targets and proactive coordination
+            "messaging",
             // names + one-liners of what `command` can load: project-scoped, so
             // above the persona and out of the volatile tail
             SECTION_COMMANDS,
@@ -6145,7 +6164,7 @@ mod tests {
     }
 
     /// A sub-agent's (`BackgroundKind::Task`) delivered report carries the
-    /// retention reminder naming `task_steer` and `task_release`, while a
+    /// retention reminder naming `session_message`/`agent_release`, while a
     /// command's (`BackgroundKind::Command`) and cron's (`BackgroundKind::Cron`)
     /// reports do not.
     #[tokio::test]
@@ -6203,7 +6222,9 @@ mod tests {
             .expect("cron report was delivered");
 
         assert!(
-            task_msg.contains("agent_release") && task_msg.contains("agent_steer"),
+            task_msg.contains("agent_release")
+                && task_msg.contains("session_message")
+                && task_msg.contains("task#<id>"),
             "sub-agent report carries the retention note: {task_msg}"
         );
         assert!(

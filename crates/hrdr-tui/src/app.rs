@@ -384,6 +384,9 @@ pub(crate) enum TurnMsg {
     ),
     /// A peer message arrived; the loop iteration this wakes delivers it.
     PeerReady,
+    /// A same-session sub-agent message reached the main mailbox; the loop
+    /// iteration this wakes delivers it like `PeerReady`.
+    MainMessageReady,
     /// A verified `Origin::User` command received from the remote-control hub.
     HubCommand(hrdr_agent::hub::VerifiedHubCommand),
     /// The hub command acknowledgement has been flushed; finish a deferred
@@ -1329,7 +1332,6 @@ impl App {
             .with_peer_listen_addr(cfg.peer_listen_addr.as_deref());
         let session_name = session_name::shared();
         let mut agent = Agent::new(config)?;
-        messaging.register_tools(&mut agent);
         session_name::register_tools(
             &mut agent,
             session_name.clone(),
@@ -1357,6 +1359,19 @@ impl App {
         let project_instructions = agent.project_instructions();
         let (tx, rx) = mpsc::channel(TUI_EVENT_CAP);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let main_wake = registry.main_wake();
+            let wake_tx = tx.clone();
+            handle.spawn(async move {
+                loop {
+                    let notified = main_wake.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    notified.await;
+                    if wake_tx.send(TurnMsg::MainMessageReady).await.is_err() {
+                        break;
+                    }
+                }
+            });
             let pending = Arc::clone(&pending_asks);
             let arrived = Arc::clone(&ask_arrived);
             let tx = tx.clone();
@@ -3475,7 +3490,7 @@ impl App {
     /// `AgentRegistry::send_prompt`. All the frontend does here is show what was
     /// said, and say where the events should be surfaced.
     ///
-    /// The rule it gets is the one `task_steer` gets: **a sub-agent that has
+    /// The rule it gets is the one `session_message` gets: **a sub-agent that has
     /// finished is steerable until its retention window closes**, because the run
     /// that holds its context is still waiting for one more prompt. After that the
     /// run is released and the message is refused — the pane is then reading a run
@@ -3576,7 +3591,7 @@ impl App {
                     // settled with no wait left behind it, and a window it was never
                     // steerable in explains nothing. The end — and the window it
                     // quotes, when one closed the run — comes from one read, so this
-                    // toast and `task_steer`'s refusal cannot name different ends for
+                    // toast and `session_message`'s refusal cannot name different ends for
                     // the same state.
                     match self.registry.decline_reason(key) {
                         Some(hrdr_agent::DeclineReason::NothingWaiting) => self.system(
@@ -5028,7 +5043,7 @@ impl App {
             TurnMsg::MessagingRefreshed(runtime, published, provisional, result) => {
                 self.on_messaging_refreshed(runtime, published, provisional, result);
             }
-            TurnMsg::PeerReady | TurnMsg::MessagingRetry => {}
+            TurnMsg::PeerReady | TurnMsg::MainMessageReady | TurnMsg::MessagingRetry => {}
             TurnMsg::FileIndex(cwd, files) => {
                 self.file_index = files;
                 self.bump_completion_generation();

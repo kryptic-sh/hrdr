@@ -6,7 +6,7 @@
 //! is answered. An idle agent is woken by one; a busy agent's run loop drains
 //! the mailbox before each request, the way it does every other message.
 
-use super::messaging_tools::{MessageSessionTool, RemoteMessaging, SessionsTool};
+use super::messaging_tools::RemoteMessaging;
 use super::*;
 
 fn trace_origin() -> std::time::Instant {
@@ -239,24 +239,9 @@ impl MessagingState {
         self
     }
 
-    /// Give the agent the tools that list and message other sessions. Only the
-    /// interactive main agent gets them (see `Agent::register_tool`).
-    pub(crate) fn register_tools(&self, agent: &mut Agent) {
-        if !self.enabled {
-            return;
-        }
-        agent.register_tool(Arc::new(SessionsTool {
-            view: self.slot.subscribe(),
-            peer_discovery: self.peer_discovery.clone(),
-        }));
-        agent.register_tool(Arc::new(MessageSessionTool {
-            view: self.slot.subscribe(),
-            remote: self.remote_messaging.clone(),
-        }));
-    }
-
-    /// Build the cross-session messaging context shared with granted sub-agents
-    /// through [`hrdr_agent::AgentRegistry::set_cross_session_messaging`].
+    /// Build the cross-session messaging context shared with the main agent's
+    /// messaging tools and granted sub-agents through
+    /// [`hrdr_agent::AgentRegistry::set_cross_session_messaging`].
     pub(crate) fn cross_session_context(&self) -> Option<hrdr_agent::CrossSessionPeerContext> {
         self.enabled.then(|| hrdr_agent::CrossSessionPeerContext {
             messaging: self.slot.subscribe(),
@@ -351,9 +336,9 @@ impl App {
                 ));
                 true
             }
-            TurnMsg::PeerReady => {
+            TurnMsg::PeerReady | TurnMsg::MainMessageReady => {
                 self.messaging.trace_next_delivery = true;
-                trace_wake("run_loop wake PeerReady");
+                trace_wake("run_loop wake PeerReady/MainMessageReady");
                 true
             }
             TurnMsg::MessagingRetry => {
@@ -471,7 +456,6 @@ impl App {
         // the registry's main entry holds — so a peer message lands on the same
         // queue a typed one does.
         let mailbox = self.mailbox.clone();
-        let registry = self.registry.clone();
         tokio::spawn(async move {
             let Published { id, name, cwd } = wanted.clone();
             let result = async {
@@ -479,7 +463,6 @@ impl App {
                 let runtime =
                     hrdr_agent::messaging::Messaging::start(directory, id, name, cwd, mailbox)
                         .await?;
-                runtime.set_registry(registry);
                 Ok::<_, std::io::Error>(runtime)
             }
             .await;
@@ -665,7 +648,13 @@ impl App {
         previous.runtime.stop_accepting();
         let undelivered = self
             .mailbox
-            .take_all(|envelope| envelope.from.is_peer())
+            .take_all(|envelope| {
+                matches!(
+                    &envelope.from,
+                    hrdr_agent::Origin::Peer(_, kind)
+                        if *kind != hrdr_agent::PeerKind::SubagentToMain
+                )
+            })
             .len();
         let tx = self.tx.clone();
         tokio::spawn(async move {
@@ -768,7 +757,7 @@ impl App {
             if !envelope.is_session_rename() {
                 continue;
             }
-            let hrdr_agent::Origin::Peer(sender) = &envelope.from else {
+            let hrdr_agent::Origin::Peer(sender, _) = &envelope.from else {
                 continue;
             };
             let Ok(payload) = serde_json::from_str::<serde_json::Value>(&envelope.body.sent) else {
@@ -855,12 +844,6 @@ impl App {
             }
             return;
         }
-        if self.messaging.active.is_none() {
-            if trace {
-                trace_wake("maybe_deliver_peer no_active");
-            }
-            return;
-        }
         let running = self.running() || self.turn_handle.is_some();
         if running {
             if trace {
@@ -874,7 +857,7 @@ impl App {
         }
         // The runtime put the message on the mailbox already, so there is
         // nothing to move: the queued peer envelope only has to wake the agent.
-        let Some((_, body)) = self.mailbox.first_peer() else {
+        let Some((_, _, body)) = self.mailbox.first_peer() else {
             if trace {
                 trace_wake(format_args!(
                     "maybe_deliver_peer no_peer_pending pending={pending} running={running}"
