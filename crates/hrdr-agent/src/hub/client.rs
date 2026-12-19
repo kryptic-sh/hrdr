@@ -162,6 +162,34 @@ struct AckEnvelope {
     flushed: Option<oneshot::Sender<()>>,
 }
 
+/// Connection-level events reported by the reader task to the main loop.
+enum ReaderEvent {
+    /// The hub accepted our registration; reset reconnect attempt and backoff.
+    Accepted,
+    /// The link ended (rejection or I/O error); reconnect with this reason.
+    Ended(String),
+}
+
+/// Drain already-queued reader events after a local write error so a pending
+/// registration rejection reason (or acceptance) is not lost behind the error.
+fn drain_reader_events(
+    rx: &mut mpsc::Receiver<ReaderEvent>,
+    attempt: &mut u32,
+    backoff: &mut Duration,
+) -> Option<String> {
+    loop {
+        match rx.try_recv() {
+            Ok(ReaderEvent::Accepted) => {
+                *attempt = 0;
+                *backoff = HUB_RECONNECT_INITIAL_DELAY;
+            }
+            Ok(ReaderEvent::Ended(reason)) => return Some(reason),
+            Err(mpsc::error::TryRecvError::Empty)
+            | Err(mpsc::error::TryRecvError::Disconnected) => return None,
+        }
+    }
+}
+
 /// A hub command whose Ed25519 signature, pinned hub fingerprint, timestamp,
 /// `session_id`, and `request_id` uniqueness have all been verified.
 ///
@@ -571,7 +599,9 @@ async fn run_client_loop(
 
         let (mut reader, mut writer) = noise_stream.into_split();
 
-        // Send initial registration + all currently retained outbox events.
+        // Send initial registration. The reader is spawned before any retained
+        // outbox is flushed so an early `RegisterRejected` is observed even
+        // when the outbox is non-empty instead of being lost to a write error.
         let initial_reg = shared.registration.lock().unwrap().clone();
         if let Err(err) = write_hub_frame(
             &mut writer,
@@ -587,25 +617,11 @@ async fn run_client_loop(
         }
         let mut last_sent_registration = Some(initial_reg);
         let mut last_sent_seq = 0u64;
-        let mut outbox_dirty = match flush_outbox(&mut writer, &shared, &mut last_sent_seq).await {
-            Ok(has_more) => has_more,
-            Err(err) => {
-                note_reconnect(&shared, &mut attempt, err);
-                sleep(backoff).await;
-                backoff = (backoff.saturating_mul(2)).min(HUB_RECONNECT_MAX_DELAY);
-                continue;
-            }
-        };
-
-        // Connection established and registered.
-        attempt = 0;
-        backoff = HUB_RECONNECT_INITIAL_DELAY;
-        *shared.status.lock().unwrap() = HubConnectionStatus::Connected;
 
         // Spawn dedicated reader task so `read_hub_frame_unbounded` is never
         // cancelled mid-frame by outbound writes or heartbeats.
         let (ack_tx, mut ack_rx) = mpsc::channel::<AckEnvelope>(HUB_CLIENT_ACK_QUEUE_CAPACITY);
-        let (reader_done_tx, mut reader_done_rx) = tokio::sync::oneshot::channel::<String>();
+        let (reader_event_tx, mut reader_event_rx) = mpsc::channel::<ReaderEvent>(2);
         let reader_shared = Arc::clone(&shared);
         let expected_fp = config.hub_fingerprint.clone();
         let reader_cmd_tx = cmd_tx.clone();
@@ -615,105 +631,136 @@ async fn run_client_loop(
         let reader_dedupe = Arc::clone(&dedupe_mutex);
 
         let mut reader_guard = AbortTaskOnDrop(Some(tokio::spawn(async move {
+            let mut accepted = false;
             loop {
                 let frame = match read_hub_frame_unbounded(&mut reader).await {
                     Ok(f) => f,
                     Err(err) => {
-                        let _ = reader_done_tx.send(err.to_string());
+                        let _ = reader_event_tx
+                            .send(ReaderEvent::Ended(err.to_string()))
+                            .await;
                         break;
                     }
                 };
-                if let HubFrame::Command(signed) = frame {
-                    let req_id = signed.request_id.clone();
-                    let current_session = reader_shared
-                        .registration
-                        .lock()
-                        .unwrap()
-                        .session_id
-                        .clone();
-                    let verification = signed
-                        .verify(&expected_fp, DEFAULT_CLOCK_SKEW_SECS)
-                        .map_err(|e| e.to_string())
-                        .and_then(|()| {
-                            if signed.session_id != current_session {
-                                Err(format!(
-                                    "session_id mismatch: expected {current_session}, got {}",
-                                    signed.session_id
-                                ))
-                            } else {
-                                Ok(())
+                match frame {
+                    HubFrame::RegisterAccepted => {
+                        if !accepted {
+                            accepted = true;
+                            if reader_event_tx.send(ReaderEvent::Accepted).await.is_err() {
+                                break;
                             }
-                        });
-
-                    match verification {
-                        Ok(()) => {
-                            let now = Instant::now();
-                            let is_dup = {
-                                let mut guard = reader_dedupe.lock().unwrap();
-                                if guard.contains(&signed.request_id, now) {
-                                    true
+                        }
+                    }
+                    HubFrame::RegisterRejected { reason } => {
+                        let _ = reader_event_tx.send(ReaderEvent::Ended(reason)).await;
+                        break;
+                    }
+                    HubFrame::Command(signed) => {
+                        let req_id = signed.request_id.clone();
+                        let current_session = reader_shared
+                            .registration
+                            .lock()
+                            .unwrap()
+                            .session_id
+                            .clone();
+                        let verification = signed
+                            .verify(&expected_fp, DEFAULT_CLOCK_SKEW_SECS)
+                            .map_err(|e| e.to_string())
+                            .and_then(|()| {
+                                if signed.session_id != current_session {
+                                    Err(format!(
+                                        "session_id mismatch: expected {current_session}, got {}",
+                                        signed.session_id
+                                    ))
                                 } else {
-                                    guard.record(signed.request_id.clone(), now);
-                                    false
+                                    Ok(())
                                 }
-                            };
-                            if is_dup {
+                            });
+
+                        match verification {
+                            Ok(()) => {
+                                let now = Instant::now();
+                                let is_dup = {
+                                    let mut guard = reader_dedupe.lock().unwrap();
+                                    if guard.contains(&signed.request_id, now) {
+                                        true
+                                    } else {
+                                        guard.record(signed.request_id.clone(), now);
+                                        false
+                                    }
+                                };
+                                if is_dup {
+                                    let _ = ack_tx.try_send(AckEnvelope {
+                                        frame: HubFrame::CommandAck {
+                                            request_id: req_id,
+                                            ok: false,
+                                            error: Some("duplicate request_id".to_string()),
+                                        },
+                                        flushed: None,
+                                    });
+                                } else {
+                                    let command = VerifiedHubCommand {
+                                        request_id: signed.request_id,
+                                        ts: signed.ts,
+                                        session_id: signed.session_id,
+                                        command: signed.command,
+                                        ack: Some(ack_tx.clone()),
+                                    };
+                                    match reader_cmd_tx.try_send(command) {
+                                        Ok(()) => {}
+                                        Err(mpsc::error::TrySendError::Full(command)) => {
+                                            command.ack(
+                                                false,
+                                                Some("session command queue is full".to_string()),
+                                            );
+                                        }
+                                        Err(mpsc::error::TrySendError::Closed(command)) => {
+                                            drop(command);
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
                                 let _ = ack_tx.try_send(AckEnvelope {
                                     frame: HubFrame::CommandAck {
                                         request_id: req_id,
                                         ok: false,
-                                        error: Some("duplicate request_id".to_string()),
+                                        error: Some(err),
                                     },
                                     flushed: None,
                                 });
-                            } else {
-                                let command = VerifiedHubCommand {
-                                    request_id: signed.request_id,
-                                    ts: signed.ts,
-                                    session_id: signed.session_id,
-                                    command: signed.command,
-                                    ack: Some(ack_tx.clone()),
-                                };
-                                match reader_cmd_tx.try_send(command) {
-                                    Ok(()) => {}
-                                    Err(mpsc::error::TrySendError::Full(command)) => {
-                                        command.ack(
-                                            false,
-                                            Some("session command queue is full".to_string()),
-                                        );
-                                    }
-                                    Err(mpsc::error::TrySendError::Closed(command)) => {
-                                        drop(command);
-                                    }
-                                }
                             }
                         }
-                        Err(err) => {
-                            let _ = ack_tx.try_send(AckEnvelope {
-                                frame: HubFrame::CommandAck {
-                                    request_id: req_id,
-                                    ok: false,
-                                    error: Some(err),
-                                },
-                                flushed: None,
-                            });
-                        }
                     }
+                    HubFrame::Register(_)
+                    | HubFrame::Heartbeat { .. }
+                    | HubFrame::Event(_)
+                    | HubFrame::CommandAck { .. } => {}
                 }
             }
         })));
 
+        // Connection established; `Connected` and the attempt/backoff reset
+        // happen only when the hub's `RegisterAccepted` frame confirms the
+        // registration succeeded.
         let mut heartbeat = interval(HUB_HEARTBEAT_INTERVAL);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // First tick fires immediately; skip it since we just sent Register.
         heartbeat.tick().await;
+        let mut outbox_dirty = true;
 
         let disconnect_reason: Option<String> = loop {
             tokio::select! {
                 biased;
-                res = &mut reader_done_rx => {
-                    break Some(res.unwrap_or_else(|_| "hub reader closed".to_string()));
-                }
+                event = reader_event_rx.recv() => match event {
+                    Some(ReaderEvent::Accepted) => {
+                        attempt = 0;
+                        backoff = HUB_RECONNECT_INITIAL_DELAY;
+                        *shared.status.lock().unwrap() = HubConnectionStatus::Connected;
+                    }
+                    Some(ReaderEvent::Ended(reason)) => break Some(reason),
+                    None => break Some("hub reader closed".to_string()),
+                },
                 ack = ack_rx.recv() => {
                     let Some(ack) = ack else {
                         break Some("ack channel closed".to_string());
@@ -724,7 +771,12 @@ async fn run_client_loop(
                                 let _ = flushed.send(());
                             }
                         }
-                        Err(err) => break Some(err.to_string()),
+                        Err(err) => {
+                            break Some(
+                                drain_reader_events(&mut reader_event_rx, &mut attempt, &mut backoff)
+                                    .unwrap_or_else(|| err.to_string()),
+                            );
+                        }
                     }
                 }
                 _ = heartbeat.tick() => {
@@ -738,7 +790,10 @@ async fn run_client_loop(
                         ts: unix_now_secs(),
                     };
                     if let Err(err) = write_hub_frame(&mut writer, &hb, HUB_IO_DEADLINE).await {
-                        break Some(err.to_string());
+                        break Some(
+                            drain_reader_events(&mut reader_event_rx, &mut attempt, &mut backoff)
+                                .unwrap_or_else(|| err.to_string()),
+                        );
                     }
                 }
                 _ = async {
@@ -757,13 +812,25 @@ async fn run_client_loop(
                         )
                         .await
                         {
-                            break Some(err.to_string());
+                            break Some(
+                                drain_reader_events(
+                                    &mut reader_event_rx,
+                                    &mut attempt,
+                                    &mut backoff,
+                                )
+                                .unwrap_or_else(|| err.to_string()),
+                            );
                         }
                         last_sent_registration = Some(reg);
                     }
                     match flush_outbox(&mut writer, &shared, &mut last_sent_seq).await {
                         Ok(has_more) => outbox_dirty = has_more,
-                        Err(err) => break Some(err),
+                        Err(err) => {
+                            break Some(
+                                drain_reader_events(&mut reader_event_rx, &mut attempt, &mut backoff)
+                                    .unwrap_or(err),
+                            );
+                        }
                     }
                 }
                 changed = revision_rx.changed() => {
@@ -876,6 +943,13 @@ mod tests {
         }
     }
 
+    async fn accept_registration(stream: &mut crate::hub::protocol::HubNoiseStream) {
+        stream
+            .write_frame(&HubFrame::RegisterAccepted, Duration::from_secs(5))
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn hub_client_connects_over_noise_ik_streams_events_and_dedupes_signed_commands() {
         let hub_key = InstallKey::generate();
@@ -908,6 +982,7 @@ mod tests {
                 }
                 other => panic!("expected Register frame, got {other:?}"),
             }
+            accept_registration(&mut stream).await;
 
             // 2. Receive streamed TextDelta event.
             let ev_frame = stream.read_frame(Duration::from_secs(5)).await.unwrap();
@@ -1068,6 +1143,7 @@ mod tests {
             .unwrap();
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
 
             let first = SignedHubCommand::new_signed(
                 &hub_key,
@@ -1189,6 +1265,7 @@ mod tests {
             .unwrap();
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
             let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
                 panic!("expected Event frame");
@@ -1306,6 +1383,332 @@ mod tests {
         .await
         .expect("invalid registration should be reported without connecting");
         assert_eq!(handle.metrics().reconnect_attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn hub_client_reports_register_rejection_reason_with_increasing_backoff() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let reason = "hub connected session cap reached (max 1)".to_string();
+        let server_reason = reason.clone();
+        let (connect_times_tx, mut connect_times_rx) = mpsc::unbounded_channel::<Instant>();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (sock, _) = listener.accept().await.unwrap();
+                let _ = connect_times_tx.send(Instant::now());
+                let (mut stream, _) = noise_accept_node(
+                    sock,
+                    &hub_key.noise_keypair(),
+                    |k| *k == expected_node_noise,
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+                let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+                assert!(matches!(reg, HubFrame::Register(_)));
+                stream
+                    .write_frame(
+                        &HubFrame::RegisterRejected {
+                            reason: server_reason.clone(),
+                        },
+                        Duration::from_secs(5),
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-rejected"));
+        let mut times = Vec::new();
+        timeout(Duration::from_secs(8), async {
+            while times.len() < 3 {
+                times.push(
+                    connect_times_rx
+                        .recv()
+                        .await
+                        .expect("server records each connection"),
+                );
+            }
+        })
+        .await
+        .expect("three rejected connections should occur");
+
+        timeout(Duration::from_secs(3), async {
+            loop {
+                if let HubConnectionStatus::Reconnecting {
+                    attempt,
+                    last_error,
+                } = handle.status()
+                    && attempt == 3
+                    && last_error.contains(&reason)
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("consecutive rejections must increment attempt and keep the reason");
+        server.await.unwrap();
+        let first_delay = times[1].saturating_duration_since(times[0]);
+        let second_delay = times[2].saturating_duration_since(times[1]);
+        assert!(
+            first_delay >= Duration::from_millis(800),
+            "first rejection backoff too short: {first_delay:?}"
+        );
+        assert!(
+            second_delay >= Duration::from_millis(1700),
+            "second rejection backoff must grow: {second_delay:?}"
+        );
+        assert!(
+            second_delay > first_delay,
+            "reconnect delays must increase: {first_delay:?} then {second_delay:?}"
+        );
+        assert!(
+            second_delay <= HUB_RECONNECT_MAX_DELAY + Duration::from_secs(1),
+            "reconnect delay must stay bounded: {second_delay:?}"
+        );
+        assert_eq!(handle.metrics().reconnect_attempts, 3);
+        drop(handle);
+    }
+
+    #[tokio::test]
+    async fn hub_client_with_nonempty_outbox_surfaces_register_rejection_reason() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let reason = "hub connected session cap reached (max 1)".to_string();
+
+        let handle = HubClient::start(
+            node_key,
+            config,
+            sample_registration("sess-outbox-rejected"),
+        );
+        // The client task has not completed the Noise IK handshake yet, so this
+        // event is in the outbox before `Register` is sent.
+        handle.send_event(HubEvent::TextDelta {
+            text: "queued before rejection".to_string(),
+        });
+        assert_eq!(handle.metrics().outbox_events, 1);
+
+        let server_reason = reason.clone();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            stream
+                .write_frame(
+                    &HubFrame::RegisterRejected {
+                        reason: server_reason,
+                    },
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+            // Drain following outbox frames before closing, as the hub does, so
+            // the rejection frame is delivered instead of lost to a TCP reset.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let wait = (deadline - now).min(Duration::from_millis(200));
+                match timeout(wait, stream.read_frame(Duration::from_secs(1))).await {
+                    Ok(Ok(_)) => {}
+                    _ => break,
+                }
+            }
+        });
+
+        timeout(Duration::from_secs(3), async {
+            loop {
+                if let HubConnectionStatus::Reconnecting {
+                    attempt,
+                    last_error,
+                } = handle.status()
+                    && attempt == 1
+                    && last_error.contains(&reason)
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("non-empty outbox must not lose the register rejection reason");
+        let _ = timeout(Duration::from_secs(2), server).await;
+        let metrics = handle.metrics();
+        assert_eq!(metrics.reconnect_attempts, 1);
+        assert_eq!(metrics.outbox_events, 1);
+        drop(handle);
+    }
+
+    #[tokio::test]
+    async fn hub_client_acceptance_resets_attempt_and_backoff_before_next_rejection() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let reason = "hub connected session cap reached (max 1)".to_string();
+        let server_reason = reason.clone();
+        let (connect_tx, mut connect_rx) = mpsc::channel::<Instant>(3);
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+
+        let server = tokio::spawn(async move {
+            // Connection 1: reject.
+            let (sock, _) = listener.accept().await.unwrap();
+            connect_tx.send(Instant::now()).await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            stream
+                .write_frame(
+                    &HubFrame::RegisterRejected {
+                        reason: server_reason.clone(),
+                    },
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+            drop(stream);
+
+            // Connection 2: accept, then reject (resets attempt/backoff before
+            // the second rejection).
+            let (sock, _) = listener.accept().await.unwrap();
+            connect_tx.send(Instant::now()).await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            stream
+                .write_frame(&HubFrame::RegisterAccepted, Duration::from_secs(5))
+                .await
+                .unwrap();
+            stream
+                .write_frame(
+                    &HubFrame::RegisterRejected {
+                        reason: server_reason,
+                    },
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+            drop(stream);
+
+            // Connection 3: accept and hold so the client settles Connected.
+            let (sock, _) = listener.accept().await.unwrap();
+            connect_tx.send(Instant::now()).await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            stream
+                .write_frame(&HubFrame::RegisterAccepted, Duration::from_secs(5))
+                .await
+                .unwrap();
+            let _ = release_rx.await;
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-reset-backoff"));
+        let first_connect = timeout(Duration::from_secs(3), connect_rx.recv())
+            .await
+            .expect("first connection")
+            .expect("connection time");
+        let second_connect = timeout(Duration::from_secs(3), connect_rx.recv())
+            .await
+            .expect("second connection")
+            .expect("connection time");
+        timeout(Duration::from_secs(3), async {
+            loop {
+                let metrics = handle.metrics();
+                if metrics.reconnect_attempts == 2
+                    && let HubConnectionStatus::Reconnecting {
+                        attempt,
+                        last_error,
+                    } = handle.status()
+                    && attempt == 1
+                    && last_error.contains(&reason)
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("acceptance must reset attempt before the next rejection");
+        let third_connect = timeout(Duration::from_secs(3), connect_rx.recv())
+            .await
+            .expect("third connection")
+            .expect("connection time");
+        timeout(Duration::from_secs(3), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("third connection should be accepted");
+        assert_eq!(handle.metrics().reconnect_attempts, 2);
+
+        let first_delay = second_connect.saturating_duration_since(first_connect);
+        let second_delay = third_connect.saturating_duration_since(second_connect);
+        assert!(
+            first_delay >= Duration::from_millis(800),
+            "first rejection backoff too short: {first_delay:?}"
+        );
+        assert!(
+            second_delay >= Duration::from_millis(800),
+            "reset initial backoff too short: {second_delay:?}"
+        );
+        assert!(
+            second_delay < first_delay + Duration::from_millis(800),
+            "acceptance must reset backoff to the initial delay: {first_delay:?} then {second_delay:?}"
+        );
+        let _ = release_tx.send(());
+        timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server task within timeout")
+            .expect("server task");
+        drop(handle);
     }
 
     #[tokio::test]
@@ -1519,6 +1922,7 @@ mod tests {
             .unwrap();
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
             let HubFrame::Event(first) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
                 panic!("expected first Event");
@@ -1538,6 +1942,7 @@ mod tests {
             .unwrap();
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
             let HubFrame::Event(replayed) =
                 stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
@@ -1626,6 +2031,7 @@ mod tests {
             .unwrap();
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
             let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
                 panic!("expected Event frame");
@@ -1675,6 +2081,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (upload_tx, upload_rx) = oneshot::channel::<HubEventUpload>();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
 
         let server = tokio::spawn(async move {
             let (sock, _) = listener.accept().await.unwrap();
@@ -1688,6 +2096,7 @@ mod tests {
             .unwrap();
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
             drop(stream);
 
             let (sock, _) = listener.accept().await.unwrap();
@@ -1701,11 +2110,13 @@ mod tests {
             .unwrap();
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
             let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
                 panic!("expected later Event after poison skip");
             };
-            upload
+            let _ = upload_tx.send(upload);
+            let _ = release_rx.await;
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-poison"));
@@ -1747,10 +2158,10 @@ mod tests {
             text: "after-poison".to_string(),
         });
 
-        let upload = timeout(Duration::from_secs(10), server)
+        let upload = timeout(Duration::from_secs(10), upload_rx)
             .await
             .expect("reconnect and delivery within timeout")
-            .expect("server task");
+            .expect("server records upload");
         assert_eq!(upload.seq, 2);
         assert_eq!(
             upload.event,
@@ -1773,6 +2184,11 @@ mod tests {
         assert_eq!(metrics.outbox_events, 1, "poison event is removed");
         assert_eq!(metrics.reconnect_attempts, 1);
         assert_eq!(handle.status(), HubConnectionStatus::Connected);
+        let _ = release_tx.send(());
+        timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server task within timeout")
+            .expect("server task");
     }
 
     #[tokio::test]
@@ -1797,6 +2213,7 @@ mod tests {
             .unwrap();
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
             for i in 0..total {
                 let cmd = SignedHubCommand::new_signed(
                     &hub_key,
@@ -1896,6 +2313,7 @@ mod tests {
                 panic!("expected initial Register");
             };
             assert_eq!(initial.session_name, "demo");
+            accept_registration(&mut stream).await;
             let updated = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             let HubFrame::Register(updated) = updated else {
                 panic!("expected updated Register");
@@ -1957,6 +2375,7 @@ mod tests {
             .unwrap();
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
             let cmd = SignedHubCommand::new_signed(
                 &hub_key,
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

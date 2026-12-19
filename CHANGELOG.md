@@ -73,6 +73,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Bounded hub server memory, sessions, and command queues.** `HubServerConfig`
+  now carries `max_connected_sessions` (`DEFAULT_HUB_MAX_CONNECTED_SESSIONS`,
+  256), `replay_capacity` (`DEFAULT_HUB_REPLAY_CAPACITY`, 500), and
+  `replay_max_bytes` (`DEFAULT_HUB_REPLAY_MAX_BYTES`, 8 MiB), validated before
+  binding (rejecting zero caps or a byte cap below `HUB_EVENT_MAX_BYTES`). The
+  hub stores one serialized `StoredHubEvent` per event shared via `Arc` across
+  replay and every SSE subscriber instead of serializing per subscriber, evicts
+  oldest events on both replay count and byte caps, and skips a single event
+  over the byte cap. Node connections use a `HUB_NODE_COMMAND_QUEUE_CAPACITY`
+  (32) command channel: `try_send` full returns HTTP 503
+  `"session command queue full"` and closed/offline returns 409, while
+  `HUB_MAX_PENDING_ACKS` (256) rejects more pending commands with 503
+  `"too many pending commands"` and failed sends clean up their pending entry.
+  Session lookup, pending-ack admission, insertion, and the non-blocking command
+  send are atomic under the sessions -> pending-acks lock order, so a concurrent
+  disconnect rejects or fails the acknowledgement instead of leaving a leaked
+  pending entry to time out with 504; replay queues allocate lazily rather than
+  pre-sizing to the configured capacity. `HubServerHandle::metrics()` exposes a
+  `HubServerMetrics` snapshot (`events_accepted`, `events_duplicate`,
+  `events_truncated`, `events_missing_from_producer`, `replay_evicted`,
+  `sse_gap_notices`, `sse_reset_notices`, `node_idle_timeouts`,
+  `registrations_rejected`, `command_queue_rejections`,
+  `pending_ack_rejections`) without adding counters to unauthenticated
+  `/api/health`. Replay remains memory-only (no durable history).
+  (`crates/hrdr-agent`).
 - **Bounded node outbox, reconnect replay, and poison-event skipping.** The
   outbound hub client now keeps one bounded `ClientOutbox`
   (`HUB_REPLAY_CAPACITY` events, `HUB_REPLAY_MAX_BYTES` serialized bytes) with a
@@ -99,12 +124,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   even with JSON control-character escaping. Registration and upload metadata
   are bounded and validated (`session_id` 256, `session_name`/`machine` 1 KiB,
   `cwd` 4 KiB, `provider`/`model` 256 bytes; `producer_epoch` a bounded token up
-  to 128 bytes; upload `seq` in `1..=HUB_PRODUCER_SEQ_MAX`), and invalid
-  registrations close the node link so the client reconnects rather than
-  overwriting a record. Truncated strings end with `…[truncated]` counted inside
-  their cap and carry `truncated: true`; the node applies bounds before
-  enqueue/serialization and the hub reapplies them defensively in
-  `record_event`. (`crates/hrdr-agent`).
+  to 128 bytes; upload `seq` in `1..=HUB_PRODUCER_SEQ_MAX`), and invalid or
+  over-cap registrations receive `HubFrame::RegisterRejected` before the node
+  link closes so the client reconnects with normal backoff and surfaces the
+  reason instead of overwriting a record. Truncated strings end with
+  `…[truncated]` counted inside their cap and carry `truncated: true`; the node
+  applies bounds before enqueue/serialization and the hub reapplies them
+  defensively in `record_event`. (`crates/hrdr-agent`).
 - **Hub-assigned sequence, producer epochs, and SSE `Last-Event-ID` catch-up.**
   The hub assigns contiguous per-session log sequences to accepted events,
   deduplicates replayed `(producer_epoch, seq)` uploads across reconnects,
@@ -151,6 +177,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Hub registration rejections are explicit and capacity never evicts a
+  connected session.** Invalid metadata and registrations past
+  `max_connected_sessions` are rejected with
+  `HubFrame::RegisterRejected { reason }` before closing the link, and the hub
+  drains unread node data so the rejection frame is not lost to a reset.
+  Successful initial registrations receive `HubFrame::RegisterAccepted` (queued
+  before the session becomes command-dispatchable, so no command can be sent
+  ahead of acceptance), and the client reports `Connected` and resets its
+  reconnect attempt and backoff only after that acceptance, so consecutive
+  rejections grow the backoff instead of repeatedly reconnecting after the
+  initial delay. The client reader starts before any retained outbox flush,
+  preserving the rejection reason when the outbox is non-empty, and exposes it
+  in `HubConnectionStatus::Reconnecting` with normal backoff (no tight reconnect
+  loop). Skipped oversized events no longer advance truncated metrics or mutate
+  run state, and replay queues allocate lazily. Offline records are evicted
+  before the connected-session cap is enforced, and a connected session is never
+  evicted to admit a new one. (`crates/hrdr-agent`).
 - **Dead hub node links are detected and expired instead of staying connected.**
   `HubServerConfig` now carries `node_idle_timeout` (default
   `DEFAULT_HUB_NODE_IDLE_TIMEOUT`, 45 seconds; zero is rejected). The node read

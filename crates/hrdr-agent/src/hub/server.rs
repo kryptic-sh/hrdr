@@ -21,10 +21,10 @@ use tokio::time::{interval, timeout};
 
 use super::client::HUB_IO_DEADLINE;
 use super::protocol::{
-    HubCapabilities, HubCommand, HubEvent, HubEventEnvelope, HubEventUpload, HubFrame, HubRunState,
-    HubSessionRegistration, HubStreamControl, HubStreamCursor, SignedHubCommand, bound_hub_event,
-    generate_hub_epoch, noise_accept_node, read_hub_frame, validate_hub_event_upload,
-    validate_hub_registration, write_hub_frame,
+    HUB_EVENT_MAX_BYTES, HubCapabilities, HubCommand, HubEvent, HubEventEnvelope, HubEventUpload,
+    HubFrame, HubRunState, HubSessionRegistration, HubStreamControl, HubStreamCursor,
+    SignedHubCommand, bound_hub_event, generate_hub_epoch, noise_accept_node, read_hub_frame,
+    validate_hub_event_upload, validate_hub_registration, write_hub_frame,
 };
 use crate::messaging::identity::{InstallKey, NoiseKeypair, fingerprint_from_bytes, unix_now_secs};
 use crate::messaging::peers::{PeerConfig, decode_noise_public_key};
@@ -35,9 +35,22 @@ pub const DEFAULT_HUB_LISTEN_ADDR: &str = "127.0.0.1:45850";
 /// Default TCP address for the hub HTTP/1.1 + SSE client API.
 pub const DEFAULT_HUB_HTTP_LISTEN_ADDR: &str = "127.0.0.1:45851";
 
-/// Maximum number of recent [`HubEventEnvelope`]s retained per session for SSE
-/// catch-up replay.
-pub const HUB_SERVER_REPLAY_CAPACITY: usize = 500;
+/// Default maximum number of recent [`HubEventEnvelope`]s retained per session
+/// for SSE catch-up replay.
+pub const DEFAULT_HUB_REPLAY_CAPACITY: usize = 500;
+
+/// Default maximum serialized bytes retained per session for SSE catch-up
+/// replay (evicting oldest events first on either cap).
+pub const DEFAULT_HUB_REPLAY_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Default maximum number of simultaneously connected sessions held by the hub.
+pub const DEFAULT_HUB_MAX_CONNECTED_SESSIONS: usize = 256;
+
+/// Maximum number of in-flight HTTP command acknowledgements awaiting a node.
+pub const HUB_MAX_PENDING_ACKS: usize = 256;
+
+/// Capacity of a node connection's outbound command channel.
+pub const HUB_NODE_COMMAND_QUEUE_CAPACITY: usize = 32;
 
 /// Maximum number of disconnected (`offline`) sessions retained in the registry
 /// before evicting the oldest offline entry.
@@ -129,6 +142,16 @@ pub struct HubServerConfig {
     /// offline and fails pending command acknowledgements. Must be greater than
     /// zero.
     pub node_idle_timeout: Duration,
+    /// Maximum number of simultaneously connected sessions. New or reconnecting
+    /// sessions beyond this cap are rejected (connected records are never
+    /// evicted to admit one). Must be greater than zero.
+    pub max_connected_sessions: usize,
+    /// Maximum number of recent events retained per session for SSE replay.
+    /// Must be greater than zero.
+    pub replay_capacity: usize,
+    /// Maximum serialized bytes retained per session for SSE replay. Must be at
+    /// least `HUB_EVENT_MAX_BYTES`.
+    pub replay_max_bytes: usize,
 }
 
 impl HubServerConfig {
@@ -147,6 +170,9 @@ impl HubServerConfig {
             allowed_node_fingerprints: HashSet::new(),
             allow_insecure_http: false,
             node_idle_timeout: DEFAULT_HUB_NODE_IDLE_TIMEOUT,
+            max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
+            replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
+            replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
         }
     }
 
@@ -264,6 +290,73 @@ struct ProducerCursor {
     max_seq: u64,
 }
 
+/// One hub event serialized once and shared by replay and SSE subscribers.
+struct StoredHubEvent {
+    envelope: HubEventEnvelope,
+    /// Cached JSON serialization of `envelope` (one copy for every subscriber).
+    json: String,
+    bytes: usize,
+}
+
+/// Snapshot of hub server counters exposed by [`HubServerHandle::metrics`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HubServerMetrics {
+    pub events_accepted: u64,
+    pub events_duplicate: u64,
+    pub events_truncated: u64,
+    pub events_missing_from_producer: u64,
+    pub replay_evicted: u64,
+    pub sse_gap_notices: u64,
+    pub sse_reset_notices: u64,
+    pub node_idle_timeouts: u64,
+    pub registrations_rejected: u64,
+    pub command_queue_rejections: u64,
+    pub pending_ack_rejections: u64,
+}
+
+#[derive(Debug, Default)]
+struct HubServerMetricCounters {
+    events_accepted: AtomicU64,
+    events_duplicate: AtomicU64,
+    events_truncated: AtomicU64,
+    events_missing_from_producer: AtomicU64,
+    replay_evicted: AtomicU64,
+    sse_gap_notices: AtomicU64,
+    sse_reset_notices: AtomicU64,
+    node_idle_timeouts: AtomicU64,
+    registrations_rejected: AtomicU64,
+    command_queue_rejections: AtomicU64,
+    pending_ack_rejections: AtomicU64,
+}
+
+impl HubServerMetricCounters {
+    fn snapshot(&self) -> HubServerMetrics {
+        HubServerMetrics {
+            events_accepted: self.events_accepted.load(Ordering::Relaxed),
+            events_duplicate: self.events_duplicate.load(Ordering::Relaxed),
+            events_truncated: self.events_truncated.load(Ordering::Relaxed),
+            events_missing_from_producer: self.events_missing_from_producer.load(Ordering::Relaxed),
+            replay_evicted: self.replay_evicted.load(Ordering::Relaxed),
+            sse_gap_notices: self.sse_gap_notices.load(Ordering::Relaxed),
+            sse_reset_notices: self.sse_reset_notices.load(Ordering::Relaxed),
+            node_idle_timeouts: self.node_idle_timeouts.load(Ordering::Relaxed),
+            registrations_rejected: self.registrations_rejected.load(Ordering::Relaxed),
+            command_queue_rejections: self.command_queue_rejections.load(Ordering::Relaxed),
+            pending_ack_rejections: self.pending_ack_rejections.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum RegisterSessionError {
+    /// An older connection tried to reclaim a record it no longer owns.
+    Superseded,
+    /// Invalid metadata or the connected-session cap was reached.
+    Rejected(String),
+    /// The connection writer is gone, so acceptance could not be enqueued.
+    WriterClosed,
+}
+
 struct HubSessionRecord {
     hub_session_id: String,
     node_fingerprint: String,
@@ -274,9 +367,12 @@ struct HubSessionRecord {
     stream_epoch: String,
     next_seq: u64,
     producer_cursors: VecDeque<ProducerCursor>,
-    replay: VecDeque<HubEventEnvelope>,
-    events_tx: broadcast::Sender<HubEventEnvelope>,
-    command_tx: Option<mpsc::UnboundedSender<SignedHubCommand>>,
+    replay: VecDeque<Arc<StoredHubEvent>>,
+    replay_bytes: usize,
+    replay_capacity: usize,
+    replay_max_bytes: usize,
+    events_tx: broadcast::Sender<Arc<StoredHubEvent>>,
+    command_tx: Option<mpsc::Sender<SignedHubCommand>>,
 }
 
 impl HubSessionRecord {
@@ -298,9 +394,14 @@ impl HubSessionRecord {
         }
     }
 
-    fn push_event(&mut self, event: HubEvent, truncated: bool, ts: u64) {
+    fn push_event(
+        &mut self,
+        event: HubEvent,
+        truncated: bool,
+        ts: u64,
+        metrics: &HubServerMetricCounters,
+    ) -> bool {
         let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
         let envelope = HubEventEnvelope {
             seq,
             stream_epoch: self.stream_epoch.clone(),
@@ -309,11 +410,32 @@ impl HubSessionRecord {
             event,
             truncated,
         };
-        if self.replay.len() >= HUB_SERVER_REPLAY_CAPACITY {
-            self.replay.pop_front();
+        let Ok(json) = serde_json::to_string(&envelope) else {
+            return false;
+        };
+        let bytes = json.len();
+        if self.replay_capacity == 0 || bytes > self.replay_max_bytes {
+            return false;
         }
-        self.replay.push_back(envelope.clone());
-        let _ = self.events_tx.send(envelope);
+        while self.replay.len() >= self.replay_capacity
+            || self.replay_bytes.saturating_add(bytes) > self.replay_max_bytes
+        {
+            let Some(evicted) = self.replay.pop_front() else {
+                break;
+            };
+            self.replay_bytes = self.replay_bytes.saturating_sub(evicted.bytes);
+            metrics.replay_evicted.fetch_add(1, Ordering::Relaxed);
+        }
+        let stored = Arc::new(StoredHubEvent {
+            envelope,
+            json,
+            bytes,
+        });
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.replay.push_back(Arc::clone(&stored));
+        self.replay_bytes = self.replay_bytes.saturating_add(bytes);
+        let _ = self.events_tx.send(stored);
+        true
     }
 }
 
@@ -328,58 +450,136 @@ struct HubServerState {
     http_auth: HubHttpAuth,
     allowed_node_fingerprints: HashSet<String>,
     node_idle_timeout: Duration,
+    max_connected_sessions: usize,
+    replay_capacity: usize,
+    replay_max_bytes: usize,
+    metrics: HubServerMetricCounters,
     sessions: Mutex<HashMap<String, HubSessionRecord>>,
     pending_acks: Mutex<HashMap<String, PendingAck>>,
     next_connection_id: AtomicU64,
 }
 
 impl HubServerState {
+    fn snapshot_metrics(&self) -> HubServerMetrics {
+        self.metrics.snapshot()
+    }
+
+    #[cfg(test)]
     fn register_session(
         &self,
         reg: HubSessionRegistration,
         node_fingerprint: &str,
         connection_id: u64,
-        command_tx: mpsc::UnboundedSender<SignedHubCommand>,
-    ) -> Option<String> {
-        if validate_hub_registration(&reg).is_err() {
-            return None;
+        command_tx: mpsc::Sender<SignedHubCommand>,
+    ) -> Result<String, RegisterSessionError> {
+        self.register_session_with_acceptance(
+            reg,
+            node_fingerprint,
+            connection_id,
+            command_tx,
+            None,
+        )
+    }
+
+    fn register_session_with_acceptance(
+        &self,
+        reg: HubSessionRegistration,
+        node_fingerprint: &str,
+        connection_id: u64,
+        command_tx: mpsc::Sender<SignedHubCommand>,
+        accept_tx: Option<&mpsc::Sender<NodeWriterControl>>,
+    ) -> Result<String, RegisterSessionError> {
+        if let Err(err) = validate_hub_registration(&reg) {
+            self.metrics
+                .registrations_rejected
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(RegisterSessionError::Rejected(format!(
+                "invalid registration: {err}"
+            )));
         }
         let now = unix_now_secs();
         let hub_session_id = derive_hub_session_id(node_fingerprint, &reg.session_id);
         let mut sessions = self.sessions.lock().unwrap();
-        if let Some(existing) = sessions.get_mut(&hub_session_id) {
-            // `connection_id` is monotonic: a superseded connection must not
-            // reclaim a record from the connection that replaced it.
-            if connection_id < existing.connection_id {
-                return None;
+        evict_excess_offline_sessions(&mut sessions);
+        match sessions.get(&hub_session_id) {
+            Some(existing) => {
+                if connection_id < existing.connection_id {
+                    return Err(RegisterSessionError::Superseded);
+                }
+                if !existing.connected {
+                    let other_connected = sessions
+                        .values()
+                        .filter(|record| {
+                            record.connected && record.hub_session_id != hub_session_id
+                        })
+                        .count();
+                    if other_connected >= self.max_connected_sessions {
+                        self.metrics
+                            .registrations_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        return Err(RegisterSessionError::Rejected(session_cap_reason(
+                            self.max_connected_sessions,
+                        )));
+                    }
+                }
+                let existing = sessions
+                    .get_mut(&hub_session_id)
+                    .expect("record checked above");
+                if let Some(control_tx) = accept_tx
+                    && control_tx
+                        .try_send(NodeWriterControl::Send(HubFrame::RegisterAccepted))
+                        .is_err()
+                {
+                    return Err(RegisterSessionError::WriterClosed);
+                }
+                existing.registration = reg;
+                existing.node_fingerprint = node_fingerprint.to_string();
+                existing.connected = true;
+                existing.last_seen_ts = now;
+                existing.connection_id = connection_id;
+                existing.command_tx = Some(command_tx);
             }
-            existing.registration = reg;
-            existing.node_fingerprint = node_fingerprint.to_string();
-            existing.connected = true;
-            existing.last_seen_ts = now;
-            existing.connection_id = connection_id;
-            existing.command_tx = Some(command_tx);
-        } else {
-            let (events_tx, _) = broadcast::channel(HUB_BROADCAST_CAPACITY);
-            sessions.insert(
-                hub_session_id.clone(),
-                HubSessionRecord {
-                    hub_session_id: hub_session_id.clone(),
-                    node_fingerprint: node_fingerprint.to_string(),
-                    registration: reg,
-                    connected: true,
-                    last_seen_ts: now,
-                    connection_id,
-                    stream_epoch: generate_hub_epoch(),
-                    next_seq: 1,
-                    producer_cursors: VecDeque::with_capacity(HUB_PRODUCER_EPOCH_MAX),
-                    replay: VecDeque::with_capacity(HUB_SERVER_REPLAY_CAPACITY),
-                    events_tx,
-                    command_tx: Some(command_tx),
-                },
-            );
+            None => {
+                let connected = sessions.values().filter(|record| record.connected).count();
+                if connected >= self.max_connected_sessions {
+                    self.metrics
+                        .registrations_rejected
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Err(RegisterSessionError::Rejected(session_cap_reason(
+                        self.max_connected_sessions,
+                    )));
+                }
+                if let Some(control_tx) = accept_tx
+                    && control_tx
+                        .try_send(NodeWriterControl::Send(HubFrame::RegisterAccepted))
+                        .is_err()
+                {
+                    return Err(RegisterSessionError::WriterClosed);
+                }
+                let (events_tx, _) = broadcast::channel(HUB_BROADCAST_CAPACITY);
+                sessions.insert(
+                    hub_session_id.clone(),
+                    HubSessionRecord {
+                        hub_session_id: hub_session_id.clone(),
+                        node_fingerprint: node_fingerprint.to_string(),
+                        registration: reg,
+                        connected: true,
+                        last_seen_ts: now,
+                        connection_id,
+                        stream_epoch: generate_hub_epoch(),
+                        next_seq: 1,
+                        producer_cursors: VecDeque::with_capacity(HUB_PRODUCER_EPOCH_MAX),
+                        replay: VecDeque::new(),
+                        replay_bytes: 0,
+                        replay_capacity: self.replay_capacity,
+                        replay_max_bytes: self.replay_max_bytes,
+                        events_tx,
+                        command_tx: Some(command_tx),
+                    },
+                );
+            }
         }
-        Some(hub_session_id)
+        Ok(hub_session_id)
     }
 
     fn record_heartbeat(&self, hub_session_id: &str, run_state: HubRunState, connection_id: u64) {
@@ -425,6 +625,9 @@ impl HubServerState {
                 if seq <= cursor.max_seq {
                     // Replayed upload from a reconnected node whose event the
                     // hub already recorded.
+                    self.metrics
+                        .events_duplicate
+                        .fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 let missing = seq - cursor.max_seq - 1;
@@ -445,15 +648,35 @@ impl HubServerState {
         };
 
         if missing > 0 {
+            self.metrics
+                .events_missing_from_producer
+                .fetch_add(missing, Ordering::Relaxed);
             let notice = format!("{missing} event(s) did not reach the hub");
-            record.push_event(HubEvent::Notice { message: notice }, false, unix_now_secs());
+            let _ = record.push_event(
+                HubEvent::Notice { message: notice },
+                false,
+                unix_now_secs(),
+                &self.metrics,
+            );
         }
 
         let (event, event_truncated) = bound_hub_event(event);
-        if let HubEvent::StatusUpdate { run_state, .. } = &event {
-            record.registration.run_state = *run_state;
+        let truncated = truncated || event_truncated;
+        let updated_run_state = match &event {
+            HubEvent::StatusUpdate { run_state, .. } => Some(*run_state),
+            _ => None,
+        };
+        if record.push_event(event, truncated, ts, &self.metrics) {
+            if let Some(run_state) = updated_run_state {
+                record.registration.run_state = run_state;
+            }
+            if truncated {
+                self.metrics
+                    .events_truncated
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            self.metrics.events_accepted.fetch_add(1, Ordering::Relaxed);
         }
-        record.push_event(event, truncated || event_truncated, ts);
     }
 
     fn resolve_ack(&self, request_id: String, ok: bool, error: Option<String>, connection_id: u64) {
@@ -508,6 +731,10 @@ impl HubServerState {
         });
         summaries
     }
+}
+
+fn session_cap_reason(max_connected_sessions: usize) -> String {
+    format!("hub connected session cap reached (max {max_connected_sessions})")
 }
 
 fn evict_excess_offline_sessions(sessions: &mut HashMap<String, HubSessionRecord>) {
@@ -567,6 +794,24 @@ impl HubServer {
                 "hub node_idle_timeout must be greater than zero",
             ));
         }
+        if config.max_connected_sessions == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "hub max_connected_sessions must be greater than zero",
+            ));
+        }
+        if config.replay_capacity == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "hub replay_capacity must be greater than zero",
+            ));
+        }
+        if config.replay_max_bytes < HUB_EVENT_MAX_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("hub replay_max_bytes must be at least {HUB_EVENT_MAX_BYTES}"),
+            ));
+        }
         match &config.http_auth {
             HubHttpAuth::Bearer(tok) if tok.trim().is_empty() => {
                 return Err(io::Error::new(
@@ -624,6 +869,10 @@ impl HubServer {
             http_auth: config.http_auth,
             allowed_node_fingerprints: config.allowed_node_fingerprints,
             node_idle_timeout: config.node_idle_timeout,
+            max_connected_sessions: config.max_connected_sessions,
+            replay_capacity: config.replay_capacity,
+            replay_max_bytes: config.replay_max_bytes,
+            metrics: HubServerMetricCounters::default(),
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -649,6 +898,7 @@ impl HubServer {
             hub_fingerprint,
             hub_public_key_b64,
             hub_noise_public_key_b64,
+            state,
             shutdown_tx,
             _node_accept_task: node_accept_task,
             _http_accept_task: http_accept_task,
@@ -666,6 +916,7 @@ pub struct HubServerHandle {
     hub_fingerprint: String,
     hub_public_key_b64: String,
     hub_noise_public_key_b64: String,
+    state: Arc<HubServerState>,
     shutdown_tx: watch::Sender<bool>,
     _node_accept_task: AbortTaskOnDrop,
     _http_accept_task: AbortTaskOnDrop,
@@ -695,6 +946,12 @@ impl HubServerHandle {
     /// Base64-encoded 32-byte X25519 Noise static public key of the hub.
     pub fn hub_noise_public_key_b64(&self) -> &str {
         &self.hub_noise_public_key_b64
+    }
+
+    /// Snapshot of hub server counters (replay, registration, SSE controls,
+    /// idle timeouts, and command queue/pending-ack rejections).
+    pub fn metrics(&self) -> HubServerMetrics {
+        self.state.snapshot_metrics()
     }
 }
 
@@ -735,6 +992,21 @@ async fn node_accept_loop(
     }
 }
 
+enum NodeWriterControl {
+    Send(HubFrame),
+    RejectAndClose {
+        reason: String,
+        done: oneshot::Sender<()>,
+    },
+}
+
+/// Duration of silence while draining a rejected node link before closing it.
+const HUB_NODE_REJECT_DRAIN_IDLE_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// Maximum time spent draining incoming frames from a rejected node link so
+/// the rejection frame is not lost to a TCP reset from unread peer data.
+const HUB_NODE_REJECT_DRAIN_MAX_DURATION: Duration = Duration::from_secs(1);
+
 async fn handle_node_connection(
     stream: TcpStream,
     state: Arc<HubServerState>,
@@ -756,16 +1028,41 @@ async fn handle_node_connection(
     let connection_id = state.next_connection_id.fetch_add(1, Ordering::Relaxed);
     let idle_timeout = state.node_idle_timeout;
     let (mut reader, mut writer) = noise_stream.into_split();
-    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SignedHubCommand>();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<SignedHubCommand>(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+    let (control_tx, mut control_rx) = mpsc::channel::<NodeWriterControl>(4);
 
-    // Dedicated writer task so outbound commands never cancel in-flight reads.
-    // A write failure signals the read loop so a dead link breaks promptly
-    // instead of waiting for the idle timeout.
+    // Dedicated writer task so outbound commands, registration acceptance, and
+    // rejections never cancel in-flight reads. A write failure signals the read
+    // loop so a dead link breaks promptly instead of waiting for the idle
+    // timeout.
     let (writer_failed_tx, mut writer_failed_rx) = oneshot::channel::<()>();
     let mut writer_shutdown = shutdown_rx.clone();
     let writer_guard = AbortTaskOnDrop(Some(tokio::spawn(async move {
         loop {
             tokio::select! {
+                biased;
+                maybe_control = control_rx.recv() => match maybe_control {
+                    Some(NodeWriterControl::Send(frame)) => {
+                        if write_hub_frame(&mut writer, &frame, HUB_IO_DEADLINE)
+                            .await
+                            .is_err()
+                        {
+                            let _ = writer_failed_tx.send(());
+                            break;
+                        }
+                    }
+                    Some(NodeWriterControl::RejectAndClose { reason, done }) => {
+                        let _ = write_hub_frame(
+                            &mut writer,
+                            &HubFrame::RegisterRejected { reason },
+                            HUB_IO_DEADLINE,
+                        )
+                        .await;
+                        let _ = done.send(());
+                        break;
+                    }
+                    None => break,
+                },
                 _ = writer_shutdown.changed() => {
                     if *writer_shutdown.borrow() {
                         break;
@@ -788,6 +1085,7 @@ async fn handle_node_connection(
     })));
 
     let mut active_session: Option<(String, String)> = None; // (hub_session_id, local_session_id)
+    let mut registration_accepted = false;
 
     loop {
         let frame = tokio::select! {
@@ -800,28 +1098,48 @@ async fn handle_node_connection(
             _ = &mut writer_failed_rx => break,
             res = read_hub_frame(&mut reader, idle_timeout) => match res {
                 Ok(frame) => frame,
-                Err(_) => break,
+                Err(err) => {
+                    if err.kind() == io::ErrorKind::TimedOut {
+                        state
+                            .metrics
+                            .node_idle_timeouts
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    break;
+                }
             },
         };
 
         match frame {
             HubFrame::Register(reg) => {
-                if validate_hub_registration(&reg).is_err() {
-                    // Invalid metadata is refused by closing the node link so
-                    // the client reconnects instead of silently overwriting a
-                    // valid record with oversized fields.
-                    break;
-                }
                 let local_session_id = reg.session_id.clone();
-                if let Some(registered_hub_id) =
-                    state.register_session(reg, &node_fingerprint, connection_id, cmd_tx.clone())
-                {
-                    if let Some((prev_hub_id, _)) = active_session.as_ref()
-                        && prev_hub_id != &registered_hub_id
-                    {
-                        state.mark_connection_offline(prev_hub_id, connection_id);
+                let accept_tx = (!registration_accepted).then_some(&control_tx);
+                match state.register_session_with_acceptance(
+                    reg,
+                    &node_fingerprint,
+                    connection_id,
+                    cmd_tx.clone(),
+                    accept_tx,
+                ) {
+                    Ok(registered_hub_id) => {
+                        registration_accepted = true;
+                        if let Some((prev_hub_id, _)) = active_session.as_ref()
+                            && prev_hub_id != &registered_hub_id
+                        {
+                            state.mark_connection_offline(prev_hub_id, connection_id);
+                        }
+                        active_session = Some((registered_hub_id, local_session_id));
                     }
-                    active_session = Some((registered_hub_id, local_session_id));
+                    Err(RegisterSessionError::Superseded) => {
+                        // An older connection must not reclaim a record owned by
+                        // a newer connection; ignore without disturbing the link.
+                    }
+                    Err(RegisterSessionError::Rejected(reason)) => {
+                        reject_node_registration(&control_tx, reason).await;
+                        drain_node_after_rejection(&mut reader).await;
+                        break;
+                    }
+                    Err(RegisterSessionError::WriterClosed) => break,
                 }
             }
             HubFrame::Heartbeat {
@@ -849,8 +1167,10 @@ async fn handle_node_connection(
             } => {
                 state.resolve_ack(request_id, ok, error, connection_id);
             }
-            HubFrame::Command(_) => {
-                // Nodes do not issue hub commands; ignore defensively.
+            HubFrame::Command(_)
+            | HubFrame::RegisterAccepted
+            | HubFrame::RegisterRejected { .. } => {
+                // Nodes do not issue hub control frames; ignore defensively.
             }
         }
     }
@@ -858,6 +1178,40 @@ async fn handle_node_connection(
     drop(writer_guard);
     if let Some((hub_session_id, _)) = active_session {
         state.mark_connection_offline(&hub_session_id, connection_id);
+    }
+}
+
+/// Send a registration rejection frame through the connection writer task and
+/// wait for it to be written before the read loop closes the link.
+async fn reject_node_registration(control_tx: &mpsc::Sender<NodeWriterControl>, reason: String) {
+    let (done_tx, done_rx) = oneshot::channel();
+    if control_tx
+        .send(NodeWriterControl::RejectAndClose {
+            reason,
+            done: done_tx,
+        })
+        .await
+        .is_ok()
+    {
+        let _ = timeout(HUB_IO_DEADLINE, done_rx).await;
+    }
+}
+
+/// Drain incoming frames from a rejected node before closing its read half so
+/// unread peer data cannot turn the close into a TCP reset that discards the
+/// already-written `RegisterRejected` frame.
+async fn drain_node_after_rejection(reader: &mut super::protocol::HubNoiseReader) {
+    let deadline = tokio::time::Instant::now() + HUB_NODE_REJECT_DRAIN_MAX_DURATION;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let wait = (deadline - now).min(HUB_NODE_REJECT_DRAIN_IDLE_TIMEOUT);
+        match timeout(wait, read_hub_frame(reader, HUB_IO_DEADLINE)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) | Err(_) => break,
+        }
     }
 }
 
@@ -1363,7 +1717,7 @@ async fn handle_http_connection(
 struct StreamCatchUp {
     stream_epoch: String,
     control: Option<HubStreamControl>,
-    events: Vec<HubEventEnvelope>,
+    events: Vec<Arc<StoredHubEvent>>,
     last_seq: Option<u64>,
 }
 
@@ -1371,11 +1725,11 @@ struct StreamCatchUp {
 /// receive from `replay` under `stream_epoch`.
 fn plan_stream_catch_up(
     stream_epoch: &str,
-    replay: &VecDeque<HubEventEnvelope>,
+    replay: &VecDeque<Arc<StoredHubEvent>>,
     cursor: Option<&HubStreamCursor>,
 ) -> StreamCatchUp {
-    let oldest_seq = replay.front().map(|env| env.seq);
-    let latest_seq = replay.back().map(|env| env.seq);
+    let oldest_seq = replay.front().map(|stored| stored.envelope.seq);
+    let latest_seq = replay.back().map(|stored| stored.envelope.seq);
     let Some(cursor) = cursor else {
         return StreamCatchUp {
             stream_epoch: stream_epoch.to_string(),
@@ -1406,12 +1760,15 @@ fn plan_stream_catch_up(
         }),
         _ => None,
     };
-    let events: Vec<HubEventEnvelope> = replay
+    let events: Vec<Arc<StoredHubEvent>> = replay
         .iter()
-        .filter(|env| env.seq > cursor.seq)
+        .filter(|stored| stored.envelope.seq > cursor.seq)
         .cloned()
         .collect();
-    let last_seq = events.last().map(|env| env.seq).or(Some(cursor.seq));
+    let last_seq = events
+        .last()
+        .map(|stored| stored.envelope.seq)
+        .or(Some(cursor.seq));
     StreamCatchUp {
         stream_epoch: stream_epoch.to_string(),
         control,
@@ -1478,7 +1835,14 @@ async fn serve_sse_stream(
 
     let mut last_epoch = String::new();
     let mut last_sent_seq = None;
-    apply_stream_catch_up(stream, &mut last_epoch, &mut last_sent_seq, catch_up).await?;
+    apply_stream_catch_up(
+        stream,
+        &mut last_epoch,
+        &mut last_sent_seq,
+        catch_up,
+        &state.metrics,
+    )
+    .await?;
 
     let mut keepalive = interval(HUB_SSE_KEEPALIVE_INTERVAL);
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1496,7 +1860,8 @@ async fn serve_sse_stream(
                 sse_write_all(stream, b": keepalive\n\n").await?;
             }
             received = events_rx.recv() => match received {
-                Ok(env) => {
+                Ok(stored) => {
+                    let env = &stored.envelope;
                     let next_seq = last_sent_seq.map_or(1, |seq| seq.saturating_add(1));
                     if env.stream_epoch == last_epoch && env.seq < next_seq {
                         continue;
@@ -1509,6 +1874,7 @@ async fn serve_sse_stream(
                                     &mut last_epoch,
                                     &mut last_sent_seq,
                                     plan,
+                                    &state.metrics,
                                 )
                                 .await?;
                             }
@@ -1516,7 +1882,7 @@ async fn serve_sse_stream(
                         }
                         continue;
                     }
-                    write_sse_event(stream, &env).await?;
+                    write_sse_event(stream, &stored).await?;
                     last_sent_seq = Some(env.seq);
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -1527,6 +1893,7 @@ async fn serve_sse_stream(
                                 &mut last_epoch,
                                 &mut last_sent_seq,
                                 plan,
+                                &state.metrics,
                             )
                             .await?;
                         }
@@ -1546,14 +1913,23 @@ async fn apply_stream_catch_up(
     last_epoch: &mut String,
     last_sent_seq: &mut Option<u64>,
     plan: StreamCatchUp,
+    metrics: &HubServerMetricCounters,
 ) -> io::Result<()> {
     *last_epoch = plan.stream_epoch;
     *last_sent_seq = plan.last_seq;
     if let Some(control) = &plan.control {
         write_sse_control(stream, control).await?;
+        match control {
+            HubStreamControl::Gap { .. } => {
+                metrics.sse_gap_notices.fetch_add(1, Ordering::Relaxed);
+            }
+            HubStreamControl::Reset { .. } => {
+                metrics.sse_reset_notices.fetch_add(1, Ordering::Relaxed);
+            }
+        }
     }
-    for env in &plan.events {
-        write_sse_event(stream, env).await?;
+    for stored in &plan.events {
+        write_sse_event(stream, stored).await?;
     }
     Ok(())
 }
@@ -1567,15 +1943,14 @@ async fn sse_write_all(stream: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out writing SSE stream"))?
 }
 
-async fn write_sse_event(stream: &mut TcpStream, env: &HubEventEnvelope) -> io::Result<()> {
-    let data = serde_json::to_string(env)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+async fn write_sse_event(stream: &mut TcpStream, stored: &StoredHubEvent) -> io::Result<()> {
+    let env = &stored.envelope;
     let cursor = HubStreamCursor {
         stream_epoch: env.stream_epoch.clone(),
         seq: env.seq,
     }
     .encode();
-    let frame = format!("id: {cursor}\nevent: message\ndata: {data}\n\n");
+    let frame = format!("id: {cursor}\nevent: message\ndata: {}\n\n", stored.json);
     sse_write_all(stream, frame.as_bytes()).await
 }
 
@@ -1605,12 +1980,22 @@ async fn dispatch_http_command(
     hub_session_id: &str,
     command: HubCommand,
 ) -> io::Result<()> {
-    let target = {
+    let request_id = generate_request_id();
+    let (ack_tx, ack_rx) = oneshot::channel();
+    // Session lookup, pending-ack admission, insertion, and the non-blocking
+    // command send are atomic under the sessions -> pending_acks lock order, so
+    // a concurrent `mark_connection_offline` either rejects before insertion or
+    // removes the pending entry and fails the ack immediately instead of
+    // leaving the HTTP request to time out with 504.
+    let dispatch: Result<
+        oneshot::Receiver<HubCommandAckResponse>,
+        (u16, &'static str, &'static str),
+    > = {
         let sessions = state.sessions.lock().unwrap();
         match sessions.get(hub_session_id) {
             None => Err((404, "Not Found", "session not found")),
             Some(record) if !record.connected => Err((409, "Conflict", "session is offline")),
-            Some(record) => match record.command_tx.clone() {
+            Some(record) => match record.command_tx.as_ref() {
                 None => Err((409, "Conflict", "session is offline")),
                 Some(tx) => {
                     if let Some(message) =
@@ -1618,46 +2003,57 @@ async fn dispatch_http_command(
                     {
                         Err((409, "Conflict", message))
                     } else {
-                        Ok((
-                            tx,
-                            record.connection_id,
+                        // Nodes verify `SignedHubCommand::session_id` against
+                        // their own local slug.
+                        let signed = SignedHubCommand::new_signed(
+                            &state.install_key,
+                            request_id.clone(),
+                            unix_now_secs(),
                             record.registration.session_id.clone(),
-                        ))
+                            command,
+                        );
+                        let mut pending = state.pending_acks.lock().unwrap();
+                        if pending.len() >= HUB_MAX_PENDING_ACKS {
+                            state
+                                .metrics
+                                .pending_ack_rejections
+                                .fetch_add(1, Ordering::Relaxed);
+                            Err((503, "Service Unavailable", "too many pending commands"))
+                        } else {
+                            pending.insert(
+                                request_id.clone(),
+                                PendingAck {
+                                    connection_id: record.connection_id,
+                                    tx: ack_tx,
+                                },
+                            );
+                            match tx.try_send(signed) {
+                                Ok(()) => Ok(ack_rx),
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    pending.remove(&request_id);
+                                    state
+                                        .metrics
+                                        .command_queue_rejections
+                                        .fetch_add(1, Ordering::Relaxed);
+                                    Err((503, "Service Unavailable", "session command queue full"))
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => {
+                                    pending.remove(&request_id);
+                                    Err((409, "Conflict", "session is offline"))
+                                }
+                            }
+                        }
                     }
                 }
             },
         }
     };
-    let (cmd_tx, connection_id, local_session_id) = match target {
-        Ok(triple) => triple,
+    let ack_rx = match dispatch {
+        Ok(rx) => rx,
         Err((status, reason, message)) => {
             return send_json_error(stream, status, reason, message).await;
         }
     };
-
-    let request_id = generate_request_id();
-    // Nodes verify `SignedHubCommand::session_id` against their own local slug.
-    let signed = SignedHubCommand::new_signed(
-        &state.install_key,
-        request_id.clone(),
-        unix_now_secs(),
-        local_session_id,
-        command,
-    );
-
-    let (ack_tx, ack_rx) = oneshot::channel();
-    state.pending_acks.lock().unwrap().insert(
-        request_id.clone(),
-        PendingAck {
-            connection_id,
-            tx: ack_tx,
-        },
-    );
-
-    if cmd_tx.send(signed).is_err() {
-        state.pending_acks.lock().unwrap().remove(&request_id);
-        return send_json_error(stream, 409, "Conflict", "session is offline").await;
-    }
 
     match timeout(HUB_COMMAND_ACK_TIMEOUT, ack_rx).await {
         Ok(Ok(ack)) if ack.ok => {
@@ -2101,6 +2497,20 @@ mod tests {
             .expect("write hub frame");
     }
 
+    async fn expect_register_accepted(stream: &mut HubNoiseStream) {
+        let frame = timeout(
+            Duration::from_secs(5),
+            stream.read_frame(Duration::from_secs(5)),
+        )
+        .await
+        .expect("hub should send RegisterAccepted")
+        .expect("read RegisterAccepted frame");
+        assert!(
+            matches!(frame, HubFrame::RegisterAccepted),
+            "expected RegisterAccepted, got {frame:?}"
+        );
+    }
+
     fn sample_registration(session_id: &str) -> HubSessionRegistration {
         HubSessionRegistration {
             session_id: session_id.to_string(),
@@ -2123,6 +2533,10 @@ mod tests {
             http_auth: HubHttpAuth::Bearer("tok".to_string()),
             allowed_node_fingerprints: HashSet::new(),
             node_idle_timeout: DEFAULT_HUB_NODE_IDLE_TIMEOUT,
+            max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
+            replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
+            replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
+            metrics: HubServerMetricCounters::default(),
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -2132,9 +2546,9 @@ mod tests {
     fn register_test_session(
         state: &HubServerState,
         session_id: &str,
-    ) -> (String, mpsc::UnboundedReceiver<SignedHubCommand>) {
+    ) -> (String, mpsc::Receiver<SignedHubCommand>) {
         let fp = node_fingerprint(&state.install_key);
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
         let hub_id = state
             .register_session(sample_registration(session_id), &fp, 1, tx)
             .expect("register test session");
@@ -2244,6 +2658,35 @@ mod tests {
             }
             req.send().await.expect("POST command")
         })
+    }
+
+    async fn dispatch_command_response(
+        state: &HubServerState,
+        hub_id: &str,
+        command: HubCommand,
+    ) -> (u16, String) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind dispatch listener");
+        let addr = listener.local_addr().expect("dispatch addr");
+        let mut client = TcpStream::connect(addr).await.expect("connect dispatch");
+        let (mut server_sock, _) = listener.accept().await.expect("accept dispatch");
+        dispatch_http_command(&mut server_sock, state, hub_id, command)
+            .await
+            .expect("dispatch command");
+        drop(server_sock);
+        let mut response = String::new();
+        client
+            .read_to_string(&mut response)
+            .await
+            .expect("read dispatch response");
+        let status = response
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .expect("parse dispatch status");
+        (status, response)
     }
 
     #[tokio::test]
@@ -3950,22 +4393,22 @@ console.log("hrdr-stream-core-tests: passed");
             let sessions = state.sessions.lock().unwrap();
             let record = sessions.get(&hub_id).expect("record exists");
             assert_eq!(record.next_seq, 4);
-            let seqs: Vec<u64> = record.replay.iter().map(|env| env.seq).collect();
+            let seqs: Vec<u64> = record.replay.iter().map(|e| e.envelope.seq).collect();
             assert_eq!(seqs, vec![1, 2, 3]);
             assert_eq!(
-                record.replay[0].event,
+                record.replay[0].envelope.event,
                 HubEvent::TextDelta {
                     text: "a1".to_string()
                 }
             );
             assert_eq!(
-                record.replay[1].event,
+                record.replay[1].envelope.event,
                 HubEvent::TextDelta {
                     text: "b1".to_string()
                 }
             );
             assert_eq!(
-                record.replay[2].event,
+                record.replay[2].envelope.event,
                 HubEvent::TextDelta {
                     text: "a2".to_string()
                 }
@@ -3981,16 +4424,18 @@ console.log("hrdr-stream-core-tests: passed");
                 record
                     .replay
                     .iter()
-                    .all(|env| env.stream_epoch == *epoch && !env.truncated)
+                    .all(|e| e.envelope.stream_epoch == *epoch && !e.envelope.truncated)
             );
         }
 
         // A reconnecting node re-registers and replays old (epoch, seq) uploads.
         let fp = node_fingerprint(&state.install_key);
-        let (tx2, _rx2) = mpsc::unbounded_channel();
+        let (tx2, _rx2) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
         assert_eq!(
-            state.register_session(sample_registration("sess-seq"), &fp, 2, tx2),
-            Some(hub_id.clone())
+            state
+                .register_session(sample_registration("sess-seq"), &fp, 2, tx2)
+                .expect("reconnect register"),
+            hub_id
         );
         state.record_event(send("epoch-a", 1, "replayed-a1"), &hub_id, 2);
         state.record_event(send("epoch-a", 2, "replayed-a2"), &hub_id, 2);
@@ -3999,7 +4444,12 @@ console.log("hrdr-stream-core-tests: passed");
         let record = sessions.get(&hub_id).expect("record exists");
         assert_eq!(record.next_seq, 4);
         assert_eq!(record.replay.len(), 3);
-        assert_eq!(record.replay[2].seq, 3);
+        assert_eq!(record.replay[2].envelope.seq, 3);
+        let metrics = state.snapshot_metrics();
+        assert_eq!(metrics.events_accepted, 3);
+        assert_eq!(metrics.events_duplicate, 6);
+        assert_eq!(metrics.events_truncated, 0);
+        assert_eq!(metrics.events_missing_from_producer, 0);
     }
 
     #[test]
@@ -4047,33 +4497,224 @@ console.log("hrdr-stream-core-tests: passed");
 
         let sessions = state.sessions.lock().unwrap();
         let record = sessions.get(&hub_id).expect("record exists");
-        let seqs: Vec<u64> = record.replay.iter().map(|env| env.seq).collect();
+        let seqs: Vec<u64> = record.replay.iter().map(|e| e.envelope.seq).collect();
         assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
         assert_eq!(
-            record.replay[1].event,
+            record.replay[1].envelope.event,
             HubEvent::Notice {
                 message: "2 event(s) did not reach the hub".to_string()
             }
         );
-        assert!(!record.replay[1].truncated);
-        let HubEvent::TextDelta { text } = &record.replay[2].event else {
+        assert!(!record.replay[1].envelope.truncated);
+        let HubEvent::TextDelta { text } = &record.replay[2].envelope.event else {
             panic!("expected bounded TextDelta");
         };
-        assert!(record.replay[2].truncated);
+        assert!(record.replay[2].envelope.truncated);
         assert_eq!(text.len(), crate::hub::protocol::HUB_EVENT_TEXT_MAX_BYTES);
         assert!(text.ends_with("…[truncated]"));
         assert_eq!(
-            record.replay[3].event,
+            record.replay[3].envelope.event,
             HubEvent::Notice {
                 message: "2 event(s) did not reach the hub".to_string()
             }
         );
         assert_eq!(
-            record.replay[4].event,
+            record.replay[4].envelope.event,
             HubEvent::TextDelta {
                 text: "new".to_string()
             }
         );
+        drop(sessions);
+        let metrics = state.snapshot_metrics();
+        assert_eq!(metrics.events_accepted, 3);
+        assert_eq!(metrics.events_truncated, 1);
+        assert_eq!(metrics.events_missing_from_producer, 4);
+        assert_eq!(metrics.events_duplicate, 0);
+    }
+
+    #[test]
+    fn hub_record_event_evicts_replay_on_byte_cap_and_skips_oversized_single_event() {
+        let mut state = test_hub_state();
+        state.replay_max_bytes = 1024;
+        state.replay_capacity = 50;
+        let (hub_id, _rx) = register_test_session(&state, "sess-seq");
+        // Fixed timestamp makes each serialized envelope deterministic in size,
+        // so exact retained count, bytes, and eviction delta are asserted.
+        let fixed_ts_upload = |seq: u64| HubEventUpload {
+            seq,
+            ts: 42,
+            session_id: "sess-seq".to_string(),
+            producer_epoch: "epoch-bytes".to_string(),
+            event: HubEvent::TextDelta {
+                text: "x".repeat(120),
+            },
+            truncated: false,
+        };
+        for seq in 1..=10 {
+            state.record_event(fixed_ts_upload(seq), &hub_id, 1);
+        }
+        let (retained_len, retained_bytes) = {
+            let sessions = state.sessions.lock().unwrap();
+            let record = sessions.get(&hub_id).expect("record exists");
+            assert!(record.replay_bytes <= state.replay_max_bytes);
+            assert_eq!(
+                record.replay_bytes,
+                record
+                    .replay
+                    .iter()
+                    .map(|stored| stored.bytes)
+                    .sum::<usize>()
+            );
+            let newest = record.replay.back().expect("newest event retained");
+            let expected_json = serde_json::to_string(&newest.envelope).expect("serialize");
+            assert_eq!(newest.json, expected_json);
+            let seqs: Vec<u64> = record
+                .replay
+                .iter()
+                .map(|stored| stored.envelope.seq)
+                .collect();
+            assert_eq!(
+                seqs,
+                vec![8, 9, 10],
+                "expected exact byte-cap retained suffix"
+            );
+            assert_eq!(record.replay_bytes, 808);
+            assert_eq!(record.replay.len(), 3);
+            (record.replay.len(), record.replay_bytes)
+        };
+        let metrics_before = state.snapshot_metrics();
+        assert_eq!(metrics_before.events_accepted, 10);
+        assert_eq!(
+            metrics_before.replay_evicted, 7,
+            "expected exactly seven oldest events evicted"
+        );
+
+        // One event that alone exceeds replay_max_bytes is rejected/skipped
+        // without evicting retained events or counting as accepted.
+        state.record_event(
+            HubEventUpload {
+                seq: 11,
+                ts: 42,
+                session_id: "sess-seq".to_string(),
+                producer_epoch: "epoch-bytes".to_string(),
+                event: HubEvent::TextDelta {
+                    text: "y".repeat(2000),
+                },
+                truncated: false,
+            },
+            &hub_id,
+            1,
+        );
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let record = sessions.get(&hub_id).expect("record exists");
+            assert_eq!(record.replay.len(), retained_len);
+            assert_eq!(record.replay_bytes, retained_bytes);
+            assert_eq!(
+                record.next_seq, 11,
+                "a skipped oversized event must not consume a hub sequence"
+            );
+        }
+        let metrics_after = state.snapshot_metrics();
+        assert_eq!(metrics_after.events_accepted, 10);
+        assert_eq!(metrics_after.replay_evicted, 7);
+        assert_eq!(metrics_after.events_truncated, 0);
+    }
+
+    #[test]
+    fn huge_replay_capacity_does_not_allocate_eagerly() {
+        let mut state = test_hub_state();
+        state.replay_capacity = usize::MAX;
+        state.replay_max_bytes = DEFAULT_HUB_REPLAY_MAX_BYTES;
+        let (hub_id, _rx) = register_test_session(&state, "sess-seq");
+        state.record_event(
+            upload(
+                "epoch-huge",
+                1,
+                HubEvent::TextDelta {
+                    text: "small".to_string(),
+                },
+            ),
+            &hub_id,
+            1,
+        );
+        let sessions = state.sessions.lock().unwrap();
+        let record = sessions.get(&hub_id).expect("record exists");
+        assert_eq!(record.replay.len(), 1);
+        assert_eq!(record.replay[0].envelope.seq, 1);
+    }
+
+    #[test]
+    fn skipped_oversized_events_do_not_mutate_run_state_or_truncated_counter() {
+        let mut state = test_hub_state();
+        state.replay_max_bytes = 1024;
+        let (hub_id, _rx) = register_test_session(&state, "sess-seq");
+        let send = |seq: u64, event: HubEvent| HubEventUpload {
+            seq,
+            ts: 42,
+            session_id: "sess-seq".to_string(),
+            producer_epoch: "epoch-skip".to_string(),
+            event,
+            truncated: false,
+        };
+        state.record_event(
+            send(
+                1,
+                HubEvent::TextDelta {
+                    text: "x".repeat(crate::hub::protocol::HUB_EVENT_TEXT_MAX_BYTES + 1024),
+                },
+            ),
+            &hub_id,
+            1,
+        );
+        state.record_event(
+            send(
+                2,
+                HubEvent::StatusUpdate {
+                    run_state: HubRunState::Running,
+                    detail: Some("d".repeat(2000)),
+                },
+            ),
+            &hub_id,
+            1,
+        );
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let record = sessions.get(&hub_id).expect("record exists");
+            assert!(record.replay.is_empty());
+            assert_eq!(record.replay_bytes, 0);
+            assert_eq!(record.next_seq, 1);
+            assert_eq!(record.registration.run_state, HubRunState::Idle);
+        }
+        let metrics = state.snapshot_metrics();
+        assert_eq!(metrics.events_accepted, 0);
+        assert_eq!(metrics.events_truncated, 0);
+        assert_eq!(metrics.replay_evicted, 0);
+    }
+
+    #[test]
+    fn register_session_enqueues_acceptance_before_exposing_command_tx() {
+        let state = test_hub_state();
+        let fp = node_fingerprint(&state.install_key);
+        let (control_tx, mut control_rx) = mpsc::channel(1);
+        let (cmd_tx, _cmd_rx) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+        let hub_id = state
+            .register_session_with_acceptance(
+                sample_registration("sess-order"),
+                &fp,
+                1,
+                cmd_tx,
+                Some(&control_tx),
+            )
+            .expect("register with acceptance");
+        match control_rx
+            .try_recv()
+            .expect("acceptance enqueued before registration returns")
+        {
+            NodeWriterControl::Send(HubFrame::RegisterAccepted) => {}
+            _ => panic!("expected RegisterAccepted control frame"),
+        }
+        assert!(state.sessions.lock().unwrap().contains_key(&hub_id));
     }
 
     #[test]
@@ -4123,13 +4764,13 @@ console.log("hrdr-stream-core-tests: passed");
         let record = sessions.get(&hub_id).expect("record exists");
         assert_eq!(record.replay.len(), HUB_PRODUCER_EPOCH_MAX + 3);
         assert_eq!(
-            record.replay[HUB_PRODUCER_EPOCH_MAX + 1].event,
+            record.replay[HUB_PRODUCER_EPOCH_MAX + 1].envelope.event,
             HubEvent::Notice {
                 message: "1 event(s) did not reach the hub".to_string()
             }
         );
         assert_eq!(
-            record.replay[HUB_PRODUCER_EPOCH_MAX + 2].event,
+            record.replay[HUB_PRODUCER_EPOCH_MAX + 2].envelope.event,
             HubEvent::TextDelta {
                 text: "epoch-0-late".to_string()
             }
@@ -4216,7 +4857,7 @@ console.log("hrdr-stream-core-tests: passed");
         let epoch = first.stream_epoch.clone();
         drop(full);
 
-        let total = HUB_SERVER_REPLAY_CAPACITY + 5;
+        let total = DEFAULT_HUB_REPLAY_CAPACITY + 5;
         // The node client keeps a bounded replay outbox, so pace the burst in
         // chunks smaller than its capacity and use a run_state marker as a
         // deterministic signal that the hub processed the whole chunk.
@@ -4252,7 +4893,7 @@ console.log("hrdr-stream-core-tests: passed");
         }
         wait_for_sessions(&hub.http, &hub.base_url, &hub.token, |list| {
             list.len() == 1
-                && list[0].event_count == HUB_SERVER_REPLAY_CAPACITY
+                && list[0].event_count == DEFAULT_HUB_REPLAY_CAPACITY
                 && list[0].run_state == HubRunState::WaitingAsk
         })
         .await;
@@ -4283,6 +4924,7 @@ console.log("hrdr-stream-core-tests: passed");
             .expect("first retained envelope");
         assert_eq!(next.seq, 6);
         assert_eq!(next.stream_epoch, epoch);
+        assert_eq!(hub.server.metrics().sse_gap_notices, 1);
     }
 
     #[tokio::test]
@@ -4356,6 +4998,9 @@ console.log("hrdr-stream-core-tests: passed");
             panic!("invalid cursor must not emit a control event");
         };
         assert_eq!(envelope.seq, 1);
+        let metrics = hub.server.metrics();
+        assert_eq!(metrics.sse_reset_notices, 2);
+        assert_eq!(metrics.sse_gap_notices, 0);
     }
 
     #[tokio::test]
@@ -4487,6 +5132,7 @@ console.log("hrdr-stream-core-tests: passed");
             .await
             .expect("retained event after gap");
         assert_eq!(first_retained.seq, 306);
+        assert_eq!(state.snapshot_metrics().sse_gap_notices, 1);
         serve_task.abort();
 
         // Retained-only catch-up: no gap when the cursor is still inside the ring.
@@ -4497,7 +5143,7 @@ console.log("hrdr-stream-core-tests: passed");
             retained
                 .events
                 .iter()
-                .map(|env| env.seq)
+                .map(|stored| stored.envelope.seq)
                 .collect::<Vec<_>>(),
             vec![804, 805]
         );
@@ -4514,7 +5160,7 @@ console.log("hrdr-stream-core-tests: passed");
                 latest_seq: Some(805),
             })
         );
-        assert_eq!(reset.events.len(), HUB_SERVER_REPLAY_CAPACITY);
+        assert_eq!(reset.events.len(), DEFAULT_HUB_REPLAY_CAPACITY);
         assert_eq!(reset.last_seq, Some(805));
 
         // Missing session breaks the SSE loop.
@@ -4600,7 +5246,7 @@ console.log("hrdr-stream-core-tests: passed");
             let record = sessions.get(&hub_id).expect("record exists");
             assert_eq!(record.next_seq, 2);
             assert_eq!(record.replay.len(), 1);
-            assert_eq!(record.replay[0].seq, 1);
+            assert_eq!(record.replay[0].envelope.seq, 1);
             assert_eq!(record.producer_cursors.len(), 1);
             assert_eq!(record.producer_cursors[0].max_seq, 1);
         }
@@ -4619,10 +5265,10 @@ console.log("hrdr-stream-core-tests: passed");
         );
         let sessions = state.sessions.lock().unwrap();
         let record = sessions.get(&hub_id).expect("record exists");
-        let seqs: Vec<u64> = record.replay.iter().map(|env| env.seq).collect();
+        let seqs: Vec<u64> = record.replay.iter().map(|e| e.envelope.seq).collect();
         assert_eq!(seqs, vec![1, 2]);
         assert_eq!(
-            record.replay[1].event,
+            record.replay[1].envelope.event,
             HubEvent::TextDelta {
                 text: "two".to_string()
             }
@@ -4640,8 +5286,8 @@ console.log("hrdr-stream-core-tests: passed");
         let mut over_cwd = sample_registration("sess-valid");
         over_cwd.session_name = "replacement".to_string();
         over_cwd.cwd = "c".repeat(HUB_REGISTRATION_CWD_MAX_BYTES + 1);
-        let (tx_over, _rx_over) = mpsc::unbounded_channel();
-        assert_eq!(state.register_session(over_cwd, &fp, 2, tx_over), None);
+        let (tx_over, _rx_over) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+        assert!(state.register_session(over_cwd, &fp, 2, tx_over).is_err());
         {
             let sessions = state.sessions.lock().unwrap();
             let record = sessions.get(&hub_id).expect("record exists");
@@ -4653,8 +5299,8 @@ console.log("hrdr-stream-core-tests: passed");
 
         let mut over_id = sample_registration("x");
         over_id.session_id = "s".repeat(HUB_REGISTRATION_SESSION_ID_MAX_BYTES + 1);
-        let (tx_id, _rx_id) = mpsc::unbounded_channel();
-        assert_eq!(state.register_session(over_id, &fp, 2, tx_id), None);
+        let (tx_id, _rx_id) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+        assert!(state.register_session(over_id, &fp, 2, tx_id).is_err());
         let sessions = state.sessions.lock().unwrap();
         assert_eq!(sessions.len(), 1);
     }
@@ -4678,6 +5324,21 @@ console.log("hrdr-stream-core-tests: passed");
         let mut bad = sample_registration("sess-bad");
         bad.session_id = "s".repeat(HUB_REGISTRATION_SESSION_ID_MAX_BYTES + 1);
         write_frame(&mut raw, &HubFrame::Register(bad)).await;
+        let rejected = timeout(
+            Duration::from_secs(2),
+            raw.read_frame(Duration::from_secs(5)),
+        )
+        .await
+        .expect("hub should send RegisterRejected after invalid registration")
+        .expect("read rejection frame");
+        let HubFrame::RegisterRejected { reason } = rejected else {
+            panic!("expected RegisterRejected, got {rejected:?}");
+        };
+        assert!(
+            reason.contains("invalid registration") && reason.contains("session_id"),
+            "unexpected rejection reason: {reason}"
+        );
+        assert_eq!(server.metrics().registrations_rejected, 1);
         let read = timeout(
             Duration::from_secs(2),
             raw.read_frame(Duration::from_secs(5)),
@@ -4696,6 +5357,223 @@ console.log("hrdr-stream-core-tests: passed");
     }
 
     #[test]
+    fn register_session_enforces_connected_cap_without_evicting_and_frees_slot_offline() {
+        let mut state = test_hub_state();
+        state.max_connected_sessions = 1;
+        let (hub_a, _rx_a) = register_test_session(&state, "sess-cap-unit-a");
+        let fp = node_fingerprint(&state.install_key);
+        let (tx_b, _rx_b) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+        let rejection = state
+            .register_session(sample_registration("sess-cap-unit-b"), &fp, 2, tx_b)
+            .expect_err("second connected session must be rejected at cap");
+        let RegisterSessionError::Rejected(reason) = rejection else {
+            panic!("expected Rejected, got {rejection:?}");
+        };
+        assert!(reason.contains("session cap"), "{reason}");
+        {
+            let sessions = state.sessions.lock().unwrap();
+            assert_eq!(sessions.len(), 1);
+            assert!(sessions.get(&hub_a).is_some_and(|r| r.connected));
+        }
+        assert_eq!(state.snapshot_metrics().registrations_rejected, 1);
+
+        state.mark_connection_offline(&hub_a, 1);
+        let (tx_b2, _rx_b2) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+        let hub_b = state
+            .register_session(sample_registration("sess-cap-unit-b"), &fp, 2, tx_b2)
+            .expect("offline record must not occupy the connected-session cap");
+        {
+            let sessions = state.sessions.lock().unwrap();
+            assert_eq!(sessions.len(), 2);
+            assert!(!sessions.get(&hub_a).expect("a").connected);
+            assert!(sessions.get(&hub_b).is_some_and(|r| r.connected));
+        }
+        assert_eq!(state.snapshot_metrics().registrations_rejected, 1);
+    }
+
+    #[tokio::test]
+    async fn hub_server_rejects_registration_at_connected_session_cap_without_eviction() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let mut cfg = config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]);
+        cfg.max_connected_sessions = 1;
+        let server = HubServer::start(hub_key, cfg)
+            .await
+            .expect("start capped hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        let hub_a = derive_hub_session_id(&fp, "sess-cap-a");
+        let hub_b = derive_hub_session_id(&fp, "sess-cap-b");
+
+        let mut c1 = connect_raw_node(&server, &node_key).await;
+        write_frame(
+            &mut c1,
+            &HubFrame::Register(sample_registration("sess-cap-a")),
+        )
+        .await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_a
+        })
+        .await;
+
+        let mut c2 = connect_raw_node(&server, &node_key).await;
+        write_frame(
+            &mut c2,
+            &HubFrame::Register(sample_registration("sess-cap-b")),
+        )
+        .await;
+        // Send a following frame before reading the rejection so the hub must
+        // drain unread peer data instead of resetting the link and losing the
+        // rejection frame.
+        write_frame(
+            &mut c2,
+            &HubFrame::Event(HubEventUpload {
+                seq: 1,
+                ts: unix_now_secs(),
+                session_id: "sess-cap-b".to_string(),
+                producer_epoch: "epoch-cap-b".to_string(),
+                event: HubEvent::TextDelta {
+                    text: "rejected tail".to_string(),
+                },
+                truncated: false,
+            }),
+        )
+        .await;
+        let rejected = timeout(
+            Duration::from_secs(2),
+            c2.read_frame(Duration::from_secs(5)),
+        )
+        .await
+        .expect("over-cap registration should be rejected")
+        .expect("read rejection frame");
+        let HubFrame::RegisterRejected { reason } = rejected else {
+            panic!("expected RegisterRejected, got {rejected:?}");
+        };
+        assert!(
+            reason.contains("session cap"),
+            "unexpected reason: {reason}"
+        );
+        let closed = timeout(
+            Duration::from_secs(2),
+            c2.read_frame(Duration::from_secs(5)),
+        )
+        .await
+        .expect("over-cap link should close after rejection");
+        assert!(
+            closed.is_err(),
+            "over-cap registration must close the node link, got {closed:?}"
+        );
+        assert_eq!(server.metrics().registrations_rejected, 1);
+
+        // The connected session stays registered and functional; nothing was
+        // evicted to admit the new session.
+        let sessions = fetch_sessions(&http, &base_url, &token).await;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].hub_session_id, hub_a);
+        assert!(sessions[0].connected);
+        assert!(
+            sessions
+                .iter()
+                .all(|summary| summary.hub_session_id != hub_b)
+        );
+        write_frame(
+            &mut c1,
+            &HubFrame::Event(HubEventUpload {
+                seq: 1,
+                ts: unix_now_secs(),
+                session_id: "sess-cap-a".to_string(),
+                producer_epoch: "epoch-cap-a".to_string(),
+                event: HubEvent::TextDelta {
+                    text: "still connected".to_string(),
+                },
+                truncated: false,
+            }),
+        )
+        .await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.iter()
+                .any(|summary| summary.hub_session_id == hub_a && summary.event_count == 1)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn register_accepted_is_sent_before_concurrently_dispatched_command() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]),
+        )
+        .await
+        .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+
+        for index in 0..2 {
+            let session_id = format!("sess-order-{index}");
+            let hub_id = derive_hub_session_id(&fp, &session_id);
+            let mut raw = connect_raw_node(&server, &node_key).await;
+            write_frame(
+                &mut raw,
+                &HubFrame::Register(sample_registration(&session_id)),
+            )
+            .await;
+            wait_for_sessions(&http, &base_url, &token, |list| {
+                list.iter()
+                    .any(|summary| summary.hub_session_id == hub_id && summary.connected)
+            })
+            .await;
+            let prompt_task = spawn_post_command(
+                &http,
+                format!("{base_url}/api/sessions/{hub_id}/prompt"),
+                &token,
+                Some(json!({ "text": "ordered prompt", "steer": false })),
+            );
+            let first = timeout(
+                Duration::from_secs(5),
+                raw.read_frame(Duration::from_secs(5)),
+            )
+            .await
+            .expect("first node frame within timeout")
+            .expect("read first node frame");
+            assert!(
+                matches!(first, HubFrame::RegisterAccepted),
+                "RegisterAccepted must precede any command, got {first:?}"
+            );
+            let second = timeout(
+                Duration::from_secs(5),
+                raw.read_frame(Duration::from_secs(5)),
+            )
+            .await
+            .expect("command frame within timeout")
+            .expect("read command frame");
+            let HubFrame::Command(cmd) = second else {
+                panic!("expected Command after Accept, got {second:?}");
+            };
+            assert_eq!(cmd.session_id, session_id);
+            write_frame(
+                &mut raw,
+                &HubFrame::CommandAck {
+                    request_id: cmd.request_id,
+                    ok: true,
+                    error: None,
+                },
+            )
+            .await;
+            let resp = timeout(Duration::from_secs(5), prompt_task)
+                .await
+                .expect("prompt response")
+                .expect("prompt task");
+            assert_eq!(resp.status().as_u16(), 200);
+        }
+    }
+
+    #[test]
     fn superseded_connection_cannot_take_over_a_record_or_mutate_it() {
         let key = InstallKey::generate();
         let fp = fingerprint_from_bytes(&key.noise_keypair().public);
@@ -4706,31 +5584,44 @@ console.log("hrdr-stream-core-tests: passed");
             http_auth: HubHttpAuth::Bearer("tok".to_string()),
             allowed_node_fingerprints: HashSet::new(),
             node_idle_timeout: DEFAULT_HUB_NODE_IDLE_TIMEOUT,
+            max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
+            replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
+            replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
+            metrics: HubServerMetricCounters::default(),
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
         };
         let hub_id = derive_hub_session_id(&fp, "same-slug");
-        let (tx_newer, mut rx_newer) = mpsc::unbounded_channel::<SignedHubCommand>();
-        let (tx_older, mut rx_older) = mpsc::unbounded_channel::<SignedHubCommand>();
+        let (tx_newer, mut rx_newer) =
+            mpsc::channel::<SignedHubCommand>(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+        let (tx_older, mut rx_older) =
+            mpsc::channel::<SignedHubCommand>(HUB_NODE_COMMAND_QUEUE_CAPACITY);
 
         assert_eq!(
-            state.register_session(sample_registration("same-slug"), &fp, 2, tx_newer),
-            Some(hub_id.clone())
+            state
+                .register_session(sample_registration("same-slug"), &fp, 2, tx_newer)
+                .expect("newer register"),
+            hub_id
         );
-        // A superseded connection's delayed Register is ignored outright.
-        assert_eq!(
+        // A superseded connection's delayed Register is ignored outright and
+        // is not counted as a rejected registration (no rejection frame sent).
+        assert!(matches!(
             state.register_session(sample_registration("same-slug"), &fp, 1, tx_older),
-            None
-        );
+            Err(RegisterSessionError::Superseded)
+        ));
+        assert_eq!(state.snapshot_metrics().registrations_rejected, 0);
 
         // Equal connection_id (re-registration/update) is allowed.
-        let (tx_updated, mut rx_updated) = mpsc::unbounded_channel::<SignedHubCommand>();
+        let (tx_updated, mut rx_updated) =
+            mpsc::channel::<SignedHubCommand>(HUB_NODE_COMMAND_QUEUE_CAPACITY);
         let mut updated = sample_registration("same-slug");
         updated.session_name = "renamed".to_string();
         assert_eq!(
-            state.register_session(updated, &fp, 2, tx_updated),
-            Some(hub_id.clone())
+            state
+                .register_session(updated, &fp, 2, tx_updated)
+                .expect("update register"),
+            hub_id
         );
 
         // Stale connection heartbeat, event, and disconnect are all ignored.
@@ -4763,7 +5654,7 @@ console.log("hrdr-stream-core-tests: passed");
                 .command_tx
                 .as_ref()
                 .expect("command channel")
-                .send(SignedHubCommand::new_signed(
+                .try_send(SignedHubCommand::new_signed(
                     &state.install_key,
                     "req-1",
                     unix_now_secs(),
@@ -5033,6 +5924,8 @@ console.log("hrdr-stream-core-tests: passed");
         .await;
 
         // C1's delayed Register, Heartbeat, and Event must all be ignored.
+        expect_register_accepted(&mut c1).await;
+        expect_register_accepted(&mut c2).await;
         let mut stale_reg = sample_registration("sess-takeover");
         stale_reg.session_name = "stale-name".to_string();
         stale_reg.run_state = HubRunState::WaitingAsk;
@@ -5316,6 +6209,177 @@ console.log("hrdr-stream-core-tests: passed");
     }
 
     #[tokio::test]
+    async fn hub_command_queue_full_returns_503_and_cleans_pending_ack() {
+        let state = test_hub_state();
+        let (hub_id, _rx) = register_test_session(&state, "sess-queue-full");
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let record = sessions.get(&hub_id).expect("record exists");
+            let tx = record.command_tx.clone().expect("command channel");
+            for i in 0..HUB_NODE_COMMAND_QUEUE_CAPACITY {
+                let cmd = SignedHubCommand::new_signed(
+                    &state.install_key,
+                    format!("{i:032x}"),
+                    unix_now_secs(),
+                    "sess-queue-full",
+                    HubCommand::Cancel,
+                );
+                tx.try_send(cmd).expect("fill command queue");
+            }
+        }
+        let (status, body) = dispatch_command_response(&state, &hub_id, HubCommand::Cancel).await;
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains("session command queue full"), "{body}");
+        assert!(
+            state.pending_acks.lock().unwrap().is_empty(),
+            "queue-full send must not leak a pending ack"
+        );
+        let metrics = state.snapshot_metrics();
+        assert_eq!(metrics.command_queue_rejections, 1);
+        assert_eq!(metrics.pending_ack_rejections, 0);
+    }
+
+    #[tokio::test]
+    async fn hub_command_to_closed_channel_returns_409_and_cleans_pending_ack() {
+        let state = test_hub_state();
+        let (hub_id, rx) = register_test_session(&state, "sess-closed");
+        drop(rx);
+        let (status, body) = dispatch_command_response(&state, &hub_id, HubCommand::Cancel).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("session is offline"), "{body}");
+        assert!(
+            state.pending_acks.lock().unwrap().is_empty(),
+            "closed send must not leak a pending ack"
+        );
+        let metrics = state.snapshot_metrics();
+        assert_eq!(metrics.command_queue_rejections, 0);
+    }
+
+    #[tokio::test]
+    async fn hub_pending_ack_cap_returns_503_without_inserting_another_entry() {
+        let state = test_hub_state();
+        let (hub_id, _rx) = register_test_session(&state, "sess-pending-cap");
+        let mut receivers = Vec::with_capacity(HUB_MAX_PENDING_ACKS);
+        {
+            let mut pending = state.pending_acks.lock().unwrap();
+            for i in 0..HUB_MAX_PENDING_ACKS {
+                let (tx, rx) = oneshot::channel();
+                receivers.push(rx);
+                pending.insert(
+                    format!("pending-{i:032}"),
+                    PendingAck {
+                        connection_id: 1,
+                        tx,
+                    },
+                );
+            }
+        }
+        let (status, body) = dispatch_command_response(&state, &hub_id, HubCommand::Cancel).await;
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains("too many pending commands"), "{body}");
+        assert_eq!(
+            state.pending_acks.lock().unwrap().len(),
+            HUB_MAX_PENDING_ACKS
+        );
+        let metrics = state.snapshot_metrics();
+        assert_eq!(metrics.pending_ack_rejections, 1);
+        assert_eq!(metrics.command_queue_rejections, 0);
+        drop(receivers);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dispatch_admission_is_atomic_with_disconnect() {
+        let state = Arc::new(test_hub_state());
+        let (hub_id, _rx) = register_test_session(&state, "sess-race");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let (mut server_sock, _) = listener.accept().await.unwrap();
+
+        // Hold pending_acks so dispatch blocks on admission while holding the
+        // sessions lock; a concurrent disconnect must serialize behind it.
+        let lock_state = Arc::clone(&state);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let locker = std::thread::spawn(move || {
+            let _guard = lock_state.pending_acks.lock().unwrap();
+            let _ = held_tx.send(());
+            let _ = release_rx.recv();
+        });
+        held_rx.recv().expect("pending lock thread holds lock");
+
+        let (started_tx, started_rx) = oneshot::channel();
+        let dispatch_state = Arc::clone(&state);
+        let dispatch_id = hub_id.clone();
+        let dispatch = tokio::spawn(async move {
+            let _ = started_tx.send(());
+            dispatch_http_command(
+                &mut server_sock,
+                &dispatch_state,
+                &dispatch_id,
+                HubCommand::Cancel,
+            )
+            .await
+        });
+        started_rx.await.expect("dispatch task started");
+        timeout(Duration::from_secs(2), async {
+            loop {
+                match state.sessions.try_lock() {
+                    Err(std::sync::TryLockError::WouldBlock) => break,
+                    Err(std::sync::TryLockError::Poisoned(_)) => {
+                        panic!("sessions lock poisoned")
+                    }
+                    Ok(guard) => drop(guard),
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("dispatch must acquire the sessions lock");
+        // The old non-atomic path released sessions before blocking on
+        // pending admission; the atomic path still holds it here.
+        sleep(Duration::from_millis(50)).await;
+        assert!(
+            matches!(
+                state.sessions.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ),
+            "dispatch must hold the sessions lock while blocked on pending admission"
+        );
+
+        let offline_state = Arc::clone(&state);
+        let offline_id = hub_id.clone();
+        let offline = tokio::task::spawn_blocking(move || {
+            offline_state.mark_connection_offline(&offline_id, 1);
+        });
+        sleep(Duration::from_millis(20)).await;
+        release_tx.send(()).expect("release pending lock");
+        locker.join().expect("pending lock thread");
+
+        let dispatch_result = timeout(Duration::from_secs(2), dispatch)
+            .await
+            .expect("dispatch must not wait for the 10s ack timeout")
+            .expect("dispatch task");
+        assert!(dispatch_result.is_ok(), "{dispatch_result:?}");
+        offline.await.expect("offline task");
+        assert!(
+            state.pending_acks.lock().unwrap().is_empty(),
+            "disconnect must clean up the pending admission"
+        );
+
+        let mut response = String::new();
+        client
+            .read_to_string(&mut response)
+            .await
+            .expect("read dispatch response");
+        assert!(
+            response.starts_with("HTTP/1.1 409 Conflict"),
+            "unexpected dispatch response: {response}"
+        );
+    }
+
+    #[tokio::test]
     async fn hub_server_rejects_zero_node_idle_timeout() {
         let mut cfg = HubServerConfig::new(
             loopback_addr(),
@@ -5329,6 +6393,62 @@ console.log("hrdr-stream-core-tests: passed");
         };
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(err.to_string().contains("node_idle_timeout"));
+    }
+
+    #[test]
+    fn hub_server_config_defaults_have_expected_memory_and_session_ceilings() {
+        let cfg = HubServerConfig::new(
+            loopback_addr(),
+            loopback_addr(),
+            HubHttpAuth::Bearer("tok".to_string()),
+        );
+        assert_eq!(DEFAULT_HUB_MAX_CONNECTED_SESSIONS, 256);
+        assert_eq!(DEFAULT_HUB_REPLAY_CAPACITY, 500);
+        assert_eq!(DEFAULT_HUB_REPLAY_MAX_BYTES, 8 * 1024 * 1024);
+        assert_eq!(
+            cfg.max_connected_sessions,
+            DEFAULT_HUB_MAX_CONNECTED_SESSIONS
+        );
+        assert_eq!(cfg.replay_capacity, DEFAULT_HUB_REPLAY_CAPACITY);
+        assert_eq!(cfg.replay_max_bytes, DEFAULT_HUB_REPLAY_MAX_BYTES);
+        assert_eq!(HUB_MAX_PENDING_ACKS, 256);
+        assert_eq!(HUB_NODE_COMMAND_QUEUE_CAPACITY, 32);
+    }
+
+    #[tokio::test]
+    async fn hub_server_start_rejects_invalid_memory_and_session_ceilings_before_binding() {
+        let held_listener = TcpListener::bind(loopback_addr())
+            .await
+            .expect("bind held listener");
+        let held_addr = held_listener.local_addr().expect("held listener addr");
+
+        async fn expect_rejected(cfg: HubServerConfig, expected_field: &str) {
+            let err = match HubServer::start(InstallKey::generate(), cfg).await {
+                Ok(_) => panic!("{expected_field} must be validated before binding"),
+                Err(err) => err,
+            };
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{expected_field}");
+            assert!(
+                err.to_string().contains(expected_field),
+                "expected {expected_field} in error: {err}"
+            );
+        }
+        let config = || {
+            HubServerConfig::new(
+                held_addr,
+                loopback_addr(),
+                HubHttpAuth::Bearer("tok".to_string()),
+            )
+        };
+        let mut cfg = config();
+        cfg.replay_max_bytes = HUB_EVENT_MAX_BYTES - 1;
+        expect_rejected(cfg, "replay_max_bytes").await;
+        let mut cfg = config();
+        cfg.replay_capacity = 0;
+        expect_rejected(cfg, "replay_capacity").await;
+        let mut cfg = config();
+        cfg.max_connected_sessions = 0;
+        expect_rejected(cfg, "max_connected_sessions").await;
     }
 
     #[tokio::test]
@@ -5356,6 +6476,7 @@ console.log("hrdr-stream-core-tests: passed");
             list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
         })
         .await;
+        expect_register_accepted(&mut raw).await;
 
         // Keep the TCP link open, deliver one command, then never ack and stay
         // silent: the per-frame idle deadline must expire the node and fail the
@@ -5416,6 +6537,7 @@ console.log("hrdr-stream-core-tests: passed");
             .find(|summary| summary.hub_session_id == hub_id)
             .expect("offline session summary");
         assert_eq!(summary.run_state, HubRunState::Offline);
+        assert_eq!(server.metrics().node_idle_timeouts, 1);
 
         let started = std::time::Instant::now();
         let resp = http
@@ -5499,6 +6621,7 @@ console.log("hrdr-stream-core-tests: passed");
         .await
         .expect("node must expire after heartbeats stop");
         assert_eq!(offline[0].run_state, HubRunState::Offline);
+        assert_eq!(server.metrics().node_idle_timeouts, 1);
     }
 
     #[tokio::test]
@@ -5528,6 +6651,7 @@ console.log("hrdr-stream-core-tests: passed");
             list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
         })
         .await;
+        expect_register_accepted(&mut raw).await;
 
         let prompt_task = spawn_post_command(
             &http,
@@ -5596,6 +6720,10 @@ console.log("hrdr-stream-core-tests: passed");
             http_auth: HubHttpAuth::Bearer("tok".to_string()),
             allowed_node_fingerprints: HashSet::from([fp.clone()]),
             node_idle_timeout: Duration::from_secs(30),
+            max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
+            replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
+            replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
+            metrics: HubServerMetricCounters::default(),
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -5670,7 +6798,7 @@ console.log("hrdr-stream-core-tests: passed");
                 text: "x".repeat(HUB_FRAME_MAX_BYTES + 1024),
             },
         );
-        cmd_tx.send(oversized).unwrap();
+        cmd_tx.try_send(oversized).unwrap();
 
         let started = std::time::Instant::now();
         let ack_result = timeout(Duration::from_secs(2), ack_rx)
@@ -5734,6 +6862,7 @@ console.log("hrdr-stream-core-tests: passed");
             list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
         })
         .await;
+        expect_register_accepted(&mut raw).await;
 
         let prompt_task = spawn_post_command(
             &http,

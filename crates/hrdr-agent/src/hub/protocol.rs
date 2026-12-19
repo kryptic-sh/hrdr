@@ -743,6 +743,14 @@ pub enum HubFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// The hub accepted the connection's initial node registration; the client
+    /// reports `Connected` and resets reconnect backoff only after receiving it.
+    RegisterAccepted,
+    /// The hub refused a node registration (invalid metadata or connected
+    /// session cap reached); the hub closes the link after sending this frame.
+    RegisterRejected {
+        reason: String,
+    },
 }
 
 /// Encrypted read half of a Noise IK hub connection.

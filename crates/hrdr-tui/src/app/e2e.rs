@@ -20055,6 +20055,7 @@ impl TestHub {
         let (registered_tx, registered_rx) = tokio::sync::watch::channel::<Option<String>>(None);
         let noise_keypair = key.noise_keypair();
         let task_registered_rx = registered_rx.clone();
+        let (accept_tx, mut accept_rx) = mpsc::unbounded_channel::<()>();
 
         let task = tokio::spawn(async move {
             let (sock, _) = listener.accept().await.expect("accept app connection");
@@ -20068,6 +20069,7 @@ impl TestHub {
                     match read_hub_frame(&mut reader, Duration::from_secs(60)).await {
                         Ok(HubFrame::Register(reg)) => {
                             let _ = registered_tx.send(Some(reg.session_id));
+                            let _ = accept_tx.send(());
                         }
                         Ok(HubFrame::CommandAck {
                             request_id,
@@ -20085,32 +20087,54 @@ impl TestHub {
                 }
             });
             let mut reg_rx = task_registered_rx;
-            while let Some((request_id, command)) = cmd_rx.recv().await {
-                let session = loop {
-                    if let Some(session) = reg_rx.borrow().clone() {
-                        break session;
+            loop {
+                tokio::select! {
+                    accept = accept_rx.recv() => {
+                        if accept.is_none() {
+                            break;
+                        }
+                        if write_hub_frame(
+                            &mut writer,
+                            &HubFrame::RegisterAccepted,
+                            Duration::from_secs(5),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
                     }
-                    if reg_rx.changed().await.is_err() {
-                        reader_task.abort();
-                        return;
+                    maybe_cmd = cmd_rx.recv() => {
+                        let Some((request_id, command)) = maybe_cmd else {
+                            break;
+                        };
+                        let session = loop {
+                            if let Some(session) = reg_rx.borrow().clone() {
+                                break session;
+                            }
+                            if reg_rx.changed().await.is_err() {
+                                reader_task.abort();
+                                return;
+                            }
+                        };
+                        let signed = SignedHubCommand::new_signed(
+                            &key,
+                            request_id,
+                            unix_now_secs(),
+                            session,
+                            command,
+                        );
+                        if write_hub_frame(
+                            &mut writer,
+                            &HubFrame::Command(signed),
+                            Duration::from_secs(5),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
                     }
-                };
-                let signed = SignedHubCommand::new_signed(
-                    &key,
-                    request_id,
-                    unix_now_secs(),
-                    session,
-                    command,
-                );
-                if write_hub_frame(
-                    &mut writer,
-                    &HubFrame::Command(signed),
-                    Duration::from_secs(5),
-                )
-                .await
-                .is_err()
-                {
-                    break;
                 }
             }
             reader_task.abort();
@@ -20315,6 +20339,10 @@ async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_
             HubFrame::Register(reg) => reg.session_id,
             other => panic!("expected Register frame, got {other:?}"),
         };
+        stream
+            .write_frame(&HubFrame::RegisterAccepted, Duration::from_secs(5))
+            .await
+            .unwrap();
 
         // Wait until the test finishes `/remote-control status` before sending
         // the hub Prompt command, draining any incoming frames until then.

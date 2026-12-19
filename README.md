@@ -1171,10 +1171,18 @@ inside the field's byte cap, and the event carries `truncated: true`.
 Registration and upload metadata are also bounded and validated: `session_id`
 256 bytes, `session_name`/`machine` 1 KiB, `cwd` 4 KiB, `provider`/`model` 256
 bytes, `producer_epoch` a bounded token up to 128 bytes (generated as 32
-lowercase hex), and producer `seq` in `1..=HUB_PRODUCER_SEQ_MAX`. Invalid
-registrations are rejected by closing the node link so the client reconnects
-instead of overwriting a record, and invalid uploads are ignored without
-touching producer cursors.
+lowercase hex), and producer `seq` in `1..=HUB_PRODUCER_SEQ_MAX`. Invalid or
+over-cap registrations are rejected with a hub `RegisterRejected { reason }`
+frame (drained before closing the link) so the client reconnects with normal
+backoff and surfaces the reason in `Reconnecting` instead of overwriting a
+record; the initial successful registration receives `RegisterAccepted` under
+the session-registration lock before the session becomes command-dispatchable,
+and the client reports `Connected` and resets its reconnect attempt and backoff
+only after that acknowledgement (consecutive rejections keep growing the delay).
+The client reader runs before any retained outbox flush, so a rejection is still
+reported when the outbox is non-empty. Connected session records are never
+evicted to admit another session. Invalid uploads are ignored without touching
+producer cursors.
 
 Each node handle keeps a bounded outbox of recent uploads (up to `256` events
 and `4 MiB` of serialized events) that also serves as its reconnect replay
@@ -1206,6 +1214,31 @@ session return `409`; a pending acknowledgement whose node disconnects fails as
 is omitted (no new dependency; the application heartbeat plus idle timeout is
 the liveness mechanism).
 
+Hub server memory, session, and command paths are bounded. The server retains at
+most `256` connected sessions (`DEFAULT_HUB_MAX_CONNECTED_SESSIONS`,
+`HubServerConfig::max_connected_sessions`; a new or reconnecting session past
+the cap is rejected with `RegisterRejected` and connected records are never
+evicted), plus at most `128` offline records evicted oldest-first. Each
+session's SSE replay ring is memory-only and capped at `500` events and `8 MiB`
+of serialized bytes by default (`DEFAULT_HUB_REPLAY_CAPACITY`,
+`DEFAULT_HUB_REPLAY_MAX_BYTES`, `HubServerConfig::replay_capacity` /
+`replay_max_bytes`): events are serialized once and the cached JSON is shared by
+replay and every SSE subscriber, oldest events are evicted on either cap, and a
+single event larger than the byte cap is not retained. A node connection's
+outbound command queue holds `32` commands (`HUB_NODE_COMMAND_QUEUE_CAPACITY`);
+a full queue returns HTTP `503` `"session command queue full"`, and a closed or
+offline session returns `409`. At most `256` command acknowledgements may be
+pending (`HUB_MAX_PENDING_ACKS`); another command returns HTTP `503`
+`"too many pending commands"`, and failed sends clean up their pending entry.
+Config validation in `HubServer::start` rejects `replay_capacity == 0`,
+`max_connected_sessions == 0`, and `replay_max_bytes < HUB_EVENT_MAX_BYTES`
+before binding. `HubServerHandle::metrics()` exposes server counters
+(`events_accepted`, `events_duplicate`, `events_truncated`,
+`events_missing_from_producer`, `replay_evicted`, `sse_gap_notices`,
+`sse_reset_notices`, `node_idle_timeouts`, `registrations_rejected`,
+`command_queue_rejections`, `pending_ack_rejections`); the unauthenticated
+`/api/health` remains only `{"ok": true}` and does not expose them.
+
 SSE message events carry `id: <stream_epoch>:<seq>` and `event: message`.
 Clients reconnect with a `Last-Event-ID` header to catch up: the hub replays
 only events newer than the cursor when it is still in the replay ring, sends an
@@ -1222,10 +1255,12 @@ transcript reset, sends `Last-Event-ID` on reconnect, deduplicates on
 `(stream_epoch, seq)`, and renders visible gap/reset notices while continuing to
 consume replay.
 
-Hub replay is **memory-only**: the hub retains the most recent 500 events per
-session in its replay ring (and nodes keep a bounded 256-event / 4 MiB outbox
-for reconnect replay); there is no transcript or history endpoint, and a hub
-restart starts a new `stream_epoch` that resets clients with a full replay.
+Hub replay is **memory-only**: the hub retains the most recent `500` events and
+at most `8 MiB` of cached serialized JSON per session in its replay ring
+(evicting oldest events on either cap; a single event over the byte cap is not
+retained), and nodes keep a bounded `256`-event / `4 MiB` outbox for reconnect
+replay. There is no durable transcript or history endpoint, and a hub restart
+starts a new `stream_epoch` that resets clients with a full replay.
 
 Remote command semantics:
 
