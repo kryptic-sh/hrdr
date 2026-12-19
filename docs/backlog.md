@@ -34,6 +34,31 @@ Conventions:
   sub-agent→main/sibling attachments would need a same-session attachment
   transport and cleanup path. Not implemented.
 
+## Queued follow-ups — 2026-12-20
+
+- **Remove the steer variant from queued-message handling.** The mailbox queue
+  already delivers an envelope as a steer when the turn allows it (drained
+  before the next model request) and starts a turn when idle, so the separate
+  steer branch is leftover from an older implementation. Collapse
+  `HubCommand::Steer`, the hub prompt route's `steer` flag, the PWA "Steer
+  active turn" checkbox, `hub_steer`, and any prompt/steer split in the TUI
+  queue path into one prompt route with clear idle-vs-running semantics, and
+  update protocol, PWA, TUI, tests, and changelog. Requested by the user as a
+  backlog entry.
+- **Session cost is not in durable transcript metadata.** `AgentUsage.cost_usd`
+  and `SessionUsage` are held in the session snapshot/statusline, but the
+  durable transcript (`transcript_log::Record` and the session `.jsonl`) has no
+  cost metadata, and hub history cannot show what a session cost after a hub
+  restart. Persist the session cost total (including `cost_partial`/floor
+  semantics) in transcript metadata and surface it when a restarted session or
+  hub history is loaded.
+- **Sub-agent cost is not aggregated into main session costing.** `AgentUsage`
+  is per agent (`crates/hrdr-agent/src/usage.rs`), so delegated sub-agents on
+  other models or providers are missing from the main session cost total shown
+  by the statusline/session/hub. Roll sub-agent usage and cost into the main
+  session costing with unpriced/partial handling, for live, persisted, resumed,
+  and hub views.
+
 ## Next-session priority queue — decided 2026-12-18
 
 Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
@@ -96,14 +121,6 @@ tagged on `d6eedc2`):
 - **No reasoning stats when a model emits no reasoning text.** Show reasoning
   token count and/or duration for models that report reasoning without text (for
   example Claude), alongside the reasoning text rendering.
-- **Resuming a session registers a fresh provisional session on the hub first.**
-  At TUI startup `spawn_auto_resume` and `spawn_auto_connect_hub` both run;
-  while auto-resume is still loading, `build_hub_registration` falls back to
-  `provisional_session_id` (`new-<pid>`) because `state().id` is `None`, so the
-  hub receives a fresh session registration before `AutoResumeLoaded` applies
-  the resumed session id. Hold hub connect/registration until auto-resume
-  resolves (or alias the provisional id and suppress the provisional
-  registration), with a regression test for `--remote-control` + auto-resume.
 - **Headless hub client decision remains open.** `hrdr run` sessions still do
   not connect to `hrdr hub` (only interactive TUI sessions do); deciding whether
   headless sessions should connect is the remaining open item in
