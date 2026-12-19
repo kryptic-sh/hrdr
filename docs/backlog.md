@@ -150,8 +150,12 @@ Conventions:
   `grok`; `api.grok.com` vs `api.x.ai`; stay API-key + ACP vs mirror CLI client
   id; ACP credential plumbing (env/`grok login` vs forwarding saved key); enable
   `prompt_cache_key` for xAI; accept Chat Completions deprecation vs implement
-  Responses now; no hardcoded model vs fallback model. No implementation
-  started.
+  Responses now; no hardcoded model vs fallback model. Owner decision
+  (2026-12-20): implement Grok like Antigravity/Claude — API-key provider for
+  full API usage and the `grok-acp` preset for subscription usage.
+  Implementation is queued; remaining choices above (canonical name, endpoint,
+  credential plumbing, `prompt_cache_key`, Chat Completions vs Responses,
+  fallback model) still need to be settled as part of that slice.
 
 ## Next-session priority queue — decided 2026-12-18
 
