@@ -839,6 +839,7 @@
       const STREAM_RETRY_INITIAL_MS = 1000;
       const STREAM_RETRY_MAX_MS = 30000;
       const STREAM_STABLE_LIVE_MS = 5000;
+      const STREAM_CURSOR_RE = /^([0-9a-f]{32}):([1-9][0-9]*)$/;
 
       function computeRetryDelay(attempt) {
         const exponent = Math.min(Math.max(attempt || 0, 0), 5);
@@ -856,7 +857,30 @@
         };
       }
 
-      function applyStreamEnvelope(raw, state, renderEvent) {
+      function parseStreamCursor(id) {
+        if (typeof id !== "string") {
+          return null;
+        }
+        const match = STREAM_CURSOR_RE.exec(id);
+        if (!match) {
+          return null;
+        }
+        const seq = Number(match[2]);
+        if (!Number.isSafeInteger(seq) || seq < 1) {
+          return null;
+        }
+        return { stream_epoch: match[1], seq };
+      }
+
+      function buildStreamHeaders(baseHeaders, lastEventId) {
+        const headers = Object.assign({}, baseHeaders || {});
+        if (parseStreamCursor(lastEventId)) {
+          headers["Last-Event-ID"] = lastEventId;
+        }
+        return headers;
+      }
+
+      function applyStreamEnvelope(raw, state, renderEvent, eventId) {
         let env;
         try {
           env = JSON.parse(raw);
@@ -869,28 +893,100 @@
         if (!env.event || typeof env.event !== "object") {
           return false;
         }
-        if (typeof env.seq === "number" && env.seq <= state.lastSeq) {
+        if (typeof env.stream_epoch !== "string" || !env.stream_epoch) {
           return false;
         }
-        if (typeof env.seq === "number") {
-          state.lastSeq = env.seq;
+        if (!Number.isSafeInteger(env.seq) || env.seq < 1) {
+          return false;
         }
+        if (env.stream_epoch !== state.streamEpoch) {
+          state.streamEpoch = env.stream_epoch;
+          state.lastSeq = 0;
+          state.lastEventId = null;
+        }
+        if (env.seq <= state.lastSeq) {
+          return false;
+        }
+        state.lastSeq = env.seq;
+        const cursor = env.stream_epoch + ":" + env.seq;
+        state.lastEventId = eventId === cursor ? eventId : cursor;
         renderEvent(env.event);
         return true;
       }
 
-      function createSseParser(onData) {
+      function applyStreamControl(raw, state) {
+        let ctrl;
+        try {
+          ctrl = JSON.parse(raw);
+        } catch (_) {
+          return null;
+        }
+        if (!ctrl || typeof ctrl !== "object" || Array.isArray(ctrl)) {
+          return null;
+        }
+        if (typeof ctrl.stream_epoch !== "string" || !ctrl.stream_epoch) {
+          return null;
+        }
+        const validOptionalSeq = (value) =>
+          value === undefined ||
+          value === null ||
+          (Number.isSafeInteger(value) && value >= 1);
+        if (!validOptionalSeq(ctrl.oldest_seq) || !validOptionalSeq(ctrl.latest_seq)) {
+          return null;
+        }
+        const hasOldest = Number.isSafeInteger(ctrl.oldest_seq);
+        const hasLatest = Number.isSafeInteger(ctrl.latest_seq);
+        if (ctrl.type === "gap") {
+          if (
+            !Number.isSafeInteger(ctrl.from_seq) ||
+            !Number.isSafeInteger(ctrl.to_seq) ||
+            ctrl.from_seq < 1 ||
+            ctrl.to_seq < ctrl.from_seq
+          ) {
+            return null;
+          }
+          const missed = ctrl.to_seq - ctrl.from_seq + 1;
+          return { type: "gap", missed: missed, message: "missed " + missed + " events" };
+        }
+        if (ctrl.type === "reset") {
+          state.streamEpoch = ctrl.stream_epoch;
+          state.lastSeq = 0;
+          state.lastEventId = null;
+          let message = "stream reset";
+          if (hasOldest && hasLatest) {
+            message += "; replaying events " + ctrl.oldest_seq + "-" + ctrl.latest_seq;
+          } else if (hasOldest) {
+            message += "; oldest available event " + ctrl.oldest_seq;
+          } else if (hasLatest) {
+            message += "; latest event " + ctrl.latest_seq;
+          } else {
+            message += "; replaying from the beginning";
+          }
+          return { type: "reset", message: message };
+        }
+        return null;
+      }
+
+      function createSseParser(onEvent) {
         const decoder = new TextDecoder();
         let buffer = "";
         let dataLines = [];
+        let eventId = null;
+        let eventType = "message";
 
         function dispatch() {
           if (!dataLines.length) {
+            eventId = null;
+            eventType = "message";
             return;
           }
-          const raw = dataLines.join("\n");
+          const data = dataLines.join("\n");
+          const id = eventId;
+          const type = eventType;
           dataLines = [];
-          onData(raw);
+          eventId = null;
+          eventType = "message";
+          onEvent({ id: id, event: type, data: data });
         }
 
         function processLine(rawLine) {
@@ -904,14 +1000,17 @@
           }
           const colon = line.indexOf(":");
           const field = colon === -1 ? line : line.slice(0, colon);
-          if (field !== "data") {
-            return;
-          }
           let value = colon === -1 ? "" : line.slice(colon + 1);
           if (value.startsWith(" ")) {
             value = value.slice(1);
           }
-          dataLines.push(value);
+          if (field === "data") {
+            dataLines.push(value);
+          } else if (field === "event") {
+            eventType = value || "message";
+          } else if (field === "id") {
+            eventId = value;
+          }
         }
 
         function processText(text, flush) {
@@ -949,7 +1048,10 @@
         STREAM_STABLE_LIVE_MS,
         computeRetryDelay,
         nextRetryState,
+        parseStreamCursor,
+        buildStreamHeaders,
         applyStreamEnvelope,
+        applyStreamControl,
         createSseParser
       };
     })(typeof globalThis !== "undefined" ? globalThis : this);
@@ -962,7 +1064,9 @@
       const {
         STREAM_STABLE_LIVE_MS,
         nextRetryState,
+        buildStreamHeaders,
         applyStreamEnvelope,
+        applyStreamControl,
         createSseParser
       } = globalThis.__hrdrHubStreamCore;
 
@@ -975,7 +1079,9 @@
         selectedHubSessionId: null,
         streamAbort: null,
         streamGeneration: 0,
+        streamEpoch: "",
         lastSeq: 0,
+        lastEventId: null,
         pollTimer: null,
         steerManual: false,
         activeAssistantEl: null,
@@ -1250,7 +1356,9 @@
 
       function resetTranscript() {
         clearChildren(el.transcript);
+        state.streamEpoch = "";
         state.lastSeq = 0;
+        state.lastEventId = null;
         state.activeAssistantEl = null;
         state.activeReasoningEl = null;
         state.toolCards.clear();
@@ -1301,16 +1409,32 @@
 
       async function readSseStream(body, isCurrent, onData) {
         const reader = body.getReader();
-        const parser = createSseParser((raw) => {
+        const parser = createSseParser((sse) => {
           if (!isCurrent()) {
             return;
           }
-          if (onData) {
-            if (applyStreamEnvelope(raw, state, renderHubEvent)) {
+          if (sse.event === "hrdr-control") {
+            const control = applyStreamControl(sse.data, state);
+            if (control) {
+              const wasNear = isNearBottom(el.transcript);
+              const card = document.createElement("div");
+              card.className = "notice-card";
+              card.textContent = control.message;
+              el.transcript.appendChild(card);
+              scrollToBottomIfNeeded(wasNear);
+              if (onData) {
+                onData();
+              }
+            }
+            return;
+          }
+          if (sse.event !== "message") {
+            return;
+          }
+          if (applyStreamEnvelope(sse.data, state, renderHubEvent, sse.id)) {
+            if (onData) {
               onData();
             }
-          } else {
-            applyStreamEnvelope(raw, state, renderHubEvent);
           }
         });
         try {
@@ -1363,7 +1487,9 @@
                 "/api/sessions/" + encodeURIComponent(hubSessionId) + "/stream",
                 {
                   method: "GET",
-                  headers: authHeaders({ Accept: "text/event-stream" }),
+                  headers: authHeaders(
+                    buildStreamHeaders({ Accept: "text/event-stream" }, state.lastEventId)
+                  ),
                   signal: controller.signal,
                   cache: "no-store"
                 }

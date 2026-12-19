@@ -21,9 +21,10 @@ use tokio::time::{interval, timeout};
 
 use super::client::HUB_IO_DEADLINE;
 use super::protocol::{
-    HubCapabilities, HubCommand, HubEvent, HubEventEnvelope, HubFrame, HubRunState,
-    HubSessionRegistration, SignedHubCommand, noise_accept_node, read_hub_frame_unbounded,
-    write_hub_frame,
+    HubCapabilities, HubCommand, HubEvent, HubEventEnvelope, HubEventUpload, HubFrame, HubRunState,
+    HubSessionRegistration, HubStreamControl, HubStreamCursor, SignedHubCommand, bound_hub_event,
+    generate_hub_epoch, noise_accept_node, read_hub_frame_unbounded, validate_hub_event_upload,
+    validate_hub_registration, write_hub_frame,
 };
 use crate::messaging::identity::{InstallKey, NoiseKeypair, fingerprint_from_bytes, unix_now_secs};
 use crate::messaging::peers::{PeerConfig, decode_noise_public_key};
@@ -62,6 +63,15 @@ const HUB_HTTP_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum time allowed for a connecting node to finish the Noise IK handshake.
 const HUB_NODE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Maximum time a single SSE write/flush may block before the stream is closed.
+const HUB_SSE_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Maximum number of producer epochs tracked per session for gap detection.
+const HUB_PRODUCER_EPOCH_MAX: usize = 8;
+
+/// Maximum accepted length of the `Last-Event-ID` request header in bytes.
+const HUB_LAST_EVENT_ID_MAX_BYTES: usize = 128;
 
 /// Embedded single-file Web / Mobile PWA shell served at `GET /` and `GET /index.html`.
 const HUB_PWA_HTML: &str = include_str!("pwa.html");
@@ -238,6 +248,12 @@ pub struct HubCommandAckResponse {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct ProducerCursor {
+    epoch: String,
+    max_seq: u64,
+}
+
 struct HubSessionRecord {
     hub_session_id: String,
     node_fingerprint: String,
@@ -245,6 +261,9 @@ struct HubSessionRecord {
     connected: bool,
     last_seen_ts: u64,
     connection_id: u64,
+    stream_epoch: String,
+    next_seq: u64,
+    producer_cursors: VecDeque<ProducerCursor>,
     replay: VecDeque<HubEventEnvelope>,
     events_tx: broadcast::Sender<HubEventEnvelope>,
     command_tx: Option<mpsc::UnboundedSender<SignedHubCommand>>,
@@ -267,6 +286,24 @@ impl HubSessionRecord {
             capabilities: self.registration.capabilities,
             event_count: self.replay.len(),
         }
+    }
+
+    fn push_event(&mut self, event: HubEvent, truncated: bool, ts: u64) {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        let envelope = HubEventEnvelope {
+            seq,
+            stream_epoch: self.stream_epoch.clone(),
+            ts,
+            session_id: self.registration.session_id.clone(),
+            event,
+            truncated,
+        };
+        if self.replay.len() >= HUB_SERVER_REPLAY_CAPACITY {
+            self.replay.pop_front();
+        }
+        self.replay.push_back(envelope.clone());
+        let _ = self.events_tx.send(envelope);
     }
 }
 
@@ -293,6 +330,9 @@ impl HubServerState {
         connection_id: u64,
         command_tx: mpsc::UnboundedSender<SignedHubCommand>,
     ) -> Option<String> {
+        if validate_hub_registration(&reg).is_err() {
+            return None;
+        }
         let now = unix_now_secs();
         let hub_session_id = derive_hub_session_id(node_fingerprint, &reg.session_id);
         let mut sessions = self.sessions.lock().unwrap();
@@ -319,6 +359,9 @@ impl HubServerState {
                     connected: true,
                     last_seen_ts: now,
                     connection_id,
+                    stream_epoch: generate_hub_epoch(),
+                    next_seq: 1,
+                    producer_cursors: VecDeque::with_capacity(HUB_PRODUCER_EPOCH_MAX),
                     replay: VecDeque::with_capacity(HUB_SERVER_REPLAY_CAPACITY),
                     events_tx,
                     command_tx: Some(command_tx),
@@ -338,30 +381,68 @@ impl HubServerState {
         }
     }
 
-    fn record_event(&self, env: HubEventEnvelope, hub_session_id: &str, connection_id: u64) {
-        let mut sessions = self.sessions.lock().unwrap();
-        if let Some(record) = sessions.get_mut(hub_session_id)
-            && record.connection_id == connection_id
-            && record.registration.session_id == env.session_id
-        {
-            record.last_seen_ts = unix_now_secs();
-            if let HubEvent::StatusUpdate { run_state, .. } = &env.event {
-                record.registration.run_state = *run_state;
-            }
-            // Deduplicate replayed events if the node reconnects and resends its buffer.
-            if record
-                .replay
-                .iter()
-                .any(|existing| existing.seq == env.seq && existing.ts == env.ts)
-            {
-                return;
-            }
-            if record.replay.len() >= HUB_SERVER_REPLAY_CAPACITY {
-                record.replay.pop_front();
-            }
-            record.replay.push_back(env.clone());
-            let _ = record.events_tx.send(env);
+    fn record_event(&self, upload: HubEventUpload, hub_session_id: &str, connection_id: u64) {
+        if validate_hub_event_upload(&upload).is_err() {
+            return;
         }
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(record) = sessions.get_mut(hub_session_id) else {
+            return;
+        };
+        if record.connection_id != connection_id
+            || record.registration.session_id != upload.session_id
+        {
+            return;
+        }
+        record.last_seen_ts = unix_now_secs();
+
+        let HubEventUpload {
+            seq,
+            ts,
+            session_id: _,
+            producer_epoch,
+            event,
+            truncated,
+        } = upload;
+
+        let missing = match record
+            .producer_cursors
+            .iter_mut()
+            .find(|cursor| cursor.epoch == producer_epoch)
+        {
+            Some(cursor) => {
+                if seq <= cursor.max_seq {
+                    // Replayed upload from a reconnected node whose event the
+                    // hub already recorded.
+                    return;
+                }
+                let missing = seq - cursor.max_seq - 1;
+                cursor.max_seq = seq;
+                missing
+            }
+            None => {
+                let missing = seq.saturating_sub(1);
+                if record.producer_cursors.len() >= HUB_PRODUCER_EPOCH_MAX {
+                    record.producer_cursors.pop_front();
+                }
+                record.producer_cursors.push_back(ProducerCursor {
+                    epoch: producer_epoch,
+                    max_seq: seq,
+                });
+                missing
+            }
+        };
+
+        if missing > 0 {
+            let notice = format!("{missing} event(s) did not reach the hub");
+            record.push_event(HubEvent::Notice { message: notice }, false, unix_now_secs());
+        }
+
+        let (event, event_truncated) = bound_hub_event(event);
+        if let HubEvent::StatusUpdate { run_state, .. } = &event {
+            record.registration.run_state = *run_state;
+        }
+        record.push_event(event, truncated || event_truncated, ts);
     }
 
     fn resolve_ack(&self, request_id: String, ok: bool, error: Option<String>, connection_id: u64) {
@@ -701,8 +782,11 @@ async fn handle_node_connection(
 
         match frame {
             HubFrame::Register(reg) => {
-                if reg.session_id.trim().is_empty() {
-                    continue;
+                if validate_hub_registration(&reg).is_err() {
+                    // Invalid metadata is refused by closing the node link so
+                    // the client reconnects instead of silently overwriting a
+                    // valid record with oversized fields.
+                    break;
                 }
                 let local_session_id = reg.session_id.clone();
                 if let Some(registered_hub_id) =
@@ -727,11 +811,11 @@ async fn handle_node_connection(
                     state.record_heartbeat(hub_session_id, run_state, connection_id);
                 }
             }
-            HubFrame::Event(env) => {
+            HubFrame::Event(upload) => {
                 if let Some((hub_session_id, local_session_id)) = active_session.as_ref()
-                    && local_session_id == &env.session_id
+                    && local_session_id == &upload.session_id
                 {
-                    state.record_event(env, hub_session_id, connection_id);
+                    state.record_event(upload, hub_session_id, connection_id);
                 }
             }
             HubFrame::CommandAck {
@@ -928,6 +1012,7 @@ async fn handle_http_connection(
 
     let mut authorization: Option<&str> = None;
     let mut tailscale_user_login: Option<&str> = None;
+    let mut last_event_id: Option<&str> = None;
     let mut content_length: Option<usize> = None;
     let mut has_transfer_encoding = false;
     for line in lines {
@@ -974,6 +1059,28 @@ async fn handle_http_connection(
                 return Ok(());
             }
             tailscale_user_login = Some(value);
+        } else if name.eq_ignore_ascii_case("last-event-id") {
+            if last_event_id.is_some() {
+                send_json_error(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "duplicate Last-Event-ID header",
+                )
+                .await?;
+                return Ok(());
+            }
+            if value.is_empty() || value.len() > HUB_LAST_EVENT_ID_MAX_BYTES {
+                send_json_error(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "invalid Last-Event-ID header length",
+                )
+                .await?;
+                return Ok(());
+            }
+            last_event_id = Some(value);
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             has_transfer_encoding = true;
         } else if name.eq_ignore_ascii_case("content-length") {
@@ -1158,7 +1265,14 @@ async fn handle_http_connection(
             send_json_response(&mut stream, 200, "OK", &value).await
         }
         Route::SessionStream { hub_session_id } => {
-            serve_sse_stream(&mut stream, &state, &hub_session_id, shutdown_rx).await
+            serve_sse_stream(
+                &mut stream,
+                &state,
+                &hub_session_id,
+                last_event_id,
+                shutdown_rx,
+            )
+            .await
         }
         Route::SessionPrompt { hub_session_id } => {
             let req: PromptRequest = match serde_json::from_slice(&body) {
@@ -1222,23 +1336,108 @@ async fn handle_http_connection(
     }
 }
 
+struct StreamCatchUp {
+    stream_epoch: String,
+    control: Option<HubStreamControl>,
+    events: Vec<HubEventEnvelope>,
+    last_seq: Option<u64>,
+}
+
+/// Plan what an SSE subscriber missing everything after `cursor` should
+/// receive from `replay` under `stream_epoch`.
+fn plan_stream_catch_up(
+    stream_epoch: &str,
+    replay: &VecDeque<HubEventEnvelope>,
+    cursor: Option<&HubStreamCursor>,
+) -> StreamCatchUp {
+    let oldest_seq = replay.front().map(|env| env.seq);
+    let latest_seq = replay.back().map(|env| env.seq);
+    let Some(cursor) = cursor else {
+        return StreamCatchUp {
+            stream_epoch: stream_epoch.to_string(),
+            control: None,
+            events: replay.iter().cloned().collect(),
+            last_seq: latest_seq,
+        };
+    };
+    if cursor.stream_epoch != stream_epoch || cursor.seq > latest_seq.unwrap_or(0) {
+        return StreamCatchUp {
+            stream_epoch: stream_epoch.to_string(),
+            control: Some(HubStreamControl::Reset {
+                stream_epoch: stream_epoch.to_string(),
+                oldest_seq,
+                latest_seq,
+            }),
+            events: replay.iter().cloned().collect(),
+            last_seq: latest_seq,
+        };
+    }
+    let control = match oldest_seq {
+        Some(oldest) if cursor.seq + 1 < oldest => Some(HubStreamControl::Gap {
+            stream_epoch: stream_epoch.to_string(),
+            from_seq: cursor.seq + 1,
+            to_seq: oldest - 1,
+            oldest_seq,
+            latest_seq,
+        }),
+        _ => None,
+    };
+    let events: Vec<HubEventEnvelope> = replay
+        .iter()
+        .filter(|env| env.seq > cursor.seq)
+        .cloned()
+        .collect();
+    let last_seq = events.last().map(|env| env.seq).or(Some(cursor.seq));
+    StreamCatchUp {
+        stream_epoch: stream_epoch.to_string(),
+        control,
+        events,
+        last_seq,
+    }
+}
+
+/// Shared catch-up path for a live subscriber whose cursor is `last_sent_seq`
+/// under `stream_epoch`: reads the replay ring and reports retained missing
+/// events, an evicted-prefix `Gap`, or a `Reset` when the epoch changed.
+fn catch_up_from_state(
+    state: &HubServerState,
+    hub_session_id: &str,
+    stream_epoch: &str,
+    last_sent_seq: Option<u64>,
+) -> Option<StreamCatchUp> {
+    let sessions = state.sessions.lock().unwrap();
+    let record = sessions.get(hub_session_id)?;
+    let cursor = HubStreamCursor {
+        stream_epoch: stream_epoch.to_string(),
+        seq: last_sent_seq.unwrap_or(0),
+    };
+    Some(plan_stream_catch_up(
+        &record.stream_epoch,
+        &record.replay,
+        Some(&cursor),
+    ))
+}
+
 async fn serve_sse_stream(
     stream: &mut TcpStream,
     state: &HubServerState,
     hub_session_id: &str,
+    last_event_id: Option<&str>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> io::Result<()> {
+    let cursor = last_event_id.and_then(HubStreamCursor::parse);
     // Subscribe BEFORE snapshotting the replay ring buffer so no live event is
     // missed in the gap between replay and broadcast streaming.
-    let snapshot_and_rx = {
+    let snapshot = {
         let sessions = state.sessions.lock().unwrap();
         sessions.get(hub_session_id).map(|record| {
             let rx = record.events_tx.subscribe();
-            let snapshot: Vec<HubEventEnvelope> = record.replay.iter().cloned().collect();
-            (snapshot, rx)
+            let catch_up =
+                plan_stream_catch_up(&record.stream_epoch, &record.replay, cursor.as_ref());
+            (catch_up, rx)
         })
     };
-    let Some((replay_snapshot, mut events_rx)) = snapshot_and_rx else {
+    let Some((catch_up, mut events_rx)) = snapshot else {
         send_json_error(stream, 404, "Not Found", "session not found").await?;
         return Ok(());
     };
@@ -1251,14 +1450,11 @@ async fn serve_sse_stream(
         "X-Accel-Buffering: no\r\n",
         "\r\n",
     );
-    stream.write_all(head.as_bytes()).await?;
-    stream.flush().await?;
+    sse_write_all(stream, head.as_bytes()).await?;
 
-    let mut last_sent_seq: Option<u64> = None;
-    for env in replay_snapshot {
-        write_sse_event(stream, &env).await?;
-        last_sent_seq = Some(env.seq);
-    }
+    let mut last_epoch = String::new();
+    let mut last_sent_seq = None;
+    apply_stream_catch_up(stream, &mut last_epoch, &mut last_sent_seq, catch_up).await?;
 
     let mut keepalive = interval(HUB_SSE_KEEPALIVE_INTERVAL);
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1273,21 +1469,45 @@ async fn serve_sse_stream(
                 }
             }
             _ = keepalive.tick() => {
-                stream.write_all(b": keepalive\n\n").await?;
-                stream.flush().await?;
+                sse_write_all(stream, b": keepalive\n\n").await?;
             }
             received = events_rx.recv() => match received {
                 Ok(env) => {
-                    if last_sent_seq.is_some_and(|seq| env.seq <= seq) {
+                    let next_seq = last_sent_seq.map_or(1, |seq| seq.saturating_add(1));
+                    if env.stream_epoch == last_epoch && env.seq < next_seq {
+                        continue;
+                    }
+                    if env.stream_epoch != last_epoch || env.seq > next_seq {
+                        match catch_up_from_state(state, hub_session_id, &last_epoch, last_sent_seq) {
+                            Some(plan) => {
+                                apply_stream_catch_up(
+                                    stream,
+                                    &mut last_epoch,
+                                    &mut last_sent_seq,
+                                    plan,
+                                )
+                                .await?;
+                            }
+                            None => break,
+                        }
                         continue;
                     }
                     write_sse_event(stream, &env).await?;
                     last_sent_seq = Some(env.seq);
                 }
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    let note = format!(": lagged {skipped}\n\n");
-                    stream.write_all(note.as_bytes()).await?;
-                    stream.flush().await?;
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    match catch_up_from_state(state, hub_session_id, &last_epoch, last_sent_seq) {
+                        Some(plan) => {
+                            apply_stream_catch_up(
+                                stream,
+                                &mut last_epoch,
+                                &mut last_sent_seq,
+                                plan,
+                            )
+                            .await?;
+                        }
+                        None => break,
+                    }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -1297,12 +1517,49 @@ async fn serve_sse_stream(
     Ok(())
 }
 
+async fn apply_stream_catch_up(
+    stream: &mut TcpStream,
+    last_epoch: &mut String,
+    last_sent_seq: &mut Option<u64>,
+    plan: StreamCatchUp,
+) -> io::Result<()> {
+    *last_epoch = plan.stream_epoch;
+    *last_sent_seq = plan.last_seq;
+    if let Some(control) = &plan.control {
+        write_sse_control(stream, control).await?;
+    }
+    for env in &plan.events {
+        write_sse_event(stream, env).await?;
+    }
+    Ok(())
+}
+
+async fn sse_write_all(stream: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
+    timeout(HUB_SSE_WRITE_TIMEOUT, async {
+        stream.write_all(bytes).await?;
+        stream.flush().await
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out writing SSE stream"))?
+}
+
 async fn write_sse_event(stream: &mut TcpStream, env: &HubEventEnvelope) -> io::Result<()> {
     let data = serde_json::to_string(env)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    let frame = format!("id: {}\nevent: message\ndata: {data}\n\n", env.seq);
-    stream.write_all(frame.as_bytes()).await?;
-    stream.flush().await
+    let cursor = HubStreamCursor {
+        stream_epoch: env.stream_epoch.clone(),
+        seq: env.seq,
+    }
+    .encode();
+    let frame = format!("id: {cursor}\nevent: message\ndata: {data}\n\n");
+    sse_write_all(stream, frame.as_bytes()).await
+}
+
+async fn write_sse_control(stream: &mut TcpStream, control: &HubStreamControl) -> io::Result<()> {
+    let data = serde_json::to_string(control)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let frame = format!("event: hrdr-control\ndata: {data}\n\n");
+    sse_write_all(stream, frame.as_bytes()).await
 }
 
 fn command_capability_error(
@@ -1584,7 +1841,10 @@ mod tests {
 
     use super::*;
     use crate::hub::client::{HubClient, HubClientConfig, HubClientHandle, HubConnectionStatus};
-    use crate::hub::protocol::{HubNoiseStream, noise_connect_to_hub};
+    use crate::hub::protocol::{
+        HUB_PRODUCER_EPOCH_MAX_BYTES, HUB_PRODUCER_SEQ_MAX, HUB_REGISTRATION_CWD_MAX_BYTES,
+        HUB_REGISTRATION_SESSION_ID_MAX_BYTES, HubNoiseStream, noise_connect_to_hub,
+    };
 
     fn http_client() -> reqwest::Client {
         reqwest::Client::builder()
@@ -1656,9 +1916,38 @@ mod tests {
         hub_session_id: &str,
         token: &str,
     ) -> tokio::io::BufReader<TcpStream> {
+        open_sse_stream_with_last_event_id(addr, hub_session_id, token, None).await
+    }
+
+    async fn open_sse_stream_with_last_event_id(
+        addr: SocketAddr,
+        hub_session_id: &str,
+        token: &str,
+        last_event_id: Option<&str>,
+    ) -> tokio::io::BufReader<TcpStream> {
+        match last_event_id {
+            Some(cursor) => {
+                open_sse_stream_with_extra_header(
+                    addr,
+                    hub_session_id,
+                    token,
+                    &format!("Last-Event-ID: {cursor}\r\n"),
+                )
+                .await
+            }
+            None => open_sse_stream_with_extra_header(addr, hub_session_id, token, "").await,
+        }
+    }
+
+    async fn open_sse_stream_with_extra_header(
+        addr: SocketAddr,
+        hub_session_id: &str,
+        token: &str,
+        extra_header: &str,
+    ) -> tokio::io::BufReader<TcpStream> {
         let mut sse_stream = TcpStream::connect(addr).await.expect("connect sse");
         let sse_req = format!(
-            "GET /api/sessions/{hub_session_id}/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"
+            "GET /api/sessions/{hub_session_id}/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n{extra_header}\r\n"
         );
         sse_stream
             .write_all(sse_req.as_bytes())
@@ -1667,8 +1956,13 @@ mod tests {
         sse_stream.flush().await.expect("flush sse request");
 
         let mut sse_reader = tokio::io::BufReader::new(sse_stream);
-        let mut status_line = String::new();
+        read_sse_response_headers(&mut sse_reader).await;
         sse_reader
+    }
+
+    async fn read_sse_response_headers(reader: &mut tokio::io::BufReader<TcpStream>) {
+        let mut status_line = String::new();
+        reader
             .read_line(&mut status_line)
             .await
             .expect("read status line");
@@ -1676,7 +1970,7 @@ mod tests {
         let mut content_type = String::new();
         loop {
             let mut line = String::new();
-            sse_reader.read_line(&mut line).await.expect("read header");
+            reader.read_line(&mut line).await.expect("read header");
             if line == "\r\n" || line == "\n" || line.is_empty() {
                 break;
             }
@@ -1688,24 +1982,72 @@ mod tests {
             content_type.contains("text/event-stream"),
             "expected text/event-stream, got {content_type:?}"
         );
-        sse_reader
     }
 
-    async fn read_next_sse_envelope(
-        reader: &mut tokio::io::BufReader<TcpStream>,
-    ) -> HubEventEnvelope {
-        let mut data_line = None;
+    #[derive(Debug, PartialEq)]
+    enum SseFrame {
+        Message {
+            id: Option<String>,
+            envelope: HubEventEnvelope,
+        },
+        Control(HubStreamControl),
+    }
+
+    async fn read_next_sse_frame(reader: &mut tokio::io::BufReader<TcpStream>) -> SseFrame {
+        let mut id_line = None;
+        let mut event_line = None;
+        let mut data_lines: Vec<String> = Vec::new();
         loop {
             let mut line = String::new();
             let n = reader.read_line(&mut line).await.expect("read sse line");
             assert!(n > 0, "unexpected EOF on SSE stream");
             let trimmed = line.trim_end_matches(['\r', '\n']);
-            if let Some(json_str) = trimmed.strip_prefix("data: ") {
-                data_line = Some(json_str.to_string());
-            } else if trimmed.is_empty()
-                && let Some(raw) = data_line.take()
-            {
-                return serde_json::from_str(&raw).expect("valid HubEventEnvelope JSON");
+            if trimmed.is_empty() {
+                if data_lines.is_empty() {
+                    id_line = None;
+                    event_line = None;
+                    continue;
+                }
+                let data = data_lines.join("\n");
+                let event = event_line.take().unwrap_or_else(|| "message".to_string());
+                let id = id_line.take();
+                data_lines.clear();
+                if event == "hrdr-control" {
+                    assert!(id.is_none(), "control event must not carry an SSE id");
+                    let control: HubStreamControl =
+                        serde_json::from_str(&data).expect("valid hrdr-control JSON");
+                    return SseFrame::Control(control);
+                }
+                assert_eq!(event, "message", "unexpected SSE event type {event}");
+                let id = id.expect("message event must carry an SSE id");
+                let envelope: HubEventEnvelope =
+                    serde_json::from_str(&data).expect("valid HubEventEnvelope JSON");
+                assert_eq!(id, format!("{}:{}", envelope.stream_epoch, envelope.seq));
+                return SseFrame::Message {
+                    id: Some(id),
+                    envelope,
+                };
+            }
+            if trimmed.starts_with(':') {
+                continue;
+            }
+            if let Some(value) = trimmed.strip_prefix("id:") {
+                id_line = Some(value.trim().to_string());
+            } else if let Some(value) = trimmed.strip_prefix("event:") {
+                event_line = Some(value.trim().to_string());
+            } else if let Some(value) = trimmed.strip_prefix("data:") {
+                data_lines.push(value.trim_start().to_string());
+            }
+        }
+    }
+
+    async fn read_next_sse_envelope(
+        reader: &mut tokio::io::BufReader<TcpStream>,
+    ) -> HubEventEnvelope {
+        match read_next_sse_frame(reader).await {
+            SseFrame::Message { envelope, .. } => envelope,
+            SseFrame::Control(control) => {
+                panic!("expected message event, got control {control:?}")
             }
         }
     }
@@ -1744,6 +2086,88 @@ mod tests {
             model: "gpt-5".to_string(),
             run_state: HubRunState::Idle,
             capabilities: HubCapabilities::default(),
+        }
+    }
+
+    fn test_hub_state() -> HubServerState {
+        let key = InstallKey::generate();
+        let noise_keypair = key.noise_keypair();
+        HubServerState {
+            install_key: key,
+            hub_noise_keypair: noise_keypair,
+            http_auth: HubHttpAuth::Bearer("tok".to_string()),
+            allowed_node_fingerprints: HashSet::new(),
+            sessions: Mutex::new(HashMap::new()),
+            pending_acks: Mutex::new(HashMap::new()),
+            next_connection_id: AtomicU64::new(1),
+        }
+    }
+
+    fn register_test_session(
+        state: &HubServerState,
+        session_id: &str,
+    ) -> (String, mpsc::UnboundedReceiver<SignedHubCommand>) {
+        let fp = node_fingerprint(&state.install_key);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let hub_id = state
+            .register_session(sample_registration(session_id), &fp, 1, tx)
+            .expect("register test session");
+        (hub_id, rx)
+    }
+
+    fn upload(epoch: &str, seq: u64, event: HubEvent) -> HubEventUpload {
+        HubEventUpload {
+            seq,
+            ts: unix_now_secs(),
+            session_id: "sess-seq".to_string(),
+            producer_epoch: epoch.to_string(),
+            event,
+            truncated: false,
+        }
+    }
+
+    struct TestNodeHub {
+        server: HubServerHandle,
+        http: reqwest::Client,
+        base_url: String,
+        token: String,
+        hub_id: String,
+        node: HubClientHandle,
+    }
+
+    async fn start_hub_with_node(session_id: &str) -> TestNodeHub {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]),
+        )
+        .await
+        .expect("start hub server");
+        let client_cfg = HubClientConfig {
+            addr: server.node_addr().to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+        let node = HubClient::start(node_key, client_cfg, sample_registration(session_id));
+        wait_until_connected(&node).await;
+        let hub_id = derive_hub_session_id(&fp, session_id);
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
+        })
+        .await;
+        TestNodeHub {
+            server,
+            http,
+            base_url,
+            token,
+            hub_id,
+            node,
         }
     }
 
@@ -2720,6 +3144,22 @@ mod tests {
                 "PWA must apply stream envelopes through the testable core"
             );
             assert!(
+                body.contains("hrdr-control"),
+                "PWA must handle hub stream control events"
+            );
+            assert!(
+                body.contains("applyStreamControl"),
+                "PWA must apply stream control events through the testable core"
+            );
+            assert!(
+                body.contains("Last-Event-ID"),
+                "PWA must resume streams with Last-Event-ID"
+            );
+            assert!(
+                body.contains("buildStreamHeaders"),
+                "PWA must build reconnect headers through the testable core"
+            );
+            assert!(
                 body.contains("text/event-stream"),
                 "PWA must request text/event-stream"
             );
@@ -2808,10 +3248,12 @@ const assert = require("assert");
 const core = globalThis.__hrdrHubStreamCore;
 assert.ok(core, "hrdr stream core global missing");
 const encoder = new TextEncoder();
+const E1 = "0123456789abcdef0123456789abcdef";
+const E2 = "fedcba9876543210fedcba9876543210";
 
 function collect(chunks) {
   const out = [];
-  const parser = core.createSseParser((raw) => out.push(raw));
+  const parser = core.createSseParser((evt) => out.push(evt));
   for (const chunk of chunks) {
     parser.push(chunk);
   }
@@ -2821,6 +3263,19 @@ function collect(chunks) {
 function bytes(text) {
   return encoder.encode(text);
 }
+function newState() {
+  return { streamEpoch: "", lastSeq: 0, lastEventId: null };
+}
+function envJson(epoch, seq, kind) {
+  return JSON.stringify({
+    seq: seq,
+    stream_epoch: epoch,
+    ts: 1,
+    session_id: "sess",
+    event: { kind: kind },
+    truncated: false
+  });
+}
 
 // Partial chunks split a line and multiple events arrive in one byte stream.
 const twoEvents = bytes('data: {"seq":1}\n\ndata: {"seq":2}\n\n');
@@ -2828,7 +3283,10 @@ const smallChunks = [];
 for (let i = 0; i < twoEvents.length; i += 3) {
   smallChunks.push(twoEvents.slice(i, i + 3));
 }
-assert.deepStrictEqual(collect(smallChunks), ['{"seq":1}', '{"seq":2}']);
+assert.deepStrictEqual(collect(smallChunks), [
+  { id: null, event: "message", data: '{"seq":1}' },
+  { id: null, event: "message", data: '{"seq":2}' }
+]);
 
 // Multibyte UTF-8 split across byte chunks decodes correctly.
 const utf8Chunks = [];
@@ -2836,65 +3294,210 @@ const utf8Bytes = bytes('data: {"seq":1,"text":"café 🚀"}\n\n');
 for (let i = 0; i < utf8Bytes.length; i += 1) {
   utf8Chunks.push(utf8Bytes.slice(i, i + 1));
 }
-assert.deepStrictEqual(collect(utf8Chunks), ['{"seq":1,"text":"café 🚀"}']);
+assert.deepStrictEqual(collect(utf8Chunks), [
+  { id: null, event: "message", data: '{"seq":1,"text":"café 🚀"}' }
+]);
 
 // CRLF delimiters are accepted.
-assert.deepStrictEqual(collect([bytes('data: {"seq":1}\r\n\r\n')]), ['{"seq":1}']);
+assert.deepStrictEqual(collect([bytes('data: {"seq":1}\r\n\r\n')]), [
+  { id: null, event: "message", data: '{"seq":1}' }
+]);
 
-// Multi-line data is joined with newlines; comments/id/event are ignored.
+// Multi-line data is joined; comments are ignored; id and event are dispatched.
 assert.deepStrictEqual(
-  collect([bytes(': keepalive\nid: 7\nevent: message\ndata: line1\ndata: line2\n\n')]),
-  ["line1\nline2"]
+  collect([bytes(": keepalive\nid: " + E1 + ":7\nevent: message\ndata: line1\ndata: line2\n\n")]),
+  [{ id: E1 + ":7", event: "message", data: "line1\nline2" }]
+);
+
+// Control events dispatch with their own event type and no id.
+assert.deepStrictEqual(
+  collect([
+    bytes(
+      'event: hrdr-control\ndata: {"type":"gap","stream_epoch":"' +
+        E1 +
+        '","from_seq":2,"to_seq":4}\n\n'
+    )
+  ]),
+  [
+    {
+      id: null,
+      event: "hrdr-control",
+      data: '{"type":"gap","stream_epoch":"' + E1 + '","from_seq":2,"to_seq":4}'
+    }
+  ]
 );
 
 // EOF flush emits a trailing event without a final blank line.
-assert.deepStrictEqual(collect([bytes('data: tail')]), ["tail"]);
-assert.deepStrictEqual(collect([bytes('data: tail\n')]), ["tail"]);
+assert.deepStrictEqual(collect([bytes("data: tail")]), [
+  { id: null, event: "message", data: "tail" }
+]);
+assert.deepStrictEqual(collect([bytes("data: tail\n")]), [
+  { id: null, event: "message", data: "tail" }
+]);
 
-// Malformed JSON is ignored.
-const state = { lastSeq: 0 };
+// Malformed JSON and structurally invalid envelopes are ignored.
+const state = newState();
 const rendered = [];
-assert.strictEqual(
-  core.applyStreamEnvelope("{not json", state, (ev) => rendered.push(ev)),
-  false
-);
+const render = (ev) => rendered.push(ev.kind);
+assert.strictEqual(core.applyStreamEnvelope("{not json", state, render), false);
 assert.strictEqual(state.lastSeq, 0);
 assert.deepStrictEqual(rendered, []);
 
-// Non-object and structurally invalid envelopes are ignored without throwing.
-for (const raw of ["null", "42", '"text"', "true", "[]", "{}"]) {
+for (const raw of [
+  "null",
+  "42",
+  '"text"',
+  "true",
+  "[]",
+  "{}",
+  '{"seq":1,"event":{"kind":"no-epoch"}}',
+  '{"stream_epoch":"' + E1 + '","event":{"kind":"no-seq"}}',
+  '{"stream_epoch":"' + E1 + '","seq":0,"event":{"kind":"zero"}}',
+  '{"stream_epoch":"' + E1 + '","seq":2.5,"event":{"kind":"float"}}'
+]) {
   assert.strictEqual(
-    core.applyStreamEnvelope(raw, state, (ev) => rendered.push(ev)),
+    core.applyStreamEnvelope(raw, state, render),
     false,
     `non-object/malformed envelope accepted: ${raw}`
   );
 }
 assert.strictEqual(state.lastSeq, 0);
 assert.deepStrictEqual(rendered, []);
+const floatState = newState();
+assert.strictEqual(
+  core.applyStreamEnvelope(envJson(E1, 1.5, "float"), floatState, render, E1 + ":1"),
+  false
+);
+assert.strictEqual(floatState.lastSeq, 0);
+assert.strictEqual(floatState.lastEventId, null);
+assert.deepStrictEqual(rendered, []);
 
-// Duplicate and out-of-order sequence numbers are filtered; newer ones render.
-assert.strictEqual(
-  core.applyStreamEnvelope('{"seq":2,"event":{"kind":"two"}}', state, (ev) => rendered.push(ev)),
-  true
-);
+// Epoch-aware dedupe: duplicates and old seqs are filtered; a new epoch resets.
+assert.strictEqual(core.applyStreamEnvelope(envJson(E1, 2, "one"), state, render, E1 + ":2"), true);
+assert.strictEqual(state.streamEpoch, E1);
 assert.strictEqual(state.lastSeq, 2);
+assert.strictEqual(state.lastEventId, E1 + ":2");
+assert.strictEqual(core.applyStreamEnvelope(envJson(E1, 2, "dup"), state, render, E1 + ":2"), false);
+assert.strictEqual(core.applyStreamEnvelope(envJson(E1, 1, "old"), state, render, E1 + ":1"), false);
+assert.strictEqual(core.applyStreamEnvelope(envJson(E1, 3, "three"), state, render, E1 + ":3"), true);
+assert.strictEqual(state.lastSeq, 3);
+assert.strictEqual(state.lastEventId, E1 + ":3");
+assert.strictEqual(core.applyStreamEnvelope(envJson(E2, 1, "epoch2-one"), state, render, E2 + ":1"), true);
+assert.strictEqual(state.streamEpoch, E2);
+assert.strictEqual(state.lastSeq, 1);
+assert.strictEqual(state.lastEventId, E2 + ":1");
+// An invalid SSE id falls back to the envelope's own cursor.
+assert.strictEqual(core.applyStreamEnvelope(envJson(E2, 2, "epoch2-two"), state, render, "bogus"), true);
+assert.strictEqual(state.lastEventId, E2 + ":2");
+// Only an SSE id that strictly equals the derived cursor is stored.
+const mismatchState = newState();
 assert.strictEqual(
-  core.applyStreamEnvelope('{"seq":2,"event":{"kind":"dup"}}', state, (ev) => rendered.push(ev)),
-  false
-);
-assert.strictEqual(
-  core.applyStreamEnvelope('{"seq":1,"event":{"kind":"old"}}', state, (ev) => rendered.push(ev)),
-  false
-);
-assert.strictEqual(
-  core.applyStreamEnvelope('{"seq":3,"event":{"kind":"three"}}', state, (ev) => rendered.push(ev)),
+  core.applyStreamEnvelope(envJson(E1, 1, "mismatch-1"), mismatchState, render, E1 + ":9"),
   true
 );
-assert.strictEqual(state.lastSeq, 3);
-assert.deepStrictEqual(
-  rendered.map((ev) => ev.kind),
-  ["two", "three"]
+assert.strictEqual(mismatchState.lastEventId, E1 + ":1");
+assert.strictEqual(
+  core.applyStreamEnvelope(envJson(E1, 2, "mismatch-2"), mismatchState, render, E2 + ":2"),
+  true
 );
+assert.strictEqual(mismatchState.lastEventId, E1 + ":2");
+rendered.pop();
+rendered.pop();
+// Switching back to E1 resets the dedupe cursor again.
+assert.strictEqual(core.applyStreamEnvelope(envJson(E1, 4, "four"), state, render, E1 + ":4"), true);
+assert.strictEqual(state.lastSeq, 4);
+assert.deepStrictEqual(rendered, ["one", "three", "epoch2-one", "epoch2-two", "four"]);
+
+// Gap control reports the exact missed count without moving the cursor.
+const beforeGap = state.lastEventId;
+const gap = core.applyStreamControl(
+  JSON.stringify({
+    type: "gap",
+    stream_epoch: E1,
+    from_seq: 5,
+    to_seq: 9,
+    oldest_seq: 10,
+    latest_seq: 12
+  }),
+  state
+);
+assert.deepStrictEqual(gap, { type: "gap", missed: 5, message: "missed 5 events" });
+assert.strictEqual(state.lastSeq, 4);
+assert.strictEqual(state.lastEventId, beforeGap);
+assert.strictEqual(state.streamEpoch, E1);
+
+// Reset control visibly resets the cursor and accepts the new epoch.
+const reset = core.applyStreamControl(
+  JSON.stringify({ type: "reset", stream_epoch: E2, oldest_seq: 1, latest_seq: 4 }),
+  state
+);
+assert.strictEqual(reset.type, "reset");
+assert.ok(reset.message.includes("1-4"), reset.message);
+assert.ok(!reset.message.includes("beginning"), reset.message);
+assert.strictEqual(state.streamEpoch, E2);
+assert.strictEqual(state.lastSeq, 0);
+assert.strictEqual(state.lastEventId, null);
+assert.strictEqual(core.applyStreamEnvelope(envJson(E2, 1, "after-reset"), state, render, E2 + ":1"), true);
+assert.strictEqual(state.lastSeq, 1);
+assert.strictEqual(state.lastEventId, E2 + ":1");
+const resetWithoutBounds = core.applyStreamControl(
+  JSON.stringify({ type: "reset", stream_epoch: E1, oldest_seq: null, latest_seq: null }),
+  newState()
+);
+assert.strictEqual(
+  resetWithoutBounds.message,
+  "stream reset; replaying from the beginning"
+);
+const resetLatestOnly = core.applyStreamControl(
+  JSON.stringify({ type: "reset", stream_epoch: E1, oldest_seq: null, latest_seq: 4 }),
+  newState()
+);
+assert.ok(resetLatestOnly.message.includes("4"), resetLatestOnly.message);
+assert.ok(!resetLatestOnly.message.includes("beginning"), resetLatestOnly.message);
+
+// Invalid control payloads are ignored (no string/number coercion).
+for (const raw of [
+  "{not json",
+  "null",
+  "[]",
+  "{}",
+  '{"type":"gap","from_seq":1,"to_seq":2}',
+  '{"type":"gap","stream_epoch":"' + E1 + '","from_seq":5,"to_seq":4}',
+  '{"type":"gap","stream_epoch":"' + E1 + '","from_seq":"1","to_seq":"2"}',
+  '{"type":"gap","stream_epoch":"' + E1 + '","from_seq":1.5,"to_seq":2}',
+  '{"type":"gap","stream_epoch":"' + E1 + '","from_seq":0,"to_seq":2}',
+  '{"type":"reset"}',
+  '{"type":"reset","stream_epoch":"' + E1 + '","oldest_seq":"bad"}',
+  '{"type":"reset","stream_epoch":"' + E1 + '","oldest_seq":"1"}',
+  '{"type":"other","stream_epoch":"' + E1 + '"}'
+]) {
+  assert.strictEqual(core.applyStreamControl(raw, newState()), null, `control accepted: ${raw}`);
+}
+
+// Cursor parsing is strict; headers only send a valid Last-Event-ID.
+assert.deepStrictEqual(core.parseStreamCursor(E1 + ":7"), { stream_epoch: E1, seq: 7 });
+for (const invalid of [
+  null,
+  undefined,
+  "",
+  E1 + ":0",
+  E1 + ":07",
+  E1 + ":+1",
+  E1 + ":abc",
+  E1,
+  "abc:1",
+  E1.toUpperCase() + ":1",
+  "0123456789abcdef0123456789abcdef0:1"
+]) {
+  assert.strictEqual(core.parseStreamCursor(invalid), null, `cursor accepted: ${invalid}`);
+}
+const baseHeaders = { Accept: "text/event-stream" };
+const resumedHeaders = core.buildStreamHeaders(baseHeaders, E1 + ":7");
+assert.strictEqual(resumedHeaders.Accept, "text/event-stream");
+assert.strictEqual(resumedHeaders["Last-Event-ID"], E1 + ":7");
+assert.strictEqual(baseHeaders["Last-Event-ID"], undefined);
+assert.deepStrictEqual(core.buildStreamHeaders(baseHeaders, null), baseHeaders);
+assert.deepStrictEqual(core.buildStreamHeaders(baseHeaders, "bogus"), baseHeaders);
 
 // Reconnect backoff is bounded and only resets after a stable live stream.
 assert.deepStrictEqual(core.nextRetryState(0, false), {
@@ -3294,6 +3897,762 @@ console.log("hrdr-stream-core-tests: passed");
     }
 
     #[test]
+    fn hub_record_event_assigns_contiguous_hub_sequence_across_producer_epochs_and_ignores_duplicates()
+     {
+        let state = test_hub_state();
+        let (hub_id, _rx) = register_test_session(&state, "sess-seq");
+        let send = |epoch: &str, seq: u64, text: &str| HubEventUpload {
+            seq,
+            ts: seq,
+            session_id: "sess-seq".to_string(),
+            producer_epoch: epoch.to_string(),
+            event: HubEvent::TextDelta {
+                text: text.to_string(),
+            },
+            truncated: false,
+        };
+
+        state.record_event(send("epoch-a", 1, "a1"), &hub_id, 1);
+        state.record_event(send("epoch-b", 1, "b1"), &hub_id, 1);
+        state.record_event(send("epoch-a", 2, "a2"), &hub_id, 1);
+        // Replayed uploads from either epoch are ignored outright.
+        state.record_event(send("epoch-a", 1, "dup-a1"), &hub_id, 1);
+        state.record_event(send("epoch-a", 2, "dup-a2"), &hub_id, 1);
+        state.record_event(send("epoch-b", 1, "dup-b1"), &hub_id, 1);
+
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let record = sessions.get(&hub_id).expect("record exists");
+            assert_eq!(record.next_seq, 4);
+            let seqs: Vec<u64> = record.replay.iter().map(|env| env.seq).collect();
+            assert_eq!(seqs, vec![1, 2, 3]);
+            assert_eq!(
+                record.replay[0].event,
+                HubEvent::TextDelta {
+                    text: "a1".to_string()
+                }
+            );
+            assert_eq!(
+                record.replay[1].event,
+                HubEvent::TextDelta {
+                    text: "b1".to_string()
+                }
+            );
+            assert_eq!(
+                record.replay[2].event,
+                HubEvent::TextDelta {
+                    text: "a2".to_string()
+                }
+            );
+            let epoch = &record.stream_epoch;
+            assert_eq!(epoch.len(), 32);
+            assert!(
+                epoch
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            );
+            assert!(
+                record
+                    .replay
+                    .iter()
+                    .all(|env| env.stream_epoch == *epoch && !env.truncated)
+            );
+        }
+
+        // A reconnecting node re-registers and replays old (epoch, seq) uploads.
+        let fp = node_fingerprint(&state.install_key);
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        assert_eq!(
+            state.register_session(sample_registration("sess-seq"), &fp, 2, tx2),
+            Some(hub_id.clone())
+        );
+        state.record_event(send("epoch-a", 1, "replayed-a1"), &hub_id, 2);
+        state.record_event(send("epoch-a", 2, "replayed-a2"), &hub_id, 2);
+        state.record_event(send("epoch-b", 1, "replayed-b1"), &hub_id, 2);
+        let sessions = state.sessions.lock().unwrap();
+        let record = sessions.get(&hub_id).expect("record exists");
+        assert_eq!(record.next_seq, 4);
+        assert_eq!(record.replay.len(), 3);
+        assert_eq!(record.replay[2].seq, 3);
+    }
+
+    #[test]
+    fn hub_record_event_gap_inserts_notice_before_event_and_bounds_payload() {
+        let state = test_hub_state();
+        let (hub_id, _rx) = register_test_session(&state, "sess-seq");
+        let send = |epoch: &str, seq: u64, event: HubEvent| HubEventUpload {
+            seq,
+            ts: seq,
+            session_id: "sess-seq".to_string(),
+            producer_epoch: epoch.to_string(),
+            event,
+            truncated: false,
+        };
+
+        state.record_event(
+            send(
+                "epoch-gap",
+                1,
+                HubEvent::TextDelta {
+                    text: "first".to_string(),
+                },
+            ),
+            &hub_id,
+            1,
+        );
+        let oversized = "y".repeat(crate::hub::protocol::HUB_EVENT_TEXT_MAX_BYTES * 3);
+        state.record_event(
+            send("epoch-gap", 4, HubEvent::TextDelta { text: oversized }),
+            &hub_id,
+            1,
+        );
+        // A brand new producer epoch starting past 1 also reports the missing prefix.
+        state.record_event(
+            send(
+                "epoch-new",
+                3,
+                HubEvent::TextDelta {
+                    text: "new".to_string(),
+                },
+            ),
+            &hub_id,
+            1,
+        );
+
+        let sessions = state.sessions.lock().unwrap();
+        let record = sessions.get(&hub_id).expect("record exists");
+        let seqs: Vec<u64> = record.replay.iter().map(|env| env.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+        assert_eq!(
+            record.replay[1].event,
+            HubEvent::Notice {
+                message: "2 event(s) did not reach the hub".to_string()
+            }
+        );
+        assert!(!record.replay[1].truncated);
+        let HubEvent::TextDelta { text } = &record.replay[2].event else {
+            panic!("expected bounded TextDelta");
+        };
+        assert!(record.replay[2].truncated);
+        assert_eq!(text.len(), crate::hub::protocol::HUB_EVENT_TEXT_MAX_BYTES);
+        assert!(text.ends_with("…[truncated]"));
+        assert_eq!(
+            record.replay[3].event,
+            HubEvent::Notice {
+                message: "2 event(s) did not reach the hub".to_string()
+            }
+        );
+        assert_eq!(
+            record.replay[4].event,
+            HubEvent::TextDelta {
+                text: "new".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn hub_record_event_evicts_oldest_producer_epoch_when_cap_exceeded() {
+        let state = test_hub_state();
+        let (hub_id, _rx) = register_test_session(&state, "sess-seq");
+        for i in 0..=HUB_PRODUCER_EPOCH_MAX {
+            let epoch = format!("epoch-{i}");
+            state.record_event(
+                upload(
+                    &epoch,
+                    1,
+                    HubEvent::TextDelta {
+                        text: format!("event-{i}"),
+                    },
+                ),
+                &hub_id,
+                1,
+            );
+        }
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let record = sessions.get(&hub_id).expect("record exists");
+            assert_eq!(record.producer_cursors.len(), HUB_PRODUCER_EPOCH_MAX);
+            assert_eq!(record.replay.len(), HUB_PRODUCER_EPOCH_MAX + 1);
+            assert!(
+                record
+                    .producer_cursors
+                    .iter()
+                    .all(|cursor| cursor.epoch != "epoch-0")
+            );
+        }
+        // The evicted epoch is treated as a fresh producer stream, so its seq 2
+        // is accepted after a gap notice rather than deduplicated away.
+        state.record_event(
+            upload(
+                "epoch-0",
+                2,
+                HubEvent::TextDelta {
+                    text: "epoch-0-late".to_string(),
+                },
+            ),
+            &hub_id,
+            1,
+        );
+        let sessions = state.sessions.lock().unwrap();
+        let record = sessions.get(&hub_id).expect("record exists");
+        assert_eq!(record.replay.len(), HUB_PRODUCER_EPOCH_MAX + 3);
+        assert_eq!(
+            record.replay[HUB_PRODUCER_EPOCH_MAX + 1].event,
+            HubEvent::Notice {
+                message: "1 event(s) did not reach the hub".to_string()
+            }
+        );
+        assert_eq!(
+            record.replay[HUB_PRODUCER_EPOCH_MAX + 2].event,
+            HubEvent::TextDelta {
+                text: "epoch-0-late".to_string()
+            }
+        );
+        assert_eq!(record.producer_cursors.len(), HUB_PRODUCER_EPOCH_MAX);
+    }
+
+    #[tokio::test]
+    async fn sse_last_event_id_replays_only_newer_events_including_live() {
+        let hub = start_hub_with_node("sess-sse-resume").await;
+        for text in ["one", "two", "three"] {
+            hub.node.send_event(HubEvent::TextDelta {
+                text: text.to_string(),
+            });
+        }
+        wait_for_sessions(&hub.http, &hub.base_url, &hub.token, |list| {
+            list.len() == 1 && list[0].event_count == 3
+        })
+        .await;
+
+        // Learn the stream epoch from a full replay, then drop that connection.
+        let mut full = open_sse_stream(hub.server.http_addr(), &hub.hub_id, &hub.token).await;
+        let first = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut full))
+            .await
+            .expect("full replay event");
+        assert_eq!(first.seq, 1);
+        let epoch = first.stream_epoch.clone();
+        drop(full);
+
+        let cursor = format!("{epoch}:2");
+        let mut resumed = open_sse_stream_with_last_event_id(
+            hub.server.http_addr(),
+            &hub.hub_id,
+            &hub.token,
+            Some(&cursor),
+        )
+        .await;
+        let frame = timeout(Duration::from_secs(5), read_next_sse_frame(&mut resumed))
+            .await
+            .expect("resumed replay event");
+        let SseFrame::Message { id, envelope } = frame else {
+            panic!("expected message frame after resume");
+        };
+        let expected_id = format!("{epoch}:3");
+        assert_eq!(id.as_deref(), Some(expected_id.as_str()));
+        assert_eq!(envelope.seq, 3);
+        assert_eq!(envelope.stream_epoch, epoch);
+        assert_eq!(
+            envelope.event,
+            HubEvent::TextDelta {
+                text: "three".to_string()
+            }
+        );
+
+        hub.node.send_event(HubEvent::TextDelta {
+            text: "four".to_string(),
+        });
+        let live = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut resumed))
+            .await
+            .expect("live event after resume");
+        assert_eq!(live.seq, 4);
+        assert_eq!(
+            live.event,
+            HubEvent::TextDelta {
+                text: "four".to_string()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn sse_last_event_id_evicted_range_sends_exact_gap_then_retained() {
+        let hub = start_hub_with_node("sess-sse-gap").await;
+        hub.node.send_event(HubEvent::TextDelta {
+            text: "seed".to_string(),
+        });
+        wait_for_sessions(&hub.http, &hub.base_url, &hub.token, |list| {
+            list.len() == 1 && list[0].event_count >= 1
+        })
+        .await;
+        let mut full = open_sse_stream(hub.server.http_addr(), &hub.hub_id, &hub.token).await;
+        let first = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut full))
+            .await
+            .expect("seed event");
+        let epoch = first.stream_epoch.clone();
+        drop(full);
+
+        let total = HUB_SERVER_REPLAY_CAPACITY + 5;
+        for i in 2..=total {
+            // The final event flips run_state, giving the wait below an
+            // unambiguous signal that all events (including the ones past the
+            // saturated replay-ring count) were processed by the hub.
+            let event = if i == total {
+                HubEvent::StatusUpdate {
+                    run_state: HubRunState::WaitingAsk,
+                    detail: None,
+                }
+            } else {
+                HubEvent::TextDelta {
+                    text: format!("event-{i}"),
+                }
+            };
+            hub.node.send_event(event);
+        }
+        wait_for_sessions(&hub.http, &hub.base_url, &hub.token, |list| {
+            list.len() == 1
+                && list[0].event_count == HUB_SERVER_REPLAY_CAPACITY
+                && list[0].run_state == HubRunState::WaitingAsk
+        })
+        .await;
+
+        let cursor = format!("{epoch}:2");
+        let mut resumed = open_sse_stream_with_last_event_id(
+            hub.server.http_addr(),
+            &hub.hub_id,
+            &hub.token,
+            Some(&cursor),
+        )
+        .await;
+        let control = timeout(Duration::from_secs(5), read_next_sse_frame(&mut resumed))
+            .await
+            .expect("gap control frame");
+        assert_eq!(
+            control,
+            SseFrame::Control(HubStreamControl::Gap {
+                stream_epoch: epoch.clone(),
+                from_seq: 3,
+                to_seq: 5,
+                oldest_seq: Some(6),
+                latest_seq: Some(total as u64),
+            })
+        );
+        let next = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut resumed))
+            .await
+            .expect("first retained envelope");
+        assert_eq!(next.seq, 6);
+        assert_eq!(next.stream_epoch, epoch);
+    }
+
+    #[tokio::test]
+    async fn sse_last_event_id_wrong_epoch_or_ahead_cursor_sends_reset_then_full_replay() {
+        let hub = start_hub_with_node("sess-sse-reset").await;
+        for text in ["one", "two"] {
+            hub.node.send_event(HubEvent::TextDelta {
+                text: text.to_string(),
+            });
+        }
+        wait_for_sessions(&hub.http, &hub.base_url, &hub.token, |list| {
+            list.len() == 1 && list[0].event_count == 2
+        })
+        .await;
+        let mut full = open_sse_stream(hub.server.http_addr(), &hub.hub_id, &hub.token).await;
+        let first = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut full))
+            .await
+            .expect("full replay");
+        let epoch = first.stream_epoch.clone();
+        drop(full);
+
+        // Wrong epoch.
+        let wrong_epoch = if epoch == "0".repeat(32) {
+            "1".repeat(32)
+        } else {
+            "0".repeat(32)
+        };
+        for cursor in [format!("{wrong_epoch}:1"), format!("{epoch}:99")] {
+            let mut resumed = open_sse_stream_with_last_event_id(
+                hub.server.http_addr(),
+                &hub.hub_id,
+                &hub.token,
+                Some(&cursor),
+            )
+            .await;
+            let control = timeout(Duration::from_secs(5), read_next_sse_frame(&mut resumed))
+                .await
+                .expect("reset control frame");
+            assert_eq!(
+                control,
+                SseFrame::Control(HubStreamControl::Reset {
+                    stream_epoch: epoch.clone(),
+                    oldest_seq: Some(1),
+                    latest_seq: Some(2),
+                }),
+                "cursor {cursor}"
+            );
+            let replayed = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut resumed))
+                .await
+                .expect("replayed first event");
+            assert_eq!(replayed.seq, 1);
+            let replayed = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut resumed))
+                .await
+                .expect("replayed second event");
+            assert_eq!(replayed.seq, 2);
+        }
+
+        // Syntactically invalid cursor string is ignored (full replay, no control),
+        // and the header name is matched case-insensitively.
+        let mut malformed = open_sse_stream_with_extra_header(
+            hub.server.http_addr(),
+            &hub.hub_id,
+            &hub.token,
+            "last-event-id: not-a-cursor\r\n",
+        )
+        .await;
+        let replayed = timeout(Duration::from_secs(5), read_next_sse_frame(&mut malformed))
+            .await
+            .expect("full replay on invalid cursor");
+        let SseFrame::Message { envelope, .. } = replayed else {
+            panic!("invalid cursor must not emit a control event");
+        };
+        assert_eq!(envelope.seq, 1);
+    }
+
+    #[tokio::test]
+    async fn sse_rejects_duplicate_and_invalid_length_last_event_id_headers() {
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start hub server");
+        let addr = server.http_addr();
+        let hub_id = "hs_unknown";
+        let (status, response) = send_raw_http(
+            addr,
+            &format!(
+                "GET /api/sessions/{hub_id}/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nLast-Event-ID: a:1\r\nLast-Event-ID: b:2\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert!(
+            response.contains("duplicate Last-Event-ID header"),
+            "unexpected response: {response}"
+        );
+
+        let oversized = format!("{}:1", "a".repeat(HUB_LAST_EVENT_ID_MAX_BYTES));
+        for value in ["", oversized.as_str()] {
+            let (status, response) = send_raw_http(
+                addr,
+                &format!(
+                    "GET /api/sessions/{hub_id}/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nLast-Event-ID: {value}\r\n\r\n"
+                ),
+            )
+            .await;
+            assert_eq!(status, 400, "value len {}", value.len());
+            assert!(
+                response.contains("invalid Last-Event-ID header length"),
+                "unexpected response: {response}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sse_lagged_recovery_resends_retained_or_gaps_evicted_prefix() {
+        let state = Arc::new(test_hub_state());
+        let (hub_id, _rx) = register_test_session(&state, "sess-seq");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        let (server_sock, _) = listener.accept().await.unwrap();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_state = Arc::clone(&state);
+        let serve_hub_id = hub_id.clone();
+        let serve_task = tokio::spawn(async move {
+            let mut server_sock = server_sock;
+            let _ = serve_sse_stream(
+                &mut server_sock,
+                &serve_state,
+                &serve_hub_id,
+                None,
+                shutdown_rx,
+            )
+            .await;
+        });
+        let mut reader = tokio::io::BufReader::new(client);
+        read_sse_response_headers(&mut reader).await;
+
+        // Deliver five events live first.
+        for seq in 1..=5 {
+            state.record_event(
+                upload(
+                    "epoch-lag",
+                    seq,
+                    HubEvent::TextDelta {
+                        text: format!("event-{seq}"),
+                    },
+                ),
+                &hub_id,
+                1,
+            );
+            let replayed = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut reader))
+                .await
+                .expect("live event");
+            assert_eq!(replayed.seq, seq);
+        }
+        let epoch = state
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&hub_id)
+            .expect("record")
+            .stream_epoch
+            .clone();
+
+        // Record 800 events without yielding, overflowing the broadcast channel
+        // and evicting the prefix from the 500-event replay ring.
+        for seq in 6..=805 {
+            state.record_event(
+                upload(
+                    "epoch-lag",
+                    seq,
+                    HubEvent::TextDelta {
+                        text: format!("event-{seq}"),
+                    },
+                ),
+                &hub_id,
+                1,
+            );
+        }
+        let control = timeout(Duration::from_secs(5), read_next_sse_frame(&mut reader))
+            .await
+            .expect("gap control after lagged broadcast");
+        assert_eq!(
+            control,
+            SseFrame::Control(HubStreamControl::Gap {
+                stream_epoch: epoch.clone(),
+                from_seq: 6,
+                to_seq: 305,
+                oldest_seq: Some(306),
+                latest_seq: Some(805),
+            })
+        );
+        let first_retained = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut reader))
+            .await
+            .expect("retained event after gap");
+        assert_eq!(first_retained.seq, 306);
+        serve_task.abort();
+
+        // Retained-only catch-up: no gap when the cursor is still inside the ring.
+        let retained =
+            catch_up_from_state(&state, &hub_id, &epoch, Some(803)).expect("record still present");
+        assert_eq!(retained.control, None);
+        assert_eq!(
+            retained
+                .events
+                .iter()
+                .map(|env| env.seq)
+                .collect::<Vec<_>>(),
+            vec![804, 805]
+        );
+        assert_eq!(retained.last_seq, Some(805));
+
+        // Epoch change resets and replays the retained ring.
+        let reset = catch_up_from_state(&state, &hub_id, &"0".repeat(32), Some(805))
+            .expect("record still present");
+        assert_eq!(
+            reset.control,
+            Some(HubStreamControl::Reset {
+                stream_epoch: epoch.clone(),
+                oldest_seq: Some(306),
+                latest_seq: Some(805),
+            })
+        );
+        assert_eq!(reset.events.len(), HUB_SERVER_REPLAY_CAPACITY);
+        assert_eq!(reset.last_seq, Some(805));
+
+        // Missing session breaks the SSE loop.
+        assert!(catch_up_from_state(&state, "hs_missing", &epoch, Some(1)).is_none());
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[test]
+    fn hub_record_event_rejects_invalid_uploads_without_poisoning_state() {
+        let state = test_hub_state();
+        let (hub_id, _rx) = register_test_session(&state, "sess-seq");
+        state.record_event(
+            upload(
+                "epoch-valid",
+                1,
+                HubEvent::TextDelta {
+                    text: "one".to_string(),
+                },
+            ),
+            &hub_id,
+            1,
+        );
+
+        let bad_uploads = [
+            upload(
+                "epoch-valid",
+                0,
+                HubEvent::TextDelta {
+                    text: "seq-zero".to_string(),
+                },
+            ),
+            upload(
+                "epoch-valid",
+                HUB_PRODUCER_SEQ_MAX + 1,
+                HubEvent::TextDelta {
+                    text: "seq-over-max".to_string(),
+                },
+            ),
+            upload(
+                "epoch-valid",
+                u64::MAX,
+                HubEvent::TextDelta {
+                    text: "seq-u64-max".to_string(),
+                },
+            ),
+            upload(
+                "",
+                2,
+                HubEvent::TextDelta {
+                    text: "empty-epoch".to_string(),
+                },
+            ),
+            upload(
+                &"e".repeat(HUB_PRODUCER_EPOCH_MAX_BYTES + 1),
+                2,
+                HubEvent::TextDelta {
+                    text: "long-epoch".to_string(),
+                },
+            ),
+            upload(
+                "bad/epoch",
+                2,
+                HubEvent::TextDelta {
+                    text: "slash-epoch".to_string(),
+                },
+            ),
+            HubEventUpload {
+                session_id: "s".repeat(HUB_REGISTRATION_SESSION_ID_MAX_BYTES + 1),
+                ..upload(
+                    "epoch-valid",
+                    2,
+                    HubEvent::TextDelta {
+                        text: "long-session".to_string(),
+                    },
+                )
+            },
+        ];
+        for bad in bad_uploads {
+            state.record_event(bad, &hub_id, 1);
+        }
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let record = sessions.get(&hub_id).expect("record exists");
+            assert_eq!(record.next_seq, 2);
+            assert_eq!(record.replay.len(), 1);
+            assert_eq!(record.replay[0].seq, 1);
+            assert_eq!(record.producer_cursors.len(), 1);
+            assert_eq!(record.producer_cursors[0].max_seq, 1);
+        }
+
+        // The cursor is not poisoned: the next valid upload appends with no gap.
+        state.record_event(
+            upload(
+                "epoch-valid",
+                2,
+                HubEvent::TextDelta {
+                    text: "two".to_string(),
+                },
+            ),
+            &hub_id,
+            1,
+        );
+        let sessions = state.sessions.lock().unwrap();
+        let record = sessions.get(&hub_id).expect("record exists");
+        let seqs: Vec<u64> = record.replay.iter().map(|env| env.seq).collect();
+        assert_eq!(seqs, vec![1, 2]);
+        assert_eq!(
+            record.replay[1].event,
+            HubEvent::TextDelta {
+                text: "two".to_string()
+            }
+        );
+        assert_eq!(record.producer_cursors.len(), 1);
+        assert_eq!(record.producer_cursors[0].max_seq, 2);
+    }
+
+    #[test]
+    fn register_session_rejects_invalid_registration_without_overwriting() {
+        let state = test_hub_state();
+        let (hub_id, _rx) = register_test_session(&state, "sess-valid");
+        let fp = node_fingerprint(&state.install_key);
+
+        let mut over_cwd = sample_registration("sess-valid");
+        over_cwd.session_name = "replacement".to_string();
+        over_cwd.cwd = "c".repeat(HUB_REGISTRATION_CWD_MAX_BYTES + 1);
+        let (tx_over, _rx_over) = mpsc::unbounded_channel();
+        assert_eq!(state.register_session(over_cwd, &fp, 2, tx_over), None);
+        {
+            let sessions = state.sessions.lock().unwrap();
+            let record = sessions.get(&hub_id).expect("record exists");
+            assert_eq!(record.connection_id, 1);
+            assert_eq!(record.registration.session_name, "demo-session");
+            assert_eq!(record.registration.cwd, "/tmp/demo");
+            assert_eq!(sessions.len(), 1);
+        }
+
+        let mut over_id = sample_registration("x");
+        over_id.session_id = "s".repeat(HUB_REGISTRATION_SESSION_ID_MAX_BYTES + 1);
+        let (tx_id, _rx_id) = mpsc::unbounded_channel();
+        assert_eq!(state.register_session(over_id, &fp, 2, tx_id), None);
+        let sessions = state.sessions.lock().unwrap();
+        assert_eq!(sessions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn hub_server_closes_connection_on_invalid_registration_to_force_reconnect() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp]),
+        )
+        .await
+        .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+
+        let mut raw = connect_raw_node(&server, &node_key).await;
+        let mut bad = sample_registration("sess-bad");
+        bad.session_id = "s".repeat(HUB_REGISTRATION_SESSION_ID_MAX_BYTES + 1);
+        write_frame(&mut raw, &HubFrame::Register(bad)).await;
+        let read = timeout(
+            Duration::from_secs(2),
+            raw.read_frame(Duration::from_secs(5)),
+        )
+        .await
+        .expect("hub should close connection after invalid registration");
+        assert!(
+            read.is_err(),
+            "invalid registration must close the node link for reconnect, got {read:?}"
+        );
+        let sessions = fetch_sessions(&http, &base_url, &token).await;
+        assert!(
+            sessions.is_empty(),
+            "invalid registration must not create a record: {sessions:?}"
+        );
+    }
+
+    #[test]
     fn superseded_connection_cannot_take_over_a_record_or_mutate_it() {
         let key = InstallKey::generate();
         let fp = fingerprint_from_bytes(&key.noise_keypair().public);
@@ -3333,13 +4692,15 @@ console.log("hrdr-stream-core-tests: passed");
         // Stale connection heartbeat, event, and disconnect are all ignored.
         state.record_heartbeat(&hub_id, HubRunState::Running, 1);
         state.record_event(
-            HubEventEnvelope {
+            HubEventUpload {
                 seq: 1,
                 ts: unix_now_secs(),
                 session_id: "same-slug".to_string(),
+                producer_epoch: "stale-epoch".to_string(),
                 event: HubEvent::TextDelta {
                     text: "stale".to_string(),
                 },
+                truncated: false,
             },
             &hub_id,
             1,
@@ -3423,13 +4784,15 @@ console.log("hrdr-stream-core-tests: passed");
             .await;
             write_frame(
                 &mut raw,
-                &HubFrame::Event(HubEventEnvelope {
+                &HubFrame::Event(HubEventUpload {
                     seq: 1,
                     ts,
                     session_id: stale_session.to_string(),
+                    producer_epoch: "epoch-stale".to_string(),
                     event: HubEvent::TextDelta {
                         text: "stale".to_string(),
                     },
+                    truncated: false,
                 }),
             )
             .await;
@@ -3438,13 +4801,15 @@ console.log("hrdr-stream-core-tests: passed");
         // it proves they were processed and ignored.
         write_frame(
             &mut raw,
-            &HubFrame::Event(HubEventEnvelope {
+            &HubFrame::Event(HubEventUpload {
                 seq: 1,
                 ts,
                 session_id: "sess-b".to_string(),
+                producer_epoch: "epoch-b".to_string(),
                 event: HubEvent::TextDelta {
                     text: "matching".to_string(),
                 },
+                truncated: false,
             }),
         )
         .await;
@@ -3531,13 +4896,15 @@ console.log("hrdr-stream-core-tests: passed");
         .await;
         write_frame(
             &mut c1,
-            &HubFrame::Event(HubEventEnvelope {
+            &HubFrame::Event(HubEventUpload {
                 seq: 1,
                 ts: unix_now_secs(),
                 session_id: "sess-a".to_string(),
+                producer_epoch: "epoch-c1-a".to_string(),
                 event: HubEvent::TextDelta {
                     text: "from c1 on a".to_string(),
                 },
+                truncated: false,
             }),
         )
         .await;
@@ -3604,13 +4971,15 @@ console.log("hrdr-stream-core-tests: passed");
         let ts = unix_now_secs();
         write_frame(
             &mut c2,
-            &HubFrame::Event(HubEventEnvelope {
+            &HubFrame::Event(HubEventUpload {
                 seq: 1,
                 ts,
                 session_id: "sess-takeover".to_string(),
+                producer_epoch: "epoch-c2".to_string(),
                 event: HubEvent::TextDelta {
                     text: "replacement".to_string(),
                 },
+                truncated: false,
             }),
         )
         .await;
@@ -3635,13 +5004,15 @@ console.log("hrdr-stream-core-tests: passed");
         .await;
         write_frame(
             &mut c1,
-            &HubFrame::Event(HubEventEnvelope {
+            &HubFrame::Event(HubEventUpload {
                 seq: 1,
                 ts: unix_now_secs(),
                 session_id: "sess-takeover".to_string(),
+                producer_epoch: "epoch-c1-stale".to_string(),
                 event: HubEvent::TextDelta {
                     text: "stale".to_string(),
                 },
+                truncated: false,
             }),
         )
         .await;

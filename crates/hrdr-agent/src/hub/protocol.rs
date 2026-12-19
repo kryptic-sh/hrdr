@@ -8,6 +8,7 @@
 //! [`InstallKey`] fingerprint before entering the session as `Origin::User`.
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,6 +16,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH, Signature, VerifyingKey};
+use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -30,17 +32,65 @@ use crate::messaging::network::{
 use crate::messaging::outbox::is_valid_request_id;
 
 /// Current hub wire protocol version.
-pub const HUB_PROTOCOL_VERSION: u32 = 2;
+pub const HUB_PROTOCOL_VERSION: u32 = 3;
 
 /// Maximum logical JSON frame size (in bytes) carried over a hub Noise link.
 pub const HUB_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
 
+/// Maximum UTF-8 byte length of a hub event's primary text field.
+pub const HUB_EVENT_TEXT_MAX_BYTES: usize = 16 * 1024;
+
+/// Maximum UTF-8 byte length of one `AskPrompt` option.
+pub const HUB_EVENT_OPTION_MAX_BYTES: usize = 1024;
+
+/// Maximum number of `AskPrompt` options retained.
+pub const HUB_EVENT_OPTIONS_MAX: usize = 8;
+
+/// Maximum UTF-8 byte length of short hub event identifiers and names
+/// (tool id/name, ask request id).
+pub const HUB_EVENT_SHORT_FIELD_MAX_BYTES: usize = 128;
+
+/// Maximum serialized size (in bytes) of a bounded hub event.
+///
+/// Bounded upload/envelope metadata plus the per-field caps below keep the
+/// worst-case JSON-escaped serialization (six bytes per control character)
+/// under this cap; `max_length_metadata` tests pin the guarantee.
+pub const HUB_EVENT_MAX_BYTES: usize = 256 * 1024;
+
+/// Maximum UTF-8 byte length of a registration/upload `session_id`.
+pub const HUB_REGISTRATION_SESSION_ID_MAX_BYTES: usize = 256;
+
+/// Maximum UTF-8 byte length of a registration `session_name`.
+pub const HUB_REGISTRATION_SESSION_NAME_MAX_BYTES: usize = 1024;
+
+/// Maximum UTF-8 byte length of a registration `machine`.
+pub const HUB_REGISTRATION_MACHINE_MAX_BYTES: usize = 1024;
+
+/// Maximum UTF-8 byte length of a registration `cwd`.
+pub const HUB_REGISTRATION_CWD_MAX_BYTES: usize = 4096;
+
+/// Maximum UTF-8 byte length of a registration `provider`.
+pub const HUB_REGISTRATION_PROVIDER_MAX_BYTES: usize = 256;
+
+/// Maximum UTF-8 byte length of a registration `model`.
+pub const HUB_REGISTRATION_MODEL_MAX_BYTES: usize = 256;
+
+/// Maximum byte length accepted for a client `producer_epoch` identifier.
+pub const HUB_PRODUCER_EPOCH_MAX_BYTES: usize = 128;
+
+/// Maximum accepted producer upload sequence number (rejects poisoned cursors).
+pub const HUB_PRODUCER_SEQ_MAX: u64 = 1_000_000_000;
+
+/// Visible marker appended when a hub event string field is truncated, counted
+/// inside the field's byte cap.
+const HUB_EVENT_TRUNCATION_MARKER: &str = "…[truncated]";
+
 /// Handshake prologue binding the Noise IK transcript to the hub wire protocol
 /// (domain-separated from peer messaging's `hrdr-net-v1`).
-const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v2";
+const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v3";
 
 /// Domain separation prefix for [`SignedHubCommand`] Ed25519 signatures.
-const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v2\0";
+const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v3\0";
 
 /// Live execution state of a connected `hrdr` session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,17 +205,298 @@ pub enum HubEvent {
     },
 }
 
-/// Sequenced envelope wrapping a [`HubEvent`] emitted by a session.
+/// Event frame uploaded by a session to the hub.
 ///
-/// `session_id` is the node-local session slug; the receiving hub resolves the
-/// owning session from its authenticated connection and the local slug.
+/// `producer_epoch` identifies one client handle's upload stream and `seq`
+/// counts its events from `1`; the hub assigns its own log sequence when it
+/// accepts the event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubEventUpload {
+    pub seq: u64,
+    pub ts: u64,
+    pub session_id: String,
+    pub producer_epoch: String,
+    pub event: HubEvent,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+/// Sequenced envelope wrapping a [`HubEvent`] stored and streamed by the hub.
+///
+/// `seq` is the hub-assigned log sequence (starting at 1 per session record)
+/// and `stream_epoch` identifies the hub record's log epoch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HubEventEnvelope {
     pub seq: u64,
+    pub stream_epoch: String,
     pub ts: u64,
     pub session_id: String,
     pub event: HubEvent,
+    pub truncated: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Generate a random hub log/stream epoch as 32 lowercase hex characters.
+pub fn generate_hub_epoch() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill(&mut bytes);
+    let mut hex = String::with_capacity(32);
+    for byte in bytes {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// SSE resume cursor: a hub stream epoch plus the last received hub sequence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubStreamCursor {
+    pub stream_epoch: String,
+    pub seq: u64,
+}
+
+impl HubStreamCursor {
+    /// Encode the cursor as `<stream_epoch>:<seq>` for `Last-Event-ID` / SSE `id`.
+    pub fn encode(&self) -> String {
+        format!("{}:{}", self.stream_epoch, self.seq)
+    }
+
+    /// Strictly parse `<32 lowercase hex stream_epoch>:<positive decimal seq>`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (epoch, seq_raw) = raw.split_once(':')?;
+        if epoch.len() != 32
+            || !epoch
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return None;
+        }
+        if seq_raw.is_empty() || !seq_raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if seq_raw.len() > 1 && seq_raw.starts_with('0') {
+            return None;
+        }
+        let seq: u64 = seq_raw.parse().ok()?;
+        if seq == 0 {
+            return None;
+        }
+        Some(Self {
+            stream_epoch: epoch.to_string(),
+            seq,
+        })
+    }
+}
+
+/// Out-of-band SSE control event emitted when a stream has a gap or resets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HubStreamControl {
+    /// Events `from_seq..=to_seq` were evicted before this client could receive
+    /// them; retained events from `oldest_seq` onward follow.
+    Gap {
+        stream_epoch: String,
+        from_seq: u64,
+        to_seq: u64,
+        oldest_seq: Option<u64>,
+        latest_seq: Option<u64>,
+    },
+    /// The client's cursor no longer applies (epoch mismatch or cursor ahead of
+    /// the log); a full replay follows under `stream_epoch`.
+    Reset {
+        stream_epoch: String,
+        oldest_seq: Option<u64>,
+        latest_seq: Option<u64>,
+    },
+}
+
+/// Validate a [`HubSessionRegistration`]'s metadata bounds.
+pub fn validate_hub_registration(reg: &HubSessionRegistration) -> Result<(), String> {
+    if reg.session_id.trim().is_empty() {
+        return Err("session_id must not be empty".to_string());
+    }
+    validate_field_len(
+        "session_id",
+        &reg.session_id,
+        HUB_REGISTRATION_SESSION_ID_MAX_BYTES,
+    )?;
+    validate_field_len(
+        "session_name",
+        &reg.session_name,
+        HUB_REGISTRATION_SESSION_NAME_MAX_BYTES,
+    )?;
+    validate_field_len("machine", &reg.machine, HUB_REGISTRATION_MACHINE_MAX_BYTES)?;
+    validate_field_len("cwd", &reg.cwd, HUB_REGISTRATION_CWD_MAX_BYTES)?;
+    validate_field_len(
+        "provider",
+        &reg.provider,
+        HUB_REGISTRATION_PROVIDER_MAX_BYTES,
+    )?;
+    validate_field_len("model", &reg.model, HUB_REGISTRATION_MODEL_MAX_BYTES)?;
+    Ok(())
+}
+
+fn validate_field_len(name: &str, value: &str, max_bytes: usize) -> Result<(), String> {
+    if value.len() > max_bytes {
+        return Err(format!(
+            "{name} exceeds {max_bytes} byte limit ({} bytes)",
+            value.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `epoch` is an acceptable client producer epoch identifier: a
+/// non-empty bounded ASCII token (generated epochs are 32 lowercase hex).
+pub fn is_valid_producer_epoch(epoch: &str) -> bool {
+    !epoch.is_empty()
+        && epoch.len() <= HUB_PRODUCER_EPOCH_MAX_BYTES
+        && epoch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Validate a [`HubEventUpload`]'s metadata and sequence number.
+pub fn validate_hub_event_upload(upload: &HubEventUpload) -> Result<(), String> {
+    if upload.seq == 0 || upload.seq > HUB_PRODUCER_SEQ_MAX {
+        return Err(format!(
+            "upload seq {} outside 1..={HUB_PRODUCER_SEQ_MAX}",
+            upload.seq
+        ));
+    }
+    if !is_valid_producer_epoch(&upload.producer_epoch) {
+        return Err(format!(
+            "invalid producer_epoch (must be 1..={HUB_PRODUCER_EPOCH_MAX_BYTES} ASCII \
+             alphanumeric, '-' or '_')"
+        ));
+    }
+    if upload.session_id.trim().is_empty() {
+        return Err("session_id must not be empty".to_string());
+    }
+    validate_field_len(
+        "session_id",
+        &upload.session_id,
+        HUB_REGISTRATION_SESSION_ID_MAX_BYTES,
+    )
+}
+
+/// Bound every variable-length field of `event` to the protocol limits.
+///
+/// Truncated strings end with the visible marker counted inside their byte cap
+/// and remain valid UTF-8. Returns `(bounded_event, any_truncated)`; applying it
+/// again to a bounded event is a no-op reporting `false`.
+pub fn bound_hub_event(event: HubEvent) -> (HubEvent, bool) {
+    let mut truncated = false;
+    let bounded = match event {
+        HubEvent::TextDelta { text } => HubEvent::TextDelta {
+            text: bound_text(text, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
+        },
+        HubEvent::ReasoningDelta { text } => HubEvent::ReasoningDelta {
+            text: bound_text(text, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
+        },
+        HubEvent::ToolStart { id, name, args } => HubEvent::ToolStart {
+            id: bound_text(id, HUB_EVENT_SHORT_FIELD_MAX_BYTES, &mut truncated),
+            name: bound_text(name, HUB_EVENT_SHORT_FIELD_MAX_BYTES, &mut truncated),
+            args: bound_text(args, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
+        },
+        HubEvent::ToolOutput { id, chunk } => HubEvent::ToolOutput {
+            id: bound_text(id, HUB_EVENT_SHORT_FIELD_MAX_BYTES, &mut truncated),
+            chunk: bound_text(chunk, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
+        },
+        HubEvent::ToolEnd {
+            id,
+            name,
+            result,
+            ok,
+        } => HubEvent::ToolEnd {
+            id: bound_text(id, HUB_EVENT_SHORT_FIELD_MAX_BYTES, &mut truncated),
+            name: bound_text(name, HUB_EVENT_SHORT_FIELD_MAX_BYTES, &mut truncated),
+            result: bound_text(result, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
+            ok,
+        },
+        HubEvent::Notice { message } => HubEvent::Notice {
+            message: bound_text(message, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
+        },
+        HubEvent::StatusUpdate { run_state, detail } => HubEvent::StatusUpdate {
+            run_state,
+            detail: detail
+                .map(|detail| bound_text(detail, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated)),
+        },
+        HubEvent::AskPrompt {
+            request_id,
+            question,
+            mut options,
+        } => {
+            if options.len() > HUB_EVENT_OPTIONS_MAX {
+                options.truncate(HUB_EVENT_OPTIONS_MAX);
+                truncated = true;
+            }
+            let options = options
+                .into_iter()
+                .map(|option| bound_text(option, HUB_EVENT_OPTION_MAX_BYTES, &mut truncated))
+                .collect();
+            HubEvent::AskPrompt {
+                request_id: bound_text(request_id, HUB_EVENT_SHORT_FIELD_MAX_BYTES, &mut truncated),
+                question: bound_text(question, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
+                options,
+            }
+        }
+        HubEvent::TurnStart => HubEvent::TurnStart,
+        HubEvent::TurnEnd { error } => HubEvent::TurnEnd {
+            error: error.map(|error| bound_text(error, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated)),
+        },
+        HubEvent::Usage {
+            prompt_tokens,
+            completion_tokens,
+            cost_usd,
+            session_cost_usd,
+        } => HubEvent::Usage {
+            prompt_tokens,
+            completion_tokens,
+            cost_usd,
+            session_cost_usd,
+        },
+    };
+    (bounded, truncated)
+}
+
+fn bound_text(value: String, max_bytes: usize, truncated: &mut bool) -> String {
+    let (bounded, was_truncated) = truncate_utf8_with_marker(value, max_bytes);
+    *truncated |= was_truncated;
+    bounded
+}
+
+/// Truncate `value` to at most `max_bytes` bytes, UTF-8-safely, appending the
+/// visible truncation marker inside the cap when possible.
+///
+/// Caps at or below the marker's byte length cannot fit the whole marker: they
+/// return a valid UTF-8 prefix of the marker (possibly empty) still bounded by
+/// `max_bytes`. Protocol field caps are always larger than the marker.
+fn truncate_utf8_with_marker(value: String, max_bytes: usize) -> (String, bool) {
+    if value.len() <= max_bytes {
+        return (value, false);
+    }
+    let marker = HUB_EVENT_TRUNCATION_MARKER;
+    if max_bytes <= marker.len() {
+        let mut end = max_bytes;
+        while end > 0 && !marker.is_char_boundary(end) {
+            end -= 1;
+        }
+        return (marker[..end].to_string(), true);
+    }
+    let budget = max_bytes - marker.len();
+    let mut end = budget;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bounded = String::with_capacity(end + marker.len());
+    bounded.push_str(&value[..end]);
+    bounded.push_str(marker);
+    (bounded, true)
 }
 
 /// Authenticated user control command sent from the hub to a `hrdr` session.
@@ -404,7 +735,7 @@ pub enum HubFrame {
         run_state: HubRunState,
         ts: u64,
     },
-    Event(HubEventEnvelope),
+    Event(HubEventUpload),
     Command(SignedHubCommand),
     CommandAck {
         request_id: String,
@@ -777,38 +1108,38 @@ mod tests {
     }
 
     #[test]
-    fn protocol_v2_rejects_version_one_and_v1_signing_domain() {
+    fn protocol_v3_rejects_version_two_and_v2_signing_domain() {
         let hub_key = InstallKey::generate();
         let now = 1_700_000_000u64;
         let cmd = SignedHubCommand::new_signed(
             &hub_key,
             "0123456789abcdef0123456789abcdef",
             now,
-            "sess-v2",
+            "sess-v3",
             HubCommand::Cancel,
         );
         cmd.verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
-            .expect("current v2 command verifies");
+            .expect("current v3 command verifies");
 
         let mut old_version = cmd.clone();
-        old_version.version = 1;
+        old_version.version = 2;
         assert_eq!(
             old_version
                 .verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
                 .unwrap_err(),
-            HubCommandError::UnsupportedVersion(1)
+            HubCommandError::UnsupportedVersion(2)
         );
 
-        let mut v1_domain = cmd.clone();
-        let v1_bytes = hub_command_signing_bytes_for_domain(&v1_domain, b"hrdr-hub-command-v1\0");
+        let mut v2_domain = cmd.clone();
+        let v2_bytes = hub_command_signing_bytes_for_domain(&v2_domain, b"hrdr-hub-command-v2\0");
         assert_ne!(
-            hub_command_signing_bytes(&v1_domain),
-            v1_bytes,
-            "v2 signing bytes must differ from the v1 domain"
+            hub_command_signing_bytes(&v2_domain),
+            v2_bytes,
+            "v3 signing bytes must differ from the v2 domain"
         );
-        v1_domain.signature = STANDARD.encode(hub_key.sign_bytes(&v1_bytes));
+        v2_domain.signature = STANDARD.encode(hub_key.sign_bytes(&v2_bytes));
         assert_eq!(
-            v1_domain
+            v2_domain
                 .verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
                 .unwrap_err(),
             HubCommandError::SignatureVerificationFailed
@@ -816,7 +1147,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn noise_handshake_with_v1_prologue_is_rejected() {
+    async fn noise_handshake_with_v2_prologue_is_rejected() {
         use std::time::Duration;
 
         use tokio::net::TcpListener;
@@ -844,7 +1175,7 @@ mod tests {
             .unwrap()
             .remote_public_key(&hub_noise_pk)
             .unwrap()
-            .prologue(b"hrdr-hub-v1")
+            .prologue(b"hrdr-hub-v2")
             .unwrap()
             .build_initiator()
             .unwrap();
@@ -862,7 +1193,450 @@ mod tests {
         let accepted = server.await.unwrap();
         assert!(
             accepted.is_err(),
-            "a v1 Noise prologue handshake must be rejected by the v2 hub"
+            "a v2 Noise prologue handshake must be rejected by the v3 hub"
+        );
+    }
+
+    #[test]
+    fn bound_hub_event_truncates_utf8_safely_with_visible_marker_and_is_idempotent() {
+        // Byte lengths straddling multi-byte boundaries: `é` is 2 bytes, `🚀` 4.
+        let long = format!("a{}", "é".repeat(HUB_EVENT_TEXT_MAX_BYTES));
+        let (bounded, truncated) = bound_hub_event(HubEvent::TextDelta { text: long });
+        assert!(truncated);
+        let HubEvent::TextDelta { text } = bounded else {
+            panic!("expected TextDelta");
+        };
+        assert!(text.ends_with("…[truncated]"));
+        assert!(
+            text.len() <= HUB_EVENT_TEXT_MAX_BYTES && text.len() > HUB_EVENT_TEXT_MAX_BYTES - 4
+        );
+        assert!(text.is_char_boundary(text.len()));
+        let again = bound_hub_event(HubEvent::TextDelta { text: text.clone() });
+        assert!(!again.1, "already bounded text must not report truncation");
+        assert_eq!(again.0, HubEvent::TextDelta { text });
+
+        let emoji = "🚀".repeat(HUB_EVENT_TEXT_MAX_BYTES / 4 + 4);
+        let (bounded, truncated) = bound_hub_event(HubEvent::ReasoningDelta { text: emoji });
+        assert!(truncated);
+        let HubEvent::ReasoningDelta { text } = bounded else {
+            panic!("expected ReasoningDelta");
+        };
+        assert!(text.len() <= HUB_EVENT_TEXT_MAX_BYTES);
+        assert!(text.ends_with("…[truncated]"));
+        assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn bound_hub_event_caps_short_fields_and_ask_options() {
+        let options: Vec<String> = (0..12)
+            .map(|i| format!("option-{i}-{}", "x".repeat(2000)))
+            .collect();
+        let event = HubEvent::AskPrompt {
+            request_id: "r".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
+            question: "q".repeat(HUB_EVENT_TEXT_MAX_BYTES * 2),
+            options,
+        };
+        let (bounded, truncated) = bound_hub_event(event);
+        assert!(truncated);
+        let HubEvent::AskPrompt {
+            request_id,
+            question,
+            options,
+        } = bounded
+        else {
+            panic!("expected AskPrompt");
+        };
+        assert_eq!(request_id.len(), HUB_EVENT_SHORT_FIELD_MAX_BYTES);
+        assert!(request_id.ends_with("…[truncated]"));
+        assert_eq!(question.len(), HUB_EVENT_TEXT_MAX_BYTES);
+        assert_eq!(options.len(), HUB_EVENT_OPTIONS_MAX);
+        for option in &options {
+            assert_eq!(option.len(), HUB_EVENT_OPTION_MAX_BYTES);
+            assert!(option.ends_with("…[truncated]"));
+        }
+        let (again, truncated_again) = bound_hub_event(HubEvent::AskPrompt {
+            request_id: request_id.clone(),
+            question: question.clone(),
+            options: options.clone(),
+        });
+        assert!(!truncated_again);
+        assert_eq!(
+            again,
+            HubEvent::AskPrompt {
+                request_id,
+                question,
+                options
+            }
+        );
+
+        let (bounded, truncated) = bound_hub_event(HubEvent::ToolStart {
+            id: "i".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES + 1),
+            name: "n".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES + 1),
+            args: "a".repeat(HUB_EVENT_TEXT_MAX_BYTES + 1),
+        });
+        assert!(truncated);
+        let HubEvent::ToolStart { id, name, args } = bounded else {
+            panic!("expected ToolStart");
+        };
+        assert!(id.len() <= HUB_EVENT_SHORT_FIELD_MAX_BYTES);
+        assert!(name.len() <= HUB_EVENT_SHORT_FIELD_MAX_BYTES);
+        assert!(args.len() <= HUB_EVENT_TEXT_MAX_BYTES);
+        assert!(id.ends_with("…[truncated]") && name.ends_with("…[truncated]"));
+        assert!(args.ends_with("…[truncated]"));
+    }
+
+    #[test]
+    fn bounded_hub_events_stay_under_serialized_cap_even_with_control_char_escaping() {
+        // Control characters escape to six-byte `\u00XX` sequences, the worst case.
+        let worst_text = "\u{0001}".repeat(HUB_EVENT_TEXT_MAX_BYTES * 2);
+        let worst_option = "\u{0002}".repeat(HUB_EVENT_OPTION_MAX_BYTES * 2);
+        let events = [
+            HubEvent::ToolStart {
+                id: "\u{0003}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
+                name: "\u{0004}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
+                args: worst_text.clone(),
+            },
+            HubEvent::ToolEnd {
+                id: "\u{0005}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
+                name: "\u{0006}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
+                result: worst_text.clone(),
+                ok: false,
+            },
+            HubEvent::AskPrompt {
+                request_id: "\u{0007}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
+                question: worst_text.clone(),
+                options: vec![worst_option.clone(); HUB_EVENT_OPTIONS_MAX * 2],
+            },
+            HubEvent::Notice {
+                message: worst_text,
+            },
+        ];
+        for event in events {
+            let (bounded, truncated) = bound_hub_event(event);
+            assert!(truncated);
+            let serialized = serde_json::to_vec(&HubEventUpload {
+                seq: 1,
+                ts: 1,
+                session_id: "sess".to_string(),
+                producer_epoch: generate_hub_epoch(),
+                event: bounded.clone(),
+                truncated,
+            })
+            .expect("serialize upload");
+            assert!(
+                serialized.len() <= HUB_EVENT_MAX_BYTES,
+                "serialized upload {} bytes exceeds cap {}",
+                serialized.len(),
+                HUB_EVENT_MAX_BYTES
+            );
+            let envelope = serde_json::to_vec(&HubEventEnvelope {
+                seq: 1,
+                stream_epoch: generate_hub_epoch(),
+                ts: 1,
+                session_id: "sess".to_string(),
+                event: bounded,
+                truncated,
+            })
+            .expect("serialize envelope");
+            assert!(
+                envelope.len() <= HUB_EVENT_MAX_BYTES,
+                "serialized envelope {} bytes exceeds cap {}",
+                envelope.len(),
+                HUB_EVENT_MAX_BYTES
+            );
+        }
+    }
+
+    #[test]
+    fn truncate_utf8_with_marker_bounds_tiny_caps_inside_marker_length() {
+        let value = "abcdefghijklmnopqrst".to_string();
+        for cap in [0usize, 1, 2, 3, 4, 5, 13, 14] {
+            let (bounded, truncated) = truncate_utf8_with_marker(value.clone(), cap);
+            assert!(truncated, "cap {cap}");
+            assert!(bounded.len() <= cap, "cap {cap}");
+            assert!(std::str::from_utf8(bounded.as_bytes()).is_ok());
+        }
+        assert_eq!(truncate_utf8_with_marker(value.clone(), 0).0, "");
+        assert_eq!(truncate_utf8_with_marker(value.clone(), 2).0, "");
+        assert_eq!(truncate_utf8_with_marker(value.clone(), 3).0, "…");
+        assert_eq!(truncate_utf8_with_marker(value.clone(), 4).0, "…[");
+        assert_eq!(
+            truncate_utf8_with_marker(value.clone(), 14).0,
+            "…[truncated]"
+        );
+        let (bounded, truncated) = truncate_utf8_with_marker(value, 16);
+        assert!(truncated);
+        assert!(bounded.len() <= 16);
+        assert!(bounded.ends_with("…[truncated]"));
+    }
+
+    #[test]
+    fn bound_hub_event_truncates_option_count_independently() {
+        let eight: Vec<String> = (0..HUB_EVENT_OPTIONS_MAX)
+            .map(|i| format!("o{i}"))
+            .collect();
+        let (bounded, truncated) = bound_hub_event(HubEvent::AskPrompt {
+            request_id: "r".to_string(),
+            question: "q".to_string(),
+            options: eight.clone(),
+        });
+        assert!(
+            !truncated,
+            "short options within the count cap are untouched"
+        );
+        let HubEvent::AskPrompt { options, .. } = bounded else {
+            panic!("expected AskPrompt");
+        };
+        assert_eq!(options, eight);
+
+        let mut nine = eight.clone();
+        nine.push("o8".to_string());
+        let (bounded, truncated) = bound_hub_event(HubEvent::AskPrompt {
+            request_id: "r".to_string(),
+            question: "q".to_string(),
+            options: nine,
+        });
+        assert!(
+            truncated,
+            "dropping the ninth short option flags truncation"
+        );
+        let HubEvent::AskPrompt { options, .. } = bounded else {
+            panic!("expected AskPrompt");
+        };
+        assert_eq!(options.len(), HUB_EVENT_OPTIONS_MAX);
+        assert_eq!(options, eight);
+    }
+
+    #[test]
+    fn hub_registration_validation_enforces_metadata_bounds() {
+        let valid = HubSessionRegistration {
+            session_id: "s".repeat(HUB_REGISTRATION_SESSION_ID_MAX_BYTES),
+            session_name: "n".repeat(HUB_REGISTRATION_SESSION_NAME_MAX_BYTES),
+            machine: "m".repeat(HUB_REGISTRATION_MACHINE_MAX_BYTES),
+            cwd: "c".repeat(HUB_REGISTRATION_CWD_MAX_BYTES),
+            provider: "p".repeat(HUB_REGISTRATION_PROVIDER_MAX_BYTES),
+            model: "d".repeat(HUB_REGISTRATION_MODEL_MAX_BYTES),
+            run_state: HubRunState::Idle,
+            capabilities: HubCapabilities::default(),
+        };
+        assert!(validate_hub_registration(&valid).is_ok());
+
+        let mut over = valid.clone();
+        over.session_id.push('x');
+        assert!(validate_hub_registration(&over).is_err());
+        let mut over = valid.clone();
+        over.session_name.push('x');
+        assert!(validate_hub_registration(&over).is_err());
+        let mut over = valid.clone();
+        over.machine.push('x');
+        assert!(validate_hub_registration(&over).is_err());
+        let mut over = valid.clone();
+        over.cwd.push('x');
+        assert!(validate_hub_registration(&over).is_err());
+        let mut over = valid.clone();
+        over.provider.push('x');
+        assert!(validate_hub_registration(&over).is_err());
+        let mut over = valid.clone();
+        over.model.push('x');
+        assert!(validate_hub_registration(&over).is_err());
+
+        let mut empty = valid.clone();
+        empty.session_id = String::new();
+        assert!(validate_hub_registration(&empty).is_err());
+        let mut blank = valid;
+        blank.session_id = "   ".to_string();
+        assert!(validate_hub_registration(&blank).is_err());
+    }
+
+    #[test]
+    fn hub_event_upload_validation_rejects_bad_epoch_seq_and_session_id() {
+        let valid = HubEventUpload {
+            seq: 1,
+            ts: 1,
+            session_id: "sess".to_string(),
+            producer_epoch: generate_hub_epoch(),
+            event: HubEvent::TurnStart,
+            truncated: false,
+        };
+        assert!(validate_hub_event_upload(&valid).is_ok());
+
+        let mut label = valid.clone();
+        label.producer_epoch = "a".repeat(HUB_PRODUCER_EPOCH_MAX_BYTES);
+        assert!(validate_hub_event_upload(&label).is_ok());
+        for bad_epoch in [
+            String::new(),
+            "has space".to_string(),
+            "bad/char".to_string(),
+            "é".to_string(),
+            "a".repeat(HUB_PRODUCER_EPOCH_MAX_BYTES + 1),
+        ] {
+            let mut upload = valid.clone();
+            upload.producer_epoch = bad_epoch;
+            assert!(
+                validate_hub_event_upload(&upload).is_err(),
+                "epoch {upload:?}"
+            );
+        }
+
+        let mut upload = valid.clone();
+        upload.seq = 0;
+        assert!(validate_hub_event_upload(&upload).is_err());
+        upload.seq = HUB_PRODUCER_SEQ_MAX;
+        assert!(validate_hub_event_upload(&upload).is_ok());
+        upload.seq = HUB_PRODUCER_SEQ_MAX + 1;
+        assert!(validate_hub_event_upload(&upload).is_err());
+        upload.seq = u64::MAX;
+        assert!(validate_hub_event_upload(&upload).is_err());
+
+        let mut upload = valid.clone();
+        upload.session_id = "s".repeat(HUB_REGISTRATION_SESSION_ID_MAX_BYTES + 1);
+        assert!(validate_hub_event_upload(&upload).is_err());
+        upload.session_id = "  ".to_string();
+        assert!(validate_hub_event_upload(&upload).is_err());
+    }
+
+    #[test]
+    fn max_length_metadata_uploads_and_envelopes_stay_under_event_cap() {
+        // Control bytes maximize JSON escaping (`\u00XX`), the worst case.
+        let session_id = "\u{0001}".repeat(HUB_REGISTRATION_SESSION_ID_MAX_BYTES);
+        let reg = HubSessionRegistration {
+            session_id: session_id.clone(),
+            session_name: "\u{0002}".repeat(HUB_REGISTRATION_SESSION_NAME_MAX_BYTES),
+            machine: "\u{0003}".repeat(HUB_REGISTRATION_MACHINE_MAX_BYTES),
+            cwd: "\u{0004}".repeat(HUB_REGISTRATION_CWD_MAX_BYTES),
+            provider: "\u{0005}".repeat(HUB_REGISTRATION_PROVIDER_MAX_BYTES),
+            model: "\u{0006}".repeat(HUB_REGISTRATION_MODEL_MAX_BYTES),
+            run_state: HubRunState::Idle,
+            capabilities: HubCapabilities::default(),
+        };
+        assert!(validate_hub_registration(&reg).is_ok());
+        let reg_json = serde_json::to_vec(&HubFrame::Register(reg)).expect("serialize register");
+        assert!(
+            reg_json.len() <= HUB_FRAME_MAX_BYTES,
+            "max registration {} bytes exceeds frame cap {}",
+            reg_json.len(),
+            HUB_FRAME_MAX_BYTES
+        );
+
+        let worst_text = "\u{0001}".repeat(HUB_EVENT_TEXT_MAX_BYTES * 2);
+        let worst_option = "\u{0002}".repeat(HUB_EVENT_OPTION_MAX_BYTES * 2);
+        let event = HubEvent::AskPrompt {
+            request_id: "\u{0003}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
+            question: worst_text,
+            options: vec![worst_option; HUB_EVENT_OPTIONS_MAX * 2],
+        };
+        let (event, truncated) = bound_hub_event(event);
+        assert!(truncated);
+
+        let producer_epoch = "a".repeat(HUB_PRODUCER_EPOCH_MAX_BYTES);
+        let upload = HubEventUpload {
+            seq: HUB_PRODUCER_SEQ_MAX,
+            ts: u64::MAX,
+            session_id: session_id.clone(),
+            producer_epoch,
+            event: event.clone(),
+            truncated,
+        };
+        assert!(validate_hub_event_upload(&upload).is_ok());
+        let upload_len = serde_json::to_vec(&upload).expect("serialize upload").len();
+        assert!(
+            upload_len <= HUB_EVENT_MAX_BYTES,
+            "max metadata upload {upload_len} bytes exceeds cap {HUB_EVENT_MAX_BYTES}"
+        );
+
+        let envelope = HubEventEnvelope {
+            seq: u64::MAX,
+            stream_epoch: generate_hub_epoch(),
+            ts: u64::MAX,
+            session_id,
+            event,
+            truncated,
+        };
+        let envelope_len = serde_json::to_vec(&envelope)
+            .expect("serialize envelope")
+            .len();
+        assert!(
+            envelope_len <= HUB_EVENT_MAX_BYTES,
+            "max metadata envelope {envelope_len} bytes exceeds cap {HUB_EVENT_MAX_BYTES}"
+        );
+    }
+
+    #[test]
+    fn hub_stream_cursor_encodes_and_parses_strictly() {
+        let epoch = generate_hub_epoch();
+        assert_eq!(epoch.len(), 32);
+        assert!(
+            epoch
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+        assert_ne!(epoch, generate_hub_epoch());
+
+        let cursor = HubStreamCursor {
+            stream_epoch: epoch.clone(),
+            seq: 42,
+        };
+        assert_eq!(cursor.encode(), format!("{epoch}:42"));
+        assert_eq!(HubStreamCursor::parse(&cursor.encode()), Some(cursor));
+
+        for invalid in [
+            String::new(),
+            format!("{epoch}:"),
+            format!("{epoch}:0"),
+            format!("{epoch}:042"),
+            format!("{epoch}:-1"),
+            format!("{epoch}:+1"),
+            format!("{epoch}:1:2"),
+            format!("{}:1", "A".repeat(32)),
+            format!("{}:1", &epoch[..31]),
+            format!("{}0:1", "g".repeat(31)),
+            "abc:1".to_string(),
+        ] {
+            assert_eq!(
+                HubStreamCursor::parse(&invalid),
+                None,
+                "cursor {invalid:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn protocol_v2_event_frames_and_envelopes_are_rejected() {
+        let old_upload = serde_json::json!({
+            "type": "event",
+            "seq": 1,
+            "ts": 1,
+            "session_id": "sess",
+            "event": { "kind": "turn_start" }
+        });
+        assert!(
+            serde_json::from_value::<HubFrame>(old_upload).is_err(),
+            "v2 upload without producer_epoch must be rejected"
+        );
+
+        let old_envelope = serde_json::json!({
+            "seq": 1,
+            "ts": 1,
+            "session_id": "sess",
+            "event": { "kind": "turn_start" }
+        });
+        assert!(
+            serde_json::from_value::<HubEventEnvelope>(old_envelope).is_err(),
+            "v2 envelope without stream_epoch/truncated must be rejected"
+        );
+
+        let control = HubStreamControl::Gap {
+            stream_epoch: generate_hub_epoch(),
+            from_seq: 3,
+            to_seq: 5,
+            oldest_seq: Some(6),
+            latest_seq: Some(10),
+        };
+        let json = serde_json::to_value(&control).unwrap();
+        assert_eq!(json["type"], "gap");
+        assert_eq!(
+            serde_json::from_value::<HubStreamControl>(json).unwrap(),
+            control
         );
     }
 }

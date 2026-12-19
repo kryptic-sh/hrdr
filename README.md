@@ -1150,6 +1150,53 @@ is refused with `400 Bad Request` on `/api/...` routes and must not be used; the
 embedded PWA streams SSE with a header-authenticated `fetch` request so the
 token stays out of URLs.
 
+Hub protocol v3: nodes and hubs speak `HUB_PROTOCOL_VERSION = 3`, the Noise IK
+prologue `hrdr-hub-v3`, and the Ed25519 command signing domain
+`hrdr-hub-command-v3`; v2 nodes and hubs are incompatible. Each node handle
+uploads events with a random `producer_epoch` and a `seq` starting at `1`, and
+the hub deduplicates replayed `(producer_epoch, seq)` uploads, detects producer
+gaps (inserting a hub `Notice` `"N event(s) did not reach the hub"` before the
+accepted event), and assigns each accepted event its own contiguous per-session
+log `seq` (starting at `1`) and random 32-hex `stream_epoch`. The hub keeps
+bounded producer epoch cursors per session so a reconnecting node reusing an old
+epoch/seq cannot reset the stream.
+
+Hub events are bounded and truncated client-side before enqueue and again by the
+hub: primary text fields (`text`, `args`, `chunk`, `result`, `message`,
+`question`, `detail`, `error`) cap at `16 KiB`, short fields (tool `id`/`name`,
+ask `request_id`) at `128 bytes`, ask `options` at `8` entries of `1 KiB` each,
+and a serialized event stays under `256 KiB` even with JSON control-character
+escaping. Truncated strings end with the visible marker `…[truncated]`, counted
+inside the field's byte cap, and the event carries `truncated: true`.
+Registration and upload metadata are also bounded and validated: `session_id`
+256 bytes, `session_name`/`machine` 1 KiB, `cwd` 4 KiB, `provider`/`model` 256
+bytes, `producer_epoch` a bounded token up to 128 bytes (generated as 32
+lowercase hex), and producer `seq` in `1..=HUB_PRODUCER_SEQ_MAX`. Invalid
+registrations are rejected by closing the node link so the client reconnects
+instead of overwriting a record, and invalid uploads are ignored without
+touching producer cursors.
+
+SSE message events carry `id: <stream_epoch>:<seq>` and `event: message`.
+Clients reconnect with a `Last-Event-ID` header to catch up: the hub replays
+only events newer than the cursor when it is still in the replay ring, sends an
+`event: hrdr-control` `Gap` (no `id`) with the exact `from_seq`/`to_seq` range
+followed by the retained newer events when the prefix was evicted, and sends a
+`Reset` control followed by a full replay when the epoch differs or the cursor
+is ahead of the log. A missing or syntactically invalid cursor does a full
+replay; duplicate or empty/oversized `Last-Event-ID` headers are rejected with
+`400`. Both replay writes and live broadcasts are bounded by a write/flush
+timeout, and a broadcast `Lagged` receiver recovers through the same replay ring
+with retained events, `Gap`, or `Reset`. The embedded PWA stores the per-session
+`streamEpoch`/`lastSeq`/`lastEventId` cursor, resets it on session switch or
+transcript reset, sends `Last-Event-ID` on reconnect, deduplicates on
+`(stream_epoch, seq)`, and renders visible gap/reset notices while continuing to
+consume replay.
+
+Hub replay is **memory-only**: the hub retains the most recent 500 events per
+session in its replay ring (and nodes buffer up to 256 outbound events while
+offline); there is no transcript or history endpoint, and a hub restart starts a
+new `stream_epoch` that resets clients with a full replay.
+
 Remote command semantics:
 
 - **`POST .../prompt`** routes through the same input path as a local Enter:

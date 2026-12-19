@@ -1,7 +1,6 @@
 //! Outbound persistent Noise IK client connecting a `hrdr` session to `hrdr hub`.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,8 +10,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{interval, sleep, timeout};
 
 use super::protocol::{
-    HubCommand, HubEvent, HubEventEnvelope, HubFrame, HubSessionRegistration, noise_connect_to_hub,
-    read_hub_frame_unbounded, write_hub_frame,
+    HUB_PRODUCER_SEQ_MAX, HubCommand, HubEvent, HubEventUpload, HubFrame, HubSessionRegistration,
+    bound_hub_event, generate_hub_epoch, noise_connect_to_hub, read_hub_frame_unbounded,
+    validate_hub_event_upload, validate_hub_registration, write_hub_frame,
 };
 use crate::config::HubConfig;
 use crate::messaging::identity::{
@@ -33,7 +33,7 @@ pub const HUB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 /// Per-operation I/O deadline for TCP connect, Noise IK handshake, and writes.
 pub const HUB_IO_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Maximum number of recent [`HubEventEnvelope`]s retained for replay on reconnect.
+/// Maximum number of recent [`HubEventUpload`]s retained for replay on reconnect.
 pub const HUB_REPLAY_CAPACITY: usize = 256;
 
 /// Validated connection target and pinned identity for a remote `hrdr hub`.
@@ -220,14 +220,15 @@ impl Drop for VerifiedHubCommand {
 }
 
 enum OutboundMsg {
-    Event(HubEventEnvelope),
+    Event(HubEventUpload),
     Register(HubSessionRegistration),
 }
 
 struct SharedClientState {
     status: Mutex<HubConnectionStatus>,
     registration: Mutex<HubSessionRegistration>,
-    next_seq: AtomicU64,
+    producer_epoch: String,
+    next_seq: Mutex<u64>,
 }
 
 /// Factory namespace for starting an outbound hub client task.
@@ -246,7 +247,8 @@ impl HubClient {
         let shared = Arc::new(SharedClientState {
             status: Mutex::new(HubConnectionStatus::Connecting),
             registration: Mutex::new(initial_registration),
-            next_seq: AtomicU64::new(1),
+            producer_epoch: generate_hub_epoch(),
+            next_seq: Mutex::new(1),
         });
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -283,20 +285,23 @@ impl HubClientHandle {
     }
 
     /// Queue a live [`HubEvent`] for delivery to the hub.
+    ///
+    /// Event bounding and the session snapshot happen first; sequence
+    /// allocation and enqueue are atomic under one lock so concurrent callers
+    /// cannot enqueue a higher sequence ahead of a lower one and create a
+    /// spurious hub-visible gap.
     pub fn send_event(&self, event: HubEvent) {
-        let seq = self.shared.next_seq.fetch_add(1, Ordering::Relaxed);
-        let session_id = self.shared.registration.lock().unwrap().session_id.clone();
-        let envelope = HubEventEnvelope {
-            seq,
-            ts: unix_now_secs(),
-            session_id,
-            event,
-        };
-        let _ = self.outbound_tx.send(OutboundMsg::Event(envelope));
+        let _ = enqueue_event(&self.shared, &self.outbound_tx, event);
     }
 
     /// Update the session metadata snapshot and publish it to the hub.
+    ///
+    /// Invalid registrations (over the protocol metadata bounds) are ignored so
+    /// oversized metadata is never stored or sent.
     pub fn update_registration(&self, reg: HubSessionRegistration) {
+        if validate_hub_registration(&reg).is_err() {
+            return;
+        }
         *self.shared.registration.lock().unwrap() = reg.clone();
         let _ = self.outbound_tx.send(OutboundMsg::Register(reg));
     }
@@ -356,10 +361,17 @@ async fn run_client_loop(
             return;
         }
     };
+    if let Err(err) = validate_hub_registration(&shared.registration.lock().unwrap()) {
+        *shared.status.lock().unwrap() = HubConnectionStatus::Reconnecting {
+            attempt: 1,
+            last_error: format!("invalid hub registration: {err}"),
+        };
+        return;
+    }
 
     let local_noise = install_key.noise_keypair();
     let mut dedupe = RequestDedupe::default();
-    let mut replay_buf: VecDeque<HubEventEnvelope> = VecDeque::with_capacity(HUB_REPLAY_CAPACITY);
+    let mut replay_buf: VecDeque<HubEventUpload> = VecDeque::with_capacity(HUB_REPLAY_CAPACITY);
     let mut attempt: u32 = 0;
     let mut backoff = HUB_RECONNECT_INITIAL_DELAY;
 
@@ -624,11 +636,42 @@ async fn run_client_loop(
     }
 }
 
-fn push_replay(buf: &mut VecDeque<HubEventEnvelope>, env: HubEventEnvelope) {
+fn push_replay(buf: &mut VecDeque<HubEventUpload>, env: HubEventUpload) {
     if buf.len() >= HUB_REPLAY_CAPACITY {
         buf.pop_front();
     }
     buf.push_back(env);
+}
+
+/// Bound and enqueue one event with an atomically allocated producer sequence.
+fn enqueue_event(
+    shared: &SharedClientState,
+    outbound_tx: &mpsc::UnboundedSender<OutboundMsg>,
+    event: HubEvent,
+) -> bool {
+    let (event, truncated) = bound_hub_event(event);
+    let session_id = shared.registration.lock().unwrap().session_id.clone();
+    let mut next_seq = shared.next_seq.lock().unwrap();
+    let seq = *next_seq;
+    if seq > HUB_PRODUCER_SEQ_MAX {
+        return false;
+    }
+    let upload = HubEventUpload {
+        seq,
+        ts: unix_now_secs(),
+        session_id,
+        producer_epoch: shared.producer_epoch.clone(),
+        event,
+        truncated,
+    };
+    if validate_hub_event_upload(&upload).is_err() {
+        return false;
+    }
+    if outbound_tx.send(OutboundMsg::Event(upload)).is_err() {
+        return false;
+    }
+    *next_seq = seq + 1;
+    true
 }
 
 /// Drop every queued acknowledgement envelope, resolving any `ack_flushed`
@@ -695,11 +738,19 @@ mod tests {
             // 2. Receive streamed TextDelta event.
             let ev_frame = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             match ev_frame {
-                HubFrame::Event(env) => {
-                    assert_eq!(env.seq, 1);
-                    assert_eq!(env.session_id, "sess-alpha");
+                HubFrame::Event(upload) => {
+                    assert_eq!(upload.seq, 1);
+                    assert_eq!(upload.session_id, "sess-alpha");
+                    assert_eq!(upload.producer_epoch.len(), 32);
+                    assert!(
+                        upload
+                            .producer_epoch
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    );
+                    assert!(!upload.truncated);
                     assert_eq!(
-                        env.event,
+                        upload.event,
                         HubEvent::TextDelta {
                             text: "hello hub".to_string()
                         }
@@ -938,6 +989,149 @@ mod tests {
         drop(second);
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn hub_client_bounds_oversized_events_before_enqueue() {
+        use crate::hub::protocol::HUB_EVENT_TEXT_MAX_BYTES;
+
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            else {
+                panic!("expected Event frame");
+            };
+            upload
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-bound"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        handle.send_event(HubEvent::TextDelta {
+            text: "x".repeat(HUB_EVENT_TEXT_MAX_BYTES * 4),
+        });
+        let upload = timeout(Duration::from_secs(5), server)
+            .await
+            .expect("bounded event delivered")
+            .expect("server task");
+        assert_eq!(upload.seq, 1);
+        assert!(upload.truncated);
+        let HubEvent::TextDelta { text } = upload.event else {
+            panic!("expected TextDelta");
+        };
+        assert_eq!(text.len(), HUB_EVENT_TEXT_MAX_BYTES);
+        assert!(text.ends_with("…[truncated]"));
+    }
+
+    #[test]
+    fn concurrent_send_event_allocates_contiguous_ordered_sequences() {
+        const THREADS: usize = 8;
+        const PER_THREAD: usize = 100;
+
+        let shared = Arc::new(SharedClientState {
+            status: Mutex::new(HubConnectionStatus::Connecting),
+            registration: Mutex::new(sample_registration("sess-concurrent")),
+            producer_epoch: generate_hub_epoch(),
+            next_seq: Mutex::new(1),
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut handles = Vec::new();
+        for thread in 0..THREADS {
+            let shared = Arc::clone(&shared);
+            let tx = tx.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..PER_THREAD {
+                    assert!(enqueue_event(
+                        &shared,
+                        &tx,
+                        HubEvent::TextDelta {
+                            text: format!("t{thread}-{i}"),
+                        }
+                    ));
+                }
+            }));
+        }
+        drop(tx);
+        for handle in handles {
+            handle.join().expect("sender thread");
+        }
+
+        let mut uploads = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                OutboundMsg::Event(upload) => uploads.push(upload),
+                OutboundMsg::Register(_) => panic!("unexpected register message"),
+            }
+        }
+        let total = THREADS * PER_THREAD;
+        assert_eq!(uploads.len(), total);
+        let seqs: Vec<u64> = uploads.iter().map(|upload| upload.seq).collect();
+        assert_eq!(seqs, (1..=total as u64).collect::<Vec<_>>());
+        let epoch = uploads[0].producer_epoch.clone();
+        assert!(
+            uploads
+                .iter()
+                .all(|upload| upload.producer_epoch == epoch && !upload.truncated)
+        );
+        let mut texts: Vec<&str> = uploads
+            .iter()
+            .map(|upload| match &upload.event {
+                HubEvent::TextDelta { text } => text.as_str(),
+                other => panic!("unexpected event {other:?}"),
+            })
+            .collect();
+        texts.sort_unstable();
+        texts.dedup();
+        assert_eq!(texts.len(), total);
+        assert_eq!(*shared.next_seq.lock().unwrap(), total as u64 + 1);
+    }
+
+    #[tokio::test]
+    async fn hub_client_reports_invalid_registration_without_connecting() {
+        let hub_key = InstallKey::generate();
+        let config = HubClientConfig::for_install_key("127.0.0.1:1", &hub_key);
+        let mut registration = sample_registration("sess-bad");
+        registration.session_id =
+            "s".repeat(crate::hub::protocol::HUB_REGISTRATION_SESSION_ID_MAX_BYTES + 1);
+        let handle = HubClient::start(InstallKey::generate(), config, registration);
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if let HubConnectionStatus::Reconnecting { last_error, .. } = handle.status()
+                    && last_error.contains("invalid hub registration")
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("invalid registration should be reported without connecting");
     }
 
     #[tokio::test]

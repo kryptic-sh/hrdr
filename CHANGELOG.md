@@ -47,14 +47,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reader and node-tested SSE parser using `AbortController`, incremental
   decoding, bounded reconnect backoff, and the existing auth modal on 401,
   keeping bearer tokens out of URLs. (`crates/hrdr-agent`, `apps/hrdr`).
-- **Hub protocol v2 removes the dead approval path.** `HUB_PROTOCOL_VERSION` is
-  now `2`, the Noise IK prologue is `hrdr-hub-v2`, and the command signing
-  domain is `hrdr-hub-command-v2`; `HubCommand::ApprovalReply`,
+- **Hub protocol v3 replaces the shipped v1 format and removes the dead approval
+  path.** `HUB_PROTOCOL_VERSION` is now `3`, the Noise IK prologue is
+  `hrdr-hub-v3`, and the command signing domain is `hrdr-hub-command-v3`;
+  existing nodes and hubs speaking the shipped v1 protocol (or the unshipped
+  intermediate v2 draft) are incompatible. `HubCommand::ApprovalReply`,
   `HubRunState::WaitingApproval`, `HubCapabilities::approvals`, the
   `POST /api/sessions/:hub_session_id/approval/:request_id` route, and the PWA
-  approval bar were removed. Guardrail approvals arrive as ordinary ask prompts
-  (`["Deny", "Allow once"]`) answered through `/ask/:request_id`. Existing v1
-  nodes and hubs are incompatible. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+  approval bar were removed; guardrail approvals arrive as ordinary ask prompts
+  (`["Deny", "Allow once"]`) answered through `/ask/:request_id`.
+  `HubFrame::Event` carries a `HubEventUpload` (`seq`, `ts`, `session_id`,
+  `producer_epoch`, `event`, optional `truncated`), while the hub emits
+  `HubEventEnvelope` records with a hub-assigned per-session `seq` and random
+  32-hex `stream_epoch`. `HubStreamCursor` (`<stream_epoch>:<seq>`) and the
+  `HubStreamControl` `Gap`/`Reset` events define SSE resume semantics.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **Hub command acknowledgements now mean accepted and handled.** The node no
   longer auto-acknowledges a verified command on read; `VerifiedHubCommand`
   exposes `ack(ok, error)` consumed once, and dropping it unhandled sends one
@@ -66,6 +73,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Hub events are bounded and truncated with a visible marker.** Protocol v3
+  caps hub event text at `16 KiB`, short id/name fields at `128 bytes`, ask
+  options at `8` entries of `1 KiB`, and keeps serialized events under `256 KiB`
+  even with JSON control-character escaping. Registration and upload metadata
+  are bounded and validated (`session_id` 256, `session_name`/`machine` 1 KiB,
+  `cwd` 4 KiB, `provider`/`model` 256 bytes; `producer_epoch` a bounded token up
+  to 128 bytes; upload `seq` in `1..=HUB_PRODUCER_SEQ_MAX`), and invalid
+  registrations close the node link so the client reconnects rather than
+  overwriting a record. Truncated strings end with `…[truncated]` counted inside
+  their cap and carry `truncated: true`; the node applies bounds before
+  enqueue/serialization and the hub reapplies them defensively in
+  `record_event`. (`crates/hrdr-agent`).
+- **Hub-assigned sequence, producer epochs, and SSE `Last-Event-ID` catch-up.**
+  The hub assigns contiguous per-session log sequences to accepted events,
+  deduplicates replayed `(producer_epoch, seq)` uploads across reconnects,
+  detects producer gaps (inserting a `Notice` naming the missing count), and
+  evicts the oldest producer cursor past its cap. SSE message events carry
+  `id: <stream_epoch>:<seq>`, `Last-Event-ID` resumes with only newer events or
+  exact `Gap`/`Reset` controls followed by retained replay, `Lagged` broadcast
+  receivers recover through the same replay ring instead of a `: lagged`
+  comment, and SSE writes/flushes are bounded by a timeout. Duplicate or
+  empty/oversized `Last-Event-ID` headers return `400`; an invalid cursor string
+  falls back to a full replay. The embedded PWA stores the per-session
+  epoch/sequence cursor, resets it on session switch or transcript reset, sends
+  `Last-Event-ID` on reconnect, deduplicates on `(stream_epoch, seq)`, and
+  renders visible gap/reset notices. (`crates/hrdr-agent`).
 - **Remote Prompt, Steer, and Cancel semantics.** Remote `prompt` now routes
   like local Enter (slash commands, `!command` shell escapes, and queueing while
   a turn runs) without consuming or editing the local composer draft, history,
@@ -98,6 +131,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Reconnect and resume no longer reuse sequence numbers or drop restarted
+  events silently.** Restarting a node handle now starts a fresh
+  `producer_epoch` at `seq` `1`, the hub accepts it alongside older producer
+  epochs instead of deduplicating on `seq`/`ts`, assigns its own contiguous log
+  sequence, and SSE catch-up reports evicted ranges as `Gap` and epoch changes
+  as `Reset` rather than filtering newer events out. Replay remains memory-only
+  (500 events per session on the hub, 256 on the node) with no
+  transcript/history endpoint. (`crates/hrdr-agent`).
 - **Remote hub commands no longer report false success or mutate local state on
   failure.** Rejected commands acknowledge failure and surface as HTTP `409`;
   invalid or stale ask replies leave the ask untouched instead of succeeding

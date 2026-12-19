@@ -10,10 +10,17 @@ pub use client::{
     VerifiedHubCommand,
 };
 pub use protocol::{
-    HUB_FRAME_MAX_BYTES, HUB_PROTOCOL_VERSION, HubCapabilities, HubCommand, HubCommandError,
-    HubEvent, HubEventEnvelope, HubFrame, HubNoiseReader, HubNoiseStream, HubNoiseWriter,
-    HubRunState, HubSessionRegistration, SignedHubCommand, noise_accept_node, noise_connect_to_hub,
-    read_hub_frame, write_hub_frame,
+    HUB_EVENT_MAX_BYTES, HUB_EVENT_OPTION_MAX_BYTES, HUB_EVENT_OPTIONS_MAX,
+    HUB_EVENT_SHORT_FIELD_MAX_BYTES, HUB_EVENT_TEXT_MAX_BYTES, HUB_FRAME_MAX_BYTES,
+    HUB_PRODUCER_EPOCH_MAX_BYTES, HUB_PRODUCER_SEQ_MAX, HUB_PROTOCOL_VERSION,
+    HUB_REGISTRATION_CWD_MAX_BYTES, HUB_REGISTRATION_MACHINE_MAX_BYTES,
+    HUB_REGISTRATION_MODEL_MAX_BYTES, HUB_REGISTRATION_PROVIDER_MAX_BYTES,
+    HUB_REGISTRATION_SESSION_ID_MAX_BYTES, HUB_REGISTRATION_SESSION_NAME_MAX_BYTES,
+    HubCapabilities, HubCommand, HubCommandError, HubEvent, HubEventEnvelope, HubEventUpload,
+    HubFrame, HubNoiseReader, HubNoiseStream, HubNoiseWriter, HubRunState, HubSessionRegistration,
+    HubStreamControl, HubStreamCursor, SignedHubCommand, bound_hub_event, generate_hub_epoch,
+    is_valid_producer_epoch, noise_accept_node, noise_connect_to_hub, read_hub_frame,
+    validate_hub_event_upload, validate_hub_registration, write_hub_frame,
 };
 pub use server::{
     DEFAULT_HUB_HTTP_LISTEN_ADDR, DEFAULT_HUB_LISTEN_ADDR, HUB_BROADCAST_CAPACITY,
