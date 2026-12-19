@@ -792,7 +792,7 @@ impl super::App {
         // first, then clear through an awaited lock (the abort releases it at
         // the task's next yield).
         let mut discarded_peers = if restore_queued {
-            if self.running() {
+            if self.running() || self.turn_handle.is_some() {
                 self.cancel_turn()
             } else {
                 0
@@ -939,6 +939,7 @@ impl super::App {
         self.login_modal = None;
         self.command_selector = None;
         self.verbose = false;
+        self.sync_hub_registration();
     }
     /// Route one key to the open notice popup (a slash command's data output):
     /// Esc or Ctrl+C dismisses it, Up/Down and PgUp/PgDn scroll when the text
@@ -1569,6 +1570,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             return;
         }
         self.app.set_active_model_ref(reference);
+        self.app.sync_hub_registration();
     }
     fn tool_expansion_on(&self) -> bool {
         self.app.verbose
@@ -1606,6 +1608,8 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         // A deferred `/clear` reset that captured the old generation must not
         // undo this pin.
         cell.generation = cell.generation.wrapping_add(1);
+        drop(cell);
+        self.app.sync_hub_registration();
     }
     fn autosave(&mut self) {
         self.app.autosave();

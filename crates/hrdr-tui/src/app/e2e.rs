@@ -20022,8 +20022,8 @@ struct TestHub {
     fingerprint: String,
     cmd_tx: mpsc::UnboundedSender<(String, hrdr_agent::hub::HubCommand)>,
     ack_rx: mpsc::UnboundedReceiver<(String, bool, Option<String>)>,
-    event_rx: mpsc::UnboundedReceiver<hrdr_agent::hub::HubEvent>,
-    registered_rx: tokio::sync::watch::Receiver<Option<String>>,
+    event_rx: mpsc::UnboundedReceiver<hrdr_agent::hub::HubEventUpload>,
+    registrations_rx: tokio::sync::watch::Receiver<Vec<hrdr_agent::hub::HubSessionRegistration>>,
     next_id: u32,
     task: tokio::task::JoinHandle<()>,
 }
@@ -20052,9 +20052,10 @@ impl TestHub {
             mpsc::unbounded_channel::<(String, hrdr_agent::hub::HubCommand)>();
         let (ack_tx, ack_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let (registered_tx, registered_rx) = tokio::sync::watch::channel::<Option<String>>(None);
+        let (registrations_tx, registrations_rx) =
+            tokio::sync::watch::channel::<Vec<hrdr_agent::hub::HubSessionRegistration>>(Vec::new());
         let noise_keypair = key.noise_keypair();
-        let task_registered_rx = registered_rx.clone();
+        let task_registrations_rx = registrations_rx.clone();
         let (accept_tx, mut accept_rx) = mpsc::unbounded_channel::<()>();
 
         let task = tokio::spawn(async move {
@@ -20068,7 +20069,7 @@ impl TestHub {
                 loop {
                     match read_hub_frame(&mut reader, Duration::from_secs(60)).await {
                         Ok(HubFrame::Register(reg)) => {
-                            let _ = registered_tx.send(Some(reg.session_id));
+                            registrations_tx.send_modify(|list| list.push(reg));
                             let _ = accept_tx.send(());
                         }
                         Ok(HubFrame::CommandAck {
@@ -20079,14 +20080,14 @@ impl TestHub {
                             let _ = ack_tx.send((request_id, ok, error));
                         }
                         Ok(HubFrame::Event(env)) => {
-                            let _ = event_tx.send(env.event);
+                            let _ = event_tx.send(env);
                         }
                         Ok(_) => {}
                         Err(_) => break,
                     }
                 }
             });
-            let mut reg_rx = task_registered_rx;
+            let mut reg_rx = task_registrations_rx;
             loop {
                 tokio::select! {
                     accept = accept_rx.recv() => {
@@ -20109,7 +20110,11 @@ impl TestHub {
                             break;
                         };
                         let session = loop {
-                            if let Some(session) = reg_rx.borrow().clone() {
+                            if let Some(session) = reg_rx
+                                .borrow()
+                                .last()
+                                .map(|reg| reg.session_id.clone())
+                            {
                                 break session;
                             }
                             if reg_rx.changed().await.is_err() {
@@ -20148,7 +20153,7 @@ impl TestHub {
             cmd_tx,
             ack_rx,
             event_rx,
-            registered_rx,
+            registrations_rx,
             next_id: 0,
             task,
         }
@@ -20173,19 +20178,56 @@ impl TestHub {
         request_id
     }
 
-    async fn wait_registered(&mut self) {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    fn latest_registration(&self) -> Option<hrdr_agent::hub::HubSessionRegistration> {
+        self.registrations_rx.borrow().last().cloned()
+    }
+
+    fn registration_count(&self) -> usize {
+        self.registrations_rx.borrow().len()
+    }
+
+    async fn wait_registration(
+        &mut self,
+        pred: impl Fn(&hrdr_agent::hub::HubSessionRegistration) -> bool,
+    ) -> hrdr_agent::hub::HubSessionRegistration {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                if self.registered_rx.borrow().is_some() {
-                    break;
+                let found = self
+                    .registrations_rx
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find(|reg| pred(reg))
+                    .cloned();
+                if let Some(reg) = found {
+                    return reg;
                 }
-                if self.registered_rx.changed().await.is_err() {
-                    break;
+                if self.registrations_rx.changed().await.is_err() {
+                    panic!("hub registration channel closed");
                 }
             }
         })
         .await
-        .expect("hub saw session registration");
+        .expect("hub saw matching session registration")
+    }
+
+    async fn wait_registered(&mut self) {
+        let _ = self.wait_registration(|_| true).await;
+    }
+
+    async fn wait_registration_count(&mut self, count: usize) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if self.registration_count() >= count {
+                    return;
+                }
+                if self.registrations_rx.changed().await.is_err() {
+                    panic!("hub registration channel closed");
+                }
+            }
+        })
+        .await
+        .expect("hub saw expected number of registrations");
     }
 }
 
@@ -20239,16 +20281,17 @@ async fn pump_until_hub_ack(
     .expect("command acknowledged within timeout")
 }
 
-/// Wait for a hub event matching `pred`, discarding unrelated events.
+/// Wait for a hub event upload whose event matches `pred`, discarding
+/// unrelated uploads.
 async fn wait_hub_event(
     hub: &mut TestHub,
     pred: impl Fn(&hrdr_agent::hub::HubEvent) -> bool,
-) -> hrdr_agent::hub::HubEvent {
+) -> hrdr_agent::hub::HubEventUpload {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            let event = hub.event_rx.recv().await.expect("hub event channel open");
-            if pred(&event) {
-                return event;
+            let upload = hub.event_rx.recv().await.expect("hub event channel open");
+            if pred(&upload.event) {
+                return upload;
             }
         }
     })
@@ -20836,7 +20879,7 @@ async fn hub_cancel_stops_model_and_shell_discards_queue_and_preserves_composer(
         matches!(event, HubEvent::Notice { message } if message.contains("cancelled active model turn"))
     })
     .await;
-    let HubEvent::Notice { message } = notice else {
+    let HubEvent::Notice { message } = notice.event else {
         unreachable!();
     };
     assert!(
@@ -20873,7 +20916,7 @@ async fn hub_cancel_stops_model_and_shell_discards_queue_and_preserves_composer(
         matches!(event, HubEvent::Notice { message } if message.contains("discarded 1 queued message(s)"))
     })
     .await;
-    let HubEvent::Notice { message } = notice else {
+    let HubEvent::Notice { message } = notice.event else {
         unreachable!();
     };
     assert!(
@@ -21464,7 +21507,7 @@ async fn hub_cancel_discards_output_of_finished_undelivered_user_command() {
         )
     })
     .await;
-    let HubEvent::Notice { message } = notice else {
+    let HubEvent::Notice { message } = notice.event else {
         unreachable!();
     };
     assert!(
@@ -21472,6 +21515,553 @@ async fn hub_cancel_discards_output_of_finished_undelivered_user_command() {
         "{message}"
     );
     assert!(h.app.user_shell.is_none());
+}
+
+#[tokio::test]
+async fn hub_hidden_turn_autosave_publishes_real_session_identity_and_turn_end() {
+    use hrdr_agent::hub::{HubEvent, HubRunState};
+
+    let mut h = Harness::new(vec![MockReply::Text("hidden done".to_string())]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    assert!(
+        h.app.state().id.is_none(),
+        "fresh session has no durable id"
+    );
+
+    let provisional_id = super::messaging::provisional_session_id();
+    h.app.launch_hidden("hidden init prompt".to_string());
+    // Wait for the provisional TurnStart upload while the turn is still open;
+    // once Done autosaves, the session switch prunes provisional events, so
+    // this is what makes the old-epoch observation deterministic.
+    let start = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::TurnStart)).await;
+    assert_eq!(
+        start.session_id, provisional_id,
+        "launch publishes on the provisional session id"
+    );
+    let old_epoch = start.producer_epoch.clone();
+
+    h.wait_for("hidden turn done", |msg| matches!(msg, TurnMsg::Done(_)))
+        .await;
+    h.save_drain().await;
+
+    let real_id = h
+        .app
+        .state()
+        .id
+        .clone()
+        .expect("autosave minted the real session id");
+    let expected_name = h.app.build_hub_registration().session_name;
+    assert_ne!(real_id, provisional_id);
+
+    let mut uploads = Vec::new();
+    loop {
+        let upload = tokio::time::timeout(std::time::Duration::from_secs(10), hub.event_rx.recv())
+            .await
+            .expect("hub uploads within timeout")
+            .expect("hub event channel open");
+        let done = matches!(upload.event, HubEvent::TurnEnd { .. });
+        uploads.push(upload);
+        if done {
+            break;
+        }
+    }
+    let new: Vec<_> = uploads
+        .iter()
+        .filter(|upload| upload.session_id == real_id)
+        .collect();
+    assert!(
+        !new.is_empty(),
+        "post-autosave events use the real session id: {uploads:?}"
+    );
+    let new_epoch = new[0].producer_epoch.clone();
+    assert_ne!(new_epoch, old_epoch, "new session id resets the epoch");
+    assert!(
+        new.iter().all(|upload| upload.producer_epoch == new_epoch),
+        "new-id uploads share one producer epoch"
+    );
+    let seqs: Vec<u64> = new.iter().map(|upload| upload.seq).collect();
+    assert_eq!(
+        seqs,
+        (1..=new.len() as u64).collect::<Vec<_>>(),
+        "the new epoch's sequence starts at 1"
+    );
+    assert!(matches!(
+        new[0].event,
+        HubEvent::StatusUpdate {
+            run_state: HubRunState::Idle,
+            ..
+        }
+    ));
+    let turn_end = uploads.last().expect("turn end upload");
+    assert_eq!(turn_end.session_id, real_id);
+    assert_eq!(turn_end.event, HubEvent::TurnEnd { error: None });
+    assert_eq!(turn_end.seq, new.len() as u64);
+
+    let reg = hub.wait_registration(|reg| reg.session_id == real_id).await;
+    assert_eq!(reg.session_id, real_id);
+    assert_eq!(reg.session_name, expected_name);
+    assert_eq!(reg.run_state, HubRunState::Idle);
+    let state_name = h.app.state().name.clone();
+    if !state_name.trim().is_empty() {
+        assert_eq!(reg.session_name, state_name);
+    }
+    assert_eq!(hub.latest_registration(), Some(reg));
+}
+
+#[tokio::test]
+async fn hub_local_cancel_publishes_idle_status_and_turn_end() {
+    use hrdr_agent::hub::{HubEvent, HubRunState};
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![MockReply::ToolCall {
+        name: "slow_marker".to_string(),
+        args: "{}".to_string(),
+    }])
+    .await;
+    let marker = h._tmp.path().join("hub-local-cancel-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker,
+                delay: Duration::from_secs(30),
+            }))
+    );
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    let before = hub.registration_count();
+    h.type_str("start slow");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_marker").await;
+    assert!(h.app.running());
+    hub.wait_registration_count(before + 1).await;
+    let running = hub.latest_registration().expect("running registration");
+    assert_eq!(running.run_state, HubRunState::Running);
+    let _ = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::TurnStart)).await;
+
+    // Local Ctrl+C cancels the active turn.
+    h.ctrl('c');
+    assert!(!h.app.running(), "local cancel stops the turn");
+    assert!(h.app.turn_handle.is_none());
+
+    let mut after_cancel = Vec::new();
+    loop {
+        let upload = tokio::time::timeout(Duration::from_secs(10), hub.event_rx.recv())
+            .await
+            .expect("cancel events within timeout")
+            .expect("hub event channel open");
+        let done = matches!(upload.event, HubEvent::TurnEnd { .. });
+        after_cancel.push(upload);
+        if done {
+            break;
+        }
+    }
+    assert!(
+        after_cancel.iter().any(|upload| matches!(
+            upload.event,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Idle,
+                ..
+            }
+        )),
+        "cancel publishes an Idle StatusUpdate: {after_cancel:?}"
+    );
+    let end = after_cancel.last().expect("turn end upload");
+    assert_eq!(end.event, HubEvent::TurnEnd { error: None });
+    let reg = hub
+        .wait_registration(|reg| {
+            reg.session_id == end.session_id && reg.run_state == HubRunState::Idle
+        })
+        .await;
+    assert_eq!(reg.run_state, HubRunState::Idle);
+}
+
+#[tokio::test]
+async fn hub_metadata_changes_publish_registration_and_status_update_without_duplicates() {
+    use hrdr_agent::hub::{HubEvent, HubRunState};
+
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    // /rename updates the registration name and emits a StatusUpdate.
+    let before = hub.registration_count();
+    h.submit("/rename Demo Renamed").await;
+    let reg = hub
+        .wait_registration(|reg| reg.session_name == "Demo Renamed")
+        .await;
+    assert_eq!(reg.session_name, "Demo Renamed");
+    assert_eq!(hub.registration_count(), before + 1);
+    let status = wait_hub_event(&mut hub, |ev| {
+        matches!(
+            ev,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+    assert_eq!(status.session_id, reg.session_id);
+
+    // A no-op sync must not send a duplicate Register or StatusUpdate.
+    let count = hub.registration_count();
+    h.app.sync_hub_registration();
+    assert_eq!(
+        hub.registration_count(),
+        count,
+        "unchanged registration must not be re-sent"
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), hub.event_rx.recv())
+            .await
+            .is_err(),
+        "unchanged sync must not emit a StatusUpdate"
+    );
+
+    // Model update through TuiHost::set_model_ref.
+    {
+        use hrdr_app::CommandHost;
+        let mut host = super::commands::TuiHost {
+            app: &mut h.app,
+            from_hub: false,
+            hub_error: None,
+        };
+        host.set_model_ref("local://other-model".parse().unwrap());
+    }
+    let reg = hub
+        .wait_registration(|reg| reg.model == "other-model")
+        .await;
+    assert_eq!(reg.model, "other-model");
+    assert_eq!(reg.provider, "local");
+    let _ = wait_hub_event(&mut hub, |ev| {
+        matches!(
+            ev,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // Provider update through TuiHost::set_model_ref.
+    {
+        use hrdr_app::CommandHost;
+        let mut host = super::commands::TuiHost {
+            app: &mut h.app,
+            from_hub: false,
+            hub_error: None,
+        };
+        host.set_model_ref("zen://kimi-k2".parse().unwrap());
+    }
+    let reg = hub
+        .wait_registration(|reg| reg.provider == "zen" && reg.model == "kimi-k2")
+        .await;
+    assert_eq!(reg.provider, "zen");
+    assert_eq!(reg.model, "kimi-k2");
+    let _ = wait_hub_event(&mut hub, |ev| {
+        matches!(
+            ev,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // /cwd updates the registration cwd and cwd-derived name.
+    let new = tempfile::tempdir().unwrap();
+    let new_path = hrdr_tools::canonical_cwd(new.path()).unwrap();
+    hrdr_agent::trust::trust(&new_path, true).expect("record the trust answer");
+    h.submit(&format!("/cwd {}", new_path.display())).await;
+    let expected_cwd = new_path.display().to_string();
+    let reg = hub.wait_registration(|reg| reg.cwd == expected_cwd).await;
+    assert_eq!(reg.cwd, expected_cwd);
+    let _ = wait_hub_event(&mut hub, |ev| {
+        matches!(
+            ev,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn hub_clear_new_and_resume_publish_provisional_and_adopted_identity() {
+    use hrdr_agent::hub::HubRunState;
+
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![MockReply::Text("hello reply".to_string())]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("hello");
+    h.press(KeyCode::Enter);
+    h.wait_for("turn done", |msg| matches!(msg, TurnMsg::Done(_)))
+        .await;
+    h.save_drain().await;
+    let saved_id = h.app.state().id.clone().expect("turn minted session id");
+    let reg = hub
+        .wait_registration(|reg| reg.session_id == saved_id && reg.run_state == HubRunState::Idle)
+        .await;
+    assert_eq!(reg.run_state, HubRunState::Idle);
+    let dir_name = h
+        .app
+        .dir_cwd
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .expect("cwd basename");
+
+    // /clear resets to the provisional id and cwd-derived name.
+    let before = hub.registration_count();
+    h.submit("/clear").await;
+    let provisional = super::messaging::provisional_session_id();
+    hub.wait_registration_count(before + 1).await;
+    let reg = hub.latest_registration().expect("clear registration");
+    assert_eq!(reg.session_id, provisional);
+    assert_eq!(reg.session_name, dir_name);
+
+    // /new <name> names the provisional session.
+    let before = hub.registration_count();
+    h.submit("/new Named Session").await;
+    hub.wait_registration_count(before + 1).await;
+    let reg = hub.latest_registration().expect("new registration");
+    assert_eq!(reg.session_id, provisional);
+    assert_eq!(reg.session_name, "Named Session");
+
+    // /resume adopts the saved session's id and name.
+    let cwd = h.app.current_cwd();
+    let st = hrdr_app::SessionState {
+        name: "Resumed Session".into(),
+        cwd,
+        model: "local://test-model".parse().unwrap(),
+        messages: vec![hrdr_agent::Message::user("resumed hello")],
+        ..Default::default()
+    };
+    let outcome = hrdr_app::save_session(&st, true).unwrap().unwrap();
+    let resumed_id = outcome.id.clone();
+    drop(outcome.open_lock);
+    h.submit(&format!("/resume {resumed_id}")).await;
+    assert_eq!(h.app.state().id.as_deref(), Some(resumed_id.as_str()));
+    let reg = hub
+        .wait_registration(|reg| reg.session_id == resumed_id)
+        .await;
+    assert_eq!(reg.session_id, resumed_id);
+    assert_eq!(reg.session_name, "Resumed Session");
+}
+
+#[tokio::test]
+async fn hub_compaction_publishes_running_then_idle_registration() {
+    use hrdr_agent::hub::{HubEvent, HubRunState};
+
+    let mut h = Harness::new(vec![
+        MockReply::Text("first reply".to_string()),
+        MockReply::Text("compaction summary".to_string()),
+    ])
+    .await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    h.type_str("hello");
+    h.press(KeyCode::Enter);
+    h.wait_for("turn done", |msg| matches!(msg, TurnMsg::Done(_)))
+        .await;
+    h.save_drain().await;
+    let _ = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::TurnEnd { .. })).await;
+
+    let before = hub.registration_count();
+    h.app.spawn_compaction(None);
+    hub.wait_registration_count(before + 1).await;
+    let running = hub
+        .latest_registration()
+        .expect("compaction running registration");
+    assert_eq!(running.run_state, HubRunState::Running);
+    let _ = wait_hub_event(&mut hub, |ev| {
+        matches!(
+            ev,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Running,
+                ..
+            }
+        )
+    })
+    .await;
+
+    let before_idle = hub.registration_count();
+    h.wait_for("compaction completion", |msg| {
+        matches!(msg, TurnMsg::Compacted(..))
+    })
+    .await;
+    hub.wait_registration_count(before_idle + 1).await;
+    let idle = hub
+        .latest_registration()
+        .expect("compaction idle registration");
+    assert_eq!(idle.run_state, HubRunState::Idle);
+    let _ = wait_hub_event(&mut hub, |ev| {
+        matches!(
+            ev,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn hub_cancelling_compaction_syncs_idle_without_unmatched_turn_end() {
+    use hrdr_agent::hub::{HubEvent, HubRunState};
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![MockReply::Text("summary".to_string())]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    // Hold the agent lock so the compaction task stays pending while we cancel.
+    let _lock = h.app.agent.clone().lock_owned().await;
+    let before = hub.registration_count();
+    h.app.spawn_compaction(None);
+    hub.wait_registration_count(before + 1).await;
+    let running = hub
+        .latest_registration()
+        .expect("compaction running registration");
+    assert_eq!(running.run_state, HubRunState::Running);
+    let _ = wait_hub_event(&mut hub, |ev| {
+        matches!(
+            ev,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Running,
+                ..
+            }
+        )
+    })
+    .await;
+
+    let before_idle = hub.registration_count();
+    h.ctrl('c');
+    assert!(
+        h.app.turn_handle.is_none(),
+        "cancelled compaction handle cleared"
+    );
+    assert!(!h.app.running());
+    hub.wait_registration_count(before_idle + 1).await;
+    let idle = hub
+        .latest_registration()
+        .expect("compaction cancel idle registration");
+    assert_eq!(idle.run_state, HubRunState::Idle);
+    let _ = wait_hub_event(&mut hub, |ev| {
+        matches!(
+            ev,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), hub.event_rx.recv())
+            .await
+            .is_err(),
+        "cancelling compaction must not emit an unmatched TurnEnd"
+    );
+    drop(_lock);
+}
+
+#[tokio::test]
+async fn hub_quit_and_clear_settle_pending_turn_handle_without_running_flag() {
+    use hrdr_agent::hub::HubEvent;
+
+    // Local quit (restore_queued=true).
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    h.app.turn_handle = Some(tokio::spawn(async {}));
+    assert!(!h.app.running(), "registry reports no running turn");
+    h.app.request_quit_with(true);
+    assert!(h.app.should_quit);
+    assert!(h.app.turn_handle.is_none());
+    let end = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::TurnEnd { .. })).await;
+    assert_eq!(end.event, HubEvent::TurnEnd { error: None });
+
+    // Local clear (restore_queued=true).
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    h.app.turn_handle = Some(tokio::spawn(async {}));
+    assert!(!h.app.running(), "registry reports no running turn");
+    h.app.clear_all();
+    assert!(h.app.turn_handle.is_none());
+    let end = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::TurnEnd { .. })).await;
+    assert_eq!(end.event, HubEvent::TurnEnd { error: None });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hub_resume_to_different_cwd_syncs_new_cwd_without_stale_registration() {
+    use hrdr_agent::hub::{HubEvent, HubRunState};
+
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    let new_dir = tempfile::tempdir().unwrap();
+    let new_cwd = hrdr_tools::canonical_cwd(new_dir.path()).unwrap();
+    let old_cwd = h.app.dir_cwd.display().to_string();
+    assert_ne!(old_cwd, new_cwd.display().to_string());
+    hrdr_agent::trust::trust(&new_cwd, true).expect("record the trust answer");
+
+    let saved = hrdr_app::SessionState {
+        name: "Other Cwd".into(),
+        cwd: new_cwd.display().to_string(),
+        model: "local://test-model".parse().unwrap(),
+        messages: vec![hrdr_agent::Message::user("elsewhere")],
+        ..Default::default()
+    };
+    let before = hub.registration_count();
+    h.app
+        .apply_session("other-cwd".to_string(), hrdr_app::Session::new(saved));
+    assert_eq!(h.app.state().id.as_deref(), Some("other-cwd"));
+    hub.wait_registration_count(before + 1).await;
+    let expected_cwd = new_cwd.display().to_string();
+    let reg = hub
+        .wait_registration(|reg| reg.session_id == "other-cwd" && reg.cwd == expected_cwd)
+        .await;
+    assert_eq!(reg.cwd, expected_cwd);
+    {
+        let history = hub.registrations_rx.borrow();
+        for entry in &history[before..] {
+            assert_eq!(entry.session_id, "other-cwd");
+            assert_eq!(
+                entry.cwd, expected_cwd,
+                "resume must not publish an intermediate registration with the old cwd"
+            );
+        }
+    }
+    let _ = wait_hub_event(&mut hub, |ev| {
+        matches!(
+            ev,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), hub.event_rx.recv())
+            .await
+            .is_err(),
+        "resume must publish one status/registration, not an old-cwd intermediate"
+    );
 }
 
 #[tokio::test]

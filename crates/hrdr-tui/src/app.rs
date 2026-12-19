@@ -1022,6 +1022,9 @@ pub(crate) struct App {
     bell: bool,
     /// Handle to the in-flight turn task; `abort()` cancels it.
     turn_handle: Option<JoinHandle<()>>,
+    /// Whether `turn_handle` belongs to a compaction pass rather than a model
+    /// turn, so cancelling it does not emit an unmatched `TurnEnd`.
+    turn_handle_is_compaction: bool,
     /// A turn task aborted on the quit path, kept so the event loop can `await`
     /// its termination — which drops the task's future and releases the agent
     /// lock — *before* the final autosave. Without this, that save races the
@@ -1221,6 +1224,8 @@ pub(crate) struct App {
     hub_generation: u64,
     /// One-shot deferred disconnect for the hub-originated `/remote-control off`.
     pending_hub_disconnect: Option<HubDisconnectState>,
+    /// Last registration snapshot pushed to the hub client, for dedupe.
+    hub_synced_registration: Option<hrdr_agent::hub::HubSessionRegistration>,
     pub(crate) should_quit: bool,
     /// Set by a turn task that *caught* a tool panic: the process-global panic
     /// hook already tore the terminal down (left the alt screen, dropped raw
@@ -1524,6 +1529,7 @@ impl App {
             find: hrdr_app::FindState::default(),
             bell,
             turn_handle: None,
+            turn_handle_is_compaction: false,
             quit_reap: None,
             scroll_offset: 0,
             skip_scroll_growth_pin: false,
@@ -1596,6 +1602,7 @@ impl App {
             hub_forwarder: None,
             hub_generation: 0,
             pending_hub_disconnect: None,
+            hub_synced_registration: None,
             should_quit: false,
             terminal_lost: Arc::new(AtomicBool::new(false)),
         };
@@ -3936,6 +3943,7 @@ impl App {
         self.file_watch.set_root(new.to_path_buf());
         self.arm_file_watcher(new);
         self.rediscover(new);
+        self.sync_hub_registration();
     }
 
     pub(crate) fn unix_style_paths(&self) -> bool {
@@ -4308,6 +4316,9 @@ impl App {
     /// [`Self::interrupt_and_flush`] share. They differ only in the abort intent
     /// set beforehand and in what happens to what was queued.
     fn abort_in_flight_turn(&mut self) {
+        let had_turn = self.turn_handle.is_some() || self.running();
+        let was_compaction = self.turn_handle_is_compaction;
+        self.turn_handle_is_compaction = false;
         if let Some(handle) = self.turn_handle.take() {
             handle.abort();
             // Keep the aborted handle so the quit path can await it (releasing
@@ -4328,6 +4339,13 @@ impl App {
         // the agent mutex, make sure `turn_in_progress` is still cleared on
         // disk so a subsequent crash while idle never claims a restart mid-turn.
         self.clear_turn_in_progress();
+        if had_turn && !was_compaction {
+            // Local Esc/Ctrl+C, hub Cancel, quit and clear all land here; a
+            // cancelled turn never reaches `Done`, so settle it on the hub now.
+            // Compaction never emitted `TurnStart`, so its cancel only syncs
+            // the Idle status (above) without an unmatched `TurnEnd`.
+            self.notify_hub_turn_end(None);
+        }
         // Settle whatever the cancelled turn left open. The turn was aborted
         // before `finish_tool_call` could emit a `ToolEnd` event, so those
         // entries keep `done: false` and spin forever; a thought is in the same
@@ -4363,7 +4381,7 @@ impl App {
 
     fn request_quit_with(&mut self, restore_queued: bool) {
         if restore_queued {
-            if self.running() {
+            if self.running() || self.turn_handle.is_some() {
                 // The cancel discards every peer message the mailbox holds; on the
                 // way out each is a message the exit report owes its sender. Count
                 // the exact envelopes `cancel_turn` drains, so `shutdown_messaging`
@@ -4516,7 +4534,6 @@ impl App {
         // An Esc armed against the *previous* turn must not carry over and kill
         // this one on a single press.
         self.cancel_armed = false;
-        self.notify_hub_turn_start();
         // Keep last_usage so the status-bar context size persists between turns;
         // it's refreshed when this turn's Usage event arrives.
         let tx = self.tx.clone();
@@ -4558,15 +4575,19 @@ impl App {
                     }
                     let _ = tx.send(TurnMsg::Done(outcome.error)).await;
                 });
+        self.turn_handle_is_compaction = false;
         if self.turn_handle.is_none() {
             // The session's agent is registered before any input can reach here, so
             // this is unreachable in practice — but a silently dropped turn would
-            // look like a hang, so say so.
+            // look like a hang, so say so. The launch failed, so only sync the
+            // registration (never emit `TurnStart` for a turn that never started).
             self.clear_turn_in_progress();
             self.system("no agent to run this turn on".to_string());
+            self.sync_hub_registration();
         } else {
             self.file_watch.begin_turn();
             self.mark_turn_in_progress();
+            self.notify_hub_turn_start();
         }
     }
 
@@ -4726,6 +4747,8 @@ impl App {
             let _ = tx.send(TurnMsg::Compacted(id, res)).await;
         });
         self.turn_handle = Some(handle);
+        self.turn_handle_is_compaction = true;
+        self.sync_hub_registration();
     }
 
     /// On an idle tick, compact while the session's prompt cache is still warm.
@@ -4767,6 +4790,8 @@ impl App {
             let _ = tx.send(TurnMsg::CacheExpiryCompacted(report)).await;
         });
         self.turn_handle = Some(handle);
+        self.turn_handle_is_compaction = true;
+        self.sync_hub_registration();
     }
 
     /// Record a submitted input for Up/Down recall (shared browser).
@@ -4849,10 +4874,11 @@ impl App {
                 self.sync_panes();
             }
             TurnMsg::SwitchComplete(pane, completion) => {
-                if pane == hrdr_app::PaneId::MAIN
-                    && (completion.usage_emitted || completion.history_changed)
-                {
-                    self.autosave();
+                if pane == hrdr_app::PaneId::MAIN {
+                    if completion.usage_emitted || completion.history_changed {
+                        self.autosave();
+                    }
+                    self.sync_hub_registration();
                 }
                 // A launch message held behind the startup model picker was waiting
                 // for exactly this: the switch it picked has landed (the agent is
@@ -4923,6 +4949,7 @@ impl App {
                 if self.turn_handle.take().is_none() && !self.running() {
                     return;
                 }
+                self.turn_handle_is_compaction = false;
                 self.drain_asks_cancelled();
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 self.turn_unseen = true;
@@ -4941,7 +4968,6 @@ impl App {
                 if let Some(e) = &err {
                     self.push_entry(Entry::system(format!("[error] {e}")));
                 }
-                self.notify_hub_turn_end(err);
                 // Flush any remaining debounced watched-file changes before
                 // closing the turn and appending its stats footer.
                 let watched = self.file_watch.end_turn();
@@ -4966,6 +4992,9 @@ impl App {
                 // that lands at the end of a tool round — so `persist_mid_turn`
                 // never saw it.
                 self.autosave();
+                // The autosave above may have minted the real session id/name;
+                // notify after it so the hub sees the final identity and idle state.
+                self.notify_hub_turn_end(err);
                 // NOTE: an `/init` turn does NOT re-seed the system prompt with the
                 // `AGENTS.md` it just wrote. The agent wrote it — it has the content
                 // in its context already, and injecting it again would say the same
@@ -5112,6 +5141,9 @@ impl App {
                 if let Some(report) = report {
                     self.update_chrome(id, |s| s.usage.set_last(Some((report.context_after, 0))));
                 }
+                if id == hrdr_app::PaneId::MAIN {
+                    self.sync_hub_registration();
+                }
             }
             TurnMsg::ContextWindow(id, tokens) => {
                 // A model/provider switch re-probed the endpoint; honor the new
@@ -5157,6 +5189,7 @@ impl App {
             }
             TurnMsg::Compacted(pane, res) => {
                 self.turn_handle = None;
+                self.turn_handle_is_compaction = false;
                 self.registry.end_turn(pane.key());
                 // The gauge's reading described the pre-compaction history.
                 // When the pass actually shrank it, swap in the report's
@@ -5186,9 +5219,11 @@ impl App {
                 // Another `/compact` typed while this one ran: run it now that the
                 // agent is idle (or wait, if the relaunch above started a turn).
                 self.drain_pending_compaction();
+                self.sync_hub_registration();
             }
             TurnMsg::CacheExpiryCompacted(report) => {
                 self.turn_handle = None;
+                self.turn_handle_is_compaction = false;
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 if let Some(report) = report {
                     if report.shrank() {
@@ -5200,6 +5235,7 @@ impl App {
                     // renders it, and the summary is what must survive a resume.
                     self.autosave();
                 }
+                self.sync_hub_registration();
             }
         }
     }

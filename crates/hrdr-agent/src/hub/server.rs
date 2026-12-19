@@ -3709,6 +3709,147 @@ mod tests {
         rest[..end].to_string()
     }
 
+    fn extract_pwa_main_script(html: &str) -> &str {
+        let start = html.rfind("<script>").expect("missing main PWA script") + "<script>".len();
+        let rest = &html[start..];
+        let end = rest
+            .find("</script>")
+            .expect("unterminated main PWA script");
+        &rest[..end]
+    }
+
+    #[test]
+    fn pwa_local_state_sync_markers_are_present() {
+        let core = extract_pwa_script(HUB_PWA_HTML, "hrdr-stream-core");
+        assert!(
+            core.contains("function applySessionEvent"),
+            "stream core must define applySessionEvent"
+        );
+        assert!(
+            core.contains("applySessionEvent,"),
+            "stream core must export applySessionEvent"
+        );
+        assert!(
+            core.contains("function applyAskReplyResult")
+                && core.contains("function createSessionRefreshController"),
+            "stream core must define the PWA reply and refresh helpers"
+        );
+        assert!(
+            core.contains("applyAskReplyResult,")
+                && core.contains("createSessionRefreshController,"),
+            "stream core must export the PWA reply and refresh helpers"
+        );
+
+        let script = extract_pwa_main_script(HUB_PWA_HTML);
+        assert!(
+            script.contains("applySessionEvent"),
+            "PWA events must use the shared session-state helper"
+        );
+        let status_start = script
+            .find("case \"status_update\":")
+            .expect("status_update arm");
+        let ask_start = script.find("case \"ask_prompt\":").expect("ask_prompt arm");
+        assert!(
+            status_start < ask_start,
+            "status_update precedes ask_prompt"
+        );
+        let status_arm = &script[status_start..ask_start];
+        assert!(
+            status_arm.contains("applySessionEvent(sess, ev)"),
+            "status_update must update local session state through applySessionEvent"
+        );
+        assert!(
+            status_arm.contains("refreshController.invalidate()"),
+            "status_update must invalidate in-flight refreshes before refreshing"
+        );
+        assert!(
+            status_arm.contains("void refreshSessions()"),
+            "status_update must refresh sessions to pick up metadata immediately"
+        );
+        assert!(
+            status_arm.contains("ev.detail"),
+            "status_update must keep the detail notice"
+        );
+
+        let turn_end_start = script.find("case \"turn_end\":").expect("turn_end arm");
+        let usage_start = script.find("case \"usage\":").expect("usage arm");
+        assert!(ask_start < turn_end_start && turn_end_start < usage_start);
+        let ask_arm = &script[ask_start..turn_end_start];
+        assert!(
+            ask_arm.contains("applySessionEvent(sess, ev)")
+                && ask_arm.contains("refreshController.invalidate()"),
+            "ask_prompt must set waiting_ask through applySessionEvent and invalidate refreshes"
+        );
+        assert!(
+            ask_arm.contains("renderAskCard(ev)"),
+            "ask_prompt must still render the ask card"
+        );
+        let turn_end_arm = &script[turn_end_start..usage_start];
+        assert!(
+            turn_end_arm.contains("applySessionEvent(sess, ev)")
+                && turn_end_arm.contains("refreshController.invalidate()"),
+            "turn_end must set idle through applySessionEvent and invalidate refreshes"
+        );
+
+        let submit_start = script
+            .find("async function submitAskReply")
+            .expect("submitAskReply");
+        let render_start = script
+            .find("function renderHubEvent")
+            .expect("renderHubEvent");
+        assert!(submit_start < render_start);
+        let submit = &script[submit_start..render_start];
+        assert!(
+            submit.contains("applyAskReplyResult(state.sessions, hubSessionId, true)"),
+            "a successful ask reply marks the selected session running via the helper"
+        );
+        assert!(
+            submit.contains("updateActiveHeaderAndControls()")
+                && submit.contains("renderSessionList()"),
+            "a successful ask reply re-renders the header and list"
+        );
+        let reply_check = submit
+            .find("if (!resp.ok || data.ok === false)")
+            .expect("ask reply success check");
+        let reply_apply = submit
+            .find("applyAskReplyResult(state.sessions, hubSessionId, true)")
+            .expect("ask reply helper call");
+        let reply_catch = submit.find("} catch (err) {").expect("ask reply catch");
+        assert!(
+            reply_check < reply_apply && reply_apply < reply_catch,
+            "success side effects must run inside try after the response check"
+        );
+        let reply_tail = &submit[reply_apply..reply_catch];
+        assert!(
+            !reply_tail.contains("refreshSessions")
+                && !reply_tail.contains("refreshController.invalidate"),
+            "a successful ask reply must not refresh immediately and overwrite optimistic state; the StatusUpdate drives it"
+        );
+        assert!(
+            !submit[reply_catch..].contains("applyAskReplyResult"),
+            "ask reply failure must leave session state untouched"
+        );
+
+        let refresh_start = script
+            .find("const refreshController = createSessionRefreshController")
+            .expect("refresh controller");
+        let send_start = script
+            .find("async function sendPrompt")
+            .expect("sendPrompt");
+        assert!(refresh_start < send_start);
+        let refresh = &script[refresh_start..send_start];
+        assert!(
+            refresh.contains("selectedPresent")
+                && refresh.contains("s.connected")
+                && refresh.contains("state.sessions[0]"),
+            "refresh must preserve a present selection and fall back to first connected else first"
+        );
+        assert!(
+            refresh.contains("await refreshController.refresh()"),
+            "refreshSessions must delegate to the single-flight controller"
+        );
+    }
+
     #[test]
     fn pwa_stream_core_parser_and_envelope_filter_execute_under_node() {
         let core_script = extract_pwa_script(HUB_PWA_HTML, "hrdr-stream-core");
@@ -3989,7 +4130,159 @@ assert.deepStrictEqual(core.nextRetryState(7, true), {
   delay_ms: 1000,
   next_attempt: 1
 });
-console.log("hrdr-stream-core-tests: passed");
+// applySessionEvent drives local session state from live hub events.
+assert.strictEqual(typeof core.applySessionEvent, "function", "applySessionEvent missing");
+const sess = { run_state: "idle", connected: true };
+assert.strictEqual(core.applySessionEvent(sess, { kind: "turn_start" }), true);
+assert.strictEqual(sess.run_state, "running");
+assert.strictEqual(core.applySessionEvent(sess, { kind: "turn_start" }), false);
+assert.strictEqual(sess.run_state, "running");
+assert.strictEqual(
+  core.applySessionEvent(sess, { kind: "status_update", run_state: "waiting_ask" }),
+  true
+);
+assert.strictEqual(sess.run_state, "waiting_ask");
+assert.strictEqual(
+  core.applySessionEvent(sess, { kind: "status_update", run_state: "waiting_ask" }),
+  false
+);
+assert.strictEqual(core.applySessionEvent(sess, { kind: "status_update", run_state: "idle" }), true);
+assert.strictEqual(sess.run_state, "idle");
+assert.strictEqual(
+  core.applySessionEvent(sess, { kind: "ask_prompt", request_id: "r", question: "q", options: [] }),
+  true
+);
+assert.strictEqual(sess.run_state, "waiting_ask");
+assert.strictEqual(core.applySessionEvent(sess, { kind: "turn_end" }), true);
+assert.strictEqual(sess.run_state, "idle");
+assert.strictEqual(core.applySessionEvent(sess, { kind: "turn_end" }), false);
+const offline = { run_state: "offline", connected: false };
+assert.strictEqual(core.applySessionEvent(offline, { kind: "turn_end" }), false);
+assert.strictEqual(offline.run_state, "offline");
+const disconnected = { run_state: "running", connected: false };
+assert.strictEqual(core.applySessionEvent(disconnected, { kind: "turn_end" }), false);
+assert.strictEqual(disconnected.run_state, "running");
+for (const [target, ev] of [
+  [null, { kind: "turn_start" }],
+  [sess, null],
+  [sess, "turn_start"],
+  [sess, { kind: "unknown" }],
+  [sess, { kind: "status_update" }],
+  [sess, { kind: "status_update", run_state: 42 }],
+  [sess, { kind: "status_update", run_state: "" }]
+]) {
+  assert.strictEqual(
+    core.applySessionEvent(target, ev),
+    false,
+    `invalid applySessionEvent input accepted: ${JSON.stringify(ev)}`
+  );
+}
+// applyAskReplyResult: success sets running; failures and unknown sessions leave state.
+const replySessions = [{ hub_session_id: "hs_reply", run_state: "waiting_ask" }];
+assert.strictEqual(core.applyAskReplyResult(replySessions, "hs_reply", true), true);
+assert.strictEqual(replySessions[0].run_state, "running");
+assert.strictEqual(core.applyAskReplyResult(replySessions, "hs_reply", true), false);
+const failedReplySessions = [{ hub_session_id: "hs_fail", run_state: "waiting_ask" }];
+assert.strictEqual(core.applyAskReplyResult(failedReplySessions, "hs_fail", false), false);
+assert.strictEqual(failedReplySessions[0].run_state, "waiting_ask");
+assert.strictEqual(core.applyAskReplyResult(failedReplySessions, "missing", true), false);
+assert.strictEqual(core.applyAskReplyResult(null, "hs_fail", true), false);
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+async function runRefreshCoordinatorTests() {
+  // Single-flight: a second refresh coalesces onto the in-flight GET and
+  // causes one follow-up fetch after it settles.
+  const coalesceFirst = deferred();
+  const coalesceSecond = deferred();
+  const coalesceApplied = [];
+  let coalesceFetches = 0;
+  const coalescer = core.createSessionRefreshController(
+    () => {
+      coalesceFetches += 1;
+      return coalesceFetches === 1 ? coalesceFirst.promise : coalesceSecond.promise;
+    },
+    (list) => coalesceApplied.push(list),
+    () => assert.fail("coalesced refresh must not fail")
+  );
+  const firstRun = coalescer.refresh();
+  const secondCall = coalescer.refresh();
+  await tick();
+  assert.strictEqual(coalesceFetches, 1, "only one GET may be in flight");
+  coalesceFirst.resolve([{ hub_session_id: "hs_c", run_state: "running" }]);
+  await tick();
+  await tick();
+  assert.strictEqual(coalesceFetches, 2, "coalesced refresh reruns once");
+  coalesceSecond.resolve([{ hub_session_id: "hs_c", run_state: "idle" }]);
+  await firstRun;
+  await secondCall;
+  assert.strictEqual(coalesceApplied.length, 2);
+  assert.strictEqual(coalesceApplied[1][0].run_state, "idle");
+
+  // Stale completion: a GET started before a local optimistic change is
+  // discarded, and a fresh GET is issued instead of overwriting local state.
+  const staleFirst = deferred();
+  const staleSecond = deferred();
+  const staleApplied = [];
+  let staleFetches = 0;
+  const staleCoordinator = core.createSessionRefreshController(
+    () => {
+      staleFetches += 1;
+      return staleFetches === 1 ? staleFirst.promise : staleSecond.promise;
+    },
+    (list) => staleApplied.push(list),
+    () => assert.fail("stale refresh must not fail")
+  );
+  const localSessions = [{ hub_session_id: "hs_s", run_state: "waiting_ask" }];
+  const staleRun = staleCoordinator.refresh();
+  await tick();
+  assert.strictEqual(staleFetches, 1);
+  localSessions[0].run_state = "running";
+  staleCoordinator.invalidate();
+  staleFirst.resolve([{ hub_session_id: "hs_s", run_state: "waiting_ask" }]);
+  await tick();
+  await tick();
+  assert.strictEqual(staleApplied.length, 0, "stale response must not overwrite local state");
+  assert.strictEqual(localSessions[0].run_state, "running");
+  assert.strictEqual(staleFetches, 2, "invalidation forces one fresh fetch");
+  staleSecond.resolve([{ hub_session_id: "hs_s", run_state: "running" }]);
+  await staleRun;
+  assert.strictEqual(staleApplied.length, 1);
+  assert.strictEqual(staleApplied[0][0].run_state, "running");
+
+  // Errors report once and do not spin.
+  let failingFetches = 0;
+  const failingErrors = [];
+  const failing = core.createSessionRefreshController(
+    async () => {
+      failingFetches += 1;
+      throw new Error("boom");
+    },
+    () => assert.fail("failed refresh must not apply"),
+    (err) => failingErrors.push(err.message)
+  );
+  await failing.refresh();
+  assert.strictEqual(failingFetches, 1);
+  assert.deepStrictEqual(failingErrors, ["boom"]);
+}
+
+runRefreshCoordinatorTests()
+  .then(() => {
+    console.log("hrdr-stream-core-tests: passed");
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
 "##;
         let script = format!("{core_script}\n{harness}");
         let output = Command::new("node")

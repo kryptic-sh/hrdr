@@ -4,7 +4,7 @@
 use hrdr_agent::AgentEvent;
 use hrdr_agent::hub::{
     HubCapabilities, HubClient, HubClientConfig, HubCommand, HubEvent, HubRunState,
-    HubSessionRegistration, VerifiedHubCommand,
+    HubSessionRegistration, VerifiedHubCommand, validate_hub_registration,
 };
 use hrdr_agent::messaging::InstallKey;
 
@@ -80,39 +80,58 @@ impl App {
     }
 
     /// Publish an updated registration snapshot to the hub if connected.
-    pub(super) fn sync_hub_registration(&self) {
-        if let Some(hub) = &self.hub_client {
-            hub.update_registration(self.build_hub_registration());
+    ///
+    /// The client sends the updated `Register` frame before any event queued
+    /// after this call, so a session-id change is announced before the
+    /// `StatusUpdate` naming the new run_state; identical snapshots are skipped.
+    pub(super) fn sync_hub_registration(&mut self) {
+        let Some(hub) = &self.hub_client else {
+            self.hub_synced_registration = None;
+            return;
+        };
+        let reg = self.build_hub_registration();
+        if self.hub_synced_registration.as_ref() == Some(&reg) {
+            return;
         }
+        if validate_hub_registration(&reg).is_err() {
+            return;
+        }
+        hub.update_registration(reg.clone());
+        hub.send_event(HubEvent::StatusUpdate {
+            run_state: reg.run_state,
+            detail: None,
+        });
+        self.hub_synced_registration = Some(reg);
     }
 
     /// Emit `TurnStart` and refresh `run_state` on the hub when a turn launches.
-    pub(super) fn notify_hub_turn_start(&self) {
+    pub(super) fn notify_hub_turn_start(&mut self) {
+        self.sync_hub_registration();
         if let Some(hub) = &self.hub_client {
-            hub.update_registration(self.build_hub_registration());
             hub.send_event(HubEvent::TurnStart);
         }
     }
 
     /// Emit `TurnEnd` and refresh `run_state` on the hub when a turn settles.
-    pub(super) fn notify_hub_turn_end(&self, error: Option<String>) {
+    pub(super) fn notify_hub_turn_end(&mut self, error: Option<String>) {
+        self.sync_hub_registration();
         if let Some(hub) = &self.hub_client {
             hub.send_event(HubEvent::TurnEnd { error });
-            hub.update_registration(self.build_hub_registration());
         }
     }
 
     /// Emit `AskPrompt` and refresh `run_state` when a new `ask` modal opens.
-    pub(super) fn notify_hub_ask_prompt(&self) {
-        if let Some(hub) = &self.hub_client {
-            if let Some(ask) = &self.ask {
-                hub.send_event(HubEvent::AskPrompt {
-                    request_id: ask.request_id.clone(),
-                    question: ask.question.clone(),
-                    options: ask.options.clone(),
-                });
-            }
-            hub.update_registration(self.build_hub_registration());
+    pub(super) fn notify_hub_ask_prompt(&mut self) {
+        self.sync_hub_registration();
+        let Some(hub) = &self.hub_client else {
+            return;
+        };
+        if let Some(ask) = &self.ask {
+            hub.send_event(HubEvent::AskPrompt {
+                request_id: ask.request_id.clone(),
+                question: ask.question.clone(),
+                options: ask.options.clone(),
+            });
         }
     }
 
@@ -200,7 +219,7 @@ impl App {
             "remote-control: connecting to {} ({})",
             client_cfg.addr, client_cfg.hub_fingerprint
         );
-        let mut handle = HubClient::start(install_key, client_cfg, registration);
+        let mut handle = HubClient::start(install_key, client_cfg, registration.clone());
         if let Some(mut cmd_rx) = handle.take_commands() {
             let tx = self.tx.clone();
             self.hub_forwarder = Some(HubForwarderGuard(tokio::spawn(async move {
@@ -213,6 +232,7 @@ impl App {
         }
         self.hub_generation = self.hub_generation.wrapping_add(1);
         self.hub_client = Some(handle);
+        self.hub_synced_registration = Some(registration);
         Ok(summary)
     }
 
@@ -235,6 +255,7 @@ impl App {
         self.hub_generation = self.hub_generation.wrapping_add(1);
         self.hub_forwarder = None;
         self.hub_client = None;
+        self.hub_synced_registration = None;
     }
 
     /// `/remote-control [on|off|status]` slash command handler.

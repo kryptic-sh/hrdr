@@ -575,7 +575,7 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
         request_id,
         options,
         ..
-    } = event
+    } = event.event
     else {
         unreachable!();
     };
@@ -642,7 +642,7 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     let HubEvent::AskPrompt {
         request_id: second_prompt_id,
         ..
-    } = event
+    } = event.event
     else {
         unreachable!();
     };
@@ -667,7 +667,7 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     let HubEvent::AskPrompt {
         request_id: third_prompt_id,
         ..
-    } = event
+    } = event.event
     else {
         unreachable!();
     };
@@ -757,7 +757,7 @@ async fn hub_guardrail_approval_is_an_ask_prompt_deny_fails_closed_and_allow_onc
         request_id,
         options,
         ..
-    } = event
+    } = event.event
     else {
         unreachable!();
     };
@@ -795,7 +795,7 @@ async fn hub_guardrail_approval_is_an_ask_prompt_deny_fails_closed_and_allow_onc
         |event| matches!(event, HubEvent::AskPrompt { request_id, .. } if request_id == &ask2_id),
     )
     .await;
-    let HubEvent::AskPrompt { request_id, .. } = event else {
+    let HubEvent::AskPrompt { request_id, .. } = event.event else {
         unreachable!();
     };
     assert_eq!(request_id, ask2_id);
@@ -874,4 +874,108 @@ async fn hub_steer_queued_while_ask_is_open_delivers_after_the_ask_is_answered()
         bodies[1]
     );
     assert!(h.render().contains("steered after ask"));
+}
+
+#[tokio::test]
+async fn hub_ask_lifecycle_publishes_waiting_ask_running_and_idle_states() {
+    use hrdr_agent::hub::{HubEvent, HubRunState};
+
+    // Open -> WaitingAsk + AskPrompt; answering returns to Running then Idle.
+    let mut h = Harness::new(vec![
+        ask_call("Pick one", &["A", "B"]),
+        MockReply::Text("picked".to_string()),
+    ])
+    .await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("go");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+    let waiting = hub
+        .wait_registration(|reg| reg.run_state == HubRunState::WaitingAsk)
+        .await;
+    assert_eq!(waiting.run_state, HubRunState::WaitingAsk);
+    let prompt = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::AskPrompt { .. })).await;
+    let HubEvent::AskPrompt { question, .. } = prompt.event else {
+        unreachable!();
+    };
+    assert_eq!(question, "Pick one");
+
+    h.press(KeyCode::Char('1'));
+    h.pump().await;
+    let mut uploads = Vec::new();
+    loop {
+        let upload = tokio::time::timeout(std::time::Duration::from_secs(10), hub.event_rx.recv())
+            .await
+            .expect("ask answer uploads within timeout")
+            .expect("hub event channel open");
+        let done = matches!(upload.event, HubEvent::TurnEnd { .. });
+        uploads.push(upload);
+        if done {
+            break;
+        }
+    }
+    let states: Vec<HubRunState> = uploads
+        .iter()
+        .filter_map(|upload| match upload.event {
+            HubEvent::StatusUpdate { run_state, .. } => Some(run_state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        states,
+        vec![HubRunState::Running, HubRunState::Idle],
+        "answering an ask returns to Running and then Idle"
+    );
+    let end = uploads.last().expect("turn end upload");
+    assert_eq!(end.event, HubEvent::TurnEnd { error: None });
+    assert!(
+        uploads
+            .iter()
+            .all(|upload| upload.session_id == end.session_id),
+        "ask lifecycle uploads share the session id"
+    );
+
+    // Ctrl+C while an ask is open cancels the turn and publishes Idle.
+    let mut h = Harness::new(vec![ask_call("Stop?", &["Yes", "No"])]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    h.type_str("go");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+    let _ = hub
+        .wait_registration(|reg| reg.run_state == HubRunState::WaitingAsk)
+        .await;
+    let _ = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::AskPrompt { .. })).await;
+
+    h.ctrl('c');
+    assert!(!h.app.ask_open(), "cancel closes the ask page");
+    assert!(!h.app.running(), "cancel stops the turn");
+    let mut uploads = Vec::new();
+    loop {
+        let upload = tokio::time::timeout(std::time::Duration::from_secs(10), hub.event_rx.recv())
+            .await
+            .expect("ask cancel uploads within timeout")
+            .expect("hub event channel open");
+        let done = matches!(upload.event, HubEvent::TurnEnd { .. });
+        uploads.push(upload);
+        if done {
+            break;
+        }
+    }
+    assert!(uploads.iter().any(|upload| matches!(
+        upload.event,
+        HubEvent::StatusUpdate {
+            run_state: HubRunState::Idle,
+            ..
+        }
+    )));
+    let end = uploads.last().expect("turn end upload");
+    assert_eq!(end.event, HubEvent::TurnEnd { error: None });
+    let _ = hub
+        .wait_registration(|reg| {
+            reg.session_id == end.session_id && reg.run_state == HubRunState::Idle
+        })
+        .await;
 }

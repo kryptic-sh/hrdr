@@ -466,6 +466,7 @@ impl super::App {
         let name = state.name.clone();
         let messages = state.messages.len();
         self.adopt_state_inner(state, Some(id), true, self.explicit_model);
+        self.sync_hub_registration();
         self.system(format!(
             "resumed most recent session '{name}' ({messages} messages) — /new to start fresh"
         ));
@@ -539,6 +540,7 @@ impl super::App {
             self.state_mut().id = Some(o.id);
             self.refresh_subagent_dir();
             self.note_full_save();
+            self.sync_hub_registration();
         }
     }
 
@@ -655,6 +657,9 @@ impl super::App {
     /// message + any partial reply from a turn that never finished isn't lost.
     pub(crate) fn autosave(&mut self) {
         let _ = self.autosave_checked();
+        // The save can mint the session id/name or apply a pending rename;
+        // publish the resulting registration snapshot to the hub.
+        self.sync_hub_registration();
     }
 
     /// Persist the conversation, returning an error if the synchronous
@@ -1060,6 +1065,11 @@ impl super::App {
             &self.state().base_url,
             self.unix_style_paths(),
         );
+        // Point the registration's cwd at the resumed directory before the
+        // adoption sync, so no intermediate registration names the old cwd.
+        if let Some(target) = &plan.new_cwd {
+            self.dir_cwd = target.clone();
+        }
         self.adopt_state(session.state, Some(id));
         self.scroll_offset = 0;
         // Switch hrdr's tools to the session's working directory (in-process
@@ -1081,6 +1091,7 @@ impl super::App {
         for line in plan.lines {
             self.system(line);
         }
+        self.sync_hub_registration();
     }
 
     /// Swap in a loaded session's state wholesale, pushing the parts whose

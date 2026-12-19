@@ -177,6 +177,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **TUI→hub state stays in sync through session lifecycle changes.**
+  `App::sync_hub_registration` validates and pushes the current registration
+  before a `StatusUpdate`, deduping identical snapshots. Turn events sync in
+  order: `TurnStart` only after a turn actually launches, `TurnEnd` after the
+  turn-end autosave (so the real session id/name minted by an empty/hidden turn
+  or applied by a rename lands first), `AskPrompt` after the `WaitingAsk`
+  status, and a local cancel (Esc/Ctrl+C, hub Cancel, quit, clear,
+  interrupt-and-flush) emits a synthetic `TurnEnd` for a turn aborted before
+  `Done`. Rename, `/new <name>`, model/provider switches, `/cwd`, clear/new,
+  resume/fork/auto-resume, compaction start and completion, and mid-turn
+  autosave id minting publish a fresh registration plus `StatusUpdate`. The hub
+  client now keeps producer epoch and sequence inside the bounded outbox under
+  the registration→outbox lock order, resets the epoch and sequence to 1 and
+  drops queued events from the old session when the registration's `session_id`
+  changes, skips identical registration updates, sends the updated `Register`
+  before events queued after it, and reconnects with the latest registration
+  snapshot. The embedded PWA drives selected-session run state through a pure
+  `applySessionEvent` helper (`turn_start`→running, `status_update`→set,
+  `ask_prompt`→waiting_ask, `turn_end`→idle unless offline), refreshes session
+  metadata immediately on `status_update`, marks the session running after a
+  successful ask reply, and falls back to the first connected session when the
+  selected session disappears from `/api/sessions`. No new hub frames; protocol
+  stays v3. (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **Hub registration rejections are explicit and capacity never evicts a
   connected session.** Invalid metadata and registrations past
   `max_connected_sessions` are rejected with

@@ -967,6 +967,109 @@
         return null;
       }
 
+      function applySessionEvent(sess, ev) {
+        if (!sess || typeof sess !== "object" || !ev || typeof ev !== "object") {
+          return false;
+        }
+        let next;
+        switch (ev.kind) {
+          case "turn_start":
+            next = "running";
+            break;
+          case "status_update":
+            next = typeof ev.run_state === "string" ? ev.run_state : "";
+            break;
+          case "ask_prompt":
+            next = "waiting_ask";
+            break;
+          case "turn_end":
+            if (sess.run_state === "offline" || sess.connected === false) {
+              return false;
+            }
+            next = "idle";
+            break;
+          default:
+            return false;
+        }
+        if (!next || sess.run_state === next) {
+          return false;
+        }
+        sess.run_state = next;
+        return true;
+      }
+
+      function applyAskReplyResult(sessions, hubSessionId, ok) {
+        if (!ok || !Array.isArray(sessions)) {
+          return false;
+        }
+        const sess = sessions.find(
+          (candidate) => candidate && candidate.hub_session_id === hubSessionId
+        );
+        if (!sess) {
+          return false;
+        }
+        const changed = sess.run_state !== "running";
+        sess.run_state = "running";
+        return changed;
+      }
+
+      function createSessionRefreshController(fetchSessions, applySessions, onError) {
+        let inFlight = false;
+        let rerun = false;
+        let version = 0;
+
+        async function refresh() {
+          if (inFlight) {
+            rerun = true;
+            return;
+          }
+          inFlight = true;
+          try {
+            do {
+              rerun = false;
+              const startedVersion = version;
+              let ok = true;
+              let list;
+              try {
+                list = await fetchSessions();
+              } catch (err) {
+                ok = false;
+                if (startedVersion === version && onError) {
+                  onError(err);
+                }
+              }
+              if (!ok) {
+                if (startedVersion !== version) {
+                  rerun = true;
+                }
+                continue;
+              }
+              if (startedVersion === version) {
+                applySessions(list);
+              } else {
+                rerun = true;
+              }
+            } while (rerun);
+          } finally {
+            inFlight = false;
+          }
+        }
+
+        function invalidate() {
+          version += 1;
+          if (inFlight) {
+            rerun = true;
+          }
+        }
+
+        return {
+          refresh,
+          invalidate,
+          isInFlight: () => inFlight,
+          version: () => version
+        };
+      }
+
       function createSseParser(onEvent) {
         const decoder = new TextDecoder();
         let buffer = "";
@@ -1052,6 +1155,9 @@
         buildStreamHeaders,
         applyStreamEnvelope,
         applyStreamControl,
+        applySessionEvent,
+        applyAskReplyResult,
+        createSessionRefreshController,
         createSseParser
       };
     })(typeof globalThis !== "undefined" ? globalThis : this);
@@ -1067,6 +1173,9 @@
         buildStreamHeaders,
         applyStreamEnvelope,
         applyStreamControl,
+        applySessionEvent,
+        applyAskReplyResult,
+        createSessionRefreshController,
         createSseParser
       } = globalThis.__hrdrHubStreamCore;
 
@@ -1662,7 +1771,9 @@
           statusEl.textContent = chatAboutIt
             ? "Selected: Chat about it"
             : "Selected option #" + String(optionIdx + 1);
-          refreshSessions();
+          applyAskReplyResult(state.sessions, hubSessionId, true);
+          updateActiveHeaderAndControls();
+          renderSessionList();
         } catch (err) {
           if (err.message !== "unauthorized") {
             statusEl.textContent = "Failed: " + err.message;
@@ -1684,8 +1795,8 @@
             div.textContent = "Turn started";
             el.transcript.appendChild(div);
             const sess = getSelectedSession();
-            if (sess) {
-              sess.run_state = "running";
+            if (sess && applySessionEvent(sess, ev)) {
+              refreshController.invalidate();
               updateActiveHeaderAndControls();
               renderSessionList();
             }
@@ -1759,8 +1870,9 @@
           }
           case "status_update": {
             const sess = getSelectedSession();
-            if (sess && ev.run_state) {
-              sess.run_state = ev.run_state;
+            const changed = sess ? applySessionEvent(sess, ev) : false;
+            refreshController.invalidate();
+            if (changed) {
               updateActiveHeaderAndControls();
               renderSessionList();
             }
@@ -1770,11 +1882,18 @@
               card.textContent = "Status (" + String(ev.run_state || "") + "): " + String(ev.detail);
               el.transcript.appendChild(card);
             }
+            void refreshSessions();
             break;
           }
           case "ask_prompt": {
             state.activeAssistantEl = null;
             state.activeReasoningEl = null;
+            const sess = getSelectedSession();
+            if (sess && applySessionEvent(sess, ev)) {
+              refreshController.invalidate();
+              updateActiveHeaderAndControls();
+              renderSessionList();
+            }
             renderAskCard(ev);
             break;
           }
@@ -1788,8 +1907,8 @@
               el.transcript.appendChild(errCard);
             }
             const sess = getSelectedSession();
-            if (sess && sess.run_state === "running") {
-              sess.run_state = "idle";
+            if (sess && applySessionEvent(sess, ev)) {
+              refreshController.invalidate();
               updateActiveHeaderAndControls();
               renderSessionList();
             }
@@ -1819,27 +1938,40 @@
         scrollToBottomIfNeeded(wasNear);
       }
 
-      async function refreshSessions() {
-        try {
+      const refreshController = createSessionRefreshController(
+        async () => {
           const resp = await apiFetch("/api/sessions");
           if (!resp.ok) {
             throw new Error("HTTP " + resp.status);
           }
           const list = await resp.json();
+          return Array.isArray(list) ? list : [];
+        },
+        (list) => {
           hideAuthModal();
-          state.sessions = Array.isArray(list) ? list : [];
-
-          if (!state.selectedHubSessionId && state.sessions.length > 0) {
-            selectSession(state.sessions[0].hub_session_id);
+          state.sessions = list;
+          const selectedPresent = Boolean(
+            state.selectedHubSessionId &&
+              state.sessions.some((s) => s.hub_session_id === state.selectedHubSessionId)
+          );
+          if (!selectedPresent && state.sessions.length > 0) {
+            const fallback =
+              state.sessions.find((s) => s.connected) || state.sessions[0];
+            selectSession(fallback.hub_session_id);
           } else {
             renderSessionList();
             updateActiveHeaderAndControls();
           }
-        } catch (err) {
+        },
+        (err) => {
           if (err.message !== "unauthorized") {
             showToast("Failed to load sessions: " + err.message);
           }
         }
+      );
+
+      async function refreshSessions() {
+        await refreshController.refresh();
       }
 
       async function sendPrompt() {

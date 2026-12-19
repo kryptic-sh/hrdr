@@ -268,11 +268,24 @@ struct PendingHubEvent {
     bytes: usize,
 }
 
-#[derive(Default)]
 struct ClientOutbox {
     events: VecDeque<PendingHubEvent>,
     total_bytes: usize,
     dropped: u64,
+    producer_epoch: String,
+    next_seq: u64,
+}
+
+impl ClientOutbox {
+    fn new() -> Self {
+        Self {
+            events: VecDeque::new(),
+            total_bytes: 0,
+            dropped: 0,
+            producer_epoch: generate_hub_epoch(),
+            next_seq: 1,
+        }
+    }
 }
 
 /// Counters describing a client's bounded outbox and connection churn.
@@ -292,8 +305,6 @@ struct SharedClientState {
     registration: Mutex<HubSessionRegistration>,
     outbox: Mutex<ClientOutbox>,
     revision: watch::Sender<u64>,
-    producer_epoch: String,
-    next_seq: Mutex<u64>,
     queued: AtomicU64,
     truncated: AtomicU64,
     poison_skipped: AtomicU64,
@@ -306,10 +317,8 @@ impl SharedClientState {
         Self {
             status: Mutex::new(HubConnectionStatus::Connecting),
             registration: Mutex::new(registration),
-            outbox: Mutex::new(ClientOutbox::default()),
+            outbox: Mutex::new(ClientOutbox::new()),
             revision,
-            producer_epoch: generate_hub_epoch(),
-            next_seq: Mutex::new(1),
             queued: AtomicU64::new(0),
             truncated: AtomicU64::new(0),
             poison_skipped: AtomicU64::new(0),
@@ -395,11 +404,7 @@ impl HubClientHandle {
     /// Invalid registrations (over the protocol metadata bounds) are ignored so
     /// oversized metadata is never stored or sent.
     pub fn update_registration(&self, reg: HubSessionRegistration) {
-        if validate_hub_registration(&reg).is_err() {
-            return;
-        }
-        *self.shared.registration.lock().unwrap() = reg;
-        self.shared.notify_revision();
+        update_registration_state(&self.shared, reg);
     }
 
     /// Current bounded outbox and connection counters.
@@ -463,12 +468,32 @@ fn note_reconnect(shared: &SharedClientState, attempt: &mut u32, error: impl Int
     };
 }
 
+struct OutboxSnapshot {
+    registration: HubSessionRegistration,
+    producer_epoch: String,
+    producer_epoch_changed: bool,
+    events: Vec<PendingHubEvent>,
+    has_more: bool,
+}
+
+/// Capture the registration, producer epoch, and next outbox batch as one
+/// atomic snapshot under the registration -> outbox lock order, so an event
+/// can never be written ahead of the `Register` that names its session and
+/// epoch. When the producer epoch changed, the sequence cursor restarts at 1.
 fn outbox_snapshot(
     shared: &SharedClientState,
-    after_seq: u64,
+    last_sent_seq: u64,
+    last_sent_producer_epoch: Option<&str>,
     limit: usize,
-) -> (Vec<PendingHubEvent>, bool) {
+) -> OutboxSnapshot {
+    let registration = shared.registration.lock().unwrap();
     let outbox = shared.outbox.lock().unwrap();
+    let producer_epoch_changed = last_sent_producer_epoch != Some(outbox.producer_epoch.as_str());
+    let after_seq = if producer_epoch_changed {
+        0
+    } else {
+        last_sent_seq
+    };
     let mut events = Vec::new();
     let mut has_more = false;
     for pending in outbox
@@ -482,7 +507,13 @@ fn outbox_snapshot(
         }
         events.push(pending.clone());
     }
-    (events, has_more)
+    OutboxSnapshot {
+        registration: registration.clone(),
+        producer_epoch: outbox.producer_epoch.clone(),
+        producer_epoch_changed,
+        events,
+        has_more,
+    }
 }
 
 /// Remove one unpublishable poison event and count it while holding the outbox
@@ -508,22 +539,21 @@ const HUB_CLIENT_FLUSH_BATCH_MAX_EVENTS: usize = 8;
 /// the connected select.
 const HUB_CLIENT_FLUSH_BATCH_MAX_DURATION: Duration = Duration::from_millis(100);
 
-/// Write a bounded batch of retained outbox events newer than `last_sent_seq`,
-/// advancing the cursor past each one. Returns `true` when more retained events
-/// remain for a subsequent pass. A local serialization/framing failure skips
-/// only that poison event; I/O and timeout failures abort the write with an
-/// error.
+/// Write a snapshot batch of retained outbox events, advancing the cursor past
+/// each one. Returns `true` when the time budget ran out before the batch was
+/// finished. A local serialization/framing failure skips only that poison
+/// event; I/O and timeout failures abort the write with an error.
 async fn flush_outbox(
     writer: &mut super::protocol::HubNoiseWriter,
     shared: &SharedClientState,
+    pending: Vec<PendingHubEvent>,
     last_sent_seq: &mut u64,
 ) -> Result<bool, String> {
-    let (pending, mut has_more) =
-        outbox_snapshot(shared, *last_sent_seq, HUB_CLIENT_FLUSH_BATCH_MAX_EVENTS);
     let started = Instant::now();
+    let mut timed_out = false;
     for event in pending {
         if started.elapsed() >= HUB_CLIENT_FLUSH_BATCH_MAX_DURATION {
-            has_more = true;
+            timed_out = true;
             break;
         }
         let seq = event.upload.seq;
@@ -538,7 +568,7 @@ async fn flush_outbox(
             Err(err) => return Err(err.to_string()),
         }
     }
-    Ok(has_more)
+    Ok(timed_out)
 }
 
 async fn run_client_loop(
@@ -602,7 +632,11 @@ async fn run_client_loop(
         // Send initial registration. The reader is spawned before any retained
         // outbox is flushed so an early `RegisterRejected` is observed even
         // when the outbox is non-empty instead of being lost to a write error.
-        let initial_reg = shared.registration.lock().unwrap().clone();
+        let (initial_reg, initial_producer_epoch) = {
+            let reg = shared.registration.lock().unwrap();
+            let outbox = shared.outbox.lock().unwrap();
+            (reg.clone(), outbox.producer_epoch.clone())
+        };
         if let Err(err) = write_hub_frame(
             &mut writer,
             &HubFrame::Register(initial_reg.clone()),
@@ -616,6 +650,7 @@ async fn run_client_loop(
             continue;
         }
         let mut last_sent_registration = Some(initial_reg);
+        let mut last_sent_producer_epoch = Some(initial_producer_epoch);
         let mut last_sent_seq = 0u64;
 
         // Spawn dedicated reader task so `read_hub_frame_unbounded` is never
@@ -803,11 +838,18 @@ async fn run_client_loop(
                         std::future::pending::<()>().await;
                     }
                 } => {
-                    let reg = shared.registration.lock().unwrap().clone();
-                    if last_sent_registration.as_ref() != Some(&reg) {
+                    let snapshot = outbox_snapshot(
+                        &shared,
+                        last_sent_seq,
+                        last_sent_producer_epoch.as_deref(),
+                        HUB_CLIENT_FLUSH_BATCH_MAX_EVENTS,
+                    );
+                    let registration_changed =
+                        last_sent_registration.as_ref() != Some(&snapshot.registration);
+                    if registration_changed || snapshot.producer_epoch_changed {
                         if let Err(err) = write_hub_frame(
                             &mut writer,
-                            &HubFrame::Register(reg.clone()),
+                            &HubFrame::Register(snapshot.registration.clone()),
                             HUB_IO_DEADLINE,
                         )
                         .await
@@ -821,10 +863,24 @@ async fn run_client_loop(
                                 .unwrap_or_else(|| err.to_string()),
                             );
                         }
-                        last_sent_registration = Some(reg);
+                        if snapshot.producer_epoch_changed {
+                            // The producer epoch and sequence reset for the new
+                            // session; replay the new session's events from 1.
+                            last_sent_seq = 0;
+                            last_sent_producer_epoch = Some(snapshot.producer_epoch.clone());
+                        }
+                        last_sent_registration = Some(snapshot.registration);
                     }
-                    match flush_outbox(&mut writer, &shared, &mut last_sent_seq).await {
-                        Ok(has_more) => outbox_dirty = has_more,
+                    let snapshot_has_more = snapshot.has_more;
+                    match flush_outbox(
+                        &mut writer,
+                        &shared,
+                        snapshot.events,
+                        &mut last_sent_seq,
+                    )
+                    .await
+                    {
+                        Ok(timed_out) => outbox_dirty = snapshot_has_more || timed_out,
                         Err(err) => {
                             break Some(
                                 drain_reader_events(&mut reader_event_rx, &mut attempt, &mut backoff)
@@ -867,12 +923,53 @@ async fn run_client_loop(
     }
 }
 
+/// Validate and store a registration snapshot, resetting the producer epoch and
+/// sequence and dropping queued events that belonged to a previous session.
+fn update_registration_state(shared: &SharedClientState, reg: HubSessionRegistration) {
+    if validate_hub_registration(&reg).is_err() {
+        return;
+    }
+    let mut registration = shared.registration.lock().unwrap();
+    if *registration == reg {
+        return;
+    }
+    let session_changed = registration.session_id != reg.session_id;
+    *registration = reg;
+    if session_changed {
+        let new_session_id = registration.session_id.clone();
+        let mut outbox = shared.outbox.lock().unwrap();
+        outbox.producer_epoch = generate_hub_epoch();
+        outbox.next_seq = 1;
+        let mut freed_bytes = 0usize;
+        let mut pruned = 0u64;
+        outbox.events.retain(|pending| {
+            if pending.upload.session_id == new_session_id {
+                true
+            } else {
+                freed_bytes = freed_bytes.saturating_add(pending.bytes);
+                pruned += 1;
+                false
+            }
+        });
+        outbox.total_bytes = outbox.total_bytes.saturating_sub(freed_bytes);
+        outbox.dropped = outbox.dropped.saturating_add(pruned);
+    }
+    drop(registration);
+    shared.notify_revision();
+}
+
 /// Bound and enqueue one event with an atomically allocated producer sequence.
+///
+/// The registration lock is held across the outbox enqueue (registration ->
+/// outbox lock order), so the session id, producer epoch, and sequence are read
+/// as one consistent snapshot even when a concurrent registration update swaps
+/// sessions.
 fn enqueue_event(shared: &SharedClientState, event: HubEvent) -> bool {
     let (event, truncated) = bound_hub_event(event);
-    let session_id = shared.registration.lock().unwrap().session_id.clone();
-    let mut next_seq = shared.next_seq.lock().unwrap();
-    let seq = *next_seq;
+    let registration = shared.registration.lock().unwrap();
+    let session_id = registration.session_id.clone();
+    let mut outbox = shared.outbox.lock().unwrap();
+    let seq = outbox.next_seq;
     if seq > HUB_PRODUCER_SEQ_MAX {
         return false;
     }
@@ -880,7 +977,7 @@ fn enqueue_event(shared: &SharedClientState, event: HubEvent) -> bool {
         seq,
         ts: unix_now_secs(),
         session_id,
-        producer_epoch: shared.producer_epoch.clone(),
+        producer_epoch: outbox.producer_epoch.clone(),
         event,
         truncated,
     };
@@ -891,24 +988,22 @@ fn enqueue_event(shared: &SharedClientState, event: HubEvent) -> bool {
         return false;
     };
     let bytes = serialized.len();
-    {
-        let mut outbox = shared.outbox.lock().unwrap();
-        outbox.events.push_back(PendingHubEvent { upload, bytes });
-        outbox.total_bytes = outbox.total_bytes.saturating_add(bytes);
-        *next_seq = seq + 1;
-        while outbox.events.len() > HUB_REPLAY_CAPACITY || outbox.total_bytes > HUB_REPLAY_MAX_BYTES
-        {
-            let Some(oldest) = outbox.events.pop_front() else {
-                break;
-            };
-            outbox.total_bytes = outbox.total_bytes.saturating_sub(oldest.bytes);
-            outbox.dropped = outbox.dropped.saturating_add(1);
-        }
-        shared.queued.fetch_add(1, Ordering::Relaxed);
-        if truncated {
-            shared.truncated.fetch_add(1, Ordering::Relaxed);
-        }
+    outbox.events.push_back(PendingHubEvent { upload, bytes });
+    outbox.total_bytes = outbox.total_bytes.saturating_add(bytes);
+    outbox.next_seq = seq + 1;
+    while outbox.events.len() > HUB_REPLAY_CAPACITY || outbox.total_bytes > HUB_REPLAY_MAX_BYTES {
+        let Some(oldest) = outbox.events.pop_front() else {
+            break;
+        };
+        outbox.total_bytes = outbox.total_bytes.saturating_sub(oldest.bytes);
+        outbox.dropped = outbox.dropped.saturating_add(1);
     }
+    shared.queued.fetch_add(1, Ordering::Relaxed);
+    if truncated {
+        shared.truncated.fetch_add(1, Ordering::Relaxed);
+    }
+    drop(outbox);
+    drop(registration);
     shared.notify_revision();
     true
 }
@@ -1355,7 +1450,7 @@ mod tests {
         texts.sort_unstable();
         texts.dedup();
         assert_eq!(texts.len(), total);
-        assert_eq!(*shared.next_seq.lock().unwrap(), total as u64 + 1);
+        assert_eq!(shared.outbox.lock().unwrap().next_seq, total as u64 + 1);
         let metrics = shared.metrics();
         assert_eq!(metrics.queued, total as u64);
         assert_eq!(metrics.dropped, 0);
@@ -2134,21 +2229,20 @@ mod tests {
         // Inject a replay-only poison event whose wire frame exceeds the frame
         // cap, bypassing client-side bounding just like a persisted bad record.
         let poison_seq = {
-            let mut next_seq = handle.shared.next_seq.lock().unwrap();
-            let seq = *next_seq;
-            *next_seq = seq + 1;
+            let mut outbox = handle.shared.outbox.lock().unwrap();
+            let seq = outbox.next_seq;
+            outbox.next_seq = seq + 1;
             let upload = HubEventUpload {
                 seq,
                 ts: unix_now_secs(),
                 session_id: "sess-poison".to_string(),
-                producer_epoch: handle.shared.producer_epoch.clone(),
+                producer_epoch: outbox.producer_epoch.clone(),
                 event: HubEvent::TextDelta {
                     text: "p".repeat(HUB_FRAME_MAX_BYTES + 1024),
                 },
                 truncated: false,
             };
             let bytes = serde_json::to_vec(&upload).unwrap().len();
-            let mut outbox = handle.shared.outbox.lock().unwrap();
             outbox.events.push_back(PendingHubEvent { upload, bytes });
             outbox.total_bytes += bytes;
             seq
@@ -2344,6 +2438,601 @@ mod tests {
             .expect("server task");
         assert_eq!(initial.session_id, "sess-live-reg");
         assert_eq!(observed, updated);
+    }
+
+    #[test]
+    fn session_id_change_resets_producer_epoch_seq_and_drops_stale_events() {
+        let shared = SharedClientState::new(sample_registration("sess-old"));
+        let old_epoch = {
+            let outbox = shared.outbox.lock().unwrap();
+            assert_eq!(outbox.next_seq, 1);
+            outbox.producer_epoch.clone()
+        };
+        assert!(enqueue_event(&shared, HubEvent::TurnStart));
+        assert!(enqueue_event(&shared, HubEvent::TurnEnd { error: None }));
+        let old_events: Vec<_> = shared
+            .outbox
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .map(|pending| pending.upload.clone())
+            .collect();
+        assert_eq!(old_events.len(), 2);
+        assert!(
+            old_events
+                .iter()
+                .all(|upload| upload.session_id == "sess-old")
+        );
+
+        let mut revision = shared.revision.subscribe();
+        let new_reg = sample_registration("sess-new");
+        update_registration_state(&shared, new_reg.clone());
+        assert_eq!(*shared.registration.lock().unwrap(), new_reg);
+        assert!(
+            revision.has_changed().unwrap(),
+            "the changed registration must bump the revision"
+        );
+        let _ = revision.borrow_and_update();
+        // A second identical update must not notify the connection loop.
+        update_registration_state(&shared, new_reg.clone());
+        assert!(
+            !revision.has_changed().unwrap(),
+            "an identical registration update must not notify"
+        );
+
+        {
+            let outbox = shared.outbox.lock().unwrap();
+            assert_eq!(outbox.next_seq, 1, "sequence restarts for the new session");
+            assert_eq!(
+                outbox.events.len(),
+                0,
+                "events from the old session must be dropped"
+            );
+            assert_eq!(outbox.total_bytes, 0);
+            assert_eq!(outbox.dropped, 2);
+            assert_ne!(outbox.producer_epoch, old_epoch);
+            assert_eq!(outbox.producer_epoch.len(), 32);
+        }
+
+        assert!(enqueue_event(&shared, HubEvent::TurnStart));
+        assert!(enqueue_event(&shared, HubEvent::TurnEnd { error: None }));
+        let uploads: Vec<HubEventUpload> = shared
+            .outbox
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .map(|pending| pending.upload.clone())
+            .collect();
+        assert_eq!(uploads.len(), 2);
+        assert_eq!(uploads[0].seq, 1);
+        assert_eq!(uploads[1].seq, 2);
+        assert!(uploads.iter().all(|upload| upload.session_id == "sess-new"));
+        assert_ne!(uploads[0].producer_epoch, old_epoch);
+        assert_eq!(uploads[0].producer_epoch, uploads[1].producer_epoch);
+        assert_eq!(shared.metrics().dropped, 2);
+
+        // An invalid registration is ignored without changing the stored snapshot.
+        let mut invalid = new_reg.clone();
+        invalid.session_id =
+            "s".repeat(crate::hub::protocol::HUB_REGISTRATION_SESSION_ID_MAX_BYTES + 1);
+        update_registration_state(&shared, invalid);
+        assert_eq!(*shared.registration.lock().unwrap(), new_reg);
+        assert!(enqueue_event(&shared, HubEvent::TurnStart));
+        let last = shared
+            .outbox
+            .lock()
+            .unwrap()
+            .events
+            .back()
+            .map(|pending| pending.upload.seq);
+        assert_eq!(last, Some(3));
+    }
+
+    #[tokio::test]
+    async fn reconnect_sends_latest_registration_snapshot_queued_during_backoff() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+        let (first_seen_tx, first_seen_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let HubFrame::Register(first) =
+                stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            else {
+                panic!("expected initial Register");
+            };
+            assert_eq!(first.session_id, "sess-reconnect");
+            assert_eq!(first.session_name, "demo");
+            accept_registration(&mut stream).await;
+            // Keep the link up until the test has observed `Connected`.
+            let _ = first_seen_rx.await;
+            // Drop the link abruptly so the client reconnects.
+            drop(stream);
+
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let HubFrame::Register(second) =
+                stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            else {
+                panic!("expected reconnect Register");
+            };
+            accept_registration(&mut stream).await;
+            second
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-reconnect"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        let _ = first_seen_tx.send(());
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("client enters reconnect backoff");
+        let mut updated = sample_registration("sess-reconnect");
+        updated.session_name = "renamed-during-backoff".to_string();
+        updated.model = "gpt-5-mini".to_string();
+        handle.update_registration(updated.clone());
+
+        let second = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("second connection within timeout")
+            .expect("server task");
+        assert_eq!(second, updated);
+        drop(handle);
+    }
+
+    #[tokio::test]
+    async fn identical_registration_update_emits_no_duplicate_register() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(initial) = initial else {
+                panic!("expected initial Register");
+            };
+            assert_eq!(initial.session_name, "demo");
+            accept_registration(&mut stream).await;
+            let next = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            (initial, next)
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-dedupe"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        // Identical to the registration already sent: must not emit a frame.
+        handle.update_registration(sample_registration("sess-dedupe"));
+        let mut renamed = sample_registration("sess-dedupe");
+        renamed.session_name = "renamed".to_string();
+        handle.update_registration(renamed.clone());
+
+        let (_initial, next) = timeout(Duration::from_secs(5), server)
+            .await
+            .expect("updated register within timeout")
+            .expect("server task");
+        assert_eq!(
+            next,
+            HubFrame::Register(renamed),
+            "the next frame must be the changed registration, not a duplicate"
+        );
+        drop(handle);
+    }
+
+    #[tokio::test]
+    async fn registration_update_is_sent_before_event_for_new_session() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(initial) = initial else {
+                panic!("expected initial Register");
+            };
+            assert_eq!(initial.session_id, "sess-order-old");
+            accept_registration(&mut stream).await;
+            let next = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let event = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            (next, event)
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-order-old"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        // Old-session event is dropped by the session switch; the new-session
+        // event must follow the new Register frame.
+        handle.send_event(HubEvent::TextDelta {
+            text: "stale old-session".to_string(),
+        });
+        let mut new_reg = sample_registration("sess-order-new");
+        new_reg.model = "gpt-5-mini".to_string();
+        handle.update_registration(new_reg.clone());
+        handle.send_event(HubEvent::TextDelta {
+            text: "fresh new-session".to_string(),
+        });
+
+        let (next, event) = timeout(Duration::from_secs(5), server)
+            .await
+            .expect("frames within timeout")
+            .expect("server task");
+        assert_eq!(
+            next,
+            HubFrame::Register(new_reg),
+            "Register with the new session id must precede the new event"
+        );
+        let HubFrame::Event(upload) = event else {
+            panic!("expected Event frame, got {event:?}");
+        };
+        assert_eq!(upload.session_id, "sess-order-new");
+        assert_eq!(upload.seq, 1);
+        assert_eq!(
+            upload.event,
+            HubEvent::TextDelta {
+                text: "fresh new-session".to_string()
+            }
+        );
+        drop(handle);
+    }
+
+    #[test]
+    fn outbox_snapshot_captures_registration_epoch_and_events_consistently() {
+        use std::collections::HashSet;
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicBool;
+
+        let shared = Arc::new(SharedClientState::new(sample_registration("sess-atomic-a")));
+        let stop = Arc::new(AtomicBool::new(false));
+        let iterations = Arc::new(AtomicU64::new(0));
+        let first_ready = Arc::new(Barrier::new(2));
+        let updater = {
+            let shared = Arc::clone(&shared);
+            let stop = Arc::clone(&stop);
+            let iterations = Arc::clone(&iterations);
+            let first_ready = Arc::clone(&first_ready);
+            std::thread::spawn(move || {
+                let mut i = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    i += 1;
+                    let id = if i.is_multiple_of(2) {
+                        "sess-atomic-a"
+                    } else {
+                        "sess-atomic-b"
+                    };
+                    let mut reg = sample_registration(id);
+                    reg.session_name = format!("name-{i}");
+                    update_registration_state(&shared, reg);
+                    let _ = enqueue_event(
+                        &shared,
+                        HubEvent::TextDelta {
+                            text: format!("event-{i}"),
+                        },
+                    );
+                    iterations.store(i, Ordering::Relaxed);
+                    if i == 1 {
+                        // Do not let the snapshot loop start before the updater
+                        // has produced a registration and an event to observe.
+                        first_ready.wait();
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }
+            })
+        };
+        first_ready.wait();
+        let mut observed_events = 0usize;
+        let mut observed_sessions = HashSet::new();
+        let mut observed_epochs = HashSet::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline
+            && !(observed_events >= 1 && observed_sessions.len() == 2 && observed_epochs.len() >= 2)
+        {
+            let snapshot = outbox_snapshot(&shared, 0, None, 64);
+            for pending in &snapshot.events {
+                assert_eq!(
+                    pending.upload.session_id, snapshot.registration.session_id,
+                    "snapshot event session must match its registration"
+                );
+                assert_eq!(
+                    pending.upload.producer_epoch, snapshot.producer_epoch,
+                    "snapshot event epoch must match the snapshot epoch"
+                );
+                observed_events += 1;
+            }
+            if !snapshot.events.is_empty() {
+                observed_sessions.insert(snapshot.registration.session_id.clone());
+                observed_epochs.insert(snapshot.producer_epoch.clone());
+            }
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::Relaxed);
+        updater.join().expect("updater thread");
+        assert!(
+            iterations.load(Ordering::Relaxed) >= 2,
+            "updater thread must have made progress"
+        );
+        assert!(
+            observed_events >= 1,
+            "the invariant check must observe at least one queued event"
+        );
+        assert_eq!(
+            observed_sessions.len(),
+            2,
+            "snapshots must observe events for both registrations: {observed_sessions:?}"
+        );
+        assert!(
+            observed_epochs.len() >= 2,
+            "snapshots must observe events across both producer epochs: {observed_epochs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rapid_session_flip_restarts_new_epoch_at_seq_one_with_register_first() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (first_ev_tx, first_ev_rx) = oneshot::channel::<HubEventUpload>();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(initial) = initial else {
+                panic!("expected initial Register");
+            };
+            assert_eq!(initial.session_id, "sess-flip");
+            accept_registration(&mut stream).await;
+            let HubFrame::Event(first) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            else {
+                panic!("expected first Event");
+            };
+            assert_eq!(first.session_id, "sess-flip");
+            assert_eq!(first.seq, 1);
+            let _ = first_ev_tx.send(first.clone());
+
+            let next = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(reg) = next else {
+                panic!("a new epoch must resend Register before events, got {next:?}");
+            };
+            assert_eq!(reg.session_id, "sess-flip");
+            let after = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Event(second) = after else {
+                panic!("expected new-epoch Event, got {after:?}");
+            };
+            (first, second)
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-flip"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        handle.send_event(HubEvent::TextDelta {
+            text: "old-epoch".to_string(),
+        });
+        let _old = timeout(Duration::from_secs(5), first_ev_rx)
+            .await
+            .expect("first event sent")
+            .expect("first event channel");
+        // Let the client loop finish advancing its sent cursor for the old epoch.
+        sleep(Duration::from_millis(50)).await;
+
+        // A -> B -> A all before the loop observes the intermediate flip.
+        handle.update_registration(sample_registration("sess-flip-b"));
+        handle.update_registration(sample_registration("sess-flip"));
+        handle.send_event(HubEvent::TextDelta {
+            text: "new-epoch".to_string(),
+        });
+
+        let (first, second) = timeout(Duration::from_secs(5), server)
+            .await
+            .expect("flip frames within timeout")
+            .expect("server task");
+        assert_ne!(second.producer_epoch, first.producer_epoch);
+        assert_eq!(second.session_id, "sess-flip");
+        assert_eq!(
+            second.seq, 1,
+            "the new epoch must restart at seq 1 and not be dropped behind the old cursor"
+        );
+        assert_eq!(
+            second.event,
+            HubEvent::TextDelta {
+                text: "new-epoch".to_string()
+            }
+        );
+        drop(handle);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn events_never_precede_their_registration_under_concurrent_updates() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (result_tx, result_rx) = oneshot::channel::<Result<usize, String>>();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(initial) = initial else {
+                panic!("expected initial Register");
+            };
+            let mut registered_session = initial.session_id;
+            accept_registration(&mut stream).await;
+            let mut events = 0usize;
+            loop {
+                match stream.read_frame(Duration::from_secs(10)).await {
+                    Ok(HubFrame::Register(reg)) => {
+                        registered_session = reg.session_id;
+                    }
+                    Ok(HubFrame::Event(upload)) => {
+                        if upload.session_id != registered_session {
+                            let _ = result_tx.send(Err(format!(
+                                "event session {} arrived after Register {}",
+                                upload.session_id, registered_session
+                            )));
+                            return;
+                        }
+                        events += 1;
+                        if matches!(
+                            &upload.event,
+                            HubEvent::TextDelta { text } if text == "sentinel"
+                        ) {
+                            let _ = result_tx.send(Ok(events));
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        let _ = result_tx.send(Err(format!("stream read failed: {err}")));
+                        return;
+                    }
+                }
+            }
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-race-0"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        for i in 0..100usize {
+            let id = format!("sess-race-{}", i % 5);
+            let mut reg = sample_registration(&id);
+            reg.session_name = format!("race-{i}");
+            handle.update_registration(reg);
+            handle.send_event(HubEvent::TextDelta {
+                text: format!("event-{i}"),
+            });
+            tokio::task::yield_now().await;
+        }
+        let mut final_reg = sample_registration("sess-race-final");
+        final_reg.session_name = "race-final".to_string();
+        handle.update_registration(final_reg);
+        handle.send_event(HubEvent::TextDelta {
+            text: "sentinel".to_string(),
+        });
+
+        let events = timeout(Duration::from_secs(10), result_rx)
+            .await
+            .expect("sentinel event within timeout")
+            .expect("server result channel");
+        assert!(
+            events.expect("every event must follow its Register") >= 1,
+            "at least one event must have been delivered"
+        );
+        timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server task within timeout")
+            .expect("server task");
+        drop(handle);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
