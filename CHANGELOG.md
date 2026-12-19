@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-20
+
 ### Breaking
 
 - **Collision-free hub session identities across machines.** `hrdr hub` now
@@ -106,8 +108,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unauthenticated route returning only `{"mode":"bearer"}` or
   `{"mode":"tailscale"}` with `Cache-Control: no-store`,
   `X-Content-Type-Options: nosniff`, and JSON content type; it never exposes the
-  bearer token or allowed Tailscale user, and query-string tokens still fail
-  with mode-appropriate 400 guidance. The embedded PWA fetches `/api/auth`
+  bearer token or allowed Tailscale user. The embedded PWA fetches `/api/auth`
   before loading sessions, shows a Tailscale-specific 401/retry state with no
   bearer form or fake sign-out, hides Sign out outside bearer mode, clears any
   stored bearer token when Tailscale mode is detected, and builds auth headers
@@ -187,8 +188,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `sse_gap_notices`, `sse_reset_notices`, `node_idle_timeouts`,
   `registrations_rejected`, `command_queue_rejections`,
   `pending_ack_rejections`) without adding counters to unauthenticated
-  `/api/health`. Replay remains memory-only (no durable history).
-  (`crates/hrdr-agent`).
+  `/api/health`. Replay remains memory-only (no durable history or
+  transcript/history endpoint). (`crates/hrdr-agent`).
 - **Bounded node outbox, reconnect replay, and poison-event skipping.** The
   outbound hub client now keeps one bounded `ClientOutbox`
   (`HUB_REPLAY_CAPACITY` events, `HUB_REPLAY_MAX_BYTES` serialized bytes) with a
@@ -205,8 +206,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`HUB_CLIENT_COMMAND_QUEUE_CAPACITY` and `HUB_CLIENT_ACK_QUEUE_CAPACITY`): a
   full command queue sends `"session command queue is full"` without buffering
   unboundedly, and acknowledgements (including that failure) share the bounded
-  `64`-slot ack queue, where an overflow drops the ack for the hub's timeout to
-  handle. `HubClientMetrics` and `HubClientHandle::metrics()` expose
+  ack queue, where an overflow drops the ack for the hub's timeout to handle.
+  `HubClientMetrics` and `HubClientHandle::metrics()` expose
   queued/dropped/truncated/poison-skipped/reconnect counters plus outbox events
   and bytes. (`crates/hrdr-agent`).
 - **Hub events are bounded and truncated with a visible marker.** Protocol v3
@@ -215,13 +216,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   even with JSON control-character escaping. Registration and upload metadata
   are bounded and validated (`session_id` 256, `session_name`/`machine` 1 KiB,
   `cwd` 4 KiB, `provider`/`model` 256 bytes; `producer_epoch` a bounded token up
-  to 128 bytes; upload `seq` in `1..=HUB_PRODUCER_SEQ_MAX`), and invalid or
-  over-cap registrations receive `HubFrame::RegisterRejected` before the node
-  link closes so the client reconnects with normal backoff and surfaces the
-  reason instead of overwriting a record. Truncated strings end with
-  `…[truncated]` counted inside their cap and carry `truncated: true`; the node
-  applies bounds before enqueue/serialization and the hub reapplies them
-  defensively in `record_event`. (`crates/hrdr-agent`).
+  to 128 bytes; upload `seq` in `1..=HUB_PRODUCER_SEQ_MAX`). Truncated strings
+  end with `…[truncated]` counted inside their cap and carry `truncated: true`;
+  the node applies bounds before enqueue/serialization and the hub reapplies
+  them defensively in `record_event`. (`crates/hrdr-agent`).
 - **Hub-assigned sequence, producer epochs, and SSE `Last-Event-ID` catch-up.**
   The hub assigns contiguous per-session log sequences to accepted events,
   deduplicates replayed `(producer_epoch, seq)` uploads across reconnects,
@@ -301,8 +299,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ask_prompt`→waiting_ask, `turn_end`→idle unless offline), refreshes session
   metadata immediately on `status_update`, marks the session running after a
   successful ask reply, and falls back to the first connected session when the
-  selected session disappears from `/api/sessions`. No new hub frames; protocol
-  stays v3. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+  selected session disappears from `/api/sessions`. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`).
 - **Hub registration rejections are explicit and capacity never evicts a
   connected session.** Invalid metadata and registrations past
   `max_connected_sessions` are rejected with
@@ -337,17 +335,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `producer_epoch` at `seq` `1`, the hub accepts it alongside older producer
   epochs instead of deduplicating on `seq`/`ts`, assigns its own contiguous log
   sequence, and SSE catch-up reports evicted ranges as `Gap` and epoch changes
-  as `Reset` rather than filtering newer events out. Replay remains memory-only
-  (500 events per session on the hub, 256 on the node) with no
-  transcript/history endpoint. (`crates/hrdr-agent`).
-- **Remote hub commands no longer report false success or mutate local state on
-  failure.** Rejected commands acknowledge failure and surface as HTTP `409`;
-  invalid or stale ask replies leave the ask untouched instead of succeeding
-  silently; remote Cancel and hub quit/`/new` discard queued prompts without
-  restoring them into the local composer; hub `/paste` is refused and `/acp` /
-  turn-launching slash commands do not take pending attachments; and guardrail
-  approvals are handled as validated ask prompts rather than the unreachable
-  approval API. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+  as `Reset` rather than filtering newer events out. (`crates/hrdr-agent`).
 - **PWA stream failures and selection fallback reset cleanly.** The embedded PWA
   classifies stream HTTP failures with a pure `streamHttpAction` helper: 401
   refreshes `/api/auth` and opens the mode-appropriate auth UI, 404 stops
@@ -9874,7 +9862,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/kryptic-sh/hrdr/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/kryptic-sh/hrdr/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/kryptic-sh/hrdr/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/kryptic-sh/hrdr/compare/v0.28.0...v0.29.0
