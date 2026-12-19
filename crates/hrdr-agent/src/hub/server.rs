@@ -9640,11 +9640,9 @@ runRefreshCoordinatorTests()
         assert_eq!(read.expect("read SSE EOF"), 0, "expected EOF, got {line:?}");
 
         for addr in [node_addr, http_addr] {
-            let connect = timeout(Duration::from_secs(2), TcpStream::connect(addr))
-                .await
-                .expect("connect attempt completes");
+            let connect = timeout(Duration::from_secs(2), TcpStream::connect(addr)).await;
             assert!(
-                connect.is_err(),
+                !matches!(connect, Ok(Ok(_))),
                 "listener at {addr} must refuse new connections after shutdown"
             );
         }

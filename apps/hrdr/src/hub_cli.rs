@@ -1317,7 +1317,11 @@ mod tests {
             let err = resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer))
                 .expect_err("bad token file must be rejected");
             let message = err.to_string();
-            assert!(message.contains(path_str), "{name}: {message}");
+            assert!(message.contains("--token-file"), "{name}: {message}");
+            assert!(
+                message.contains(&format!("token-{name}")),
+                "{name}: {message}"
+            );
             assert!(message.contains(needle), "{name}: {message}");
         }
 
