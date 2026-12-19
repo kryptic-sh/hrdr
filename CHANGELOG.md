@@ -73,6 +73,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Bounded node outbox, reconnect replay, and poison-event skipping.** The
+  outbound hub client now keeps one bounded `ClientOutbox`
+  (`HUB_REPLAY_CAPACITY` events, `HUB_REPLAY_MAX_BYTES` serialized bytes) with a
+  watch revision instead of an unbounded outbound channel plus a duplicated
+  replay buffer. `send_event` remains synchronous and non-blocking: it
+  bounds/truncates the event, allocates the producer sequence atomically with
+  enqueue, serializes it to measure size, evicts the oldest events while over
+  either cap, and counts drops. Retained events are replayed after reconnect
+  (deduplicated by the hub) and events queued during reconnect backoff are
+  delivered after connecting. A local serialization/frame-size error on an event
+  skips and removes only that poison event (`poison_skipped`) and continues
+  instead of wedging reconnects forever; I/O and timeout failures still
+  reconnect. Inbound command and outbound ack channels are bounded
+  (`HUB_CLIENT_COMMAND_QUEUE_CAPACITY` and `HUB_CLIENT_ACK_QUEUE_CAPACITY`): a
+  full command queue sends `"session command queue is full"` without buffering
+  unboundedly, and acknowledgements (including that failure) share the bounded
+  `64`-slot ack queue, where an overflow drops the ack for the hub's timeout to
+  handle. `HubClientMetrics` and `HubClientHandle::metrics()` expose
+  queued/dropped/truncated/poison-skipped/reconnect counters plus outbox events
+  and bytes. (`crates/hrdr-agent`).
 - **Hub events are bounded and truncated with a visible marker.** Protocol v3
   caps hub event text at `16 KiB`, short id/name fields at `128 bytes`, ask
   options at `8` entries of `1 KiB`, and keeps serialized events under `256 KiB`
@@ -131,6 +151,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Dead hub node links are detected and expired instead of staying connected.**
+  `HubServerConfig` now carries `node_idle_timeout` (default
+  `DEFAULT_HUB_NODE_IDLE_TIMEOUT`, 45 seconds; zero is rejected). The node read
+  loop applies a per-frame idle deadline so heartbeats and other frames keep a
+  live node connected while silence marks the session offline and fails pending
+  command acknowledgements; the node writer task signals write failure to the
+  read loop so a broken link breaks promptly rather than waiting out the idle
+  timeout. Commands to an offline session and pending acks whose node
+  disconnects return HTTP 409, while a live node that never acknowledges still
+  times out as 504. OS TCP keepalive tuning was intentionally omitted (no new
+  dependency; application heartbeat plus idle timeout is the liveness
+  mechanism). (`crates/hrdr-agent`).
 - **Reconnect and resume no longer reuse sequence numbers or drop restarted
   events silently.** Restarting a node handle now starts a fresh
   `producer_epoch` at `seq` `1`, the hub accepts it alongside older producer

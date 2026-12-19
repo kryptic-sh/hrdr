@@ -1176,6 +1176,36 @@ registrations are rejected by closing the node link so the client reconnects
 instead of overwriting a record, and invalid uploads are ignored without
 touching producer cursors.
 
+Each node handle keeps a bounded outbox of recent uploads (up to `256` events
+and `4 MiB` of serialized events) that also serves as its reconnect replay
+window: the oldest events are evicted first and counted in `HubClientMetrics`,
+live events are flushed while connected, and every retained event is replayed on
+reconnect where the hub deduplicates by `(producer_epoch, seq)`. Events queued
+during reconnect backoff remain in the bounded outbox and are delivered after
+the next connection. A local serialization or frame-size error skips and removes
+only that poison event (`poison_skipped`) so later events still arrive, while
+I/O and timeout errors reconnect. Inbound verified commands use a `32`-slot
+bounded channel; a full queue sends `"session command queue is full"` instead of
+buffering without bound. Command acknowledgements, including that queue-full
+failure, go through a `64`-slot bounded ack queue; if it is full the ack is
+dropped and the hub's command-ack timeout applies. `HubClientHandle::metrics()`
+exposes queued/dropped/truncated/poison-skipped/reconnect counters and current
+outbox events/bytes.
+
+Node liveness uses application heartbeats every `15` seconds
+(`HUB_HEARTBEAT_INTERVAL`) and a per-frame read idle timeout on the hub that
+defaults to `45` seconds (`DEFAULT_HUB_NODE_IDLE_TIMEOUT`, configurable via
+`HubServerConfig::node_idle_timeout`, which must be greater than zero).
+Heartbeats or any other node frame reset the idle deadline; exceeding it marks
+the session offline and fails pending command acknowledgements. The hub's node
+writer task signals write failure to the read loop so a dead link breaks
+promptly instead of waiting for the full idle timeout. Commands to an offline
+session return `409`; a pending acknowledgement whose node disconnects fails as
+`409`, while a live node that does not acknowledge within
+`HUB_COMMAND_ACK_TIMEOUT` (`10` seconds) returns `504`. OS TCP keepalive tuning
+is omitted (no new dependency; the application heartbeat plus idle timeout is
+the liveness mechanism).
+
 SSE message events carry `id: <stream_epoch>:<seq>` and `event: message`.
 Clients reconnect with a `Last-Event-ID` header to catch up: the hub replays
 only events newer than the cursor when it is still in the replay ring, sends an
@@ -1193,9 +1223,9 @@ transcript reset, sends `Last-Event-ID` on reconnect, deduplicates on
 consume replay.
 
 Hub replay is **memory-only**: the hub retains the most recent 500 events per
-session in its replay ring (and nodes buffer up to 256 outbound events while
-offline); there is no transcript or history endpoint, and a hub restart starts a
-new `stream_epoch` that resets clients with a full replay.
+session in its replay ring (and nodes keep a bounded 256-event / 4 MiB outbox
+for reconnect replay); there is no transcript or history endpoint, and a hub
+restart starts a new `stream_epoch` that resets clients with a full replay.
 
 Remote command semantics:
 
@@ -1232,6 +1262,9 @@ Remote command semantics:
 - **Acknowledgements and capabilities:** a command acknowledgement means the
   session accepted and handled the command (or its local UI action, for
   recognized slash commands); a failed ack becomes `409` with the error message.
+  Commands to an offline session return `409`, and a pending acknowledgement
+  whose node disconnects before answering fails as `409`; a live node that does
+  not acknowledge within `HUB_COMMAND_ACK_TIMEOUT` (`10` seconds) returns `504`.
   The hub enforces advertised capabilities before signing or dispatching:
   `cancel` requires `interrupt`, and ask replies require `ask`; `prompt`/`steer`
   are baseline. Missing capabilities return `409` and send no command.

@@ -1,11 +1,12 @@
 //! Outbound persistent Noise IK client connecting a `hrdr` session to `hrdr hub`.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, sleep, timeout};
 
@@ -33,8 +34,17 @@ pub const HUB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 /// Per-operation I/O deadline for TCP connect, Noise IK handshake, and writes.
 pub const HUB_IO_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Maximum number of recent [`HubEventUpload`]s retained for replay on reconnect.
+/// Maximum number of recent [`HubEventUpload`]s retained in the bounded outbox.
 pub const HUB_REPLAY_CAPACITY: usize = 256;
+
+/// Maximum serialized bytes retained in the bounded outbox.
+pub const HUB_REPLAY_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Capacity of the inbound verified-command channel.
+pub const HUB_CLIENT_COMMAND_QUEUE_CAPACITY: usize = 32;
+
+/// Capacity of the outbound command-ack channel.
+pub const HUB_CLIENT_ACK_QUEUE_CAPACITY: usize = 64;
 
 /// Validated connection target and pinned identity for a remote `hrdr hub`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,7 +174,7 @@ pub struct VerifiedHubCommand {
     pub ts: u64,
     pub session_id: String,
     pub command: HubCommand,
-    ack: Option<mpsc::UnboundedSender<AckEnvelope>>,
+    ack: Option<mpsc::Sender<AckEnvelope>>,
 }
 
 impl VerifiedHubCommand {
@@ -196,14 +206,19 @@ impl VerifiedHubCommand {
     fn send_ack(&mut self, ok: bool, error: Option<String>) -> Option<oneshot::Receiver<()>> {
         let tx = self.ack.take()?;
         let (flushed_tx, flushed_rx) = oneshot::channel();
-        let _ = tx.send(AckEnvelope {
+        let envelope = AckEnvelope {
             frame: HubFrame::CommandAck {
                 request_id: std::mem::take(&mut self.request_id),
                 ok,
                 error,
             },
             flushed: Some(flushed_tx),
-        });
+        };
+        // A full ack queue drops this acknowledgement (and resolves any flush
+        // waiter immediately); the hub's command-ack timeout handles the rest.
+        if tx.try_send(envelope).is_err() {
+            return None;
+        }
         Some(flushed_rx)
     }
 }
@@ -219,16 +234,77 @@ impl Drop for VerifiedHubCommand {
     }
 }
 
-enum OutboundMsg {
-    Event(HubEventUpload),
-    Register(HubSessionRegistration),
+#[derive(Debug, Clone)]
+struct PendingHubEvent {
+    upload: HubEventUpload,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct ClientOutbox {
+    events: VecDeque<PendingHubEvent>,
+    total_bytes: usize,
+    dropped: u64,
+}
+
+/// Counters describing a client's bounded outbox and connection churn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HubClientMetrics {
+    pub queued: u64,
+    pub dropped: u64,
+    pub truncated: u64,
+    pub poison_skipped: u64,
+    pub reconnect_attempts: u64,
+    pub outbox_events: usize,
+    pub outbox_bytes: usize,
 }
 
 struct SharedClientState {
     status: Mutex<HubConnectionStatus>,
     registration: Mutex<HubSessionRegistration>,
+    outbox: Mutex<ClientOutbox>,
+    revision: watch::Sender<u64>,
     producer_epoch: String,
     next_seq: Mutex<u64>,
+    queued: AtomicU64,
+    truncated: AtomicU64,
+    poison_skipped: AtomicU64,
+    reconnect_attempts: AtomicU64,
+}
+
+impl SharedClientState {
+    fn new(registration: HubSessionRegistration) -> Self {
+        let (revision, _) = watch::channel(0u64);
+        Self {
+            status: Mutex::new(HubConnectionStatus::Connecting),
+            registration: Mutex::new(registration),
+            outbox: Mutex::new(ClientOutbox::default()),
+            revision,
+            producer_epoch: generate_hub_epoch(),
+            next_seq: Mutex::new(1),
+            queued: AtomicU64::new(0),
+            truncated: AtomicU64::new(0),
+            poison_skipped: AtomicU64::new(0),
+            reconnect_attempts: AtomicU64::new(0),
+        }
+    }
+
+    fn notify_revision(&self) {
+        self.revision.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    fn metrics(&self) -> HubClientMetrics {
+        let outbox = self.outbox.lock().unwrap();
+        HubClientMetrics {
+            queued: self.queued.load(Ordering::Relaxed),
+            dropped: outbox.dropped,
+            truncated: self.truncated.load(Ordering::Relaxed),
+            poison_skipped: self.poison_skipped.load(Ordering::Relaxed),
+            reconnect_attempts: self.reconnect_attempts.load(Ordering::Relaxed),
+            outbox_events: outbox.events.len(),
+            outbox_bytes: outbox.total_bytes,
+        }
+    }
 }
 
 /// Factory namespace for starting an outbound hub client task.
@@ -244,25 +320,18 @@ impl HubClient {
         config: HubClientConfig,
         initial_registration: HubSessionRegistration,
     ) -> HubClientHandle {
-        let shared = Arc::new(SharedClientState {
-            status: Mutex::new(HubConnectionStatus::Connecting),
-            registration: Mutex::new(initial_registration),
-            producer_epoch: generate_hub_epoch(),
-            next_seq: Mutex::new(1),
-        });
-        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(SharedClientState::new(initial_registration));
+        let (cmd_tx, cmd_rx) = mpsc::channel(HUB_CLIENT_COMMAND_QUEUE_CAPACITY);
 
         let task_shared = Arc::clone(&shared);
         let task_config = config.clone();
         let task = tokio::spawn(async move {
-            run_client_loop(install_key, task_config, task_shared, outbound_rx, cmd_tx).await;
+            run_client_loop(install_key, task_config, task_shared, cmd_tx).await;
         });
 
         HubClientHandle {
             config,
             shared,
-            outbound_tx,
             commands: Some(cmd_rx),
             task,
         }
@@ -273,8 +342,7 @@ impl HubClient {
 pub struct HubClientHandle {
     config: HubClientConfig,
     shared: Arc<SharedClientState>,
-    outbound_tx: mpsc::UnboundedSender<OutboundMsg>,
-    commands: Option<mpsc::UnboundedReceiver<VerifiedHubCommand>>,
+    commands: Option<mpsc::Receiver<VerifiedHubCommand>>,
     task: JoinHandle<()>,
 }
 
@@ -291,7 +359,7 @@ impl HubClientHandle {
     /// cannot enqueue a higher sequence ahead of a lower one and create a
     /// spurious hub-visible gap.
     pub fn send_event(&self, event: HubEvent) {
-        let _ = enqueue_event(&self.shared, &self.outbound_tx, event);
+        let _ = enqueue_event(&self.shared, event);
     }
 
     /// Update the session metadata snapshot and publish it to the hub.
@@ -302,8 +370,13 @@ impl HubClientHandle {
         if validate_hub_registration(&reg).is_err() {
             return;
         }
-        *self.shared.registration.lock().unwrap() = reg.clone();
-        let _ = self.outbound_tx.send(OutboundMsg::Register(reg));
+        *self.shared.registration.lock().unwrap() = reg;
+        self.shared.notify_revision();
+    }
+
+    /// Current bounded outbox and connection counters.
+    pub fn metrics(&self) -> HubClientMetrics {
+        self.shared.metrics()
     }
 
     /// Current connection state of the outbound hub link.
@@ -313,7 +386,7 @@ impl HubClientHandle {
 
     /// Take ownership of the inbound verified-command receiver (e.g. to bridge
     /// into a frontend event loop).
-    pub fn take_commands(&mut self) -> Option<mpsc::UnboundedReceiver<VerifiedHubCommand>> {
+    pub fn take_commands(&mut self) -> Option<mpsc::Receiver<VerifiedHubCommand>> {
         self.commands.take()
     }
 
@@ -344,35 +417,128 @@ impl Drop for AbortTaskOnDrop {
     }
 }
 
+/// Whether a frame write failed locally (serialization or frame-size limit)
+/// before touching the socket, so only the offending event is unpublishable.
+fn is_local_frame_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput
+    )
+}
+
+fn note_reconnect(shared: &SharedClientState, attempt: &mut u32, error: impl Into<String>) {
+    *attempt = attempt.saturating_add(1);
+    shared.reconnect_attempts.fetch_add(1, Ordering::Relaxed);
+    *shared.status.lock().unwrap() = HubConnectionStatus::Reconnecting {
+        attempt: *attempt,
+        last_error: error.into(),
+    };
+}
+
+fn outbox_snapshot(
+    shared: &SharedClientState,
+    after_seq: u64,
+    limit: usize,
+) -> (Vec<PendingHubEvent>, bool) {
+    let outbox = shared.outbox.lock().unwrap();
+    let mut events = Vec::new();
+    let mut has_more = false;
+    for pending in outbox
+        .events
+        .iter()
+        .filter(|pending| pending.upload.seq > after_seq)
+    {
+        if events.len() >= limit {
+            has_more = true;
+            break;
+        }
+        events.push(pending.clone());
+    }
+    (events, has_more)
+}
+
+/// Remove one unpublishable poison event and count it while holding the outbox
+/// lock so `metrics()` observes the removal and counter atomically together.
+fn skip_poison_event(shared: &SharedClientState, seq: u64) {
+    let mut outbox = shared.outbox.lock().unwrap();
+    if let Some(pos) = outbox
+        .events
+        .iter()
+        .position(|pending| pending.upload.seq == seq)
+        && let Some(removed) = outbox.events.remove(pos)
+    {
+        outbox.total_bytes = outbox.total_bytes.saturating_sub(removed.bytes);
+    }
+    shared.poison_skipped.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Maximum number of outbox events written per select pass before returning to
+/// the connected select so command acks and heartbeats can interleave.
+const HUB_CLIENT_FLUSH_BATCH_MAX_EVENTS: usize = 8;
+
+/// Maximum time one flush pass may spend writing events before returning to
+/// the connected select.
+const HUB_CLIENT_FLUSH_BATCH_MAX_DURATION: Duration = Duration::from_millis(100);
+
+/// Write a bounded batch of retained outbox events newer than `last_sent_seq`,
+/// advancing the cursor past each one. Returns `true` when more retained events
+/// remain for a subsequent pass. A local serialization/framing failure skips
+/// only that poison event; I/O and timeout failures abort the write with an
+/// error.
+async fn flush_outbox(
+    writer: &mut super::protocol::HubNoiseWriter,
+    shared: &SharedClientState,
+    last_sent_seq: &mut u64,
+) -> Result<bool, String> {
+    let (pending, mut has_more) =
+        outbox_snapshot(shared, *last_sent_seq, HUB_CLIENT_FLUSH_BATCH_MAX_EVENTS);
+    let started = Instant::now();
+    for event in pending {
+        if started.elapsed() >= HUB_CLIENT_FLUSH_BATCH_MAX_DURATION {
+            has_more = true;
+            break;
+        }
+        let seq = event.upload.seq;
+        match write_hub_frame(writer, &HubFrame::Event(event.upload), HUB_IO_DEADLINE).await {
+            Ok(()) => {
+                *last_sent_seq = seq;
+            }
+            Err(err) if is_local_frame_error(&err) => {
+                skip_poison_event(shared, seq);
+                *last_sent_seq = seq;
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Ok(has_more)
+}
+
 async fn run_client_loop(
     install_key: InstallKey,
     config: HubClientConfig,
     shared: Arc<SharedClientState>,
-    mut outbound_rx: mpsc::UnboundedReceiver<OutboundMsg>,
-    cmd_tx: mpsc::UnboundedSender<VerifiedHubCommand>,
+    cmd_tx: mpsc::Sender<VerifiedHubCommand>,
 ) {
+    let mut revision_rx = shared.revision.subscribe();
+    let mut attempt: u32 = 0;
     let hub_noise_pk = match config.decode_and_verify_keys() {
         Ok(pk) => pk,
         Err(err) => {
-            *shared.status.lock().unwrap() = HubConnectionStatus::Reconnecting {
-                attempt: 1,
-                last_error: err,
-            };
+            note_reconnect(&shared, &mut attempt, err);
             return;
         }
     };
     if let Err(err) = validate_hub_registration(&shared.registration.lock().unwrap()) {
-        *shared.status.lock().unwrap() = HubConnectionStatus::Reconnecting {
-            attempt: 1,
-            last_error: format!("invalid hub registration: {err}"),
-        };
+        note_reconnect(
+            &shared,
+            &mut attempt,
+            format!("invalid hub registration: {err}"),
+        );
         return;
     }
 
     let local_noise = install_key.noise_keypair();
     let mut dedupe = RequestDedupe::default();
-    let mut replay_buf: VecDeque<HubEventUpload> = VecDeque::with_capacity(HUB_REPLAY_CAPACITY);
-    let mut attempt: u32 = 0;
     let mut backoff = HUB_RECONNECT_INITIAL_DELAY;
 
     loop {
@@ -394,24 +560,10 @@ async fn run_client_loop(
         let noise_stream = match connect_res {
             Ok(s) => s,
             Err(err) => {
-                attempt = attempt.saturating_add(1);
-                *shared.status.lock().unwrap() = HubConnectionStatus::Reconnecting {
-                    attempt,
-                    last_error: err.to_string(),
-                };
-                // Drain outbound events into the bounded replay buffer while offline.
-                let sleep_fut = sleep(backoff);
-                tokio::pin!(sleep_fut);
-                loop {
-                    tokio::select! {
-                        () = &mut sleep_fut => break,
-                        msg = outbound_rx.recv() => match msg {
-                            Some(OutboundMsg::Event(env)) => push_replay(&mut replay_buf, env),
-                            Some(OutboundMsg::Register(_)) => {}
-                            None => return,
-                        }
-                    }
-                }
+                note_reconnect(&shared, &mut attempt, err.to_string());
+                // Events queued while offline stay in the bounded outbox and
+                // are replayed on the next successful connection.
+                sleep(backoff).await;
                 backoff = (backoff.saturating_mul(2)).min(HUB_RECONNECT_MAX_DELAY);
                 continue;
             }
@@ -419,44 +571,31 @@ async fn run_client_loop(
 
         let (mut reader, mut writer) = noise_stream.into_split();
 
-        // Send initial registration + any buffered replay events.
+        // Send initial registration + all currently retained outbox events.
         let initial_reg = shared.registration.lock().unwrap().clone();
         if let Err(err) = write_hub_frame(
             &mut writer,
-            &HubFrame::Register(initial_reg),
+            &HubFrame::Register(initial_reg.clone()),
             HUB_IO_DEADLINE,
         )
         .await
         {
-            attempt = attempt.saturating_add(1);
-            *shared.status.lock().unwrap() = HubConnectionStatus::Reconnecting {
-                attempt,
-                last_error: err.to_string(),
-            };
+            note_reconnect(&shared, &mut attempt, err.to_string());
             sleep(backoff).await;
             backoff = (backoff.saturating_mul(2)).min(HUB_RECONNECT_MAX_DELAY);
             continue;
         }
-
-        let mut replay_ok = true;
-        for env in &replay_buf {
-            if let Err(err) =
-                write_hub_frame(&mut writer, &HubFrame::Event(env.clone()), HUB_IO_DEADLINE).await
-            {
-                attempt = attempt.saturating_add(1);
-                *shared.status.lock().unwrap() = HubConnectionStatus::Reconnecting {
-                    attempt,
-                    last_error: err.to_string(),
-                };
-                replay_ok = false;
-                break;
+        let mut last_sent_registration = Some(initial_reg);
+        let mut last_sent_seq = 0u64;
+        let mut outbox_dirty = match flush_outbox(&mut writer, &shared, &mut last_sent_seq).await {
+            Ok(has_more) => has_more,
+            Err(err) => {
+                note_reconnect(&shared, &mut attempt, err);
+                sleep(backoff).await;
+                backoff = (backoff.saturating_mul(2)).min(HUB_RECONNECT_MAX_DELAY);
+                continue;
             }
-        }
-        if !replay_ok {
-            sleep(backoff).await;
-            backoff = (backoff.saturating_mul(2)).min(HUB_RECONNECT_MAX_DELAY);
-            continue;
-        }
+        };
 
         // Connection established and registered.
         attempt = 0;
@@ -465,7 +604,7 @@ async fn run_client_loop(
 
         // Spawn dedicated reader task so `read_hub_frame_unbounded` is never
         // cancelled mid-frame by outbound writes or heartbeats.
-        let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<AckEnvelope>();
+        let (ack_tx, mut ack_rx) = mpsc::channel::<AckEnvelope>(HUB_CLIENT_ACK_QUEUE_CAPACITY);
         let (reader_done_tx, mut reader_done_rx) = tokio::sync::oneshot::channel::<String>();
         let reader_shared = Arc::clone(&shared);
         let expected_fp = config.hub_fingerprint.clone();
@@ -519,7 +658,7 @@ async fn run_client_loop(
                                 }
                             };
                             if is_dup {
-                                let _ = ack_tx.send(AckEnvelope {
+                                let _ = ack_tx.try_send(AckEnvelope {
                                     frame: HubFrame::CommandAck {
                                         request_id: req_id,
                                         ok: false,
@@ -528,17 +667,29 @@ async fn run_client_loop(
                                     flushed: None,
                                 });
                             } else {
-                                let _ = reader_cmd_tx.send(VerifiedHubCommand {
+                                let command = VerifiedHubCommand {
                                     request_id: signed.request_id,
                                     ts: signed.ts,
                                     session_id: signed.session_id,
                                     command: signed.command,
                                     ack: Some(ack_tx.clone()),
-                                });
+                                };
+                                match reader_cmd_tx.try_send(command) {
+                                    Ok(()) => {}
+                                    Err(mpsc::error::TrySendError::Full(command)) => {
+                                        command.ack(
+                                            false,
+                                            Some("session command queue is full".to_string()),
+                                        );
+                                    }
+                                    Err(mpsc::error::TrySendError::Closed(command)) => {
+                                        drop(command);
+                                    }
+                                }
                             }
                         }
                         Err(err) => {
-                            let _ = ack_tx.send(AckEnvelope {
+                            let _ = ack_tx.try_send(AckEnvelope {
                                 frame: HubFrame::CommandAck {
                                     request_id: req_id,
                                     ok: false,
@@ -559,37 +710,23 @@ async fn run_client_loop(
 
         let disconnect_reason: Option<String> = loop {
             tokio::select! {
+                biased;
                 res = &mut reader_done_rx => {
                     break Some(res.unwrap_or_else(|_| "hub reader closed".to_string()));
                 }
                 ack = ack_rx.recv() => {
-                    if let Some(ack) = ack {
-                        match write_hub_frame(&mut writer, &ack.frame, HUB_IO_DEADLINE).await {
-                            Ok(()) => {
-                                if let Some(flushed) = ack.flushed {
-                                    let _ = flushed.send(());
-                                }
+                    let Some(ack) = ack else {
+                        break Some("ack channel closed".to_string());
+                    };
+                    match write_hub_frame(&mut writer, &ack.frame, HUB_IO_DEADLINE).await {
+                        Ok(()) => {
+                            if let Some(flushed) = ack.flushed {
+                                let _ = flushed.send(());
                             }
-                            Err(err) => break Some(err.to_string()),
                         }
+                        Err(err) => break Some(err.to_string()),
                     }
                 }
-                msg = outbound_rx.recv() => match msg {
-                    Some(OutboundMsg::Event(env)) => {
-                        push_replay(&mut replay_buf, env.clone());
-                        if let Err(err) = write_hub_frame(&mut writer, &HubFrame::Event(env), HUB_IO_DEADLINE).await {
-                            break Some(err.to_string());
-                        }
-                    }
-                    Some(OutboundMsg::Register(reg)) => {
-                        if let Err(err) = write_hub_frame(&mut writer, &HubFrame::Register(reg), HUB_IO_DEADLINE).await {
-                            break Some(err.to_string());
-                        }
-                    }
-                    None => {
-                        break None;
-                    }
-                },
                 _ = heartbeat.tick() => {
                     let (session_id, run_state) = {
                         let reg = shared.registration.lock().unwrap();
@@ -603,6 +740,37 @@ async fn run_client_loop(
                     if let Err(err) = write_hub_frame(&mut writer, &hb, HUB_IO_DEADLINE).await {
                         break Some(err.to_string());
                     }
+                }
+                _ = async {
+                    if outbox_dirty {
+                        std::future::ready(()).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    let reg = shared.registration.lock().unwrap().clone();
+                    if last_sent_registration.as_ref() != Some(&reg) {
+                        if let Err(err) = write_hub_frame(
+                            &mut writer,
+                            &HubFrame::Register(reg.clone()),
+                            HUB_IO_DEADLINE,
+                        )
+                        .await
+                        {
+                            break Some(err.to_string());
+                        }
+                        last_sent_registration = Some(reg);
+                    }
+                    match flush_outbox(&mut writer, &shared, &mut last_sent_seq).await {
+                        Ok(has_more) => outbox_dirty = has_more,
+                        Err(err) => break Some(err),
+                    }
+                }
+                changed = revision_rx.changed() => {
+                    if changed.is_err() {
+                        break None;
+                    }
+                    outbox_dirty = true;
                 }
             }
         };
@@ -626,29 +794,14 @@ async fn run_client_loop(
             return;
         };
 
-        attempt = attempt.saturating_add(1);
-        *shared.status.lock().unwrap() = HubConnectionStatus::Reconnecting {
-            attempt,
-            last_error: reason,
-        };
+        note_reconnect(&shared, &mut attempt, reason);
         sleep(backoff).await;
         backoff = (backoff.saturating_mul(2)).min(HUB_RECONNECT_MAX_DELAY);
     }
 }
 
-fn push_replay(buf: &mut VecDeque<HubEventUpload>, env: HubEventUpload) {
-    if buf.len() >= HUB_REPLAY_CAPACITY {
-        buf.pop_front();
-    }
-    buf.push_back(env);
-}
-
 /// Bound and enqueue one event with an atomically allocated producer sequence.
-fn enqueue_event(
-    shared: &SharedClientState,
-    outbound_tx: &mpsc::UnboundedSender<OutboundMsg>,
-    event: HubEvent,
-) -> bool {
+fn enqueue_event(shared: &SharedClientState, event: HubEvent) -> bool {
     let (event, truncated) = bound_hub_event(event);
     let session_id = shared.registration.lock().unwrap().session_id.clone();
     let mut next_seq = shared.next_seq.lock().unwrap();
@@ -667,16 +820,35 @@ fn enqueue_event(
     if validate_hub_event_upload(&upload).is_err() {
         return false;
     }
-    if outbound_tx.send(OutboundMsg::Event(upload)).is_err() {
+    let Ok(serialized) = serde_json::to_vec(&upload) else {
         return false;
+    };
+    let bytes = serialized.len();
+    {
+        let mut outbox = shared.outbox.lock().unwrap();
+        outbox.events.push_back(PendingHubEvent { upload, bytes });
+        outbox.total_bytes = outbox.total_bytes.saturating_add(bytes);
+        *next_seq = seq + 1;
+        while outbox.events.len() > HUB_REPLAY_CAPACITY || outbox.total_bytes > HUB_REPLAY_MAX_BYTES
+        {
+            let Some(oldest) = outbox.events.pop_front() else {
+                break;
+            };
+            outbox.total_bytes = outbox.total_bytes.saturating_sub(oldest.bytes);
+            outbox.dropped = outbox.dropped.saturating_add(1);
+        }
+        shared.queued.fetch_add(1, Ordering::Relaxed);
+        if truncated {
+            shared.truncated.fetch_add(1, Ordering::Relaxed);
+        }
     }
-    *next_seq = seq + 1;
+    shared.notify_revision();
     true
 }
 
 /// Drop every queued acknowledgement envelope, resolving any `ack_flushed`
 /// waiters immediately when the connection ends.
-fn drain_ack_envelopes(ack_rx: &mut mpsc::UnboundedReceiver<AckEnvelope>) {
+fn drain_ack_envelopes(ack_rx: &mut mpsc::Receiver<AckEnvelope>) {
     while let Ok(ack) = ack_rx.try_recv() {
         drop(ack);
     }
@@ -687,7 +859,9 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::hub::protocol::{HubCapabilities, HubRunState, SignedHubCommand, noise_accept_node};
+    use crate::hub::protocol::{
+        HUB_FRAME_MAX_BYTES, HubCapabilities, HubRunState, SignedHubCommand, noise_accept_node,
+    };
 
     fn sample_registration(session_id: &str) -> HubSessionRegistration {
         HubSessionRegistration {
@@ -1052,24 +1226,19 @@ mod tests {
     #[test]
     fn concurrent_send_event_allocates_contiguous_ordered_sequences() {
         const THREADS: usize = 8;
-        const PER_THREAD: usize = 100;
+        // Total stays within HUB_REPLAY_CAPACITY so no event is evicted.
+        const PER_THREAD: usize = HUB_REPLAY_CAPACITY / THREADS;
 
-        let shared = Arc::new(SharedClientState {
-            status: Mutex::new(HubConnectionStatus::Connecting),
-            registration: Mutex::new(sample_registration("sess-concurrent")),
-            producer_epoch: generate_hub_epoch(),
-            next_seq: Mutex::new(1),
-        });
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(SharedClientState::new(sample_registration(
+            "sess-concurrent",
+        )));
         let mut handles = Vec::new();
         for thread in 0..THREADS {
             let shared = Arc::clone(&shared);
-            let tx = tx.clone();
             handles.push(std::thread::spawn(move || {
                 for i in 0..PER_THREAD {
                     assert!(enqueue_event(
                         &shared,
-                        &tx,
                         HubEvent::TextDelta {
                             text: format!("t{thread}-{i}"),
                         }
@@ -1077,18 +1246,18 @@ mod tests {
                 }
             }));
         }
-        drop(tx);
         for handle in handles {
             handle.join().expect("sender thread");
         }
 
-        let mut uploads = Vec::new();
-        while let Ok(msg) = rx.try_recv() {
-            match msg {
-                OutboundMsg::Event(upload) => uploads.push(upload),
-                OutboundMsg::Register(_) => panic!("unexpected register message"),
-            }
-        }
+        let uploads: Vec<HubEventUpload> = shared
+            .outbox
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .map(|pending| pending.upload.clone())
+            .collect();
         let total = THREADS * PER_THREAD;
         assert_eq!(uploads.len(), total);
         let seqs: Vec<u64> = uploads.iter().map(|upload| upload.seq).collect();
@@ -1110,6 +1279,10 @@ mod tests {
         texts.dedup();
         assert_eq!(texts.len(), total);
         assert_eq!(*shared.next_seq.lock().unwrap(), total as u64 + 1);
+        let metrics = shared.metrics();
+        assert_eq!(metrics.queued, total as u64);
+        assert_eq!(metrics.dropped, 0);
+        assert_eq!(metrics.outbox_events, total);
     }
 
     #[tokio::test]
@@ -1132,14 +1305,15 @@ mod tests {
         })
         .await
         .expect("invalid registration should be reported without connecting");
+        assert_eq!(handle.metrics().reconnect_attempts, 1);
     }
 
     #[tokio::test]
     async fn draining_queued_ack_envelopes_resolves_flush_waiters_immediately() {
-        let (tx, mut rx) = mpsc::unbounded_channel::<AckEnvelope>();
+        let (tx, mut rx) = mpsc::channel::<AckEnvelope>(8);
         let (flush1_tx, flush1_rx) = oneshot::channel();
         let (flush2_tx, flush2_rx) = oneshot::channel();
-        tx.send(AckEnvelope {
+        tx.try_send(AckEnvelope {
             frame: HubFrame::CommandAck {
                 request_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
                 ok: true,
@@ -1148,7 +1322,7 @@ mod tests {
             flushed: Some(flush1_tx),
         })
         .unwrap();
-        tx.send(AckEnvelope {
+        tx.try_send(AckEnvelope {
             frame: HubFrame::CommandAck {
                 request_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
                 ok: false,
@@ -1170,7 +1344,7 @@ mod tests {
         drop(rx);
         let (flush3_tx, _flush3_rx) = oneshot::channel();
         assert!(
-            tx.send(AckEnvelope {
+            tx.try_send(AckEnvelope {
                 frame: HubFrame::CommandAck {
                     request_id: "cccccccccccccccccccccccccccccccc".to_string(),
                     ok: true,
@@ -1257,5 +1431,611 @@ mod tests {
         })
         .await
         .expect("config fingerprint mismatch should be refused");
+    }
+
+    #[test]
+    fn outbox_bounds_event_count_and_bytes_and_counts_drops() {
+        let shared = SharedClientState::new(sample_registration("sess-cap"));
+        let total = HUB_REPLAY_CAPACITY + 24;
+        for i in 0..total {
+            assert!(enqueue_event(
+                &shared,
+                HubEvent::TextDelta {
+                    text: format!("small-{i}"),
+                }
+            ));
+        }
+        let metrics = shared.metrics();
+        assert_eq!(metrics.queued, total as u64);
+        assert_eq!(metrics.dropped, (total - HUB_REPLAY_CAPACITY) as u64);
+        assert_eq!(metrics.outbox_events, HUB_REPLAY_CAPACITY);
+        {
+            let outbox = shared.outbox.lock().unwrap();
+            let seqs: Vec<u64> = outbox
+                .events
+                .iter()
+                .map(|pending| pending.upload.seq)
+                .collect();
+            let first_retained = (total - HUB_REPLAY_CAPACITY + 1) as u64;
+            assert_eq!(
+                seqs,
+                (first_retained..=total as u64).collect::<Vec<_>>(),
+                "oldest events must be evicted from the front"
+            );
+            let sum: usize = outbox.events.iter().map(|pending| pending.bytes).sum();
+            assert_eq!(outbox.total_bytes, sum);
+        }
+
+        // Control characters expand sixfold under JSON escaping, so the byte cap
+        // triggers well before the 256-event count cap.
+        let shared = SharedClientState::new(sample_registration("sess-byte-cap"));
+        let big_text = "\u{0001}".repeat(8 * 1024);
+        let total = 120;
+        for _ in 0..total {
+            assert!(enqueue_event(
+                &shared,
+                HubEvent::TextDelta {
+                    text: big_text.clone(),
+                }
+            ));
+        }
+        let metrics = shared.metrics();
+        assert_eq!(metrics.queued, total as u64);
+        assert_eq!(metrics.truncated, 0, "8 KiB text is under the text cap");
+        assert!(
+            metrics.outbox_events < total,
+            "byte cap must evict below the event count cap"
+        );
+        assert!(metrics.outbox_events <= HUB_REPLAY_CAPACITY);
+        assert_eq!(metrics.dropped, (total - metrics.outbox_events) as u64);
+        assert!(
+            metrics.outbox_bytes <= HUB_REPLAY_MAX_BYTES,
+            "outbox bytes {} exceed cap",
+            metrics.outbox_bytes
+        );
+        let outbox = shared.outbox.lock().unwrap();
+        let sum: usize = outbox.events.iter().map(|pending| pending.bytes).sum();
+        assert_eq!(outbox.total_bytes, sum);
+    }
+
+    #[tokio::test]
+    async fn events_queued_during_reconnect_backoff_arrive_after_connect() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            let HubFrame::Event(first) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            else {
+                panic!("expected first Event");
+            };
+            assert_eq!(first.seq, 1);
+            // Drop the link abruptly so the client reconnects and replays.
+            drop(stream);
+
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            let HubFrame::Event(replayed) =
+                stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            else {
+                panic!("expected replayed Event");
+            };
+            let HubFrame::Event(during_backoff) =
+                stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            else {
+                panic!("expected backoff Event");
+            };
+            (replayed, during_backoff)
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-replay"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        handle.send_event(HubEvent::TextDelta {
+            text: "before-disconnect".to_string(),
+        });
+
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("client should enter reconnect backoff");
+        handle.send_event(HubEvent::TextDelta {
+            text: "during-backoff".to_string(),
+        });
+
+        let (replayed, during_backoff) = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("second connection within timeout")
+            .expect("server task");
+        assert_eq!(replayed.seq, 1);
+        assert_eq!(
+            replayed.event,
+            HubEvent::TextDelta {
+                text: "before-disconnect".to_string()
+            }
+        );
+        assert_eq!(during_backoff.seq, 2);
+        assert_eq!(
+            during_backoff.event,
+            HubEvent::TextDelta {
+                text: "during-backoff".to_string()
+            }
+        );
+        let metrics = handle.metrics();
+        assert!(metrics.reconnect_attempts >= 1);
+        assert!(metrics.outbox_events >= 2);
+    }
+
+    #[tokio::test]
+    async fn oversized_tool_end_is_truncated_once_and_connect_succeeds() {
+        use crate::hub::protocol::HUB_EVENT_TEXT_MAX_BYTES;
+
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            else {
+                panic!("expected Event frame");
+            };
+            upload
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-tool-end"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        handle.send_event(HubEvent::ToolEnd {
+            id: "tool-1".to_string(),
+            name: "shell".to_string(),
+            result: "z".repeat(HUB_EVENT_TEXT_MAX_BYTES * 8),
+            ok: true,
+        });
+
+        let upload = timeout(Duration::from_secs(5), server)
+            .await
+            .expect("bounded ToolEnd delivered")
+            .expect("server task");
+        assert!(upload.truncated);
+        let HubEvent::ToolEnd { result, .. } = upload.event else {
+            panic!("expected ToolEnd");
+        };
+        assert_eq!(result.len(), HUB_EVENT_TEXT_MAX_BYTES);
+        assert!(result.ends_with("…[truncated]"));
+        let metrics = handle.metrics();
+        assert_eq!(metrics.truncated, 1);
+        assert_eq!(metrics.reconnect_attempts, 0);
+        assert_eq!(handle.status(), HubConnectionStatus::Connected);
+    }
+
+    #[tokio::test]
+    async fn poison_replay_event_is_skipped_while_later_events_deliver() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            drop(stream);
+
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            else {
+                panic!("expected later Event after poison skip");
+            };
+            upload
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-poison"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("client should enter reconnect backoff after first drop");
+
+        // Inject a replay-only poison event whose wire frame exceeds the frame
+        // cap, bypassing client-side bounding just like a persisted bad record.
+        let poison_seq = {
+            let mut next_seq = handle.shared.next_seq.lock().unwrap();
+            let seq = *next_seq;
+            *next_seq = seq + 1;
+            let upload = HubEventUpload {
+                seq,
+                ts: unix_now_secs(),
+                session_id: "sess-poison".to_string(),
+                producer_epoch: handle.shared.producer_epoch.clone(),
+                event: HubEvent::TextDelta {
+                    text: "p".repeat(HUB_FRAME_MAX_BYTES + 1024),
+                },
+                truncated: false,
+            };
+            let bytes = serde_json::to_vec(&upload).unwrap().len();
+            let mut outbox = handle.shared.outbox.lock().unwrap();
+            outbox.events.push_back(PendingHubEvent { upload, bytes });
+            outbox.total_bytes += bytes;
+            seq
+        };
+        assert_eq!(poison_seq, 1);
+        handle.send_event(HubEvent::TextDelta {
+            text: "after-poison".to_string(),
+        });
+
+        let upload = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("reconnect and delivery within timeout")
+            .expect("server task");
+        assert_eq!(upload.seq, 2);
+        assert_eq!(
+            upload.event,
+            HubEvent::TextDelta {
+                text: "after-poison".to_string()
+            }
+        );
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if handle.metrics().poison_skipped == 1 {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("poison skip counted");
+        let metrics = handle.metrics();
+        assert_eq!(metrics.poison_skipped, 1);
+        assert_eq!(metrics.outbox_events, 1, "poison event is removed");
+        assert_eq!(metrics.reconnect_attempts, 1);
+        assert_eq!(handle.status(), HubConnectionStatus::Connected);
+    }
+
+    #[tokio::test]
+    async fn full_command_queue_acknowledges_failure_instead_of_buffering() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let total = HUB_CLIENT_COMMAND_QUEUE_CAPACITY + 1;
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            for i in 0..total {
+                let cmd = SignedHubCommand::new_signed(
+                    &hub_key,
+                    format!("{:032x}", i + 1),
+                    unix_now_secs(),
+                    "sess-queue",
+                    HubCommand::Cancel,
+                );
+                stream
+                    .write_frame(&HubFrame::Command(cmd), Duration::from_secs(5))
+                    .await
+                    .unwrap();
+            }
+            stream.read_frame(Duration::from_secs(5)).await.unwrap()
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-queue"));
+        let frame = timeout(Duration::from_secs(5), server)
+            .await
+            .expect("queue-full ack within timeout")
+            .expect("server task");
+        assert_eq!(
+            frame,
+            HubFrame::CommandAck {
+                request_id: format!("{:032x}", total),
+                ok: false,
+                error: Some("session command queue is full".to_string()),
+            }
+        );
+        drop(handle);
+    }
+
+    #[tokio::test]
+    async fn full_ack_queue_drops_acks_without_blocking_or_panicking() {
+        let (tx, mut rx) = mpsc::channel::<AckEnvelope>(HUB_CLIENT_ACK_QUEUE_CAPACITY);
+        for i in 0..HUB_CLIENT_ACK_QUEUE_CAPACITY {
+            tx.try_send(AckEnvelope {
+                frame: HubFrame::CommandAck {
+                    request_id: format!("{:032x}", i),
+                    ok: true,
+                    error: None,
+                },
+                flushed: None,
+            })
+            .unwrap();
+        }
+        let make_cmd = |request_id: String| VerifiedHubCommand {
+            request_id,
+            ts: 0,
+            session_id: "sess-ack-overflow".to_string(),
+            command: HubCommand::Cancel,
+            ack: Some(tx.clone()),
+        };
+
+        let cmd = make_cmd("a".repeat(32));
+        cmd.ack(true, None);
+        assert_eq!(rx.len(), HUB_CLIENT_ACK_QUEUE_CAPACITY);
+
+        let cmd = make_cmd("b".repeat(32));
+        timeout(Duration::from_millis(100), cmd.ack_flushed(true, None))
+            .await
+            .expect("ack_flushed resolves immediately when its ack is dropped");
+        assert_eq!(rx.len(), HUB_CLIENT_ACK_QUEUE_CAPACITY);
+
+        let cmd = make_cmd("c".repeat(32));
+        drop(cmd);
+        assert_eq!(rx.len(), HUB_CLIENT_ACK_QUEUE_CAPACITY);
+
+        let mut drained = 0;
+        while rx.try_recv().is_ok() {
+            drained += 1;
+        }
+        assert_eq!(drained, HUB_CLIENT_ACK_QUEUE_CAPACITY);
+    }
+
+    #[tokio::test]
+    async fn live_registration_update_is_sent_while_connected() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(initial) = initial else {
+                panic!("expected initial Register");
+            };
+            assert_eq!(initial.session_name, "demo");
+            let updated = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(updated) = updated else {
+                panic!("expected updated Register");
+            };
+            (initial, updated)
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-live-reg"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        let mut updated = sample_registration("sess-live-reg");
+        updated.session_name = "renamed".to_string();
+        updated.model = "gpt-5-mini".to_string();
+        updated.run_state = HubRunState::Running;
+        handle.update_registration(updated.clone());
+
+        let (initial, observed) = timeout(Duration::from_secs(5), server)
+            .await
+            .expect("registration update delivered")
+            .expect("server task");
+        assert_eq!(initial.session_id, "sess-live-reg");
+        assert_eq!(observed, updated);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn command_ack_interleaves_with_multi_event_outbox_flush() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        // Keep the server receive window small so the gated server blocks the
+        // client writer long before the 240-event outbox can be flushed.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4 * 1024).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(128).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let total = 240usize;
+        let (first_event_tx, first_event_rx) = oneshot::channel::<()>();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            let cmd = SignedHubCommand::new_signed(
+                &hub_key,
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                unix_now_secs(),
+                "sess-interleave",
+                HubCommand::Cancel,
+            );
+            stream
+                .write_frame(&HubFrame::Command(cmd), Duration::from_secs(5))
+                .await
+                .unwrap();
+
+            // Read exactly one event to prove flushing started, then pause the
+            // server until the test has queued the ack. With the tiny receive
+            // buffer the client cannot finish the burst while gated.
+            let first = stream.read_frame(Duration::from_secs(10)).await.unwrap();
+            assert!(
+                matches!(first, HubFrame::Event(_)),
+                "expected first Event frame, got {first:?}"
+            );
+            let mut events_seen = 1usize;
+            first_event_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+
+            let mut events_before_ack = None;
+            let mut ack_ok = None;
+            while events_seen < total || ack_ok.is_none() {
+                match stream.read_frame(Duration::from_secs(10)).await.unwrap() {
+                    HubFrame::Event(_) => {
+                        events_seen += 1;
+                    }
+                    HubFrame::CommandAck { ok, .. } => {
+                        events_before_ack = Some(events_seen);
+                        ack_ok = Some(ok);
+                    }
+                    other => panic!("unexpected frame {other:?}"),
+                }
+            }
+            (events_seen, events_before_ack, ack_ok)
+        });
+
+        let mut handle = HubClient::start(node_key, config, sample_registration("sess-interleave"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        let cmd = timeout(Duration::from_secs(5), handle.recv_command())
+            .await
+            .expect("command delivered")
+            .expect("command channel open");
+        assert_eq!(cmd.request_id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+        let text = "a".repeat(16 * 1024);
+        for _ in 0..total {
+            handle.send_event(HubEvent::TextDelta { text: text.clone() });
+        }
+        timeout(Duration::from_secs(5), first_event_rx)
+            .await
+            .expect("first event flushed")
+            .expect("first event signal");
+        cmd.ack(true, None);
+        release_tx.send(()).unwrap();
+
+        let (events_seen, events_before_ack, ack_ok) = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("multi-event flush completes within timeout")
+            .expect("server task");
+        assert_eq!(events_seen, total);
+        assert_eq!(ack_ok, Some(true));
+        let events_before_ack = events_before_ack.expect("ack observed");
+        assert!(
+            events_before_ack < total,
+            "ack must interleave before the final event, got {events_before_ack}/{total}"
+        );
     }
 }

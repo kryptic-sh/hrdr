@@ -23,7 +23,7 @@ use super::client::HUB_IO_DEADLINE;
 use super::protocol::{
     HubCapabilities, HubCommand, HubEvent, HubEventEnvelope, HubEventUpload, HubFrame, HubRunState,
     HubSessionRegistration, HubStreamControl, HubStreamCursor, SignedHubCommand, bound_hub_event,
-    generate_hub_epoch, noise_accept_node, read_hub_frame_unbounded, validate_hub_event_upload,
+    generate_hub_epoch, noise_accept_node, read_hub_frame, validate_hub_event_upload,
     validate_hub_registration, write_hub_frame,
 };
 use crate::messaging::identity::{InstallKey, NoiseKeypair, fingerprint_from_bytes, unix_now_secs};
@@ -51,6 +51,10 @@ pub const HUB_SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Maximum time an HTTP command endpoint waits for a node's `CommandAck`.
 pub const HUB_COMMAND_ACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default maximum silence between node frames before the hub marks the node
+/// offline and fails its pending command acknowledgements.
+pub const DEFAULT_HUB_NODE_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Maximum HTTP request header block size in bytes.
 const HUB_HTTP_HEADER_MAX_BYTES: usize = 16 * 1024;
@@ -120,6 +124,11 @@ pub struct HubServerConfig {
     /// control and can be observed on the network path). Rejected when combined
     /// with Tailscale auth.
     pub allow_insecure_http: bool,
+    /// Per-frame read idle timeout for node Noise connections. Heartbeats and
+    /// any other node frame reset the deadline; exceeding it marks the session
+    /// offline and fails pending command acknowledgements. Must be greater than
+    /// zero.
+    pub node_idle_timeout: Duration,
 }
 
 impl HubServerConfig {
@@ -137,6 +146,7 @@ impl HubServerConfig {
             http_auth,
             allowed_node_fingerprints: HashSet::new(),
             allow_insecure_http: false,
+            node_idle_timeout: DEFAULT_HUB_NODE_IDLE_TIMEOUT,
         }
     }
 
@@ -317,6 +327,7 @@ struct HubServerState {
     hub_noise_keypair: NoiseKeypair,
     http_auth: HubHttpAuth,
     allowed_node_fingerprints: HashSet<String>,
+    node_idle_timeout: Duration,
     sessions: Mutex<HashMap<String, HubSessionRecord>>,
     pending_acks: Mutex<HashMap<String, PendingAck>>,
     next_connection_id: AtomicU64,
@@ -550,6 +561,12 @@ impl HubServer {
             },
             HubHttpAuth::TailscaleAnyUser => HubHttpAuth::TailscaleAnyUser,
         };
+        if config.node_idle_timeout.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "hub node_idle_timeout must be greater than zero",
+            ));
+        }
         match &config.http_auth {
             HubHttpAuth::Bearer(tok) if tok.trim().is_empty() => {
                 return Err(io::Error::new(
@@ -606,6 +623,7 @@ impl HubServer {
             hub_noise_keypair,
             http_auth: config.http_auth,
             allowed_node_fingerprints: config.allowed_node_fingerprints,
+            node_idle_timeout: config.node_idle_timeout,
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -736,10 +754,14 @@ async fn handle_node_connection(
 
     let node_fingerprint = fingerprint_from_bytes(&remote_static);
     let connection_id = state.next_connection_id.fetch_add(1, Ordering::Relaxed);
+    let idle_timeout = state.node_idle_timeout;
     let (mut reader, mut writer) = noise_stream.into_split();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SignedHubCommand>();
 
     // Dedicated writer task so outbound commands never cancel in-flight reads.
+    // A write failure signals the read loop so a dead link breaks promptly
+    // instead of waiting for the idle timeout.
+    let (writer_failed_tx, mut writer_failed_rx) = oneshot::channel::<()>();
     let mut writer_shutdown = shutdown_rx.clone();
     let writer_guard = AbortTaskOnDrop(Some(tokio::spawn(async move {
         loop {
@@ -757,6 +779,7 @@ async fn handle_node_connection(
                         .await
                         .is_err()
                     {
+                        let _ = writer_failed_tx.send(());
                         break;
                     }
                 }
@@ -774,7 +797,8 @@ async fn handle_node_connection(
                 }
                 continue;
             }
-            res = read_hub_frame_unbounded(&mut reader) => match res {
+            _ = &mut writer_failed_rx => break,
+            res = read_hub_frame(&mut reader, idle_timeout) => match res {
                 Ok(frame) => frame,
                 Err(_) => break,
             },
@@ -1842,8 +1866,9 @@ mod tests {
     use super::*;
     use crate::hub::client::{HubClient, HubClientConfig, HubClientHandle, HubConnectionStatus};
     use crate::hub::protocol::{
-        HUB_PRODUCER_EPOCH_MAX_BYTES, HUB_PRODUCER_SEQ_MAX, HUB_REGISTRATION_CWD_MAX_BYTES,
-        HUB_REGISTRATION_SESSION_ID_MAX_BYTES, HubNoiseStream, noise_connect_to_hub,
+        HUB_FRAME_MAX_BYTES, HUB_PRODUCER_EPOCH_MAX_BYTES, HUB_PRODUCER_SEQ_MAX,
+        HUB_REGISTRATION_CWD_MAX_BYTES, HUB_REGISTRATION_SESSION_ID_MAX_BYTES, HubNoiseStream,
+        noise_connect_to_hub,
     };
 
     fn http_client() -> reqwest::Client {
@@ -2097,6 +2122,7 @@ mod tests {
             hub_noise_keypair: noise_keypair,
             http_auth: HubHttpAuth::Bearer("tok".to_string()),
             allowed_node_fingerprints: HashSet::new(),
+            node_idle_timeout: DEFAULT_HUB_NODE_IDLE_TIMEOUT,
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -4191,13 +4217,24 @@ console.log("hrdr-stream-core-tests: passed");
         drop(full);
 
         let total = HUB_SERVER_REPLAY_CAPACITY + 5;
+        // The node client keeps a bounded replay outbox, so pace the burst in
+        // chunks smaller than its capacity and use a run_state marker as a
+        // deterministic signal that the hub processed the whole chunk.
+        const CHUNK: usize = 100;
+        let markers = [HubRunState::Running, HubRunState::Idle];
         for i in 2..=total {
+            let chunk_end = (i - 1).is_multiple_of(CHUNK) || i == total;
+            let marker_state = if i == total {
+                HubRunState::WaitingAsk
+            } else {
+                markers[((i - 1).div_ceil(CHUNK) - 1) % markers.len()]
+            };
             // The final event flips run_state, giving the wait below an
             // unambiguous signal that all events (including the ones past the
             // saturated replay-ring count) were processed by the hub.
-            let event = if i == total {
+            let event = if chunk_end {
                 HubEvent::StatusUpdate {
-                    run_state: HubRunState::WaitingAsk,
+                    run_state: marker_state,
                     detail: None,
                 }
             } else {
@@ -4206,6 +4243,12 @@ console.log("hrdr-stream-core-tests: passed");
                 }
             };
             hub.node.send_event(event);
+            if chunk_end {
+                wait_for_sessions(&hub.http, &hub.base_url, &hub.token, |list| {
+                    list.len() == 1 && list[0].run_state == marker_state
+                })
+                .await;
+            }
         }
         wait_for_sessions(&hub.http, &hub.base_url, &hub.token, |list| {
             list.len() == 1
@@ -4662,6 +4705,7 @@ console.log("hrdr-stream-core-tests: passed");
             hub_noise_keypair: noise_keypair,
             http_auth: HubHttpAuth::Bearer("tok".to_string()),
             allowed_node_fingerprints: HashSet::new(),
+            node_idle_timeout: DEFAULT_HUB_NODE_IDLE_TIMEOUT,
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -5269,5 +5313,457 @@ console.log("hrdr-stream-core-tests: passed");
         assert_eq!(resp.status().as_u16(), 409);
         let body: Value = resp.json().await.expect("error json");
         assert_eq!(body["error"], "rejected by test");
+    }
+
+    #[tokio::test]
+    async fn hub_server_rejects_zero_node_idle_timeout() {
+        let mut cfg = HubServerConfig::new(
+            loopback_addr(),
+            loopback_addr(),
+            HubHttpAuth::Bearer("tok".to_string()),
+        );
+        cfg.node_idle_timeout = Duration::ZERO;
+        let err = match HubServer::start(InstallKey::generate(), cfg).await {
+            Ok(_) => panic!("zero node_idle_timeout must be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("node_idle_timeout"));
+    }
+
+    #[tokio::test]
+    async fn silent_node_expires_after_idle_timeout_and_commands_return_409() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let mut cfg = config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]);
+        cfg.node_idle_timeout = Duration::from_secs(1);
+        let server = HubServer::start(hub_key, cfg)
+            .await
+            .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        let hub_id = derive_hub_session_id(&fp, "sess-idle");
+
+        let mut raw = connect_raw_node(&server, &node_key).await;
+        write_frame(
+            &mut raw,
+            &HubFrame::Register(sample_registration("sess-idle")),
+        )
+        .await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
+        })
+        .await;
+
+        // Keep the TCP link open, deliver one command, then never ack and stay
+        // silent: the per-frame idle deadline must expire the node and fail the
+        // pending acknowledgement promptly with 409 (not the 10s ack timeout).
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_id}/prompt"),
+            &token,
+            Some(json!({ "text": "never acked", "steer": false })),
+        );
+        let delivered = timeout(
+            Duration::from_secs(5),
+            raw.read_frame(Duration::from_secs(5)),
+        )
+        .await
+        .expect("command delivered within timeout")
+        .expect("read command frame");
+        assert!(matches!(delivered, HubFrame::Command(_)));
+
+        let started = std::time::Instant::now();
+        let resp = timeout(Duration::from_secs(3), prompt_task)
+            .await
+            .expect("idle timeout must fail pending ack promptly")
+            .expect("prompt task");
+        assert_eq!(
+            resp.status().as_u16(),
+            409,
+            "idle-timeout pending ack failure must be 409"
+        );
+        let body: Value = resp.json().await.expect("error json");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("disconnected")),
+            "unexpected error body: {body}"
+        );
+        assert!(
+            started.elapsed() < HUB_COMMAND_ACK_TIMEOUT,
+            "idle-timeout pending ack failure must not wait for the ack timeout"
+        );
+
+        let offline = timeout(Duration::from_secs(3), async {
+            loop {
+                let list = fetch_sessions(&http, &base_url, &token).await;
+                if list
+                    .iter()
+                    .any(|summary| summary.hub_session_id == hub_id && !summary.connected)
+                {
+                    break list;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("silent node must expire after idle timeout");
+        let summary = offline
+            .into_iter()
+            .find(|summary| summary.hub_session_id == hub_id)
+            .expect("offline session summary");
+        assert_eq!(summary.run_state, HubRunState::Offline);
+
+        let started = std::time::Instant::now();
+        let resp = http
+            .post(format!("{base_url}/api/sessions/{hub_id}/prompt"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "hello", "steer": false }))
+            .send()
+            .await
+            .expect("POST prompt");
+        assert_eq!(resp.status().as_u16(), 409, "offline session must be 409");
+        let body: Value = resp.json().await.expect("error json");
+        assert_eq!(body["error"], "session is offline");
+        assert!(
+            started.elapsed() < HUB_COMMAND_ACK_TIMEOUT,
+            "offline command must not wait for the ack timeout"
+        );
+        drop(raw);
+        drop(server);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_prevents_node_idle_expiry() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let mut cfg = config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]);
+        cfg.node_idle_timeout = Duration::from_secs(1);
+        let server = HubServer::start(hub_key, cfg)
+            .await
+            .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        let hub_id = derive_hub_session_id(&fp, "sess-heartbeat");
+
+        let mut raw = connect_raw_node(&server, &node_key).await;
+        write_frame(
+            &mut raw,
+            &HubFrame::Register(sample_registration("sess-heartbeat")),
+        )
+        .await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
+        })
+        .await;
+
+        // Repeated heartbeats reset the per-frame idle deadline well past it.
+        for _ in 0..50 {
+            sleep(Duration::from_millis(25)).await;
+            write_frame(
+                &mut raw,
+                &HubFrame::Heartbeat {
+                    session_id: "sess-heartbeat".to_string(),
+                    run_state: HubRunState::Running,
+                    ts: unix_now_secs(),
+                },
+            )
+            .await;
+        }
+        let sessions = fetch_sessions(&http, &base_url, &token).await;
+        assert_eq!(sessions.len(), 1);
+        assert!(
+            sessions[0].connected,
+            "heartbeats must keep the session connected past the idle timeout"
+        );
+        assert_eq!(sessions[0].run_state, HubRunState::Running);
+
+        // Once heartbeats stop, the idle timeout still expires the node.
+        let offline = timeout(Duration::from_secs(3), async {
+            loop {
+                let list = fetch_sessions(&http, &base_url, &token).await;
+                if list
+                    .iter()
+                    .any(|summary| summary.hub_session_id == hub_id && !summary.connected)
+                {
+                    break list;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("node must expire after heartbeats stop");
+        assert_eq!(offline[0].run_state, HubRunState::Offline);
+    }
+
+    #[tokio::test]
+    async fn abrupt_disconnect_marks_offline_promptly_and_fails_pending_ack_with_409() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let mut cfg = config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]);
+        // Much longer than the test's promptness bound: disconnect detection
+        // must not wait for the idle timeout.
+        cfg.node_idle_timeout = Duration::from_secs(30);
+        let server = HubServer::start(hub_key, cfg)
+            .await
+            .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        let hub_id = derive_hub_session_id(&fp, "sess-abrupt");
+
+        let mut raw = connect_raw_node(&server, &node_key).await;
+        write_frame(
+            &mut raw,
+            &HubFrame::Register(sample_registration("sess-abrupt")),
+        )
+        .await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
+        })
+        .await;
+
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_id}/prompt"),
+            &token,
+            Some(json!({ "text": "never acked", "steer": false })),
+        );
+        let delivered = timeout(
+            Duration::from_secs(5),
+            raw.read_frame(Duration::from_secs(5)),
+        )
+        .await
+        .expect("command delivered within timeout")
+        .expect("read command frame");
+        assert!(
+            matches!(delivered, HubFrame::Command(_)),
+            "expected Command frame, got {delivered:?}"
+        );
+
+        let started = std::time::Instant::now();
+        drop(raw);
+        let resp = timeout(Duration::from_secs(2), prompt_task)
+            .await
+            .expect("pending ack must fail promptly on disconnect")
+            .expect("prompt task");
+        assert_eq!(resp.status().as_u16(), 409, "disconnect ack failure is 409");
+        let body: Value = resp.json().await.expect("error json");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("disconnected")),
+            "unexpected error body: {body}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "pending ack failure must not wait for the 30s idle timeout"
+        );
+
+        let offline = timeout(Duration::from_secs(2), async {
+            loop {
+                let list = fetch_sessions(&http, &base_url, &token).await;
+                if list
+                    .iter()
+                    .any(|summary| summary.hub_session_id == hub_id && !summary.connected)
+                {
+                    break list;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("abruptly disconnected node must go offline promptly");
+        assert_eq!(offline[0].run_state, HubRunState::Offline);
+    }
+
+    #[tokio::test]
+    async fn hub_writer_write_failure_breaks_connection_and_fails_pending_ack() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let hub_noise_keypair = hub_key.noise_keypair();
+        let hub_noise_public_b64 = hub_noise_keypair.public_key_b64();
+        let fp = node_fingerprint(&node_key);
+        let state = Arc::new(HubServerState {
+            install_key: hub_key,
+            hub_noise_keypair,
+            http_auth: HubHttpAuth::Bearer("tok".to_string()),
+            allowed_node_fingerprints: HashSet::from([fp.clone()]),
+            node_idle_timeout: Duration::from_secs(30),
+            sessions: Mutex::new(HashMap::new()),
+            pending_acks: Mutex::new(HashMap::new()),
+            next_connection_id: AtomicU64::new(1),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_state = Arc::clone(&state);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let conn_task = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let _ = sock.set_nodelay(true);
+            handle_node_connection(sock, accept_state, shutdown_rx).await;
+        });
+
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let hub_noise_pk = decode_noise_public_key(&hub_noise_public_b64).unwrap();
+        let mut raw = noise_connect_to_hub(
+            tcp,
+            &node_key.noise_keypair(),
+            &hub_noise_pk,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        write_frame(
+            &mut raw,
+            &HubFrame::Register(sample_registration("sess-write-fail")),
+        )
+        .await;
+        let hub_id = derive_hub_session_id(&fp, "sess-write-fail");
+        let (connection_id, cmd_tx) = timeout(Duration::from_secs(2), async {
+            loop {
+                let found = {
+                    let sessions = state.sessions.lock().unwrap();
+                    sessions.get(&hub_id).and_then(|record| {
+                        if record.connected {
+                            record
+                                .command_tx
+                                .clone()
+                                .map(|tx| (record.connection_id, tx))
+                        } else {
+                            None
+                        }
+                    })
+                };
+                if let Some(found) = found {
+                    break found;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("node registered");
+
+        let request_id = "dddddddddddddddddddddddddddddddd".to_string();
+        let (ack_tx, ack_rx) = oneshot::channel();
+        state.pending_acks.lock().unwrap().insert(
+            request_id.clone(),
+            PendingAck {
+                connection_id,
+                tx: ack_tx,
+            },
+        );
+        // A command that cannot be framed locally makes the writer task fail
+        // while the node's reader stays open and silent (no peer EOF).
+        let oversized = SignedHubCommand::new_signed(
+            &state.install_key,
+            request_id,
+            unix_now_secs(),
+            "sess-write-fail",
+            HubCommand::Prompt {
+                text: "x".repeat(HUB_FRAME_MAX_BYTES + 1024),
+            },
+        );
+        cmd_tx.send(oversized).unwrap();
+
+        let started = std::time::Instant::now();
+        let ack_result = timeout(Duration::from_secs(2), ack_rx)
+            .await
+            .expect("pending ack fails promptly on writer error");
+        assert!(
+            ack_result.is_err(),
+            "pending ack sender must be dropped when the writer fails"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "writer failure must break the link before the 30s idle timeout"
+        );
+        timeout(Duration::from_secs(2), async {
+            loop {
+                let offline = state
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .get(&hub_id)
+                    .is_some_and(|record| !record.connected);
+                if offline {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("writer failure must mark the session offline");
+        assert!(state.pending_acks.lock().unwrap().is_empty());
+        timeout(Duration::from_secs(2), conn_task)
+            .await
+            .expect("connection task exits after writer failure")
+            .expect("connection task result");
+        drop(raw);
+    }
+
+    #[tokio::test]
+    async fn live_unacked_command_times_out_with_504() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]),
+        )
+        .await
+        .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        let hub_id = derive_hub_session_id(&fp, "sess-unacked");
+
+        let mut raw = connect_raw_node(&server, &node_key).await;
+        write_frame(
+            &mut raw,
+            &HubFrame::Register(sample_registration("sess-unacked")),
+        )
+        .await;
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
+        })
+        .await;
+
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_id}/prompt"),
+            &token,
+            Some(json!({ "text": "no ack coming", "steer": false })),
+        );
+        let delivered = timeout(
+            Duration::from_secs(5),
+            raw.read_frame(Duration::from_secs(5)),
+        )
+        .await
+        .expect("command delivered within timeout")
+        .expect("read command frame");
+        assert!(matches!(delivered, HubFrame::Command(_)));
+
+        let resp = timeout(
+            HUB_COMMAND_ACK_TIMEOUT + Duration::from_secs(5),
+            prompt_task,
+        )
+        .await
+        .expect("live unacked command must time out")
+        .expect("prompt task");
+        assert_eq!(resp.status().as_u16(), 504);
+        let body: Value = resp.json().await.expect("error json");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("timed out")),
+            "unexpected error body: {body}"
+        );
     }
 }
