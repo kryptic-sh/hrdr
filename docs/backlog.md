@@ -48,6 +48,41 @@ tagged on `d6eedc2`):
    - **Terminal migration to `ttyr 0.3`**
      ([details](#terminal-migration-to-ttyr--requested-2026-12-11)).
 
+## Hub PWA and remote-control gaps — 2026-12-20
+
+- **No real browser/headless DOM E2E for the hub PWA.** Test coverage is Node
+  execution of the stream-core and auth/offline helper harnesses (plain Node
+  stdin), Node `vm` execution of the service worker and the PWA
+  main-script/fake-DOM runtime harness, Rust HTTP route/header tests, and static
+  marker checks. No headless browser drives the DOM, service-worker
+  registration, or offline UI against a running hub; adding Playwright or
+  another browser automation stack needs an explicit new-dependency decision.
+- **Session list polling lag and no push list stream.** The PWA polls
+  `/api/sessions` every 4 seconds; there is no hub push stream for the session
+  list, so additions, metadata changes, and online/offline transitions can lag
+  by up to the poll interval (live run state is pushed only over per-session SSE
+  streams).
+- **Offline cold selection has no history.** Hub replay is memory-only. A cold
+  PWA opened offline, or a session selected while offline with no preserved
+  transcript, shows no historical events until the hub reconnects and SSE replay
+  arrives; there is no durable transcript/history endpoint.
+- **Hub stream endpoint for offline non-PWA clients is unchanged.** Unknown
+  session IDs return 404, command endpoints for offline sessions return 409
+  `"session is offline"`, and an already-open SSE stream stays open with no
+  offline-transition signal because `StatusUpdate` is never emitted. Only the
+  embedded PWA preserves the selected session and cursor across offline periods;
+  other API/SSE clients must implement their own retry/cursor handling.
+- **Hub restart or `Reset` may append duplicate historical events.** A hub
+  restart starts a new `stream_epoch` and triggers `Reset` plus full replay; the
+  PWA clears its cursor and renders the replay, so events already shown before
+  the restart can appear again until a transcript-boundary/deduplication policy
+  exists for resets.
+- **Tailscale sign-out cannot revoke hub identity.** In Tailscale mode the PWA
+  deliberately shows no bearer form or Sign out button: Tailscale manages
+  logout, and the hub trusts the `Tailscale-User-Login` header, so the PWA
+  cannot revoke or switch the hub-side identity (loopback header spoofing
+  remains a deployment concern).
+
 ---
 
 ## Superseded 2026-12-14 — moving the publishing secrets off the org

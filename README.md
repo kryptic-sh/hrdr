@@ -1180,6 +1180,33 @@ is refused with `400 Bad Request` on `/api/...` routes and must not be used; the
 embedded PWA streams SSE with a header-authenticated `fetch` request so the
 token stays out of URLs.
 
+`GET /api/auth` is public, unauthenticated mode metadata: it returns only
+`{"mode":"bearer"}` or `{"mode":"tailscale"}` with `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`, and never exposes the bearer token or allowed
+Tailscale user. The PWA fetches it before loading sessions: bearer mode shows
+the token form and a local Sign out button (which only clears the token stored
+in `sessionStorage` — it cannot revoke hub-side or Tailscale identity), while
+Tailscale mode on a 401 shows no bearer form or fake sign-out and offers Retry
+with instructions to use `tailscale serve` or a trusted local proxy and sign out
+through Tailscale. Session headers are built by a pure helper that only sends
+`Authorization: Bearer` in bearer mode with a non-empty token.
+
+The web manifest advertises `/icon-192.png` and `/icon-512.png` (`any maskable`
+PNG icons served unauthenticated with `Cache-Control: no-cache` and `nosniff`),
+and `pwa.html` links both as favicon and apple-touch-icon. The embedded `/sw.js`
+service worker is served unauthenticated as `text/javascript; charset=utf-8`
+with `Cache-Control: no-cache`, `nosniff`, and `Service-Worker-Allowed: /`; the
+PWA registers it with scope `/` and `updateViaCache: "none"` on secure contexts
+(HTTPS or localhost), and a failed registration is logged without blocking boot.
+The worker precaches only the static shell (`/`, `/index.html`,
+`/manifest.webmanifest`, and both icons), cleans up old `hrdr-hub-shell-*`
+caches, and serves allowed shell requests network-first with an offline cache
+fallback. It strips query strings from cache keys, caches only successful
+same-origin basic non-opaque responses (never 401/404/5xx/opaque), and bypasses
+`/api/*`, `/sw.js`, SSE, POST, cross-origin, and any request carrying
+`Authorization` or `Tailscale-User-Login` headers. The PWA CSP is
+`default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`.
+
 Hub protocol v3: nodes and hubs speak `HUB_PROTOCOL_VERSION = 3`, the Noise IK
 prologue `hrdr-hub-v3`, and the Ed25519 command signing domain
 `hrdr-hub-command-v3`; v2 nodes and hubs are incompatible. Each node handle
@@ -1284,6 +1311,25 @@ with retained events, `Gap`, or `Reset`. The embedded PWA stores the per-session
 transcript reset, sends `Last-Event-ID` on reconnect, deduplicates on
 `(stream_epoch, seq)`, and renders visible gap/reset notices while continuing to
 consume replay.
+
+The PWA preserves the selected session across polling: an offline selected
+session stops its stream, shows an `Offline` badge with a persistent notice, and
+keeps both the transcript and the `Last-Event-ID` cursor so it resumes on the
+same session when the session reconnects. Selection falls back only when the
+selected session disappears from `/api/sessions` (first online session, else
+first session, else none), which resets the transcript/cursor and clears stale
+selection state; watching a session transition to offline updates the header and
+list immediately and disables prompt/send, hiding Cancel even for a stale
+`running` state. Stream HTTP 401 refreshes `/api/auth` and opens the
+mode-appropriate auth UI; 404 and other fatal 4xx responses (except 408/429)
+stop retrying, while 408/429/5xx/network failures keep bounded backoff with the
+stable-live reset unchanged. Browser `offline` stops the stream and shows an
+offline notice; `online` refreshes sessions so the selection restarts with its
+cursor, and polling does not restart a stream while `navigator.onLine` is false.
+Prompt and cancel are rejected locally with a toast while the selected session
+is offline (server-side handling is unchanged). The session list is polled every
+4 seconds (`/api/sessions`); there is no push stream for the list, and an
+offline cold selection has no history until the hub reconnects.
 
 Hub replay is **memory-only**: the hub retains the most recent `500` events and
 at most `8 MiB` of cached serialized JSON per session in its replay ring

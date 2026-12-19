@@ -102,6 +102,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   handling (`--token-file`, `$HRDR_HUB_TOKEN`, one-time generated tokens,
   `--print-node` pairing), a systemd unit, a Docker/container example, and hub
   logging and configuration scope. (`README.md`).
+- **Public hub auth mode metadata and PWA auth UX.** `GET /api/auth` is an
+  unauthenticated route returning only `{"mode":"bearer"}` or
+  `{"mode":"tailscale"}` with `Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff`, and JSON content type; it never exposes the
+  bearer token or allowed Tailscale user, and query-string tokens still fail
+  with mode-appropriate 400 guidance. The embedded PWA fetches `/api/auth`
+  before loading sessions, shows a Tailscale-specific 401/retry state with no
+  bearer form or fake sign-out, hides Sign out outside bearer mode, clears any
+  stored bearer token when Tailscale mode is detected, and builds auth headers
+  with a pure helper that only sends `Authorization: Bearer` for a non-empty
+  bearer token. (`crates/hrdr-agent`).
+- **Embedded PWA icons, static-shell service worker, and strict CSP.** The hub
+  embeds 192x192 and 512x512 maskable PNG icons at `/icon-192.png` and
+  `/icon-512.png` (unauthenticated GET, `image/png`, `no-cache`, `nosniff`) and
+  advertises them in `manifest.webmanifest`; `pwa.html` links them as favicon
+  and apple-touch-icon. It also serves `/sw.js`
+  (`text/javascript; charset=utf-8`, `no-cache`, `nosniff`,
+  `Service-Worker-Allowed: /`) and registers it with scope `/` and
+  `updateViaCache: "none"` on secure contexts. The service worker precaches only
+  the static shell, cleans up old `hrdr-hub-shell-*` caches, serves allowed
+  shell assets network-first with an offline fallback, strips query strings from
+  cache keys, caches only successful same-origin basic non-opaque responses
+  (never 401/404/5xx/opaque), and bypasses `/api/*`, `/sw.js`, SSE, POST,
+  cross-origin, and auth-header requests. The PWA CSP adds `img-src 'self'`,
+  `manifest-src 'self'`, `worker-src 'self'`, `object-src 'none'`,
+  `base-uri 'none'`, and `frame-ancestors 'none'`. (`crates/hrdr-agent`).
+- **PWA offline selected-session preservation and cursor resume.** The embedded
+  PWA keeps a selected session across polling and offline periods: an offline
+  selection stops its stream, shows an `Offline` badge and persistent notice,
+  and preserves the transcript plus `Last-Event-ID` cursor so reconnecting
+  resumes the same session; browser `offline`/`online` events stop and restart
+  the stream with that cursor (polling does not restart while `navigator.onLine`
+  is false). Prompt and cancel are rejected locally with a toast while the
+  selection is offline, status events sync selection immediately, and ask-reply
+  semantics are unchanged. (`crates/hrdr-agent`).
 
 ### Changed
 
@@ -313,6 +348,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   turn-launching slash commands do not take pending attachments; and guardrail
   approvals are handled as validated ask prompts rather than the unreachable
   approval API. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **PWA stream failures and selection fallback reset cleanly.** The embedded PWA
+  classifies stream HTTP failures with a pure `streamHttpAction` helper: 401
+  refreshes `/api/auth` and opens the mode-appropriate auth UI, 404 stops
+  retrying and refreshes session selection, other fatal 4xx responses (except
+  408/429) stop the stream with a toast, and 408/429/5xx/network failures keep
+  the existing bounded backoff and stable-live reset. Session selection now goes
+  through `planSelection`: an existing selection is preserved even when offline,
+  fallback happens only when it disappears from `/api/sessions` (first online,
+  else first, else clear), switching/fallback resets the transcript and stream
+  cursor, stale `running` state on an offline session disables prompt/send and
+  hides Cancel, and `applySessions`/status events sync selection through
+  `syncSelectedSession` instead of inline fallback logic. (`crates/hrdr-agent`).
 
 ## [0.31.0] - 2026-12-18
 

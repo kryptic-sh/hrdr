@@ -102,9 +102,17 @@ const HUB_PWA_HTML: &str = include_str!("pwa.html");
 /// Embedded PWA web app manifest served at `GET /manifest.webmanifest`.
 const HUB_WEBMANIFEST_JSON: &str = include_str!("manifest.webmanifest");
 
+/// Embedded 192x192 PWA maskable icon served at `GET /icon-192.png`.
+const HUB_ICON_192_PNG: &[u8] = include_bytes!("icons/icon-192.png");
+
+/// Embedded 512x512 PWA maskable icon served at `GET /icon-512.png`.
+const HUB_ICON_512_PNG: &[u8] = include_bytes!("icons/icon-512.png");
+
+/// Embedded static-shell service worker served at `GET /sw.js`.
+const HUB_SW_JS: &str = include_str!("sw.js");
+
 /// Strict Content-Security-Policy for the embedded PWA (zero external origins).
-const HUB_PWA_CSP: &str =
-    "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'";
+const HUB_PWA_CSP: &str = "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 /// Client authentication mode for the hub's HTTP/SSE API.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +130,15 @@ pub enum HubHttpAuth {
     /// processes can forge `Tailscale-User-Login`, and every tailnet login can
     /// control sessions.
     TailscaleAnyUser,
+}
+
+impl HubHttpAuth {
+    fn mode_name(&self) -> &'static str {
+        match self {
+            HubHttpAuth::Bearer(_) => "bearer",
+            HubHttpAuth::Tailscale { .. } | HubHttpAuth::TailscaleAnyUser => "tailscale",
+        }
+    }
 }
 
 /// Configuration for starting a [`HubServer`].
@@ -1459,8 +1476,12 @@ struct AskReplyRequest {
 }
 
 enum Route {
+    Auth,
     PwaIndex,
     PwaManifest,
+    PwaIcon192,
+    PwaIcon512,
+    ServiceWorker,
     Health,
     Sessions,
     SessionStream {
@@ -1484,6 +1505,18 @@ fn match_route(path: &str) -> Result<Option<Route>, ()> {
     }
     if path == "/manifest.webmanifest" {
         return Ok(Some(Route::PwaManifest));
+    }
+    if path == "/icon-192.png" {
+        return Ok(Some(Route::PwaIcon192));
+    }
+    if path == "/icon-512.png" {
+        return Ok(Some(Route::PwaIcon512));
+    }
+    if path == "/sw.js" {
+        return Ok(Some(Route::ServiceWorker));
+    }
+    if path == "/api/auth" {
+        return Ok(Some(Route::Auth));
     }
     if path == "/api/health" {
         return Ok(Some(Route::Health));
@@ -1780,10 +1813,37 @@ async fn handle_http_connection(
         }
     };
 
-    // Static PWA shell, webmanifest, and `/api/health` are intentionally
-    // unauthenticated (no secrets or session data); all `/api/*` data endpoints
-    // remain strictly authenticated below.
+    // Static PWA shell, icons, service worker, webmanifest, public auth-mode
+    // metadata, and `/api/health` are intentionally unauthenticated (no secrets
+    // or session data); all `/api/*` data endpoints remain strictly
+    // authenticated below.
     match route {
+        Route::Auth => {
+            if method != "GET" {
+                send_json_error(
+                    &mut stream,
+                    &mut access,
+                    405,
+                    "Method Not Allowed",
+                    "method not allowed",
+                )
+                .await?;
+                return Ok(());
+            }
+            let body = json!({ "mode": state.http_auth.mode_name() }).to_string();
+            send_static_response(
+                &mut stream,
+                &mut access,
+                "application/json",
+                &[
+                    ("Cache-Control", "no-store"),
+                    ("X-Content-Type-Options", "nosniff"),
+                ],
+                body.as_bytes(),
+            )
+            .await?;
+            return Ok(());
+        }
         Route::PwaIndex => {
             if method != "GET" {
                 send_json_error(
@@ -1835,6 +1895,62 @@ async fn handle_http_connection(
             .await?;
             return Ok(());
         }
+        Route::PwaIcon192 | Route::PwaIcon512 => {
+            if method != "GET" {
+                send_json_error(
+                    &mut stream,
+                    &mut access,
+                    405,
+                    "Method Not Allowed",
+                    "method not allowed",
+                )
+                .await?;
+                return Ok(());
+            }
+            let body = if matches!(route, Route::PwaIcon192) {
+                HUB_ICON_192_PNG
+            } else {
+                HUB_ICON_512_PNG
+            };
+            send_static_response(
+                &mut stream,
+                &mut access,
+                "image/png",
+                &[
+                    ("X-Content-Type-Options", "nosniff"),
+                    ("Cache-Control", "no-cache"),
+                ],
+                body,
+            )
+            .await?;
+            return Ok(());
+        }
+        Route::ServiceWorker => {
+            if method != "GET" {
+                send_json_error(
+                    &mut stream,
+                    &mut access,
+                    405,
+                    "Method Not Allowed",
+                    "method not allowed",
+                )
+                .await?;
+                return Ok(());
+            }
+            send_static_response(
+                &mut stream,
+                &mut access,
+                "text/javascript; charset=utf-8",
+                &[
+                    ("Cache-Control", "no-cache"),
+                    ("X-Content-Type-Options", "nosniff"),
+                    ("Service-Worker-Allowed", "/"),
+                ],
+                HUB_SW_JS.as_bytes(),
+            )
+            .await?;
+            return Ok(());
+        }
         Route::Health => {
             if method != "GET" {
                 send_json_error(
@@ -1866,8 +1982,12 @@ async fn handle_http_connection(
     }
 
     let expected_method = match route {
-        Route::PwaIndex
+        Route::Auth
+        | Route::PwaIndex
         | Route::PwaManifest
+        | Route::PwaIcon192
+        | Route::PwaIcon512
+        | Route::ServiceWorker
         | Route::Health
         | Route::Sessions
         | Route::SessionStream { .. } => "GET",
@@ -1940,7 +2060,13 @@ async fn handle_http_connection(
     };
 
     match route {
-        Route::PwaIndex | Route::PwaManifest | Route::Health => unreachable!("handled above"),
+        Route::Auth
+        | Route::PwaIndex
+        | Route::PwaManifest
+        | Route::PwaIcon192
+        | Route::PwaIcon512
+        | Route::ServiceWorker
+        | Route::Health => unreachable!("handled above"),
         Route::Sessions => {
             let summaries = state.list_sessions();
             let value = serde_json::to_value(&summaries)
@@ -4185,6 +4311,313 @@ mod tests {
         assert_eq!(post_root.status().as_u16(), 405);
     }
 
+    #[tokio::test]
+    async fn hub_http_auth_exposes_mode_metadata_without_secrets() {
+        let token = generate_hub_bearer_token();
+        let bearer_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer(token.clone()),
+            ),
+        )
+        .await
+        .expect("start bearer hub");
+        let http = http_client();
+
+        let bearer_base = format!("http://{}", bearer_hub.http_addr());
+        let resp = http
+            .get(format!("{bearer_base}/api/auth"))
+            .send()
+            .await
+            .expect("GET bearer /api/auth");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.starts_with("application/json")),
+            "expected JSON content-type"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let body = resp.text().await.expect("bearer /api/auth body");
+        assert!(!body.contains(&token), "auth metadata must not leak token");
+        let json: Value = serde_json::from_str(&body).expect("auth metadata JSON");
+        assert_eq!(json, json!({ "mode": "bearer" }));
+
+        let sessions_without_auth = http
+            .get(format!("{bearer_base}/api/sessions"))
+            .send()
+            .await
+            .expect("GET /api/sessions without auth");
+        assert_eq!(sessions_without_auth.status().as_u16(), 401);
+
+        let query_auth = http
+            .get(format!("{bearer_base}/api/auth?token={token}"))
+            .send()
+            .await
+            .expect("GET /api/auth?token=");
+        assert_eq!(query_auth.status().as_u16(), 400);
+        let query_body = query_auth.text().await.expect("query auth body");
+        assert!(
+            query_body.contains("Authorization: Bearer"),
+            "bearer query-token error must name its auth mode: {query_body}"
+        );
+
+        let post_auth = http
+            .post(format!("{bearer_base}/api/auth"))
+            .send()
+            .await
+            .expect("POST /api/auth");
+        assert_eq!(post_auth.status().as_u16(), 405);
+
+        let allowed_user = "alice-secret@example.com".to_string();
+        let tailscale_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Tailscale {
+                    allowed_user: allowed_user.clone(),
+                },
+            ),
+        )
+        .await
+        .expect("start tailscale hub");
+        let tailscale_base = format!("http://{}", tailscale_hub.http_addr());
+        let resp = http
+            .get(format!("{tailscale_base}/api/auth"))
+            .send()
+            .await
+            .expect("GET tailscale /api/auth");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let body = resp.text().await.expect("tailscale /api/auth body");
+        assert!(
+            !body.contains(&allowed_user) && !body.contains("alice-secret"),
+            "auth metadata must not leak allowed_user"
+        );
+        let json: Value = serde_json::from_str(&body).expect("tailscale auth metadata JSON");
+        assert_eq!(json, json!({ "mode": "tailscale" }));
+
+        let tailscale_sessions = http
+            .get(format!("{tailscale_base}/api/sessions"))
+            .send()
+            .await
+            .expect("GET tailscale /api/sessions without header");
+        assert_eq!(tailscale_sessions.status().as_u16(), 401);
+
+        let tailscale_query = http
+            .get(format!("{tailscale_base}/api/auth?token={token}"))
+            .send()
+            .await
+            .expect("GET tailscale /api/auth?token=");
+        assert_eq!(tailscale_query.status().as_u16(), 400);
+        let tailscale_query_body = tailscale_query.text().await.expect("tailscale query body");
+        assert!(
+            tailscale_query_body.contains("Tailscale-User-Login"),
+            "tailscale query-token error must name its auth mode: {tailscale_query_body}"
+        );
+        assert!(
+            !tailscale_query_body.contains("Authorization: Bearer"),
+            "tailscale query-token error must not suggest bearer auth: {tailscale_query_body}"
+        );
+
+        let tailscale_post = http
+            .post(format!("{tailscale_base}/api/auth"))
+            .send()
+            .await
+            .expect("POST tailscale /api/auth");
+        assert_eq!(tailscale_post.status().as_u16(), 405);
+
+        let tailscale_any_hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::TailscaleAnyUser,
+            ),
+        )
+        .await
+        .expect("start tailscale any-user hub");
+        let tailscale_any_base = format!("http://{}", tailscale_any_hub.http_addr());
+        let resp = http
+            .get(format!("{tailscale_any_base}/api/auth"))
+            .send()
+            .await
+            .expect("GET tailscale-any /api/auth");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let body = resp.text().await.expect("tailscale-any /api/auth body");
+        let json: Value = serde_json::from_str(&body).expect("tailscale-any auth metadata JSON");
+        assert_eq!(json, json!({ "mode": "tailscale" }));
+    }
+
+    #[tokio::test]
+    async fn hub_serves_pwa_icons_and_service_worker_with_security_headers() {
+        let token = generate_hub_bearer_token();
+        let hub = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(loopback_addr(), loopback_addr(), HubHttpAuth::Bearer(token)),
+        )
+        .await
+        .expect("start hub server");
+        let http = http_client();
+        let base_url = format!("http://{}", hub.http_addr());
+
+        let expected_csp = "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+        assert_eq!(HUB_PWA_CSP, expected_csp);
+        assert!(expected_csp.contains("worker-src 'self'"));
+        let index = http
+            .get(format!("{base_url}/"))
+            .send()
+            .await
+            .expect("GET /");
+        assert_eq!(index.status().as_u16(), 200);
+        assert_eq!(
+            index
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_csp)
+        );
+
+        let manifest_resp = http
+            .get(format!("{base_url}/manifest.webmanifest"))
+            .send()
+            .await
+            .expect("GET manifest");
+        assert_eq!(manifest_resp.status().as_u16(), 200);
+        let manifest: Value = manifest_resp.json().await.expect("manifest JSON");
+        let icons = manifest["icons"].as_array().expect("manifest icons array");
+        assert_eq!(icons.len(), 2);
+        assert_eq!(icons[0]["src"], "/icon-192.png");
+        assert_eq!(icons[0]["sizes"], "192x192");
+        assert_eq!(icons[0]["type"], "image/png");
+        assert_eq!(icons[0]["purpose"], "any maskable");
+        assert_eq!(icons[1]["src"], "/icon-512.png");
+        assert_eq!(icons[1]["sizes"], "512x512");
+        assert_eq!(icons[1]["type"], "image/png");
+        assert_eq!(icons[1]["purpose"], "any maskable");
+
+        for (path, size) in [("/icon-192.png", 192u32), ("/icon-512.png", 512u32)] {
+            let resp = http
+                .get(format!("{base_url}{path}"))
+                .send()
+                .await
+                .expect("GET icon");
+            assert_eq!(resp.status().as_u16(), 200, "path={path}");
+            assert_eq!(
+                resp.headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok()),
+                Some("image/png"),
+                "path={path}"
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("x-content-type-options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff")
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-cache")
+            );
+            let bytes = resp.bytes().await.expect("icon bytes");
+            assert!(
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "icon {path} must carry the PNG signature"
+            );
+            assert_eq!(&bytes[12..16], b"IHDR", "icon {path} must start with IHDR");
+            let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+            let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+            assert_eq!((width, height), (size, size), "icon {path} dimensions");
+
+            let post_icon = http
+                .post(format!("{base_url}{path}"))
+                .send()
+                .await
+                .expect("POST icon");
+            assert_eq!(post_icon.status().as_u16(), 405, "POST {path}");
+        }
+
+        let sw_resp = http
+            .get(format!("{base_url}/sw.js"))
+            .send()
+            .await
+            .expect("GET /sw.js");
+        assert_eq!(sw_resp.status().as_u16(), 200);
+        assert_eq!(
+            sw_resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/javascript; charset=utf-8")
+        );
+        assert_eq!(
+            sw_resp
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+        assert_eq!(
+            sw_resp
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            sw_resp
+                .headers()
+                .get("service-worker-allowed")
+                .and_then(|v| v.to_str().ok()),
+            Some("/")
+        );
+        let sw_body = sw_resp.text().await.expect("sw.js body");
+        assert_eq!(sw_body, HUB_SW_JS);
+        assert!(sw_body.contains("hrdr-hub-shell-v1"));
+
+        let post_sw = http
+            .post(format!("{base_url}/sw.js"))
+            .send()
+            .await
+            .expect("POST /sw.js");
+        assert_eq!(post_sw.status().as_u16(), 405);
+    }
+
     fn extract_pwa_script(html: &str, id: &str) -> String {
         let open = format!("<script id=\"{id}\">");
         let start = html
@@ -4203,6 +4636,68 @@ mod tests {
             .find("</script>")
             .expect("unterminated main PWA script");
         &rest[..end]
+    }
+
+    fn run_node_script(script: &str, marker: &str, label: &str) {
+        use std::io::Write as _;
+        use std::process::Stdio;
+
+        let script_bytes = script.len();
+        let mut child = match Command::new("node")
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                panic!(
+                    "{label} tests require `node` on PATH, but spawning `node` failed with {err:?} (script {script_bytes} bytes)"
+                );
+            }
+            Err(err) => {
+                panic!(
+                    "failed to spawn `node` for {label} tests: {err:?} (script {script_bytes} bytes)"
+                );
+            }
+        };
+        let mut stdin = child
+            .stdin
+            .take()
+            .expect("node child stdin must be piped when requested");
+        let script_owned = script.to_owned();
+        let writer = std::thread::spawn(move || -> std::io::Result<()> {
+            stdin.write_all(script_owned.as_bytes())?;
+            stdin.flush()
+        });
+        let output = child
+            .wait_with_output()
+            .unwrap_or_else(|err| panic!("failed to wait for `node` in {label} tests: {err:?}"));
+        let write_result = writer
+            .join()
+            .unwrap_or_else(|_| panic!("node stdin writer thread panicked for {label} tests"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdin_failure = write_result.as_ref().err();
+        if !output.status.success() {
+            let stdin_note = stdin_failure
+                .map(|err| format!("\nstdin write error: {err:?}"))
+                .unwrap_or_default();
+            panic!(
+                "node {label} test failed (status {:?}, script {script_bytes} bytes){stdin_note}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                output.status.code(),
+            );
+        }
+        if let Some(err) = stdin_failure {
+            panic!(
+                "node {label} test stdin write failed ({err:?}, script {script_bytes} bytes)\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            );
+        }
+        assert!(
+            stdout.contains(marker),
+            "node {label} test did not reach completion (script {script_bytes} bytes)\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
     }
 
     #[test]
@@ -4226,6 +4721,27 @@ mod tests {
                 && core.contains("createSessionRefreshController,"),
             "stream core must export the PWA reply and refresh helpers"
         );
+        for needle in [
+            "function parseAuthMode",
+            "parseAuthMode,",
+            "function authUiState",
+            "authUiState,",
+            "function buildAuthHeaders",
+            "buildAuthHeaders,",
+            "function isSessionOnline",
+            "isSessionOnline,",
+            "function planSelection",
+            "planSelection,",
+            "function streamHttpAction",
+            "streamHttpAction,",
+            "function clearStreamCursor",
+            "clearStreamCursor,",
+        ] {
+            assert!(
+                core.contains(needle),
+                "stream core must define and export the PWA helper marker {needle:?}"
+            );
+        }
 
         let script = extract_pwa_main_script(HUB_PWA_HTML);
         assert!(
@@ -4250,6 +4766,10 @@ mod tests {
             "status_update must invalidate in-flight refreshes before refreshing"
         );
         assert!(
+            status_arm.contains("syncSelectedSession()"),
+            "status_update must re-sync selection and stream lifecycle"
+        );
+        assert!(
             status_arm.contains("void refreshSessions()"),
             "status_update must refresh sessions to pick up metadata immediately"
         );
@@ -4264,8 +4784,9 @@ mod tests {
         let ask_arm = &script[ask_start..turn_end_start];
         assert!(
             ask_arm.contains("applySessionEvent(sess, ev)")
-                && ask_arm.contains("refreshController.invalidate()"),
-            "ask_prompt must set waiting_ask through applySessionEvent and invalidate refreshes"
+                && ask_arm.contains("refreshController.invalidate()")
+                && ask_arm.contains("syncSelectedSession()"),
+            "ask_prompt must set waiting_ask through applySessionEvent, invalidate refreshes, and sync selection"
         );
         assert!(
             ask_arm.contains("renderAskCard(ev)"),
@@ -4274,8 +4795,9 @@ mod tests {
         let turn_end_arm = &script[turn_end_start..usage_start];
         assert!(
             turn_end_arm.contains("applySessionEvent(sess, ev)")
-                && turn_end_arm.contains("refreshController.invalidate()"),
-            "turn_end must set idle through applySessionEvent and invalidate refreshes"
+                && turn_end_arm.contains("refreshController.invalidate()")
+                && turn_end_arm.contains("syncSelectedSession()"),
+            "turn_end must set idle through applySessionEvent, invalidate refreshes, and sync selection"
         );
 
         let submit_start = script
@@ -4326,14 +4848,1219 @@ mod tests {
         assert!(refresh_start < send_start);
         let refresh = &script[refresh_start..send_start];
         assert!(
-            refresh.contains("selectedPresent")
-                && refresh.contains("s.connected")
-                && refresh.contains("state.sessions[0]"),
-            "refresh must preserve a present selection and fall back to first connected else first"
+            refresh.contains("syncSelectedSession()"),
+            "refresh must apply sessions through syncSelectedSession"
+        );
+        assert!(
+            !refresh.contains("selectedPresent")
+                && !refresh.contains("s.connected")
+                && !refresh.contains("state.sessions[0]"),
+            "refresh must not keep inline selection fallback logic outside planSelection"
         );
         assert!(
             refresh.contains("await refreshController.refresh()"),
             "refreshSessions must delegate to the single-flight controller"
+        );
+    }
+
+    #[test]
+    fn pwa_auth_tailscale_and_service_worker_wiring_markers_are_present() {
+        let core = extract_pwa_script(HUB_PWA_HTML, "hrdr-stream-core");
+        for needle in [
+            "function parseAuthMode",
+            "function authUiState",
+            "function sentBearerAuth",
+            "function authFailureMessage",
+            "function buildAuthHeaders",
+            "function isSessionOnline",
+            "function planSelection",
+            "function streamHttpAction",
+            "function clearStreamCursor",
+        ] {
+            assert!(core.contains(needle), "stream core missing {needle:?}");
+        }
+        for needle in [
+            "id=\"auth-description\"",
+            "id=\"auth-token-fields\"",
+            "id=\"auth-connect-btn\"",
+            "id=\"auth-retry-btn\"",
+            "id=\"auth-overlay\"",
+            "id=\"auth-form\"",
+            "id=\"auth-title\"",
+            "id=\"auth-token-input\"",
+            "id=\"auth-error\"",
+            "[hidden] { display: none !important; }",
+            "<link rel=\"icon\" href=\"/icon-192.png\">",
+            "<link rel=\"apple-touch-icon\" href=\"/icon-192.png\">",
+        ] {
+            assert!(HUB_PWA_HTML.contains(needle), "PWA HTML missing {needle:?}");
+        }
+
+        let script = extract_pwa_main_script(HUB_PWA_HTML);
+        for needle in [
+            "parseAuthMode(raw)",
+            "authUiState(state.authMode, Boolean(state.token))",
+            "sentBearerAuth(state.authMode, state.token)",
+            "authFailureMessage(mode, state.token, Boolean(sentBearer))",
+            "buildAuthHeaders(state.authMode, state.token, extra)",
+            "async function handleUnauthorized(sentBearer)",
+            "await fetchAuthMode(true)",
+            "\"serviceWorker\" in navigator",
+            "register(\"/sw.js\", { scope: \"/\", updateViaCache: \"none\" })",
+        ] {
+            assert!(
+                script.contains(needle),
+                "PWA main script missing {needle:?}"
+            );
+        }
+
+        let fetch_auth_start = script
+            .find("async function fetchAuthMode(force)")
+            .expect("fetchAuthMode");
+        let apply_auth_start = script
+            .find("function applyAuthMode(mode)")
+            .expect("applyAuthMode");
+        let show_auth_start = script
+            .find("function showAuthModal(errorMsg)")
+            .expect("showAuthModal");
+        assert!(fetch_auth_start < apply_auth_start && apply_auth_start < show_auth_start);
+        let fetch_auth = &script[fetch_auth_start..apply_auth_start];
+        assert!(
+            fetch_auth.contains("fetch(\"/api/auth\", { cache: \"no-store\" })")
+                && fetch_auth.contains("parseAuthMode(raw)"),
+            "fetchAuthMode must fetch public mode metadata with no-store and parse it"
+        );
+        let apply_auth = &script[apply_auth_start..show_auth_start];
+        assert!(
+            apply_auth.contains("ui.clearStoredToken")
+                && apply_auth.contains("sessionStorage.removeItem(TOKEN_KEY)"),
+            "Tailscale auth mode must clear stored bearer tokens"
+        );
+        let show_auth_end = script
+            .find("function hideAuthModal()")
+            .expect("hideAuthModal");
+        let show_auth = &script[show_auth_start..show_auth_end];
+        for copy in [
+            "tailscale serve or a trusted local proxy",
+            "allowed Tailscale account",
+            "bearer tokens are not used",
+            "sign out through Tailscale",
+        ] {
+            assert!(
+                show_auth.contains(copy),
+                "Tailscale auth modal copy missing {copy:?}"
+            );
+        }
+        assert!(
+            show_auth.contains("ui.kind === \"bearer\"")
+                && show_auth.contains("ui.kind === \"tailscale\"")
+                && show_auth.contains("el.authTokenFields.hidden = !ui.tokenForm")
+                && show_auth.contains("el.authRetryBtn.hidden = !ui.retry"),
+            "showAuthModal must switch on authUiState kind and drive form/retry from tokenForm/retry"
+        );
+
+        let select_start = script
+            .find("function selectSession(hubSessionId)")
+            .expect("selectSession");
+        let sync_start = script
+            .find("function syncSelectedSession()")
+            .expect("syncSelectedSession");
+        let sleep_start = script
+            .find("function sleepAbortable(")
+            .expect("sleepAbortable");
+        assert!(select_start < sync_start && sync_start < sleep_start);
+        let select_fn = &script[select_start..sync_start];
+        let stop_pos = select_fn.find("stopStream()").expect("select stopStream");
+        let reset_pos = select_fn
+            .find("resetTranscript()")
+            .expect("select resetTranscript");
+        let sync_pos = select_fn
+            .rfind("syncSelectedSession()")
+            .expect("select syncSelectedSession");
+        assert!(
+            stop_pos < reset_pos && reset_pos < sync_pos,
+            "selectSession must stop, reset, then sync"
+        );
+        assert!(
+            select_fn.contains("if (state.selectedHubSessionId === hubSessionId)")
+                && select_fn.contains("clearStreamHalt()"),
+            "selectSession must special-case the same session and clear a halted stream"
+        );
+        let sync_fn = &script[sync_start..sleep_start];
+        assert!(
+            sync_fn.contains("planSelection(")
+                && sync_fn.contains("state.haltedHubSessionId")
+                && sync_fn.contains("plan.action === \"halted\"")
+                && sync_fn.contains("setTranscriptNotice(")
+                && sync_fn.contains("hideTranscriptNotice()")
+                && sync_fn.contains("browserOffline()")
+                && sync_fn.contains("startStream(plan.selectedId)"),
+            "syncSelectedSession must drive selection, halt, and stream lifecycle from planSelection"
+        );
+        let reset_start = script
+            .find("function resetTranscript()")
+            .expect("resetTranscript");
+        let reset_end = script
+            .find("function browserOffline()")
+            .expect("browserOffline");
+        let reset_fn = &script[reset_start..reset_end];
+        assert!(
+            reset_fn.contains("clearTranscriptNotice()")
+                && reset_fn.contains("clearStreamCursor(state)"),
+            "resetTranscript must clear the notice and stream cursor"
+        );
+
+        let signout_start = script
+            .find("el.signoutBtn.addEventListener(\"click\"")
+            .expect("signout handler");
+        let retry_start = script
+            .find("el.authRetryBtn.addEventListener(\"click\"")
+            .expect("retry handler");
+        let signout = &script[signout_start..retry_start];
+        assert!(
+            signout.contains("if (ui.kind !== \"bearer\") return;")
+                && signout.contains("sessionStorage.removeItem(TOKEN_KEY)")
+                && signout.contains("stopStream()")
+                && signout.contains("resetTranscript()")
+                && signout.contains("refreshSessions()"),
+            "signout must be bearer-gated and clear local state"
+        );
+        let retry_end = script
+            .find("el.authForm.addEventListener(\"submit\"")
+            .expect("auth form handler");
+        let retry = &script[retry_start..retry_end];
+        assert!(
+            retry.contains("await fetchAuthMode(true)")
+                && retry.contains("showAuthModal(\"\")")
+                && retry.contains("await refreshSessions()"),
+            "retry must refresh auth mode then show bearer modal or refresh sessions"
+        );
+
+        let update_controls_start = script
+            .find("function updateActiveHeaderAndControls()")
+            .expect("updateActiveHeaderAndControls");
+        let set_badge_start = script
+            .find("function setStreamBadge(")
+            .expect("setStreamBadge");
+        let update_controls = &script[update_controls_start..set_badge_start];
+        assert!(
+            update_controls.contains("const isOffline = !isSessionOnline(sess)")
+                && update_controls
+                    .contains("const isRunning = !isOffline && sess.run_state === \"running\""),
+            "offline sessions must disable prompt/send and hide cancel even when stale running"
+        );
+
+        let stream_start = script
+            .find("async function runStreamLoop(")
+            .expect("runStreamLoop");
+        let start_stream_start = script.find("function startStream(").expect("startStream");
+        let stream_fn = &script[stream_start..start_stream_start];
+        assert!(
+            stream_fn.contains("streamHttpAction(resp.status)")
+                && stream_fn.contains("await handleUnauthorized(sentBearer)")
+                && stream_fn.contains("haltStream(hubSessionId)")
+                && stream_fn.contains("await refreshSessions()")
+                && stream_fn.contains("sentBearerAuth(state.authMode, state.token)")
+                && stream_fn.contains("throw new Error(\"HTTP \" + resp.status)")
+                && stream_fn.contains("nextRetryState(retryAttempt, stable)"),
+            "stream loop must classify HTTP failures, halt gone/fatal, and keep bounded backoff"
+        );
+
+        let send_start = script
+            .find("async function sendPrompt()")
+            .expect("sendPrompt");
+        let cancel_start = script
+            .find("async function cancelTurn()")
+            .expect("cancelTurn");
+        let listeners_start = script.find("// Event listeners").expect("event listeners");
+        assert!(send_start < cancel_start && cancel_start < listeners_start);
+        assert!(
+            script[send_start..cancel_start].contains("isSessionOnline(sess)")
+                && script[send_start..cancel_start].contains("prompt not sent"),
+            "sendPrompt must reject offline sessions locally"
+        );
+        assert!(
+            script[cancel_start..listeners_start].contains("isSessionOnline(sess)")
+                && script[cancel_start..listeners_start].contains("cancel not sent"),
+            "cancelTurn must reject offline sessions locally"
+        );
+
+        let offline_start = script
+            .find("window.addEventListener(\"offline\"")
+            .expect("offline listener");
+        let online_start = script
+            .find("window.addEventListener(\"online\"")
+            .expect("online listener");
+        let boot_start = script.find("// Boot").expect("boot block");
+        assert!(offline_start < online_start && online_start < boot_start);
+        let offline_listener = &script[offline_start..online_start];
+        assert!(
+            offline_listener.contains("stopStream()")
+                && offline_listener.contains("setTranscriptNotice("),
+            "offline event must stop the stream and show an offline notice"
+        );
+        let online_listener = &script[online_start..boot_start];
+        assert!(
+            online_listener.contains("refreshSessions()"),
+            "online event must refresh sessions so selection restarts with its cursor"
+        );
+        let boot = &script[boot_start..];
+        let boot_auth = boot.find("await fetchAuthMode()").expect("boot auth mode");
+        let boot_timer = boot
+            .find("state.pollTimer = window.setInterval(")
+            .expect("boot poll timer");
+        let boot_refresh = boot
+            .find("await refreshSessions()")
+            .expect("boot refresh sessions");
+        assert!(
+            boot_auth < boot_timer && boot_timer < boot_refresh,
+            "boot must await fetchAuthMode, start polling only after it settles, then refreshSessions"
+        );
+        let refresh_start = script
+            .find("async function refreshSessions()")
+            .expect("refreshSessions");
+        let poll_start = script
+            .find("async function pollSessions()")
+            .expect("pollSessions");
+        let send_start = script
+            .find("async function sendPrompt()")
+            .expect("sendPrompt");
+        assert!(refresh_start < poll_start && poll_start < send_start);
+        let refresh_sessions = &script[refresh_start..poll_start];
+        let ensure_pos = refresh_sessions
+            .find("await ensureAuthMode()")
+            .expect("ensureAuthMode");
+        let refresh_pos = refresh_sessions
+            .find("await refreshController.refresh()")
+            .expect("refreshController.refresh");
+        assert!(
+            ensure_pos < refresh_pos,
+            "refreshSessions must fetch unknown auth mode before data requests"
+        );
+        let poll_fn = &script[poll_start..send_start];
+        assert!(
+            poll_fn.contains("if (browserOffline())")
+                && poll_fn.contains("el.authOverlay.classList.contains(\"visible\")")
+                && poll_fn.contains("await refreshSessions()"),
+            "pollSessions must skip offline/browser-hidden polls and refresh otherwise"
+        );
+        let refresh_controller_start = script
+            .find("const refreshController = createSessionRefreshController")
+            .expect("refresh controller");
+        let refresh_block = &script[refresh_controller_start..refresh_start];
+        assert!(
+            refresh_block.contains("!browserOffline()"),
+            "refresh error toast must be suppressed while the browser is offline"
+        );
+        let refresh_btn_start = script
+            .find("el.refreshBtn.addEventListener(\"click\"")
+            .expect("refresh button");
+        let signout_start = script
+            .find("el.signoutBtn.addEventListener(\"click\"")
+            .expect("signout handler");
+        let refresh_btn = &script[refresh_btn_start..signout_start];
+        assert!(
+            refresh_btn.contains("clearStreamHalt()") && refresh_btn.contains("refreshSessions()"),
+            "manual refresh must clear a halted stream before refreshing"
+        );
+    }
+
+    #[test]
+    fn pwa_auth_and_offline_helpers_execute_under_node() {
+        let core_script = extract_pwa_script(HUB_PWA_HTML, "hrdr-stream-core");
+        let harness = r##"
+const assert = require("assert");
+const core = globalThis.__hrdrHubStreamCore;
+assert.ok(core, "hrdr stream core global missing");
+const E1 = "0123456789abcdef0123456789abcdef";
+
+assert.strictEqual(core.parseAuthMode('{"mode":"bearer"}'), "bearer");
+assert.strictEqual(core.parseAuthMode('{"mode":"tailscale"}'), "tailscale");
+for (const invalid of [
+  null,
+  undefined,
+  "",
+  "null",
+  "{}",
+  "[]",
+  '"bearer"',
+  '{"mode":"Bearer"}',
+  '{"mode":"other"}',
+  '{"mode":1}',
+  '{"mode":true}',
+  '{"mode":["bearer"]}',
+  "{not json",
+  '{"mode":"bearer"',
+  { mode: "bearer" }
+]) {
+  assert.strictEqual(core.parseAuthMode(invalid), null, "parseAuthMode accepted " + String(invalid));
+}
+
+const TAILSCALE_UI = {
+  kind: "tailscale",
+  tokenForm: false,
+  signout: false,
+  retry: true,
+  clearStoredToken: true
+};
+const BEARER_NO_TOKEN = {
+  kind: "bearer",
+  tokenForm: true,
+  signout: false,
+  retry: false,
+  clearStoredToken: false
+};
+const BEARER_TOKEN = {
+  kind: "bearer",
+  tokenForm: true,
+  signout: true,
+  retry: false,
+  clearStoredToken: false
+};
+const UNKNOWN_UI = {
+  kind: "unknown",
+  tokenForm: false,
+  signout: false,
+  retry: true,
+  clearStoredToken: false
+};
+assert.deepStrictEqual(core.authUiState("tailscale", true), TAILSCALE_UI);
+assert.deepStrictEqual(core.authUiState("tailscale", false), TAILSCALE_UI);
+assert.deepStrictEqual(core.authUiState("bearer", false), BEARER_NO_TOKEN);
+assert.deepStrictEqual(core.authUiState("bearer", true), BEARER_TOKEN);
+assert.deepStrictEqual(core.authUiState("bearer", ""), BEARER_NO_TOKEN);
+assert.deepStrictEqual(core.authUiState("unknown", true), UNKNOWN_UI);
+assert.deepStrictEqual(core.authUiState(null, true), UNKNOWN_UI);
+assert.deepStrictEqual(core.authUiState("other", false), UNKNOWN_UI);
+
+assert.strictEqual(core.sentBearerAuth("bearer", "tok"), true);
+assert.strictEqual(core.sentBearerAuth("bearer", "  tok  "), true);
+assert.strictEqual(core.sentBearerAuth("bearer", ""), false);
+assert.strictEqual(core.sentBearerAuth("bearer", "   "), false);
+assert.strictEqual(core.sentBearerAuth("bearer", null), false);
+assert.strictEqual(core.sentBearerAuth("tailscale", "tok"), false);
+assert.strictEqual(core.sentBearerAuth("unknown", "tok"), false);
+assert.strictEqual(
+  core.authFailureMessage("bearer", "tok", true),
+  "Invalid or expired bearer token."
+);
+assert.strictEqual(core.authFailureMessage("bearer", "tok", false), "");
+assert.strictEqual(core.authFailureMessage("bearer", "", true), "");
+assert.strictEqual(core.authFailureMessage("unknown", "tok", false), "");
+assert.strictEqual(core.authFailureMessage("unknown", "tok", true), "");
+assert.ok(core.authFailureMessage("tailscale", "", false).includes("Tailscale"));
+assert.ok(core.authFailureMessage("tailscale", "", true).includes("Tailscale"));
+
+const extra = { Accept: "text/event-stream", Authorization: "Bearer stale" };
+const bearerHeaders = core.buildAuthHeaders("bearer", "tok", extra);
+assert.strictEqual(bearerHeaders.Authorization, "Bearer tok");
+assert.strictEqual(bearerHeaders.Accept, "text/event-stream");
+assert.strictEqual(extra.Authorization, "Bearer stale", "extra must not be mutated");
+assert.notStrictEqual(bearerHeaders, extra);
+for (const [mode, token] of [
+  ["tailscale", "tok"],
+  ["unknown", "tok"],
+  ["bearer", ""],
+  ["bearer", "   "],
+  ["bearer", null],
+  ["bearer", undefined]
+]) {
+  const headers = core.buildAuthHeaders(mode, token, {
+    Accept: "text/event-stream",
+    Authorization: "Bearer stale",
+    authorization: "Bearer stale2"
+  });
+  assert.strictEqual(
+    headers.Authorization,
+    undefined,
+    `Authorization must not be sent for ${mode}/${String(token)}`
+  );
+  assert.strictEqual(headers.authorization, undefined);
+  assert.strictEqual(headers.Accept, "text/event-stream");
+}
+assert.deepStrictEqual(core.buildAuthHeaders("tailscale", "tok", { "Last-Event-ID": E1 + ":7" }), {
+  "Last-Event-ID": E1 + ":7"
+});
+const composed = core.buildAuthHeaders(
+  "bearer",
+  "tok",
+  core.buildStreamHeaders({ Accept: "text/event-stream" }, E1 + ":7")
+);
+assert.deepStrictEqual(composed, {
+  Accept: "text/event-stream",
+  "Last-Event-ID": E1 + ":7",
+  Authorization: "Bearer tok"
+});
+assert.deepStrictEqual(
+  core.buildStreamHeaders(
+    core.buildAuthHeaders("bearer", "tok", { Accept: "text/event-stream" }),
+    E1 + ":7"
+  ),
+  composed
+);
+assert.deepStrictEqual(
+  core.buildStreamHeaders(
+    core.buildAuthHeaders("tailscale", "tok", { Accept: "text/event-stream" }),
+    E1 + ":7"
+  ),
+  { Accept: "text/event-stream", "Last-Event-ID": E1 + ":7" }
+);
+
+assert.strictEqual(core.isSessionOnline({ connected: true, run_state: "idle" }), true);
+assert.strictEqual(core.isSessionOnline({ connected: true, run_state: "running" }), true);
+assert.strictEqual(core.isSessionOnline({ connected: true, run_state: "waiting_ask" }), true);
+assert.strictEqual(core.isSessionOnline({ connected: true, run_state: "offline" }), false);
+assert.strictEqual(core.isSessionOnline({ connected: false, run_state: "idle" }), false);
+assert.strictEqual(core.isSessionOnline({ run_state: "idle" }), false);
+assert.strictEqual(core.isSessionOnline(null), false);
+assert.strictEqual(core.isSessionOnline(undefined), false);
+
+const aOnline = { hub_session_id: "hs_a", connected: true, run_state: "idle" };
+const bOnline = { hub_session_id: "hs_b", connected: true, run_state: "running" };
+const aOffline = { hub_session_id: "hs_a", connected: false, run_state: "offline" };
+const bOffline = { hub_session_id: "hs_b", connected: true, run_state: "offline" };
+
+assert.deepStrictEqual(core.planSelection([], null, false), {
+  selectedId: null,
+  session: null,
+  changed: false,
+  action: "clear"
+});
+assert.deepStrictEqual(core.planSelection([], "hs_a", true), {
+  selectedId: null,
+  session: null,
+  changed: true,
+  action: "clear"
+});
+const keep = core.planSelection([aOnline, bOnline], "hs_a", true);
+assert.strictEqual(keep.selectedId, "hs_a");
+assert.strictEqual(keep.session, aOnline);
+assert.strictEqual(keep.changed, false);
+assert.strictEqual(keep.action, "keep");
+const restart = core.planSelection([aOnline], "hs_a", false);
+assert.strictEqual(restart.selectedId, "hs_a");
+assert.strictEqual(restart.session, aOnline);
+assert.strictEqual(restart.changed, false);
+assert.strictEqual(restart.action, "start");
+const preservedOffline = core.planSelection([aOffline, bOnline], "hs_a", true);
+assert.strictEqual(preservedOffline.selectedId, "hs_a");
+assert.strictEqual(preservedOffline.session, aOffline);
+assert.strictEqual(preservedOffline.changed, false);
+assert.strictEqual(preservedOffline.action, "offline");
+const preservedOfflineStopped = core.planSelection([aOffline, bOnline], "hs_a", false);
+assert.strictEqual(preservedOfflineStopped.selectedId, "hs_a");
+assert.strictEqual(preservedOfflineStopped.action, "offline");
+assert.strictEqual(preservedOfflineStopped.changed, false);
+const fallbackOnline = core.planSelection([aOffline, bOnline], "hs_missing", true);
+assert.strictEqual(fallbackOnline.selectedId, "hs_b");
+assert.strictEqual(fallbackOnline.session, bOnline);
+assert.strictEqual(fallbackOnline.changed, true);
+assert.strictEqual(fallbackOnline.action, "start");
+const fallbackNoSelection = core.planSelection([aOffline, bOnline], null, true);
+assert.strictEqual(fallbackNoSelection.selectedId, "hs_b");
+assert.strictEqual(fallbackNoSelection.changed, true);
+assert.strictEqual(fallbackNoSelection.action, "start");
+const fallbackAllOffline = core.planSelection([aOffline, bOffline], "hs_missing", true);
+assert.strictEqual(fallbackAllOffline.selectedId, "hs_a");
+assert.strictEqual(fallbackAllOffline.session, aOffline);
+assert.strictEqual(fallbackAllOffline.changed, true);
+assert.strictEqual(fallbackAllOffline.action, "offline");
+const fallbackAllOfflineNull = core.planSelection([aOffline], null, false);
+assert.strictEqual(fallbackAllOfflineNull.selectedId, "hs_a");
+assert.strictEqual(fallbackAllOfflineNull.changed, true);
+assert.strictEqual(fallbackAllOfflineNull.action, "offline");
+const haltedActive = core.planSelection([aOnline, bOnline], "hs_a", true, "hs_a");
+assert.strictEqual(haltedActive.selectedId, "hs_a");
+assert.strictEqual(haltedActive.session, aOnline);
+assert.strictEqual(haltedActive.changed, false);
+assert.strictEqual(haltedActive.action, "halted");
+const haltedStopped = core.planSelection([aOnline, bOnline], "hs_a", false, "hs_a");
+assert.strictEqual(haltedStopped.action, "halted");
+assert.strictEqual(haltedStopped.changed, false);
+const haltedOther = core.planSelection([aOnline, bOnline], "hs_a", false, "hs_b");
+assert.strictEqual(haltedOther.action, "start");
+const haltedFallback = core.planSelection([aOffline, bOnline], "hs_missing", true, "hs_missing");
+assert.strictEqual(haltedFallback.selectedId, "hs_b");
+assert.strictEqual(haltedFallback.changed, true);
+assert.strictEqual(haltedFallback.action, "start");
+const haltedOffline = core.planSelection([aOffline], "hs_a", false, "hs_a");
+assert.strictEqual(haltedOffline.action, "offline");
+
+assert.strictEqual(core.streamHttpAction(401), "unauthorized");
+assert.strictEqual(core.streamHttpAction(404), "gone");
+for (const status of [400, 403, 405, 409, 410, 422, 499]) {
+  assert.strictEqual(core.streamHttpAction(status), "fatal", "status " + status);
+}
+for (const status of [408, 429, 500, 502, 503, 504, 0, 200]) {
+  assert.strictEqual(core.streamHttpAction(status), "retry", "status " + status);
+}
+
+const cursorState = { streamEpoch: E1, lastSeq: 7, lastEventId: E1 + ":7" };
+assert.strictEqual(core.clearStreamCursor(cursorState), cursorState);
+assert.deepStrictEqual(cursorState, { streamEpoch: "", lastSeq: 0, lastEventId: null });
+
+console.log("hrdr-auth-offline-tests: passed");
+"##;
+        let script = format!("{core_script}\n{harness}");
+        run_node_script(
+            &script,
+            "hrdr-auth-offline-tests: passed",
+            "PWA auth/offline helpers",
+        );
+    }
+
+    #[test]
+    fn pwa_halted_stream_does_not_restart_on_poll_until_manual_refresh() {
+        let core_script = extract_pwa_script(HUB_PWA_HTML, "hrdr-stream-core");
+        let main_script = extract_pwa_main_script(HUB_PWA_HTML);
+        let core_literal = serde_json::to_string(&core_script).expect("serialize core script");
+        let main_literal = serde_json::to_string(main_script).expect("serialize main script");
+        let harness = r##"
+const assert = require("assert");
+const vm = require("vm");
+const coreSource = __CORE_SOURCE__;
+const mainSource = __MAIN_SOURCE__;
+
+function makeClassList() {
+  const classes = new Set();
+  return {
+    add(...names) {
+      for (const name of names) classes.add(name);
+    },
+    remove(...names) {
+      for (const name of names) classes.delete(name);
+    },
+    contains(name) {
+      return classes.has(name);
+    },
+    toggle(name, force) {
+      if (force === undefined) {
+        if (classes.has(name)) classes.delete(name);
+        else classes.add(name);
+      } else if (force) {
+        classes.add(name);
+      } else {
+        classes.delete(name);
+      }
+    }
+  };
+}
+
+function makeElement(id) {
+  const listeners = new Map();
+  const node = {
+    id: id || "",
+    style: {},
+    classList: makeClassList(),
+    children: [],
+    parentNode: null,
+    dataset: {},
+    textContent: "",
+    className: "",
+    value: "",
+    disabled: false,
+    checked: false,
+    hidden: false,
+    required: false,
+    title: "",
+    scrollHeight: 0,
+    scrollTop: 0,
+    clientHeight: 0,
+    listeners,
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const index = this.children.indexOf(child);
+      if (index >= 0) this.children.splice(index, 1);
+      child.parentNode = null;
+      return child;
+    },
+    get firstChild() {
+      return this.children[0] || null;
+    },
+    focus() {}
+  };
+  return node;
+}
+
+async function settleTicks(count) {
+  for (let i = 0; i < count; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+async function waitFor(predicate, label) {
+  for (let i = 0; i < 200; i += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail("timed out waiting for " + label);
+}
+
+function sampleSessions() {
+  return [
+    {
+      hub_session_id: "hs_a",
+      session_id: "sess-a",
+      session_name: "session a",
+      machine: "machine-a",
+      node_fingerprint: "sha256:test",
+      connected: true,
+      run_state: "idle",
+      provider: "provider",
+      model: "model",
+      cwd: "/tmp"
+    }
+  ];
+}
+
+function createRuntime(fetchImpl, options) {
+  const opts = options || {};
+  const elements = new Map();
+  for (const id of [
+    "drawer-backdrop",
+    "sidebar",
+    "refresh-btn",
+    "signout-btn",
+    "session-list",
+    "menu-btn",
+    "active-dot",
+    "active-title",
+    "active-sub",
+    "stream-badge",
+    "cancel-btn",
+    "transcript",
+    "toast",
+    "composer-form",
+    "prompt-input",
+    "steer-toggle",
+    "send-btn",
+    "auth-overlay",
+    "auth-form",
+    "auth-title",
+    "auth-description",
+    "auth-token-fields",
+    "auth-token-input",
+    "auth-error",
+    "auth-connect-btn",
+    "auth-retry-btn"
+  ]) {
+    elements.set(id, makeElement(id));
+  }
+  const document = {
+    getElementById(id) {
+      return elements.get(id) || null;
+    },
+    createElement() {
+      return makeElement("");
+    }
+  };
+  const storage = new Map();
+  if (opts.token) {
+    storage.set("hrdr_hub_token", opts.token);
+  }
+  const sessionStorage = {
+    getItem(key) {
+      return storage.has(key) ? storage.get(key) : null;
+    },
+    setItem(key, value) {
+      storage.set(key, String(value));
+    },
+    removeItem(key) {
+      storage.delete(key);
+    }
+  };
+  let pollFn = null;
+  const window = {
+    addEventListener() {},
+    setInterval(fn) {
+      pollFn = fn;
+      return 1;
+    }
+  };
+  const navigator = { onLine: true };
+  const sandbox = {
+    console,
+    document,
+    sessionStorage,
+    window,
+    navigator,
+    fetch: fetchImpl,
+    AbortController,
+    TextDecoder,
+    setTimeout,
+    clearTimeout,
+    setImmediate
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(coreSource, sandbox);
+  vm.runInNewContext(mainSource, sandbox);
+  return {
+    elements,
+    document,
+    sessionStorage,
+    storage,
+    window,
+    navigator,
+    sandbox,
+    getPollFn() {
+      return pollFn;
+    }
+  };
+}
+
+async function runScenario(httpStatus) {
+  const sessions = sampleSessions();
+  let streamFetches = 0;
+  const fetchImpl = async (path) => {
+    if (path === "/api/auth") {
+      return { ok: true, status: 200, text: async () => '{"mode":"bearer"}' };
+    }
+    if (path === "/api/sessions") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => sessions.map((sess) => Object.assign({}, sess))
+      };
+    }
+    if (path.startsWith("/api/sessions/") && path.endsWith("/stream")) {
+      streamFetches += 1;
+      return { ok: false, status: httpStatus, body: null };
+    }
+    throw new Error("unexpected fetch " + path);
+  };
+  const runtime = createRuntime(fetchImpl);
+
+  await waitFor(() => runtime.getPollFn() !== null, "boot poll timer");
+  await waitFor(() => streamFetches >= 1, "initial stream request");
+  await settleTicks(20);
+  assert.strictEqual(
+    streamFetches,
+    1,
+    "initial stream request count for status " + httpStatus
+  );
+
+  runtime.getPollFn()();
+  await settleTicks(20);
+  assert.strictEqual(
+    streamFetches,
+    1,
+    "poll refresh must not restart a halted stream after HTTP " + httpStatus
+  );
+
+  const refreshHandler = runtime.elements.get("refresh-btn").listeners.get("click");
+  assert.strictEqual(typeof refreshHandler, "function", "refresh listener missing");
+  refreshHandler();
+  await waitFor(() => streamFetches >= 2, "manual refresh stream restart");
+  await settleTicks(20);
+  assert.strictEqual(
+    streamFetches,
+    2,
+    "manual refresh must restart the halted stream once after HTTP " + httpStatus
+  );
+}
+
+async function runAuthRecoveryScenario() {
+  const sessions = sampleSessions();
+  let authFetches = 0;
+  const sessionRequests = [];
+  let streamFetches = 0;
+  const fetchImpl = async (path, options) => {
+    if (path === "/api/auth") {
+      authFetches += 1;
+      if (authFetches === 1) {
+        throw new Error("auth metadata unavailable");
+      }
+      return { ok: true, status: 200, text: async () => '{"mode":"bearer"}' };
+    }
+    if (path === "/api/sessions") {
+      sessionRequests.push(
+        options && options.headers ? Object.assign({}, options.headers) : {}
+      );
+      return {
+        ok: true,
+        status: 200,
+        json: async () => sessions.map((sess) => Object.assign({}, sess))
+      };
+    }
+    if (path.startsWith("/api/sessions/") && path.endsWith("/stream")) {
+      streamFetches += 1;
+      return { ok: false, status: 404, body: null };
+    }
+    throw new Error("unexpected fetch " + path);
+  };
+  const runtime = createRuntime(fetchImpl, { token: "valid-stored-token" });
+
+  await waitFor(() => runtime.getPollFn() !== null, "poll timer after auth failure");
+  await waitFor(() => streamFetches >= 1, "recovered stream request");
+  await settleTicks(20);
+  assert.strictEqual(authFetches, 2, "auth mode must be fetched before data recovery");
+  assert.ok(sessionRequests.length >= 1, "sessions must load after auth mode recovers");
+  assert.strictEqual(
+    sessionRequests[0].Authorization,
+    "Bearer valid-stored-token",
+    "recovered bearer auth must send the stored token"
+  );
+  assert.strictEqual(runtime.elements.get("auth-error").textContent, "");
+  assert.strictEqual(
+    runtime.elements.get("auth-overlay").classList.contains("visible"),
+    false,
+    "successful recovery must not open the auth modal"
+  );
+}
+
+async function runUnauthorizedWithoutBearerScenario() {
+  let authFetches = 0;
+  const sessionRequests = [];
+  const fetchImpl = async (path, options) => {
+    if (path === "/api/auth") {
+      authFetches += 1;
+      if (authFetches <= 2) {
+        throw new Error("auth metadata unavailable");
+      }
+      return { ok: true, status: 200, text: async () => '{"mode":"bearer"}' };
+    }
+    if (path === "/api/sessions") {
+      sessionRequests.push(
+        options && options.headers ? Object.assign({}, options.headers) : {}
+      );
+      return { ok: false, status: 401, body: null };
+    }
+    throw new Error("unexpected fetch " + path);
+  };
+  const runtime = createRuntime(fetchImpl, { token: "valid-stored-token" });
+
+  await waitFor(
+    () => runtime.elements.get("auth-overlay").classList.contains("visible"),
+    "auth modal after unauthenticated 401"
+  );
+  await settleTicks(20);
+  assert.strictEqual(authFetches, 3, "401 must force a fresh auth mode fetch");
+  assert.ok(sessionRequests.length >= 1, "data request attempted");
+  assert.strictEqual(
+    sessionRequests[0].Authorization,
+    undefined,
+    "401 request must have been sent without Authorization"
+  );
+  const errorText = runtime.elements.get("auth-error").textContent;
+  assert.strictEqual(errorText, "", "must not show an invalid-token error: " + errorText);
+  assert.strictEqual(
+    runtime.elements.get("auth-title").textContent,
+    "Sign in to hrdr hub"
+  );
+  assert.strictEqual(
+    runtime.elements.get("auth-token-fields").hidden,
+    false,
+    "bearer mode must show the token form after refetching auth mode"
+  );
+}
+
+(async () => {
+  await runAuthRecoveryScenario();
+  await runUnauthorizedWithoutBearerScenario();
+  for (const status of [404, 400, 403]) {
+    await runScenario(status);
+  }
+  console.log("hrdr-hub-runtime-tests: passed");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"##;
+        let script = harness
+            .replace("__CORE_SOURCE__", &core_literal)
+            .replace("__MAIN_SOURCE__", &main_literal);
+        assert!(
+            script.len() > 32_767,
+            "runtime harness must exceed the Windows command-line limit to exercise stdin piping"
+        );
+        run_node_script(&script, "hrdr-hub-runtime-tests: passed", "PWA hub runtime");
+    }
+
+    #[test]
+    fn pwa_service_worker_caches_shell_only_and_bypasses_api_and_auth() {
+        let sw_source = serde_json::to_string(HUB_SW_JS).expect("serialize sw.js");
+        let harness = r##"
+const assert = require("assert");
+const vm = require("vm");
+const swSource = __SW_SOURCE__;
+const ORIGIN = "https://hub.example";
+const SHELL_PATHS = ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
+
+function makeResponse(body, options) {
+  const opts = options || {};
+  return {
+    ok: opts.ok !== undefined ? opts.ok : true,
+    status: opts.status !== undefined ? opts.status : 200,
+    type: opts.type !== undefined ? opts.type : "basic",
+    url: opts.url !== undefined ? opts.url : "",
+    body: body,
+    clone() {
+      return makeResponse(body, opts);
+    }
+  };
+}
+
+function makeRequest(url, options) {
+  const opts = options || {};
+  const headers = new Map();
+  for (const [name, value] of Object.entries(opts.headers || {})) {
+    headers.set(String(name).toLowerCase(), String(value));
+  }
+  return {
+    url: url,
+    method: opts.method || "GET",
+    headers: {
+      has(name) {
+        return headers.has(String(name).toLowerCase());
+      },
+      get(name) {
+        return headers.get(String(name).toLowerCase());
+      }
+    }
+  };
+}
+
+function createSwRuntime() {
+  const listeners = new Map();
+  const fetchCalls = [];
+  const cacheStores = new Map();
+  const deleteCalls = [];
+  let skipWaitingCalls = 0;
+  let claimCalls = 0;
+  let nextFetch = async () => makeResponse("network");
+  const cacheObject = (name) => {
+    if (!cacheStores.has(name)) {
+      cacheStores.set(name, new Map());
+    }
+    const store = cacheStores.get(name);
+    return {
+      async addAll(urls) {
+        for (const url of urls) {
+          store.set(url, makeResponse("precached"));
+        }
+      },
+      async put(key, response) {
+        store.set(key, response);
+      },
+      async match(key) {
+        return store.get(key);
+      }
+    };
+  };
+  const caches = {
+    async open(name) {
+      return cacheObject(name);
+    },
+    async keys() {
+      return Array.from(cacheStores.keys());
+    },
+    async delete(name) {
+      deleteCalls.push(name);
+      return cacheStores.delete(name);
+    }
+  };
+  const self = {
+    location: { origin: ORIGIN },
+    addEventListener(type, handler) {
+      listeners.set(type, handler);
+    },
+    async skipWaiting() {
+      skipWaitingCalls += 1;
+    },
+    clients: {
+      async claim() {
+        claimCalls += 1;
+      }
+    }
+  };
+  const sandbox = {
+    self,
+    caches,
+    fetch: async (request) => {
+      fetchCalls.push(request);
+      return nextFetch(request);
+    },
+    URL,
+    Promise,
+    console
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(swSource, sandbox);
+  return {
+    self,
+    caches,
+    listeners,
+    fetchCalls,
+    cacheStores,
+    deleteCalls,
+    setFetch(fn) {
+      nextFetch = fn;
+    },
+    counts() {
+      return { skipWaiting: skipWaitingCalls, claim: claimCalls };
+    }
+  };
+}
+
+async function dispatchLifecycle(runtime, type) {
+  const handler = runtime.listeners.get(type);
+  assert.strictEqual(typeof handler, "function", "missing " + type + " listener");
+  const waits = [];
+  handler({
+    waitUntil(promise) {
+      waits.push(promise);
+    }
+  });
+  await Promise.all(waits);
+}
+
+async function dispatchFetch(runtime, request) {
+  const handler = runtime.listeners.get("fetch");
+  assert.strictEqual(typeof handler, "function", "missing fetch listener");
+  let responded = false;
+  let responsePromise = null;
+  handler({
+    request,
+    respondWith(promise) {
+      responded = true;
+      responsePromise = Promise.resolve(promise);
+    }
+  });
+  return { responded, responsePromise };
+}
+
+async function main() {
+  const runtime = createSwRuntime();
+  await dispatchLifecycle(runtime, "install");
+  const store = runtime.cacheStores.get("hrdr-hub-shell-v1");
+  assert.ok(store, "install must open hrdr-hub-shell-v1");
+  assert.deepStrictEqual(
+    Array.from(store.keys()).sort(),
+    SHELL_PATHS.map((path) => ORIGIN + path).sort()
+  );
+  assert.strictEqual(runtime.counts().skipWaiting, 1, "install must call skipWaiting");
+
+  runtime.cacheStores.set("hrdr-hub-shell-v0", new Map());
+  runtime.cacheStores.set("unrelated-cache", new Map());
+  await dispatchLifecycle(runtime, "activate");
+  assert.strictEqual(
+    runtime.cacheStores.has("hrdr-hub-shell-v0"),
+    false,
+    "activate must delete older hrdr-hub-shell-* caches"
+  );
+  assert.strictEqual(
+    runtime.cacheStores.has("unrelated-cache"),
+    true,
+    "activate must preserve unrelated caches"
+  );
+  assert.strictEqual(runtime.cacheStores.has("hrdr-hub-shell-v1"), true);
+  assert.strictEqual(runtime.counts().claim, 1, "activate must claim clients");
+
+  runtime.setFetch(async () => makeResponse("network-root", { url: ORIGIN + "/" }));
+  const rootFetch = await dispatchFetch(runtime, makeRequest(ORIGIN + "/?ignored=1"));
+  assert.strictEqual(rootFetch.responded, true);
+  assert.strictEqual((await rootFetch.responsePromise).body, "network-root");
+  assert.strictEqual(store.has(ORIGIN + "/"), true, "query must be stripped from cache key");
+  assert.strictEqual(store.has(ORIGIN + "/?ignored=1"), false);
+  assert.strictEqual(store.get(ORIGIN + "/").body, "network-root");
+
+  runtime.setFetch(async () => makeResponse("network-icon", { url: ORIGIN + "/icon-512.png" }));
+  const iconFetch = await dispatchFetch(runtime, makeRequest(ORIGIN + "/icon-512.png"));
+  assert.strictEqual(iconFetch.responded, true);
+  assert.strictEqual((await iconFetch.responsePromise).body, "network-icon");
+  assert.strictEqual(store.get(ORIGIN + "/icon-512.png").body, "network-icon");
+
+  runtime.setFetch(async () => {
+    throw new Error("offline");
+  });
+  const offlineFetch = await dispatchFetch(runtime, makeRequest(ORIGIN + "/"));
+  assert.strictEqual(offlineFetch.responded, true);
+  assert.strictEqual((await offlineFetch.responsePromise).body, "network-root");
+
+  const manifestKey = ORIGIN + "/manifest.webmanifest";
+  const beforeManifest = store.get(manifestKey);
+  for (const [status, type] of [
+    [401, "basic"],
+    [404, "basic"],
+    [500, "basic"],
+    [200, "opaque"]
+  ]) {
+    runtime.setFetch(async () =>
+      makeResponse("bad-" + status + "-" + type, {
+        ok: status === 200,
+        status: status,
+        type: type,
+        url: manifestKey
+      })
+    );
+    const result = await dispatchFetch(runtime, makeRequest(manifestKey));
+    assert.strictEqual(result.responded, true);
+    const response = await result.responsePromise;
+    assert.strictEqual(response.status, status);
+    assert.strictEqual(
+      store.get(manifestKey),
+      beforeManifest,
+      "must not cache " + status + "/" + type
+    );
+  }
+
+  const bypassCases = [
+    makeRequest(ORIGIN + "/api/sessions"),
+    makeRequest(ORIGIN + "/api/auth"),
+    makeRequest(ORIGIN + "/api/sessions/hs_fake/stream", {
+      headers: { Accept: "text/event-stream" }
+    }),
+    makeRequest(ORIGIN + "/", { method: "POST" }),
+    makeRequest("https://elsewhere.example/"),
+    makeRequest(ORIGIN + "/", { headers: { Authorization: "Bearer secret" } }),
+    makeRequest(ORIGIN + "/", { headers: { "Tailscale-User-Login": "alice@example.com" } }),
+    makeRequest(ORIGIN + "/sw.js"),
+    makeRequest(ORIGIN + "/not-in-shell")
+  ];
+  const fetchCountBefore = runtime.fetchCalls.length;
+  const cacheKeysBefore = Array.from(store.keys()).sort();
+  for (const request of bypassCases) {
+    runtime.setFetch(async () => {
+      throw new Error("bypassed request must not fetch");
+    });
+    const result = await dispatchFetch(runtime, request);
+    assert.strictEqual(
+      result.responded,
+      false,
+      "must not intercept " + request.method + " " + request.url
+    );
+    assert.strictEqual(result.responsePromise, null);
+  }
+  assert.strictEqual(
+    runtime.fetchCalls.length,
+    fetchCountBefore,
+    "bypassed requests must not call fetch"
+  );
+  assert.deepStrictEqual(
+    Array.from(store.keys()).sort(),
+    cacheKeysBefore,
+    "bypassed requests must not write cache"
+  );
+  console.log("hrdr-service-worker-tests: passed");
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"##;
+        let script = harness.replace("__SW_SOURCE__", &sw_source);
+        run_node_script(
+            &script,
+            "hrdr-service-worker-tests: passed",
+            "PWA service worker",
         );
     }
 
@@ -4772,22 +6499,7 @@ runRefreshCoordinatorTests()
   });
 "##;
         let script = format!("{core_script}\n{harness}");
-        let output = Command::new("node")
-            .arg("-e")
-            .arg(&script)
-            .output()
-            .unwrap_or_else(|err| panic!("PWA stream core tests require `node` on PATH: {err}"));
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "node PWA stream core test failed (status {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
-            output.status.code()
-        );
-        assert!(
-            stdout.contains("hrdr-stream-core-tests: passed"),
-            "node PWA stream core test did not reach completion\nstdout:\n{stdout}\nstderr:\n{stderr}"
-        );
+        run_node_script(&script, "hrdr-stream-core-tests: passed", "PWA stream core");
     }
 
     #[test]

@@ -8,6 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>hrdr hub</title>
   <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
   <style>
     :root {
       --bg: #0d1117;
@@ -32,6 +34,7 @@
     }
 
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
 
     html, body {
       margin: 0;
@@ -825,10 +828,13 @@
   <div id="auth-overlay" class="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-title">
     <form id="auth-form" class="auth-card">
       <h1 id="auth-title">Sign in to hrdr hub</h1>
-      <p>Enter the hub bearer token printed by <code>hrdr hub</code> (or configured via <code>--token</code>).</p>
-      <input id="auth-token-input" class="auth-input" type="password" autocomplete="current-password" placeholder="Bearer token" required>
+      <p id="auth-description">Enter the hub bearer token printed by <code>hrdr hub</code> (or configured via <code>--token</code> or <code>--token-file</code>).</p>
+      <div id="auth-token-fields">
+        <input id="auth-token-input" class="auth-input" type="password" autocomplete="current-password" placeholder="Bearer token" required>
+      </div>
       <div id="auth-error" class="auth-error"></div>
-      <button class="btn btn-primary" type="submit" style="width:100%">Connect</button>
+      <button id="auth-connect-btn" class="btn btn-primary" type="submit" style="width:100%">Connect</button>
+      <button id="auth-retry-btn" class="btn" type="button" hidden style="width:100%">Retry</button>
     </form>
   </div>
 
@@ -878,6 +884,142 @@
           headers["Last-Event-ID"] = lastEventId;
         }
         return headers;
+      }
+
+      function parseAuthMode(raw) {
+        if (typeof raw !== "string") {
+          return null;
+        }
+        let data;
+        try {
+          data = JSON.parse(raw);
+        } catch (_) {
+          return null;
+        }
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          return null;
+        }
+        if (data.mode === "bearer" || data.mode === "tailscale") {
+          return data.mode;
+        }
+        return null;
+      }
+
+      function authUiState(mode, hasToken) {
+        if (mode === "tailscale") {
+          return {
+            kind: "tailscale",
+            tokenForm: false,
+            signout: false,
+            retry: true,
+            clearStoredToken: true
+          };
+        }
+        if (mode === "bearer") {
+          return {
+            kind: "bearer",
+            tokenForm: true,
+            signout: Boolean(hasToken),
+            retry: false,
+            clearStoredToken: false
+          };
+        }
+        return {
+          kind: "unknown",
+          tokenForm: false,
+          signout: false,
+          retry: true,
+          clearStoredToken: false
+        };
+      }
+
+      function sentBearerAuth(mode, token) {
+        return mode === "bearer" && typeof token === "string" && token.trim() !== "";
+      }
+
+      function authFailureMessage(mode, token, sentBearer) {
+        if (mode === "tailscale") {
+          return "Tailscale authentication failed. Sign in with the allowed account and retry.";
+        }
+        if (mode === "bearer" && sentBearer && sentBearerAuth(mode, token)) {
+          return "Invalid or expired bearer token.";
+        }
+        return "";
+      }
+
+      function buildAuthHeaders(mode, token, extra) {
+        const headers = Object.assign({}, extra || {});
+        delete headers.Authorization;
+        delete headers.authorization;
+        if (sentBearerAuth(mode, token)) {
+          headers["Authorization"] = "Bearer " + token.trim();
+        }
+        return headers;
+      }
+
+      function isSessionOnline(sess) {
+        return Boolean(sess) && sess.connected === true && sess.run_state !== "offline";
+      }
+
+      function planSelection(sessions, selectedId, streamActive, haltedId) {
+        const list = Array.isArray(sessions) ? sessions : [];
+        let selected = null;
+        if (selectedId) {
+          selected = list.find((s) => s && s.hub_session_id === selectedId) || null;
+        }
+        if (!selected) {
+          if (!list.length) {
+            return {
+              selectedId: null,
+              session: null,
+              changed: Boolean(selectedId),
+              action: "clear"
+            };
+          }
+          selected = list.find((s) => isSessionOnline(s)) || list[0] || null;
+        }
+        if (!selected) {
+          return {
+            selectedId: null,
+            session: null,
+            changed: Boolean(selectedId),
+            action: "clear"
+          };
+        }
+        const id = selected.hub_session_id || null;
+        const changed = id !== selectedId;
+        const halted = Boolean(haltedId && id === haltedId);
+        let action;
+        if (!isSessionOnline(selected)) {
+          action = "offline";
+        } else if (halted) {
+          action = "halted";
+        } else if (changed || !streamActive) {
+          action = "start";
+        } else {
+          action = "keep";
+        }
+        return { selectedId: id, session: selected, changed, action };
+      }
+
+      function streamHttpAction(status) {
+        if (status === 401) {
+          return "unauthorized";
+        }
+        if (status === 404) {
+          return "gone";
+        }
+        if (typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+          return "fatal";
+        }
+        return "retry";
+      }
+
+      function clearStreamCursor(state) {
+        state.streamEpoch = "";
+        state.lastSeq = 0;
+        state.lastEventId = null;
+        return state;
       }
 
       function applyStreamEnvelope(raw, state, renderEvent, eventId) {
@@ -1153,6 +1295,15 @@
         nextRetryState,
         parseStreamCursor,
         buildStreamHeaders,
+        parseAuthMode,
+        authUiState,
+        sentBearerAuth,
+        authFailureMessage,
+        buildAuthHeaders,
+        isSessionOnline,
+        planSelection,
+        streamHttpAction,
+        clearStreamCursor,
         applyStreamEnvelope,
         applyStreamControl,
         applySessionEvent,
@@ -1171,6 +1322,15 @@
         STREAM_STABLE_LIVE_MS,
         nextRetryState,
         buildStreamHeaders,
+        parseAuthMode,
+        authUiState,
+        sentBearerAuth,
+        authFailureMessage,
+        buildAuthHeaders,
+        isSessionOnline,
+        planSelection,
+        streamHttpAction,
+        clearStreamCursor,
         applyStreamEnvelope,
         applyStreamControl,
         applySessionEvent,
@@ -1183,6 +1343,7 @@
       const POLL_MS = 4000;
 
       const state = {
+        authMode: "unknown",
         token: sessionStorage.getItem(TOKEN_KEY) || "",
         sessions: [],
         selectedHubSessionId: null,
@@ -1191,10 +1352,12 @@
         streamEpoch: "",
         lastSeq: 0,
         lastEventId: null,
+        haltedHubSessionId: null,
         pollTimer: null,
         steerManual: false,
         activeAssistantEl: null,
         activeReasoningEl: null,
+        transcriptNotice: null,
         toolCards: new Map()
       };
 
@@ -1218,8 +1381,13 @@
         sendBtn: document.getElementById("send-btn"),
         authOverlay: document.getElementById("auth-overlay"),
         authForm: document.getElementById("auth-form"),
+        authTitle: document.getElementById("auth-title"),
+        authDescription: document.getElementById("auth-description"),
+        authTokenFields: document.getElementById("auth-token-fields"),
         authTokenInput: document.getElementById("auth-token-input"),
-        authError: document.getElementById("auth-error")
+        authError: document.getElementById("auth-error"),
+        authConnectBtn: document.getElementById("auth-connect-btn"),
+        authRetryBtn: document.getElementById("auth-retry-btn")
       };
 
       function showToast(msg) {
@@ -1259,13 +1427,86 @@
       }
 
       function updateSignoutVisibility() {
-        el.signoutBtn.style.display = state.token ? "inline-block" : "none";
+        const ui = authUiState(state.authMode, Boolean(state.token));
+        el.signoutBtn.style.display = ui.signout ? "inline-block" : "none";
+      }
+
+      let authModePromise = null;
+      let authModeSeq = 0;
+
+      async function fetchAuthMode(force) {
+        if (authModePromise && !force) {
+          return authModePromise;
+        }
+        const seq = ++authModeSeq;
+        const run = (async () => {
+          let mode = "unknown";
+          try {
+            const resp = await fetch("/api/auth", { cache: "no-store" });
+            if (resp.ok) {
+              const raw = await resp.text();
+              mode = parseAuthMode(raw) || "unknown";
+            }
+          } catch (_) {
+            mode = "unknown";
+          }
+          if (seq === authModeSeq) {
+            applyAuthMode(mode);
+          }
+          return mode;
+        })();
+        authModePromise = run;
+        run.then(
+          () => {
+            if (authModePromise === run) {
+              authModePromise = null;
+            }
+          },
+          () => {
+            if (authModePromise === run) {
+              authModePromise = null;
+            }
+          }
+        );
+        return run;
+      }
+
+      function applyAuthMode(mode) {
+        state.authMode = mode === "bearer" || mode === "tailscale" ? mode : "unknown";
+        const ui = authUiState(state.authMode, Boolean(state.token));
+        if (ui.clearStoredToken) {
+          state.token = "";
+          sessionStorage.removeItem(TOKEN_KEY);
+        }
+        updateSignoutVisibility();
       }
 
       function showAuthModal(errorMsg) {
+        const ui = authUiState(state.authMode, Boolean(state.token));
         el.authError.textContent = errorMsg || "";
+        el.authTokenFields.hidden = !ui.tokenForm;
+        el.authTokenInput.required = ui.tokenForm;
+        el.authConnectBtn.hidden = !ui.tokenForm;
+        el.authRetryBtn.hidden = !ui.retry;
+        if (ui.kind === "bearer") {
+          el.authTitle.textContent = "Sign in to hrdr hub";
+          el.authDescription.textContent =
+            "Enter the hub bearer token printed by hrdr hub (or configured via --token or --token-file).";
+        } else if (ui.kind === "tailscale") {
+          el.authTitle.textContent = "Tailscale authentication required";
+          el.authDescription.textContent =
+            "This hub uses Tailscale header auth through tailscale serve or a trusted local proxy. Sign in with the allowed Tailscale account; bearer tokens are not used. To switch accounts, sign out through Tailscale.";
+        } else {
+          el.authTitle.textContent = "Sign in to hrdr hub";
+          el.authDescription.textContent =
+            "Unable to determine this hub's authentication mode. Retry, or check the hub connection.";
+        }
         el.authOverlay.classList.add("visible");
-        el.authTokenInput.focus();
+        if (ui.tokenForm) {
+          el.authTokenInput.focus();
+        } else {
+          el.authRetryBtn.focus();
+        }
       }
 
       function hideAuthModal() {
@@ -1274,24 +1515,38 @@
       }
 
       function authHeaders(extra) {
-        const headers = Object.assign({}, extra || {});
-        if (state.token) {
-          headers["Authorization"] = "Bearer " + state.token;
-        }
-        return headers;
+        return buildAuthHeaders(state.authMode, state.token, extra);
       }
 
-      function handleUnauthorized() {
+      function clearStreamHalt() {
+        state.haltedHubSessionId = null;
+      }
+
+      function haltStream(hubSessionId) {
+        state.haltedHubSessionId = hubSessionId;
         stopStream();
-        showAuthModal(state.token ? "Invalid or expired bearer token." : "");
+      }
+
+      async function ensureAuthMode() {
+        if (state.authMode === "unknown") {
+          await fetchAuthMode();
+        }
+      }
+
+      async function handleUnauthorized(sentBearer) {
+        stopStream();
+        const mode = await fetchAuthMode(true);
+        showAuthModal(authFailureMessage(mode, state.token, Boolean(sentBearer)));
       }
 
       async function apiFetch(path, options) {
         const opts = Object.assign({}, options || {});
         opts.headers = authHeaders(opts.headers);
+        const sentBearer = sentBearerAuth(state.authMode, state.token);
         const resp = await fetch(path, opts);
         if (resp.status === 401) {
-          handleUnauthorized();
+          await discardResponseBody(resp);
+          await handleUnauthorized(sentBearer);
           throw new Error("unauthorized");
         }
         return resp;
@@ -1436,8 +1691,8 @@
         el.activeTitle.title = sess.node_fingerprint || "";
         el.activeSub.textContent = formatModel(sess) + " · " + (sess.cwd || "") + " · " + sess.run_state;
 
-        const isOffline = !sess.connected || sess.run_state === "offline";
-        const isRunning = sess.run_state === "running";
+        const isOffline = !isSessionOnline(sess);
+        const isRunning = !isOffline && sess.run_state === "running";
 
         el.promptInput.disabled = isOffline;
         el.sendBtn.disabled = isOffline;
@@ -1463,27 +1718,116 @@
         setStreamBadge("Disconnected", false);
       }
 
+      function clearTranscriptNotice() {
+        if (state.transcriptNotice) {
+          if (state.transcriptNotice.parentNode) {
+            state.transcriptNotice.parentNode.removeChild(state.transcriptNotice);
+          }
+          state.transcriptNotice = null;
+        }
+      }
+
+      function setTranscriptNotice(kind, message) {
+        if (
+          state.transcriptNotice &&
+          state.transcriptNotice.dataset.kind === kind &&
+          state.transcriptNotice.textContent === message
+        ) {
+          return;
+        }
+        clearTranscriptNotice();
+        const card = document.createElement("div");
+        card.className = "notice-card";
+        card.dataset.kind = kind;
+        card.textContent = message;
+        state.transcriptNotice = card;
+        el.transcript.appendChild(card);
+      }
+
+      function hideTranscriptNotice() {
+        clearTranscriptNotice();
+      }
+
       function resetTranscript() {
+        clearTranscriptNotice();
         clearChildren(el.transcript);
-        state.streamEpoch = "";
-        state.lastSeq = 0;
-        state.lastEventId = null;
+        clearStreamCursor(state);
         state.activeAssistantEl = null;
         state.activeReasoningEl = null;
         state.toolCards.clear();
       }
 
+      function browserOffline() {
+        return typeof navigator !== "undefined" && navigator.onLine === false;
+      }
+
       function selectSession(hubSessionId) {
-        if (state.selectedHubSessionId === hubSessionId && state.streamAbort) {
+        clearStreamHalt();
+        if (state.selectedHubSessionId === hubSessionId) {
+          syncSelectedSession();
           return;
         }
+        stopStream();
         state.selectedHubSessionId = hubSessionId;
         state.steerManual = false;
         showToast("");
-        renderSessionList();
         resetTranscript();
+        syncSelectedSession();
+      }
+
+      function syncSelectedSession() {
+        const plan = planSelection(
+          state.sessions,
+          state.selectedHubSessionId,
+          Boolean(state.streamAbort),
+          state.haltedHubSessionId
+        );
+        if (plan.changed) {
+          stopStream();
+          clearStreamHalt();
+          state.selectedHubSessionId = plan.selectedId;
+          state.steerManual = false;
+          resetTranscript();
+        }
+        if (plan.action === "clear") {
+          stopStream();
+          clearStreamHalt();
+          setStreamBadge("Disconnected", false);
+          state.selectedHubSessionId = null;
+          resetTranscript();
+          showToast("");
+          setTranscriptNotice("no-session", "No session selected.");
+        } else if (plan.action === "offline") {
+          stopStream();
+          setStreamBadge("Offline", false);
+          setTranscriptNotice(
+            "offline",
+            "Session is offline. The transcript is preserved and the stream will resume when the session reconnects."
+          );
+        } else if (plan.action === "halted") {
+          stopStream();
+          setStreamBadge("Disconnected", false);
+          setTranscriptNotice(
+            "halted",
+            "Stream stopped after a non-recoverable error. Select the session or refresh to reconnect."
+          );
+        } else if (plan.action === "start") {
+          hideTranscriptNotice();
+          if (browserOffline()) {
+            stopStream();
+            setStreamBadge("Offline", false);
+            setTranscriptNotice(
+              "offline",
+              "This browser is offline. The transcript is preserved and the stream will resume when the connection returns."
+            );
+          } else {
+            startStream(plan.selectedId);
+          }
+        } else if (plan.action === "keep") {
+          hideTranscriptNotice();
+        }
+        renderSessionList();
         updateActiveHeaderAndControls();
-        startStream(hubSessionId);
       }
 
       function sleepAbortable(ms, signal) {
@@ -1592,12 +1936,14 @@
             let liveStartedAt = 0;
             let receivedData = false;
             try {
+              const sentBearer = sentBearerAuth(state.authMode, state.token);
               const resp = await fetch(
                 "/api/sessions/" + encodeURIComponent(hubSessionId) + "/stream",
                 {
                   method: "GET",
-                  headers: authHeaders(
-                    buildStreamHeaders({ Accept: "text/event-stream" }, state.lastEventId)
+                  headers: buildStreamHeaders(
+                    authHeaders({ Accept: "text/event-stream" }),
+                    state.lastEventId
                   ),
                   signal: controller.signal,
                   cache: "no-store"
@@ -1607,13 +1953,24 @@
                 await discardResponseBody(resp);
                 return;
               }
-              if (resp.status === 401) {
-                await discardResponseBody(resp);
-                handleUnauthorized();
-                return;
-              }
               if (!resp.ok || !resp.body) {
                 await discardResponseBody(resp);
+                const action = streamHttpAction(resp.status);
+                if (action === "unauthorized") {
+                  await handleUnauthorized(sentBearer);
+                  return;
+                }
+                if (action === "gone") {
+                  haltStream(hubSessionId);
+                  showToast("Session no longer exists on the hub.");
+                  await refreshSessions();
+                  return;
+                }
+                if (action === "fatal") {
+                  haltStream(hubSessionId);
+                  showToast("Stream failed: HTTP " + resp.status);
+                  return;
+                }
                 throw new Error("HTTP " + resp.status);
               }
               liveStartedAt = Date.now();
@@ -1797,8 +2154,7 @@
             const sess = getSelectedSession();
             if (sess && applySessionEvent(sess, ev)) {
               refreshController.invalidate();
-              updateActiveHeaderAndControls();
-              renderSessionList();
+              syncSelectedSession();
             }
             break;
           }
@@ -1873,8 +2229,7 @@
             const changed = sess ? applySessionEvent(sess, ev) : false;
             refreshController.invalidate();
             if (changed) {
-              updateActiveHeaderAndControls();
-              renderSessionList();
+              syncSelectedSession();
             }
             if (ev.detail) {
               const card = document.createElement("div");
@@ -1891,8 +2246,7 @@
             const sess = getSelectedSession();
             if (sess && applySessionEvent(sess, ev)) {
               refreshController.invalidate();
-              updateActiveHeaderAndControls();
-              renderSessionList();
+              syncSelectedSession();
             }
             renderAskCard(ev);
             break;
@@ -1909,8 +2263,7 @@
             const sess = getSelectedSession();
             if (sess && applySessionEvent(sess, ev)) {
               refreshController.invalidate();
-              updateActiveHeaderAndControls();
-              renderSessionList();
+              syncSelectedSession();
             }
             break;
           }
@@ -1950,34 +2303,39 @@
         (list) => {
           hideAuthModal();
           state.sessions = list;
-          const selectedPresent = Boolean(
-            state.selectedHubSessionId &&
-              state.sessions.some((s) => s.hub_session_id === state.selectedHubSessionId)
-          );
-          if (!selectedPresent && state.sessions.length > 0) {
-            const fallback =
-              state.sessions.find((s) => s.connected) || state.sessions[0];
-            selectSession(fallback.hub_session_id);
-          } else {
-            renderSessionList();
-            updateActiveHeaderAndControls();
-          }
+          syncSelectedSession();
         },
         (err) => {
-          if (err.message !== "unauthorized") {
+          if (err.message !== "unauthorized" && !browserOffline()) {
             showToast("Failed to load sessions: " + err.message);
           }
         }
       );
 
       async function refreshSessions() {
+        await ensureAuthMode();
         await refreshController.refresh();
+      }
+
+      async function pollSessions() {
+        if (browserOffline()) {
+          return;
+        }
+        if (el.authOverlay.classList.contains("visible")) {
+          return;
+        }
+        await refreshSessions();
       }
 
       async function sendPrompt() {
         const hubSessionId = state.selectedHubSessionId;
         const text = el.promptInput.value.trim();
         if (!hubSessionId || !text) return;
+        const sess = getSelectedSession();
+        if (!sess || !isSessionOnline(sess)) {
+          showToast("Session is offline; prompt not sent.");
+          return;
+        }
 
         showToast("");
         el.sendBtn.disabled = true;
@@ -2016,6 +2374,11 @@
       async function cancelTurn() {
         const hubSessionId = state.selectedHubSessionId;
         if (!hubSessionId) return;
+        const sess = getSelectedSession();
+        if (!sess || !isSessionOnline(sess)) {
+          showToast("Session is offline; cancel not sent.");
+          return;
+        }
         showToast("");
         el.cancelBtn.disabled = true;
         try {
@@ -2040,12 +2403,18 @@
       // Event listeners
       el.menuBtn.addEventListener("click", openDrawer);
       el.backdrop.addEventListener("click", closeDrawer);
-      el.refreshBtn.addEventListener("click", refreshSessions);
+      el.refreshBtn.addEventListener("click", () => {
+        clearStreamHalt();
+        void refreshSessions();
+      });
 
       el.signoutBtn.addEventListener("click", () => {
+        const ui = authUiState(state.authMode, Boolean(state.token));
+        if (ui.kind !== "bearer") return;
         state.token = "";
         sessionStorage.removeItem(TOKEN_KEY);
         updateSignoutVisibility();
+        clearStreamHalt();
         stopStream();
         state.selectedHubSessionId = null;
         state.sessions = [];
@@ -2055,13 +2424,24 @@
         refreshSessions();
       });
 
+      el.authRetryBtn.addEventListener("click", async () => {
+        await fetchAuthMode(true);
+        if (state.authMode === "bearer") {
+          showAuthModal("");
+          return;
+        }
+        await refreshSessions();
+      });
+
       el.authForm.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (state.authMode !== "bearer") return;
         const tok = el.authTokenInput.value.trim();
         if (!tok) return;
         state.token = tok;
         sessionStorage.setItem(TOKEN_KEY, tok);
         updateSignoutVisibility();
+        clearStreamHalt();
         el.authTokenInput.value = "";
         await refreshSessions();
         if (state.selectedHubSessionId && !state.streamAbort) {
@@ -2088,14 +2468,35 @@
 
       el.cancelBtn.addEventListener("click", cancelTurn);
 
+      window.addEventListener("offline", () => {
+        stopStream();
+        setStreamBadge("Offline", false);
+        setTranscriptNotice(
+          "offline",
+          "This browser is offline. The transcript is preserved and the stream will resume when the connection returns."
+        );
+      });
+
+      window.addEventListener("online", () => {
+        void refreshSessions();
+      });
+
       // Boot
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker
+          .register("/sw.js", { scope: "/", updateViaCache: "none" })
+          .catch((err) => {
+            console.warn("hrdr hub service worker registration failed", err);
+          });
+      }
       updateSignoutVisibility();
-      refreshSessions();
-      state.pollTimer = window.setInterval(() => {
-        if (!el.authOverlay.classList.contains("visible")) {
-          refreshSessions();
-        }
-      }, POLL_MS);
+      void (async () => {
+        await fetchAuthMode();
+        state.pollTimer = window.setInterval(() => {
+          void pollSessions();
+        }, POLL_MS);
+        await refreshSessions();
+      })();
     })();
   </script>
 </body>

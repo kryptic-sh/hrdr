@@ -1,6 +1,7 @@
 # 20 — Remote-control hub ready for real deployment
 
-Status: planned.
+Status: in progress — PWA completion/tests shipped 2026-12-20; phase stays open
+for the optional headless hub client decision.
 
 `hrdr hub` already has the Noise IK node protocol, Ed25519-signed commands,
 HTTP/1.1 + SSE API, multi-session registry, bearer/Tailscale auth modes and an
@@ -84,11 +85,12 @@ on the tree before changing code.
     end-to-end Tailscale TCP + `tailscale serve`/TLS setup and the
     shell-equivalent token warning. Add graceful `SIGTERM` handling and basic
     connection/request logging; no config-file loading for hub CLI yet.
-12. **PWA is mostly untested and incomplete.** ~800 lines of inline JS have no
-    execution tests; approval UI dead; Tailscale-auth 401 opens an unusable
-    bearer sign-in form; no icons/service worker in manifest; offline
-    selected-session streams stay stale; headless `hrdr run` does not connect to
-    the hub (only TUI).
+12. **PWA completion/tests shipped; headless `hrdr run` hub client still open.**
+    PWA completion (public `/api/auth` metadata, bearer/Tailscale auth UX,
+    icons, manifest, static-shell `/sw.js`, offline selection/cursor handling,
+    and Node/Rust tests) shipped 2026-12-20 in item 7. Remaining question:
+    headless `hrdr run` does not connect to the hub (only TUI); decide whether
+    it should or document TUI-only scope (item 8).
 13. **Minor:** validate `[hub] addr` as real `host:port`; avoid printing tokens
     to logs/plaintext flags and rotating the token every restart; make
     `HubClientHandle::recv_command` distinguish closed vs taken; keep tokens out
@@ -119,8 +121,13 @@ on the tree before changing code.
 6. **Deployment ergonomics + docs** — advertise address/config printing,
    Tailscale/TLS/reverse-proxy setup, token warning, SIGTERM, logging, `[hub]`
    validation.
-7. **PWA completion + tests** — remove/fix dead approval and Tailscale auth UI;
-   icons/service worker; JS/browser integration test against a real hub; session
-   catch-up and offline behavior.
+7. **PWA completion + tests** — shipped 2026-12-20: `/api/auth` public mode
+   metadata, embedded 192/512 icons and manifest entries, static-shell `/sw.js`
+   with CSP `worker-src`, bearer/Tailscale auth UX (no fake Tailscale sign-out),
+   pure auth/offline/stream helpers with plain Node harness tests plus Node `vm`
+   tests for the service worker and main-script/fake-DOM runtime (stream halt
+   and auth recovery), offline selected session transcript/cursor preservation,
+   selection fallback resets, stream 404/fatal-4xx handling, and updated
+   docs/changelog/backlog.
 8. **Headless hub client (optional/decide)** — decide whether `hrdr run`
    sessions should connect to the hub; document scope if TUI-only.
