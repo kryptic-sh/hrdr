@@ -1079,8 +1079,99 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
         text("t3", "SENT_TO_PEER"),
         text("t4", "PEER_REPLY_SEEN"),
     ]);
-    let mut s = Session::spawn(&server.base_url());
+    let trace_dir = tempfile::tempdir().expect("temp wake trace dir");
+    let trace_file = trace_dir.path().join("wake-trace.log");
+    let trace_path = trace_file.to_string_lossy().into_owned();
+    let mut s = Session::spawn_with_env(
+        &server.base_url(),
+        &[("HRDR_MESSAGING_TRACE_FILE", trace_path.as_str())],
+    );
     s.wait_for("mock-model", BOOT);
+    // The first frame is painted before messaging's background start finishes.
+    // `Messaging::start` publishes the registration before returning, so
+    // discovery alone says nothing about the app loop having installed the
+    // runtime slot. Wait for the app loop's own `on_messaging_started ok` trace:
+    // it runs synchronously on the loop task, and `set_active` completes before
+    // that task can read the keypress below.
+    let start = Instant::now();
+    loop {
+        let trace = std::fs::read_to_string(&trace_file).unwrap_or_default();
+        if trace.contains("on_messaging_started err") {
+            panic!(
+                "the TUI's messaging runtime failed to start. Wake trace:\n{trace}\nScreen:\n{}",
+                s.snapshot()
+            );
+        }
+        if trace.contains("on_messaging_started ok") {
+            break;
+        }
+        if let Some(status) = s.child.try_wait().expect("poll child") {
+            std::thread::sleep(DRAIN);
+            let trace = std::fs::read_to_string(&trace_file).unwrap_or_default();
+            panic!(
+                "the TUI exited ({status:?}) before its messaging runtime started. Wake trace:\n\
+                 {trace}\nScreen:\n{}",
+                s.snapshot()
+            );
+        }
+        assert!(
+            start.elapsed() < BOOT,
+            "the TUI's messaging runtime never started within {BOOT:?}. Wake trace:\n{trace}\n\
+             Screen:\n{}",
+            s.snapshot()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Also confirm this project's session is discoverable before prompting it.
+    let project = s._project.path().to_path_buf();
+    let canonical_project = std::fs::canonicalize(&project).unwrap_or_else(|_| project.clone());
+    let place = project
+        .file_name()
+        .expect("project dir has a name")
+        .to_string_lossy()
+        .into_owned();
+    let same_cwd = |cwd: &str| {
+        let cwd = std::path::Path::new(cwd);
+        cwd == project.as_path() || cwd == canonical_project.as_path()
+    };
+    let start = Instant::now();
+    loop {
+        let found = rt.block_on(peer.discover_detailed()).unwrap();
+        if found
+            .live
+            .iter()
+            .any(|session| same_cwd(&session.working_directory))
+        {
+            break;
+        }
+        if let Some(status) = s.child.try_wait().expect("poll child") {
+            std::thread::sleep(DRAIN);
+            panic!(
+                "the TUI exited ({status:?}) before its session for {place:?} was published. \
+                 Discovery live: {:?}; unreachable: {:?}. Screen:\n{}",
+                found
+                    .live
+                    .iter()
+                    .map(|session| (&session.session_id, &session.working_directory))
+                    .collect::<Vec<_>>(),
+                found.unreachable,
+                s.snapshot()
+            );
+        }
+        assert!(
+            start.elapsed() < BOOT,
+            "the TUI session for {place:?} ({project:?}) was never published within {BOOT:?}. \
+             Discovery live: {:?}; unreachable: {:?}. Screen:\n{}",
+            found
+                .live
+                .iter()
+                .map(|session| (&session.session_id, &session.working_directory))
+                .collect::<Vec<_>>(),
+            found.unreachable,
+            s.snapshot()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     s.send("message the other session\r");
     s.wait_for("SENT_TO_PEER", EXIT);
     let bodies = server.chat_bodies();

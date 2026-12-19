@@ -65,11 +65,10 @@ fn spawn_run_args(
     write_config(home.path(), &server.base_url());
     let project = tempfile::tempdir().unwrap();
     if trusted_project {
-        #[cfg(unix)]
+        // `trust::key` stores verified entries canonicalized, which on Windows
+        // adds the `\\?\` verbatim prefix; seed the same spelling on every OS.
         let canonical =
             std::fs::canonicalize(project.path()).unwrap_or_else(|_| project.path().to_path_buf());
-        #[cfg(not(unix))]
-        let canonical = project.path().to_path_buf();
         std::fs::create_dir_all(home.path().join("hrdr")).unwrap();
         std::fs::write(
             home.path().join("hrdr").join("trusted-dirs"),
