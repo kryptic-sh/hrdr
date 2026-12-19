@@ -106,3 +106,19 @@ phase file says what is intended, in what order, and what is still open; the
   progress — PWA completion/tests (auth metadata, bearer/Tailscale UX, icons,
   static-shell service worker, offline selection/cursor) shipped 2026-12-20;
   optional headless hub client decision remains
+- [21 — Full hub ↔ TUI parity](21-hub-tui-parity.md) — planned — Svelte 5 PWA
+  migration first, Markdown rendering and streaming performance, protocol v4
+  transcript entries/live state, sub-agent transcripts, durable hub store,
+  history API and TUI backfill, PWA offline/rendering parity, remote slash/`!`
+  commands, authorization policy and open decisions
+- [22 — Text-to-speech](22-text-to-speech.md) — draft — parked for owner
+  discussion 2026-12-20; core speech subsystem shared seam, Kokoro-82M via
+  Apache-2.0 `sherpa-onnx` or MIT OR Apache-2.0 pre-release `ort` with G2P
+  packaging/GPL policy to verify, audio playback (`cpal`/`rodio`/`rubato`), TUI
+  and headless triggers/stop/markdown skipping, hub/PWA inheritance, and
+  engine/model/license/transport open decisions
+- [23 — Speech-to-text](23-speech-to-text.md) — draft — parked for owner
+  discussion 2026-12-20; shared core speech subsystem seam owned by plan 22,
+  `sherpa-onnx` streaming/non-streaming ASR vs `whisper-rs`/Vosk,
+  capture/VAD/endpointing, transcription pipeline, TUI push-to-talk/composer
+  integration, hub/PWA inheritance, and model/license/transport open decisions

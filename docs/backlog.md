@@ -58,6 +58,100 @@ Conventions:
   by the statusline/session/hub. Roll sub-agent usage and cost into the main
   session costing with unpriced/partial handling, for live, persisted, resumed,
   and hub views.
+- **Speech-to-text and text-to-speech built into hrdr — parked 2026-12-20.**
+  Parked at the user's request pending discussion; no code or dependencies
+  added. The feature must live in hrdr's core speech subsystem and the hub
+  inherits it by design (no hub-only implementation); TTS (plan 22) and STT
+  (plan 23) share engine/model management and are separately implementable. See
+  [plan 22](plan/22-text-to-speech.md) and [plan 23](plan/23-speech-to-text.md)
+  (both draft). Verified research: TTS — **Kokoro-82M** (`hexgrad/Kokoro-82M`)
+  has Apache-2.0 weights, 82M parameters, and v1.0 8 languages/54 voices; the
+  Python reference (`hexgrad/kokoro`) uses `misaki` G2P and optionally
+  `espeak-ng`; it is available through the Apache-2.0 `sherpa-onnx` Rust crate
+  (2.0.4; Kokoro TTS examples) or ONNX Runtime (`ort`, MIT OR Apache-2.0;
+  currently pre-release `2.0.0-rc.15`, no stable release), with Rust
+  G2P/phonemization packaging still to verify; recommended fit. `espeak-ng` is
+  GPLv3 (confirmed from its `COPYING`), so it must not be linked or bundled
+  in-process: prefer pure-Rust/`misaki`/English-lexicon G2P for Kokoro, and if
+  multilingual G2P needs espeak-ng use it only out-of-process as an explicitly
+  separately installed external dependency (or an owner decision). **Piper**
+  (`OHF-Voice/piper1-gpl`) has a GPL-3.0-or-later engine (avoid in-process
+  linking/bundling in MIT hrdr; any external executable must be separately
+  installed with owner approval); voice models carry per-voice `MODEL_CARD`
+  dataset chains (common Lessac-derived voices restrict commercial
+  use/redistribution), and `piper-rs` (MIT wrapper) still brings native
+  piper/espeak licensing; `sherpa-onnx` can run VITS Piper-format voices but the
+  voice license chain still applies. **Chatterbox** (`resemble-ai/chatterbox`)
+  has an MIT repo but is heavier/Python-centric, not selected. STT —
+  **whisper.cpp** is MIT, `whisper-rs` crate 0.16.0 Unlicense; offline
+  multilingual CPU/GPU, chunked/VAD rather than native streaming; verify each
+  model's weights terms. **sherpa-onnx** is Apache-2.0 toolkit + `sherpa-onnx`
+  Rust crate 2.0.4, cross-platform x64/arm64 Linux/macOS/Windows; supports
+  streaming/non-streaming ASR (Zipformer, Parakeet, Moonshine, SenseVoice,
+  etc.), Kokoro TTS and Silero VAD; verify per-model weights licenses and
+  validate first-build native-library download/static linking in CI. **Vosk** is
+  Apache-2.0 toolkit + `vosk` crate 0.3.1 MIT wrapper, ~50 MB streaming models
+  and 20+ languages; per-model licensing varies and accuracy is generally below
+  Whisper/Parakeet. **Moonshine** code and streaming/English models are MIT,
+  while legacy non-English non-streaming models use the non-commercial Community
+  License; available via sherpa-onnx. **Silero VAD** is MIT endpointing
+  (integrated in sherpa-onnx). Audio I/O candidates: `cpal` (Apache-2.0),
+  `rodio` (MIT OR Apache-2.0), `rubato` (MIT OR Apache-2.0), `hound`
+  (Apache-2.0); the PWA can use Web Audio/MediaRecorder. Suggested direction to
+  discuss: local-first core speech subsystem with an engine abstraction —
+  `sherpa-onnx` + Kokoro TTS, a per-language sherpa-onnx STT model (with
+  `whisper-rs` as an alternative backend), and Silero VAD; avoid in-process GPL
+  libraries (Piper engine, espeak-ng) and non-commercial weights; optional
+  remote provider only if the owner wants it. Open decisions (summary; full
+  options/trade-offs in each plan's Open decisions section): local-only vs
+  optional remote STT/TTS providers; TTS backend/G2P packaging (including
+  espeak-ng GPL policy) and STT backend/model/language set; model
+  download/cache/size/license policy; TUI playback triggers/UX (including
+  headless behavior) and capture UX/key bindings; hub/PWA audio transport
+  (browser mic/speaker vs hub-host audio capture/playback); STT
+  privacy/permissions/offline behavior; config/CLI naming; feature gating/crate
+  boundary. Cross-platform/native-linking verification (including
+  unavailable-device behavior) is tracked in the plans' closeout slices.
+- **Grok (xAI) provider and CLI support.** Requested 2026-12-20: add Grok
+  support to hrdr. Verified: no sanctioned third-party OAuth found for xAI
+  inference APIs — xAI documents API-key auth (`XAI_API_KEY`), not an
+  OpenAI/ChatGPT-style OAuth login. Grok Build CLI (`xai-org/grok-build`,
+  Apache-2.0) has its own OAuth2/OIDC login (`auth.x.ai`, browser/device code)
+  with a client id in its Apache-2.0 sources; documented OAuth applications are
+  partner-only, require a client secret and exclude Grok Build CLI sign-in.
+  Reusing the CLI client id or building OAuth without a documented xAI grant
+  needs an explicit owner/legal decision, so do not implement OAuth now.
+  Recommended path is a direct API-key provider plus an ACP preset: (1) built-in
+  `xai` provider (alias `grok`) — endpoint `https://api.grok.com/v1` (confirm
+  against `https://api.x.ai/v1` with a real key), `XAI_API_KEY`, reusing hrdr's
+  OpenAI-compatible chat-completions path for
+  streaming/tools/`reasoning_content`/usage, models.dev `xai` catalog and live
+  `/v1/models`, no hardcoded default model or provider-wide effort default, and
+  optional `prompt_cache_key` support for xAI hosts; key symbols
+  `BUILTIN_PROVIDERS`, `builtin_provider`, `PROVIDER_ALIASES`,
+  `ProviderName::is_builtin`/`catalog_key`/`auth_key`, and
+  `login_provider_choices`. (2) Built-in ACP preset `grok-acp` running
+  `grok agent stdio` (ACP v1 JSON-RPC; listed in the ACP registry/Zed catalog),
+  reusing Grok Build's own `grok login`/`grok login --device-auth` or
+  `XAI_API_KEY`. This requires adding a generic ACP `authenticate` handshake
+  (hrdr never sends it today): proposed `AcpServerSpec.auth_methods` plus
+  `ProviderConfig.auth_methods` allowlist, `AcpClient::authenticate`, and calls
+  after `initialize()` in `ensure_acp_session` and `probe_acp_client`. Grok
+  advertises `xai.api_key`, `cached_token`, `grok.com` and `oidc`; invoke a
+  non-interactive allowlist (`["xai.api_key", "cached_token"]`) with headless
+  `_meta`, set `GROK_DISABLE_AUTOUPDATER=1`, and fail clearly if none is
+  advertised. Do not auto-forward hrdr's stored `xai` key into the child env
+  without a decision. Deferred/follow-ups: upstream marks Chat Completions
+  deprecated in favour of `/v1/responses`, while hrdr's Responses backend is
+  currently ChatGPT/Codex-gated — track an xAI Responses migration; note Grok
+  ACP's `_meta.grokShell.availableCommands` and unverified live-binary
+  capabilities/platform behavior (Windows via PowerShell/WSL). Open decisions
+  for the owner: canonical provider name `xai` with `grok` alias vs canonical
+  `grok`; `api.grok.com` vs `api.x.ai`; stay API-key + ACP vs mirror CLI client
+  id; ACP credential plumbing (env/`grok login` vs forwarding saved key); enable
+  `prompt_cache_key` for xAI; accept Chat Completions deprecation vs implement
+  Responses now; no hardcoded model vs fallback model. No implementation
+  started.
 
 ## Next-session priority queue — decided 2026-12-18
 
@@ -85,78 +179,106 @@ tagged on `d6eedc2`):
 
 ## Hub PWA and remote-control gaps — 2026-12-20
 
+Implementation order and open decisions are in
+[plan 21](plan/21-hub-tui-parity.md). The PWA framework decision is resolved
+(2026-12-20): migrate to Svelte 5 as plan 21 Slice 1. The items below are the
+still-open gaps and known limitations, with planned slices named where they
+address them; known limitations such as Tailscale sign-out identity are only
+resolved if a slice/policy decision says so (see Slice 13 and Open decisions
+2/7). The plan's open decisions (storage root/bounds, remote auth model, history
+on identity changes, sub-agent control, reasoning stats semantics, attachments,
+PWA offline cache, SSE v4 wire shape, browser E2E dependency, Markdown parser
+choice, headless client scope, Svelte build toolchain/JS dependency set) still
+need the owner's call where noted.
+
 - **Hub PWA message rendering is plain text (no Markdown).** User, assistant and
   reasoning messages render via `textContent` with `white-space: pre-wrap`; the
   TUI renders Markdown through `hjkl-markdown`/`hjkl-markdown-tui`. The PWA
   needs full Markdown rendering (headings, lists, emphasis, links, inline and
   fenced code, tables, blockquotes) with HTML sanitization, streaming-safe
-  update, and Node `vm` tests. No JS Markdown parser is embedded today; this
-  needs a vendored/bundled parser or the PWA framework migration below (new
-  dependency decision).
-- **PWA framework decision reopened (2026-12-20).** The user wants a proper
-  frontend framework considered sooner given full TUI-parity rendering including
-  Markdown. `crates/hrdr-agent/src/hub/pwa.html` is a single frameworkless
-  HTML/CSS/JS file with no build step. Decide on a framework/build stack and its
-  dependencies (framework, Markdown parser, sanitizer, bundler), how built
-  assets are embedded/served by the hub and cached by `sw.js`, and how the Node
-  `vm`/fake-DOM harness migrates; either migrate before the parity slices or
-  keep vanilla and split into vendored JS modules. Runtime must stay performant
-  while streaming: fine-grained updates per entry, windowed/virtualized long
-  transcripts, and incremental/debounced Markdown parsing rather than
-  re-rendering the whole transcript per delta.
+  update, and Node tests. Planned in plan 21 Slice 2 with an ecosystem parser +
+  sanitizer (for example `markdown-it` or `marked` with `DOMPurify`; the exact
+  package choice is plan 21 Open decision 10), bounded virtualization and
+  incremental/debounced parsing rather than re-rendering the whole transcript
+  per delta. Not shipped.
 - **Tool calls do not render in the hub PWA (live defect).** The TUI forwards
   `ToolStart`/`ToolOutput`/`ToolEnd` and the PWA handles all three, yet tool
   cards are missing in the live UI; reproduce end-to-end and fix (likely
   live-only history, outbox/ring eviction under uncoalesced deltas, a missed
-  start, or a PWA runtime error), with regression coverage.
+  start, or a PWA runtime error), with regression coverage. Planned in plan 21
+  Slice 11.
 - **Hub transcript is not backfilled on connect (live defect).** A session
   connecting to `hrdr hub` sends only subsequent live events; the hub keeps a
   memory-only replay ring and drops records on restart, so a newly connected or
   reopened UI cannot read the prior transcript. Requires durable hub-side
   transcript storage, an idempotent/deduped backfill on connect, and offline
-  reads.
+  reads. Planned in plan 21 Slices 7-10 (protocol v4, durable store, history API
+  and TUI backfill).
+- **TUI hub forwarding drops event kinds and sub-agent events.** The TUI's
+  `App::forward_agent_event_to_hub` maps only text/reasoning/tools/notice/usage
+  and drops `Steered`, `PeerDelivered`, `PeerRelayed`, `TodoUpdated` and
+  `TurnDone` (`History` is mid-turn durability metadata, not a transcript
+  entry); `Usage` drops `decode_ms`, cache tokens, `reasoning_tokens`,
+  `cost_partial` and `rate_limits` (the latter quota/status data, not transcript
+  parity); sub-agent events never reach the hub because only the main pane
+  forwards. The durable JSONL holds only the agent-event fold, not frontend
+  display chrome (`Header`, `Stats`, `Diff`, frontend notices). Planned in plan
+  21 Slices 3-6.
+- **Remote slash and `!` command output is not captured remotely.** Hub prompts
+  route through the TUI's slash/`!` handling, but output/errors land in local
+  toasts/popups or detached background delivery instead of the hub transcript,
+  and interactive commands have no non-interactive form. Command classification,
+  authorization and confirmation policy are also undefined. Planned in plan 21
+  Slices 12-13.
 - **Hub reasoning expansion has an inner scrollbar.** The `.reasoning-body`
   block caps height and scrolls internally; render reasoning full-height so only
-  the transcript scrolls.
+  the transcript scrolls. Planned in plan 21 Slice 11.
 - **No reasoning stats when a model emits no reasoning text.** Show reasoning
   token count and/or duration for models that report reasoning without text (for
-  example Claude), alongside the reasoning text rendering.
+  example Claude), alongside the reasoning text rendering. Planned in plan 21
+  Slice 11.
 - **Headless hub client decision remains open.** `hrdr run` sessions still do
   not connect to `hrdr hub` (only interactive TUI sessions do); deciding whether
   headless sessions should connect is the remaining open item in
-  `docs/plan/20-hub-remote.md`.
+  `docs/plan/20-hub-remote.md`, carried by plan 21 Slice 16.
 - **No real browser/headless DOM E2E for the hub PWA.** Test coverage is Node
   execution of the stream-core and auth/offline helper harnesses (plain Node
   stdin), Node `vm` execution of the service worker and the PWA
   main-script/fake-DOM runtime harness, Rust HTTP route/header tests, and static
   marker checks. No headless browser drives the DOM, service-worker
   registration, or offline UI against a running hub; adding Playwright or
-  another browser automation stack needs an explicit new-dependency decision.
+  another browser automation stack needs an explicit new-dependency decision
+  recorded in plan 21 Open decisions.
 - **Session list polling lag and no push list stream.** The PWA polls
   `/api/sessions` every 4 seconds; there is no hub push stream for the session
   list, so additions, metadata changes, and online/offline transitions can lag
   by up to the poll interval (live run state is pushed only over per-session SSE
-  streams).
+  streams). Planned in plan 21 Slices 8/11.
 - **Offline cold selection has no history.** Hub replay is memory-only. A cold
   PWA opened offline, or a session selected while offline with no preserved
   transcript, shows no historical events until the hub reconnects and SSE replay
-  arrives; there is no durable transcript/history endpoint.
+  arrives; there is no durable transcript/history endpoint. Planned in plan 21
+  Slices 7-10.
 - **Hub stream endpoint for offline non-PWA clients is unchanged.** Unknown
   session IDs return 404, command endpoints for offline sessions return 409
   `"session is offline"`, and an already-open SSE stream stays open with no
-  offline-transition signal because `StatusUpdate` is never emitted. Only the
-  embedded PWA preserves the selected session and cursor across offline periods;
-  other API/SSE clients must implement their own retry/cursor handling.
+  offline-transition signal because the hub marks the record offline without
+  broadcasting a transition to subscribers (`StatusUpdate` is emitted by TUI
+  `sync_hub_registration` on some local transitions, not as a hub-side offline
+  notice). Only the embedded PWA preserves the selected session and cursor
+  across offline periods; other API/SSE clients must implement their own
+  retry/cursor handling. Planned in plan 21 Slice 8.
 - **Hub restart or `Reset` may append duplicate historical events.** A hub
   restart starts a new `stream_epoch` and triggers `Reset` plus full replay; the
   PWA clears its cursor and renders the replay, so events already shown before
   the restart can appear again until a transcript-boundary/deduplication policy
-  exists for resets.
+  exists for resets. Planned in plan 21 Slices 7-10.
 - **Tailscale sign-out cannot revoke hub identity.** In Tailscale mode the PWA
   deliberately shows no bearer form or Sign out button: Tailscale manages
   logout, and the hub trusts the `Tailscale-User-Login` header, so the PWA
   cannot revoke or switch the hub-side identity (loopback header spoofing
-  remains a deployment concern).
+  remains a deployment concern). Tied to plan 21 Slice 13 and Open decisions
+  2/7; not resolved by the parity slices unless that policy decision changes it.
 
 ---
 
