@@ -60,6 +60,50 @@ tagged on `d6eedc2`):
 
 ## Hub PWA and remote-control gaps — 2026-12-20
 
+- **Hub PWA message rendering is plain text (no Markdown).** User, assistant and
+  reasoning messages render via `textContent` with `white-space: pre-wrap`; the
+  TUI renders Markdown through `hjkl-markdown`/`hjkl-markdown-tui`. The PWA
+  needs full Markdown rendering (headings, lists, emphasis, links, inline and
+  fenced code, tables, blockquotes) with HTML sanitization, streaming-safe
+  update, and Node `vm` tests. No JS Markdown parser is embedded today; this
+  needs a vendored/bundled parser or the PWA framework migration below (new
+  dependency decision).
+- **PWA framework decision reopened (2026-12-20).** The user wants a proper
+  frontend framework considered sooner given full TUI-parity rendering including
+  Markdown. `crates/hrdr-agent/src/hub/pwa.html` is a single frameworkless
+  HTML/CSS/JS file with no build step. Decide on a framework/build stack and its
+  dependencies (framework, Markdown parser, sanitizer, bundler), how built
+  assets are embedded/served by the hub and cached by `sw.js`, and how the Node
+  `vm`/fake-DOM harness migrates; either migrate before the parity slices or
+  keep vanilla and split into vendored JS modules. Runtime must stay performant
+  while streaming: fine-grained updates per entry, windowed/virtualized long
+  transcripts, and incremental/debounced Markdown parsing rather than
+  re-rendering the whole transcript per delta.
+- **Tool calls do not render in the hub PWA (live defect).** The TUI forwards
+  `ToolStart`/`ToolOutput`/`ToolEnd` and the PWA handles all three, yet tool
+  cards are missing in the live UI; reproduce end-to-end and fix (likely
+  live-only history, outbox/ring eviction under uncoalesced deltas, a missed
+  start, or a PWA runtime error), with regression coverage.
+- **Hub transcript is not backfilled on connect (live defect).** A session
+  connecting to `hrdr hub` sends only subsequent live events; the hub keeps a
+  memory-only replay ring and drops records on restart, so a newly connected or
+  reopened UI cannot read the prior transcript. Requires durable hub-side
+  transcript storage, an idempotent/deduped backfill on connect, and offline
+  reads.
+- **Hub reasoning expansion has an inner scrollbar.** The `.reasoning-body`
+  block caps height and scrolls internally; render reasoning full-height so only
+  the transcript scrolls.
+- **No reasoning stats when a model emits no reasoning text.** Show reasoning
+  token count and/or duration for models that report reasoning without text (for
+  example Claude), alongside the reasoning text rendering.
+- **Resuming a session registers a fresh provisional session on the hub first.**
+  At TUI startup `spawn_auto_resume` and `spawn_auto_connect_hub` both run;
+  while auto-resume is still loading, `build_hub_registration` falls back to
+  `provisional_session_id` (`new-<pid>`) because `state().id` is `None`, so the
+  hub receives a fresh session registration before `AutoResumeLoaded` applies
+  the resumed session id. Hold hub connect/registration until auto-resume
+  resolves (or alias the provisional id and suppress the provisional
+  registration), with a regression test for `--remote-control` + auto-resume.
 - **Headless hub client decision remains open.** `hrdr run` sessions still do
   not connect to `hrdr hub` (only interactive TUI sessions do); deciding whether
   headless sessions should connect is the remaining open item in
