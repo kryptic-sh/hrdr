@@ -1229,6 +1229,8 @@ pub(crate) struct App {
     pending_hub_disconnect: Option<HubDisconnectState>,
     /// Last registration snapshot pushed to the hub client, for dedupe.
     hub_synced_registration: Option<hrdr_agent::hub::HubSessionRegistration>,
+    /// True when a hub connect was deferred until startup auto-resume settles.
+    deferred_hub_connect: bool,
     pub(crate) should_quit: bool,
     /// Set by a turn task that *caught* a tool panic: the process-global panic
     /// hook already tore the terminal down (left the alt screen, dropped raw
@@ -1618,6 +1620,7 @@ impl App {
             hub_generation: 0,
             pending_hub_disconnect: None,
             hub_synced_registration: None,
+            deferred_hub_connect: false,
             should_quit: false,
             terminal_lost: Arc::new(AtomicBool::new(false)),
         };
@@ -2241,9 +2244,10 @@ impl App {
         // retention window.
         if !from_hub && !self.panes.active().is_main() {
             self.send_to_subagent(self.panes.active().key(), input);
+            self.maybe_connect_deferred_hub();
             return Ok(Action::None);
         }
-        if self.running() || self.compacting() {
+        let result = if self.running() || self.compacting() {
             // Busy. The message is never injected mid-stream: it waits on the
             // agent's own queue, and `Agent::run` picks it up before its next
             // request — which only happens after a round's tool results, so the
@@ -2251,10 +2255,12 @@ impl App {
             // nothing drains it and `Done` re-sends it as a turn of its own.
             // (While compacting, nothing is in `run()` to drain it at all.)
             let (steer, inlined) = self.prepare_main_steer(&input, !from_hub);
-            self.queue_main_ex(steer, &inlined, !from_hub)?;
+            self.queue_main_ex(steer, &inlined, !from_hub)
         } else {
-            self.spawn_turn_ex(input, !from_hub)?;
-        }
+            self.spawn_turn_ex(input, !from_hub)
+        };
+        self.maybe_connect_deferred_hub();
+        result?;
         Ok(Action::None)
     }
 
@@ -3959,6 +3965,7 @@ impl App {
         self.arm_file_watcher(new);
         self.rediscover(new);
         self.sync_hub_registration();
+        self.maybe_connect_deferred_hub();
     }
 
     pub(crate) fn unix_style_paths(&self) -> bool {
@@ -4457,7 +4464,10 @@ impl App {
         // nothing behind: reserving the id first would mint a session, mark a turn
         // in progress and seed its mirror with a message the agent never gets.
         let sent = steer.sent.clone();
-        self.queue_main_ex(steer, &inlined, take_pending_attachments)?;
+        if let Err(err) = self.queue_main_ex(steer, &inlined, take_pending_attachments) {
+            self.maybe_connect_deferred_hub();
+            return Err(err);
+        }
         // Reserve the session id from what the user actually sent (seeds the saved
         // mirror so a first save is named), then launch the turn over the opener
         // now queued on the agent's own mailbox. `run` drains it, emits `Steered`,
@@ -4465,6 +4475,7 @@ impl App {
         // the transcript here. `launch_turn` is the reservation's only consumer and
         // it runs after both of the steps above.
         self.reserve_session_id_with_turn(&sent, true);
+        self.maybe_connect_deferred_hub();
         self.launch_turn();
         Ok(())
     }
@@ -5093,6 +5104,7 @@ impl App {
                 if self.running() || self.state().id.is_some() || !self.state().messages.is_empty()
                 {
                     drop(loaded);
+                    self.maybe_connect_deferred_hub();
                     return;
                 }
                 if let Some(loaded) = loaded {
@@ -5105,6 +5117,7 @@ impl App {
                         self.spawn_transcript_backfill(id, spec);
                     }
                 }
+                self.maybe_connect_deferred_hub();
             }
             TurnMsg::TranscriptBackfill {
                 generation,

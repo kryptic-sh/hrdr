@@ -20158,14 +20158,18 @@ impl TestHub {
         }
     }
 
-    fn configure(&self, app: &mut App) {
-        app.cfg.hub = hrdr_agent::HubConfig {
+    fn config(&self, auto_connect: bool) -> hrdr_agent::HubConfig {
+        hrdr_agent::HubConfig {
             addr: Some(self.addr.to_string()),
             public_key: Some(self.public_key.clone()),
             noise_public_key: Some(self.noise_public_key.clone()),
             fingerprint: Some(self.fingerprint.clone()),
-            auto_connect: false,
-        };
+            auto_connect,
+        }
+    }
+
+    fn configure(&self, app: &mut App) {
+        app.cfg.hub = self.config(false);
     }
 
     fn send(&mut self, command: hrdr_agent::hub::HubCommand) -> String {
@@ -20296,6 +20300,482 @@ async fn wait_hub_event(
     })
     .await
     .expect("expected hub event within timeout")
+}
+
+fn save_hub_test_session(base_url: &str, cwd: &str, name: &str) -> String {
+    let saved = hrdr_app::SessionState {
+        name: name.to_string(),
+        cwd: cwd.to_string(),
+        model: "local://test-model".parse().unwrap(),
+        base_url: base_url.to_string(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("earlier prompt"),
+            hrdr_agent::Message::assistant("earlier reply"),
+        ],
+        transcript: vec![Entry::user("earlier prompt")],
+        ..Default::default()
+    };
+    let outcome = hrdr_app::save_session(&saved, true).unwrap().unwrap();
+    let id = outcome.id.clone();
+    drop(outcome);
+    id
+}
+
+fn hub_test_app(
+    base_url: String,
+    cwd: std::path::PathBuf,
+    hub: &TestHub,
+    auto_connect: bool,
+    auto_resume: bool,
+    defer_startup_io: bool,
+) -> App {
+    let config = AgentConfig {
+        base_url,
+        model: "local://test-model".parse().unwrap(),
+        cwd,
+        sandbox: hrdr_tools::SandboxMode::None,
+        hub: hub.config(auto_connect),
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume,
+        ..Default::default()
+    };
+    App::new_with_options(config, ui, TEST_LOGO, false, defer_startup_io).unwrap()
+}
+
+async fn next_auto_resume_loaded(app: &mut App, rx: &mut mpsc::Receiver<TurnMsg>) -> TurnMsg {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let msg = rx.recv().await.expect("turn channel closed");
+            match msg {
+                msg @ TurnMsg::AutoResumeLoaded { .. } => return msg,
+                other => app.on_turn_msg(other),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for AutoResumeLoaded")
+}
+
+#[tokio::test]
+async fn deferred_auto_connect_waits_for_auto_resume_and_registers_resumed_session_only() {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let cwd_str = cwd.display().to_string();
+    let saved_id = save_hub_test_session(&mock.base_url, &cwd_str, "Resumed Hub Session");
+    let mut hub = TestHub::start().await;
+    let mut app = hub_test_app(mock.base_url.clone(), cwd, &hub, true, true, true);
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+
+    app.spawn_auto_resume();
+    assert!(app.auto_resume_in_flight);
+    app.spawn_auto_connect_hub();
+    assert!(
+        app.hub_client.is_none(),
+        "auto-connect must not start the hub client while auto-resume is in flight"
+    );
+    assert!(app.deferred_hub_connect);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        hub.registration_count(),
+        0,
+        "no provisional registration may reach the hub before auto-resume settles"
+    );
+
+    let loaded = next_auto_resume_loaded(&mut app, &mut rx).await;
+    assert!(
+        app.hub_client.is_none(),
+        "still deferred until AutoResumeLoaded is applied"
+    );
+    app.on_turn_msg(loaded);
+
+    assert_eq!(app.state().id.as_deref(), Some(saved_id.as_str()));
+    assert!(
+        app.hub_client.is_some(),
+        "deferred auto-connect must start once auto-resume settles"
+    );
+    hub.wait_registration(|reg| reg.session_id == saved_id)
+        .await;
+    let ids: Vec<String> = hub
+        .registrations_rx
+        .borrow()
+        .iter()
+        .map(|reg| reg.session_id.clone())
+        .collect();
+    assert!(
+        ids.iter().all(|id| id == &saved_id),
+        "hub must see only the resumed session id, got {ids:?}"
+    );
+    assert!(
+        ids.iter().all(|id| !id.starts_with("new-")),
+        "hub must never see a provisional session id, got {ids:?}"
+    );
+}
+
+#[tokio::test]
+async fn cancelled_auto_resume_still_runs_deferred_auto_connect() {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![MockReply::Text("fresh reply".into())]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let cwd_str = cwd.display().to_string();
+    let saved_id = save_hub_test_session(&mock.base_url, &cwd_str, "Old Session");
+    let mut hub = TestHub::start().await;
+    let mut app = hub_test_app(mock.base_url.clone(), cwd, &hub, true, true, true);
+    let _rx = app.rx.take().expect("fresh app has its receiver");
+
+    app.spawn_auto_resume();
+    app.spawn_auto_connect_hub();
+    assert!(app.hub_client.is_none());
+    assert!(app.deferred_hub_connect);
+
+    // Submitting input cancels the in-flight auto-resume and mints a fresh id.
+    app.submit_input("fresh prompt".to_string());
+    assert!(!app.auto_resume_in_flight);
+    assert!(!app.deferred_hub_connect);
+    assert!(
+        app.hub_client.is_some(),
+        "cancelling auto-resume must still run the deferred auto-connect"
+    );
+    let fresh_id = app
+        .state()
+        .id
+        .clone()
+        .expect("submit mints the fresh session id");
+    assert_ne!(fresh_id, saved_id);
+    assert!(!fresh_id.starts_with("new-"));
+
+    hub.wait_registration(|reg| reg.session_id == fresh_id)
+        .await;
+    let ids: Vec<String> = hub
+        .registrations_rx
+        .borrow()
+        .iter()
+        .map(|reg| reg.session_id.clone())
+        .collect();
+    assert!(
+        ids.iter().all(|id| id == &fresh_id),
+        "hub must see only the fresh session id, got {ids:?}"
+    );
+    if app.running() {
+        app.cancel_turn();
+    }
+}
+
+#[tokio::test]
+async fn pending_auto_resume_cancelled_by_new_still_runs_deferred_auto_connect() {
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let mut hub = TestHub::start().await;
+    let cwd = cwd_dir.path().to_path_buf();
+    let mut app = hub_test_app(mock.base_url.clone(), cwd, &hub, true, true, true);
+
+    assert!(app.pending_auto_resume);
+    app.spawn_auto_connect_hub();
+    assert!(app.hub_client.is_none());
+    assert!(app.deferred_hub_connect);
+
+    app.submit_input("/new".to_string());
+    assert!(!app.pending_auto_resume);
+    assert!(!app.deferred_hub_connect);
+    assert!(
+        app.hub_client.is_some(),
+        "/new cancelling a pending auto-resume must still run the deferred auto-connect"
+    );
+    let provisional = super::messaging::provisional_session_id();
+    hub.wait_registration(|reg| reg.session_id == provisional)
+        .await;
+    let ids: Vec<String> = hub
+        .registrations_rx
+        .borrow()
+        .iter()
+        .map(|reg| reg.session_id.clone())
+        .collect();
+    assert!(
+        ids.iter().all(|id| id == &provisional),
+        "hub must see only the fresh provisional session id, got {ids:?}"
+    );
+}
+
+#[tokio::test]
+async fn auto_connect_without_auto_resume_connects_immediately() {
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let mut hub = TestHub::start().await;
+    let app = hub_test_app(
+        mock.base_url.clone(),
+        cwd_dir.path().to_path_buf(),
+        &hub,
+        true,
+        false,
+        false,
+    );
+
+    assert!(
+        app.hub_client.is_some(),
+        "auto-connect with auto-resume disabled starts immediately"
+    );
+    hub.wait_registered().await;
+}
+
+#[tokio::test]
+async fn synchronous_auto_resume_connects_hub_with_resumed_session_immediately() {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let cwd_str = cwd.display().to_string();
+    let saved_id = save_hub_test_session(&mock.base_url, &cwd_str, "Sync Resumed Session");
+    let mut hub = TestHub::start().await;
+    let app = hub_test_app(mock.base_url.clone(), cwd, &hub, true, true, false);
+
+    assert_eq!(app.state().id.as_deref(), Some(saved_id.as_str()));
+    assert!(
+        app.hub_client.is_some(),
+        "auto-connect starts immediately after synchronous auto-resume"
+    );
+    hub.wait_registration(|reg| reg.session_id == saved_id)
+        .await;
+    let ids: Vec<String> = hub
+        .registrations_rx
+        .borrow()
+        .iter()
+        .map(|reg| reg.session_id.clone())
+        .collect();
+    assert!(
+        ids.iter().all(|id| id == &saved_id),
+        "synchronous resume must register only the resumed id, got {ids:?}"
+    );
+}
+
+#[tokio::test]
+async fn remote_control_on_defers_connect_while_auto_resume_is_in_flight() {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let cwd_str = cwd.display().to_string();
+    let saved_id = save_hub_test_session(&mock.base_url, &cwd_str, "Manual Hub Session");
+    let mut hub = TestHub::start().await;
+    let mut app = hub_test_app(mock.base_url.clone(), cwd, &hub, false, true, true);
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+
+    app.spawn_auto_resume();
+    assert!(app.auto_resume_in_flight);
+    app.submit_input("/remote-control on".to_string());
+    assert!(
+        app.hub_client.is_none(),
+        "manual /remote-control on must not connect while auto-resume is in flight"
+    );
+    assert!(app.deferred_hub_connect);
+    assert!(app.auto_resume_in_flight);
+
+    let addr = app.cfg.hub.addr.clone().expect("hub addr");
+    let fp = app
+        .cfg
+        .hub
+        .effective_fingerprint()
+        .expect("hub fingerprint");
+    app.submit_input("/remote-control status".to_string());
+    let status = app.toasts.last_body().unwrap_or_default().to_string();
+    assert!(
+        status.contains("waiting for auto-resume to settle before connecting"),
+        "status must report the deferred connect, got: {status}"
+    );
+    assert!(
+        status.contains(&addr) && status.contains(&fp),
+        "status must still include addr and fingerprint, got: {status}"
+    );
+
+    let loaded = next_auto_resume_loaded(&mut app, &mut rx).await;
+    app.on_turn_msg(loaded);
+    assert_eq!(app.state().id.as_deref(), Some(saved_id.as_str()));
+    assert!(
+        app.hub_client.is_some(),
+        "deferred manual connect runs once auto-resume settles"
+    );
+    hub.wait_registration(|reg| reg.session_id == saved_id)
+        .await;
+    let ids: Vec<String> = hub
+        .registrations_rx
+        .borrow()
+        .iter()
+        .map(|reg| reg.session_id.clone())
+        .collect();
+    assert!(
+        ids.iter().all(|id| id == &saved_id),
+        "deferred manual connect must register only the resumed id, got {ids:?}"
+    );
+}
+
+#[tokio::test]
+async fn explicit_resume_settles_deferred_auto_connect_with_resumed_session() {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let cwd_str = cwd.display().to_string();
+    let saved_id = save_hub_test_session(&mock.base_url, &cwd_str, "Explicit Resume Session");
+    let mut hub = TestHub::start().await;
+    let mut app = hub_test_app(mock.base_url.clone(), cwd, &hub, true, true, true);
+
+    assert!(app.pending_auto_resume);
+    app.spawn_auto_connect_hub();
+    assert!(app.hub_client.is_none());
+    assert!(app.deferred_hub_connect);
+
+    app.submit_input(format!("/resume {saved_id}"));
+    assert!(!app.pending_auto_resume);
+    assert!(!app.deferred_hub_connect);
+    assert_eq!(app.state().id.as_deref(), Some(saved_id.as_str()));
+    assert!(
+        app.hub_client.is_some(),
+        "explicit /resume cancelling auto-resume must run the deferred auto-connect"
+    );
+    hub.wait_registration(|reg| reg.session_id == saved_id)
+        .await;
+    let ids: Vec<String> = hub
+        .registrations_rx
+        .borrow()
+        .iter()
+        .map(|reg| reg.session_id.clone())
+        .collect();
+    assert!(
+        ids.iter().all(|id| id == &saved_id),
+        "explicit /resume must register only the resumed id, got {ids:?}"
+    );
+}
+
+#[tokio::test]
+async fn fork_settles_deferred_auto_connect_with_forked_session() {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let cwd_str = cwd.display().to_string();
+    let saved = hrdr_app::SessionState {
+        name: "Fork Source Session".to_string(),
+        cwd: cwd_str.clone(),
+        model: "local://test-model".parse().unwrap(),
+        base_url: mock.base_url.clone(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("fork me"),
+            hrdr_agent::Message::assistant("forked reply"),
+        ],
+        transcript: vec![Entry::user("fork me")],
+        ..Default::default()
+    };
+    let outcome = hrdr_app::save_session(&saved, true).unwrap().unwrap();
+    let source_id = outcome.id.clone();
+    let _source_lock = outcome
+        .open_lock
+        .expect("saved source session takes an open-lock");
+    let path = hrdr_app::session_file_path(&cwd_str, &source_id);
+    let mut hub = TestHub::start().await;
+    let mut app = hub_test_app(mock.base_url.clone(), cwd, &hub, true, true, true);
+
+    assert!(app.pending_auto_resume);
+    app.spawn_auto_connect_hub();
+    assert!(app.hub_client.is_none());
+    assert!(app.deferred_hub_connect);
+
+    // Arm the busy-resume fork offer, then accept it with `f`: the fork must
+    // cancel the pending auto-resume and settle the deferred hub connect.
+    app.pending_fork = Some((source_id.clone(), path));
+    let _ = app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::empty()));
+    assert!(app.pending_fork.is_none());
+    assert!(!app.pending_auto_resume);
+    assert!(!app.deferred_hub_connect);
+    let fork_id = app
+        .state()
+        .id
+        .clone()
+        .expect("fork becomes the active session");
+    assert_ne!(fork_id, source_id);
+    assert!(!fork_id.starts_with("new-"));
+    assert!(
+        app.hub_client.is_some(),
+        "fork must settle the deferred auto-connect"
+    );
+    hub.wait_registration(|reg| reg.session_id == fork_id).await;
+    let ids: Vec<String> = hub
+        .registrations_rx
+        .borrow()
+        .iter()
+        .map(|reg| reg.session_id.clone())
+        .collect();
+    assert!(
+        ids.iter().all(|id| id == &fork_id),
+        "fork must register only the forked session id, got {ids:?}"
+    );
+}
+
+#[tokio::test]
+async fn remote_control_off_cancels_deferred_connect_and_never_connects() {
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let hub = TestHub::start().await;
+    let cwd = cwd_dir.path().to_path_buf();
+    let mut app = hub_test_app(mock.base_url.clone(), cwd, &hub, true, true, true);
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+
+    assert!(app.pending_auto_resume);
+    app.spawn_auto_connect_hub();
+    assert!(app.hub_client.is_none());
+    assert!(app.deferred_hub_connect);
+
+    app.submit_input("/remote-control off".to_string());
+    assert!(!app.deferred_hub_connect);
+    assert!(app.hub_client.is_none());
+    app.submit_input("/remote-control status".to_string());
+    let status = app.toasts.last_body().unwrap_or_default();
+    assert!(
+        status.starts_with("remote-control: off"),
+        "status after off must report off, got: {status}"
+    );
+
+    app.spawn_auto_resume();
+    let loaded = next_auto_resume_loaded(&mut app, &mut rx).await;
+    app.on_turn_msg(loaded);
+    assert!(
+        app.hub_client.is_none(),
+        "/remote-control off must cancel the deferred connect across auto-resume settlement"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        hub.registration_count(),
+        0,
+        "cancelled deferred connect must never register on the hub"
+    );
+}
+
+#[tokio::test]
+async fn invalid_hub_config_reports_error_immediately_during_auto_resume() {
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let hub = TestHub::start().await;
+    let cwd = cwd_dir.path().to_path_buf();
+    let mut app = hub_test_app(mock.base_url.clone(), cwd, &hub, false, true, true);
+    app.cfg.hub = hrdr_agent::HubConfig::default();
+
+    assert!(app.pending_auto_resume);
+    app.submit_input("/remote-control on".to_string());
+    assert!(app.pending_auto_resume);
+    assert!(
+        !app.deferred_hub_connect,
+        "invalid hub config must not arm a deferred connect"
+    );
+    assert!(app.hub_client.is_none());
+    let body = app.toasts.last_body().unwrap_or_default();
+    assert!(
+        body.contains("remote-control not configured"),
+        "invalid hub config must report its error immediately, got: {body}"
+    );
 }
 
 fn install_png_clipboard(h: &mut Harness) {

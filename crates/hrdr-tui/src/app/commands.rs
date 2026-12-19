@@ -940,6 +940,7 @@ impl super::App {
         self.command_selector = None;
         self.verbose = false;
         self.sync_hub_registration();
+        self.maybe_connect_deferred_hub();
     }
     /// Route one key to the open notice popup (a slash command's data output):
     /// Esc or Ctrl+C dismisses it, Up/Down and PgUp/PgDn scroll when the text

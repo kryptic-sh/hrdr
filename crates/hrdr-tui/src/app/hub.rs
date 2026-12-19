@@ -188,6 +188,11 @@ impl App {
         hub.send_event(hub_ev);
     }
 
+    /// True while startup `auto_resume` is pending or in flight.
+    pub(super) fn auto_resume_pending(&self) -> bool {
+        self.pending_auto_resume || self.auto_resume_in_flight
+    }
+
     /// Start the outbound hub client using `[hub]` config and the local [`InstallKey`].
     pub(super) fn connect_hub(&mut self) -> Result<String, String> {
         // A local connect attempt cancels any deferred hub-originated disconnect;
@@ -213,6 +218,16 @@ impl App {
             .map_err(|err| format!("failed to resolve install key path: {err}"))?;
         let install_key = InstallKey::load_or_create(&key_path)
             .map_err(|err| format!("failed to load install key: {err}"))?;
+        // Wait for startup auto-resume to settle before connecting: the initial
+        // registration must carry the resumed session id, never a provisional
+        // `new-<pid>` id that is replaced moments later. Validate the config and
+        // load the key first so a broken `[hub]` still reports its real error.
+        if self.auto_resume_pending() {
+            self.deferred_hub_connect = true;
+            return Ok(
+                "remote-control: waiting for auto-resume to settle before connecting".to_string(),
+            );
+        }
 
         let registration = self.build_hub_registration();
         let summary = format!(
@@ -249,9 +264,19 @@ impl App {
         }
     }
 
+    /// Run a deferred hub connection once startup auto-resume has settled.
+    pub(super) fn maybe_connect_deferred_hub(&mut self) {
+        if !self.deferred_hub_connect || self.auto_resume_pending() {
+            return;
+        }
+        self.deferred_hub_connect = false;
+        self.auto_connect_hub();
+    }
+
     /// Disconnect from the remote-control hub and stop the command forwarder.
     pub(super) fn disconnect_hub(&mut self) {
         self.pending_hub_disconnect = None;
+        self.deferred_hub_connect = false;
         self.hub_generation = self.hub_generation.wrapping_add(1);
         self.hub_forwarder = None;
         self.hub_client = None;
@@ -281,7 +306,12 @@ impl App {
                         .hub
                         .effective_fingerprint()
                         .unwrap_or_else(|| "(not configured)".to_string());
-                    if self.cfg.hub.addr.is_none() || self.cfg.hub.public_key.is_none() {
+                    if self.deferred_hub_connect {
+                        format!(
+                            "remote-control: waiting for auto-resume to settle before connecting \
+                             · addr: {addr} · fingerprint: {fp}"
+                        )
+                    } else if self.cfg.hub.addr.is_none() || self.cfg.hub.public_key.is_none() {
                         format!(
                             "remote-control: off · addr: {addr} · fingerprint: {fp}\n\
                              Configure [hub] (addr, public_key, noise_public_key) in config.toml \
@@ -311,6 +341,7 @@ impl App {
                 }
             },
             "off" | "disconnect" => {
+                self.deferred_hub_connect = false;
                 if self.hub_client.is_some() {
                     if from_hub {
                         // The ack must reach the hub before the link is torn

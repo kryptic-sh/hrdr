@@ -396,9 +396,11 @@ impl super::App {
                     drop(lock);
                     let message = hrdr_app::RESUME_BUSY_MSG.to_string();
                     if from_hub {
+                        self.maybe_connect_deferred_hub();
                         return Err(message);
                     }
                     self.system(message);
+                    self.maybe_connect_deferred_hub();
                     return Ok(());
                 }
                 self.active_lock = Some(lock); // releases the previous session's lock
@@ -412,20 +414,24 @@ impl super::App {
                      press f to open a copy, or Esc to cancel"
                 );
                 if from_hub {
+                    self.maybe_connect_deferred_hub();
                     return Err(message);
                 }
                 // Can't take the session (a live instance owns it) — but the user
                 // can open a forked copy instead. Arm the offer for the next key.
                 self.pending_fork = Some((id.clone(), path.to_path_buf()));
                 self.system(message);
+                self.maybe_connect_deferred_hub();
                 Ok(())
             }
             Err(hrdr_app::OpenError::Load(e)) => {
                 let message = format!("can't load session {id}: {e}");
                 if from_hub {
+                    self.maybe_connect_deferred_hub();
                     return Err(message);
                 }
                 self.system(message);
+                self.maybe_connect_deferred_hub();
                 Ok(())
             }
         }
@@ -444,6 +450,7 @@ impl super::App {
         self.cancel_pending_auto_resume();
         if self.running() {
             self.system(hrdr_app::RESUME_BUSY_MSG);
+            self.maybe_connect_deferred_hub();
             return;
         }
         match hrdr_app::Session::fork(&self.current_cwd(), path, self.unix_style_paths()) {
@@ -458,6 +465,7 @@ impl super::App {
                 self.system(format!("couldn't fork session {source_id}: {e:#}"));
             }
         }
+        self.maybe_connect_deferred_hub();
     }
 
     /// The state-swap half of [`Self::auto_resume_latest`], split out so it can
@@ -1057,6 +1065,7 @@ impl super::App {
             // Defense in depth: the shared dispatcher already guards /resume,
             // but auto-resume/other callers reach this directly.
             self.system(hrdr_app::RESUME_BUSY_MSG);
+            self.maybe_connect_deferred_hub();
             return;
         }
         let plan = hrdr_app::resume_plan(
@@ -1092,6 +1101,7 @@ impl super::App {
             self.system(line);
         }
         self.sync_hub_registration();
+        self.maybe_connect_deferred_hub();
     }
 
     /// Swap in a loaded session's state wholesale, pushing the parts whose

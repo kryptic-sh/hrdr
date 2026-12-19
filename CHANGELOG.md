@@ -71,6 +71,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `TASK_TOOLS` guardrail matching so a model still reaching for it is corrected.
   (`crates/hrdr-agent`, `crates/hrdr-tools`, `crates/hrdr-app`).
 
+### Fixed
+
+- **Hub auto-connect waits for startup auto-resume.** Auto-connect and manual
+  `/remote-control on` now defer starting the hub client while startup
+  `auto_resume` is pending or in flight, so the initial registration carries the
+  resumed session id instead of falling back to `provisional_session_id`
+  (`new-<pid>`) before `AutoResumeLoaded` applies the resumed session. The
+  deferred connect runs once auto-resume settles, including when a pending or
+  in-flight auto-resume is cancelled by user input, `/new`, or an explicit
+  resume. (`crates/hrdr-tui`).
+
 ## [0.32.0] - 2026-12-20
 
 ### Breaking
