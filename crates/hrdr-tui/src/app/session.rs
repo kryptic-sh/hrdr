@@ -375,6 +375,17 @@ impl super::App {
     /// the current session and its lock untouched. On success the old lock is
     /// dropped as the new one is stored.
     pub(super) fn resume_locked_path(&mut self, id: String, path: &std::path::Path) {
+        let _ = self.resume_locked_path_origin(id, path, false);
+    }
+
+    /// Resume with explicit origin. Hub-originated resumes report refusals as
+    /// `Err` (for the command ack) and never arm the local fork picker.
+    pub(super) fn resume_locked_path_origin(
+        &mut self,
+        id: String,
+        path: &std::path::Path,
+        from_hub: bool,
+    ) -> Result<(), String> {
         self.cancel_pending_auto_resume();
         match hrdr_app::Session::open_path(path, self.unix_style_paths()) {
             Ok((session, lock)) => {
@@ -383,24 +394,39 @@ impl super::App {
                 // current session rather than releasing its lock for nothing.
                 if self.running() {
                     drop(lock);
-                    self.system(hrdr_app::RESUME_BUSY_MSG);
-                    return;
+                    let message = hrdr_app::RESUME_BUSY_MSG.to_string();
+                    if from_hub {
+                        return Err(message);
+                    }
+                    self.system(message);
+                    return Ok(());
                 }
                 self.active_lock = Some(lock); // releases the previous session's lock
                 self.pending_fork = None; // a normal resume clears any stale offer
                 self.apply_session(id, session);
+                Ok(())
             }
             Err(hrdr_app::OpenError::Busy { pid, .. }) => {
+                let message = format!(
+                    "session {id} is open in another hrdr window (pid {pid}) — \
+                     press f to open a copy, or Esc to cancel"
+                );
+                if from_hub {
+                    return Err(message);
+                }
                 // Can't take the session (a live instance owns it) — but the user
                 // can open a forked copy instead. Arm the offer for the next key.
                 self.pending_fork = Some((id.clone(), path.to_path_buf()));
-                self.system(format!(
-                    "session {id} is open in another hrdr window (pid {pid}) — \
-                     press f to open a copy, or Esc to cancel"
-                ));
+                self.system(message);
+                Ok(())
             }
             Err(hrdr_app::OpenError::Load(e)) => {
-                self.system(format!("can't load session {id}: {e}"));
+                let message = format!("can't load session {id}: {e}");
+                if from_hub {
+                    return Err(message);
+                }
+                self.system(message);
+                Ok(())
             }
         }
     }
@@ -1257,7 +1283,11 @@ impl super::App {
                 .as_ref()
                 .map(|(p, _)| p.clone())
                 .unwrap_or_else(|| in_force.provider().to_string());
-            let mut host = commands::TuiHost { app: self };
+            let mut host = commands::TuiHost {
+                app: self,
+                from_hub: false,
+                hub_error: None,
+            };
             if let Err(e) = hrdr_app::restore_session_provider(&mut host, &name, model, window) {
                 self.system(format!(
                     "this session ran on provider '{name}', which isn't usable here ({e}) — \

@@ -19,7 +19,7 @@ fn screen_agent(
     let agent = host.agent();
     if agent.is_none() {
         let notice = host.no_agent_notice();
-        host.info(notice);
+        host.error(notice);
     }
     agent
 }
@@ -200,7 +200,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
         }
         "rename" => {
             if arg.is_empty() {
-                host.info("usage: /rename <name>".to_string());
+                host.error("usage: /rename <name>".to_string());
                 return true;
             }
             host.set_session_label(arg.clone());
@@ -245,7 +245,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                         );
                         host.info(format!("temperature → {t}"));
                     }
-                    _ => host.info("usage: /temp <0-2> | default".to_string()),
+                    _ => host.error("usage: /temp <0-2> | default".to_string()),
                 }
             }
         }
@@ -290,7 +290,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                     }
                     None => {
                         let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
-                        host.info(format!(
+                        host.error(format!(
                             "unknown effort '{arg}' — available: {}",
                             labels.join(", ")
                         ));
@@ -321,7 +321,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 return true;
             }
             if viewing_sub_agent {
-                host.info(
+                host.error(
                     "/cwd moves the session's working directory — switch to the main pane to \
                      move it. A sub-agent's directory is set by the task that started it."
                         .to_string(),
@@ -329,12 +329,12 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 return true;
             }
             if host.is_busy() {
-                host.info(busy_generic());
+                host.error(busy_generic());
                 return true;
             }
             let new = crate::resolve_under(&cur, &arg);
             if !new.is_dir() {
-                host.info(format!(
+                host.error(format!(
                     "not a directory: {}",
                     hrdr_tools::display_path(&new, unix_style_paths)
                 ));
@@ -349,7 +349,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             // trusted session could walk into a fresh checkout and read its
             // AGENTS.md with the tool set the *first* directory earned.
             if !hrdr_agent::trust::is_trusted(&new) {
-                host.info(format!(
+                host.error(format!(
                     "not a trusted directory: {} — hrdr asks about a directory when it opens \
                      there, and cannot ask mid-session. Start hrdr in it to answer.",
                     hrdr_tools::display_path(&new, unix_style_paths)
@@ -381,7 +381,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             } else if let Some(b) = hrdr_agent::parse_env_bool(&arg) {
                 b
             } else {
-                host.info("usage: /verbose [on | off]".to_string());
+                host.error("usage: /verbose [on | off]".to_string());
                 return true;
             };
             let status =
@@ -398,7 +398,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             } else if let Some(b) = hrdr_agent::parse_env_bool(&arg) {
                 b
             } else {
-                host.info("usage: /thinking [on | off]".to_string());
+                host.error("usage: /thinking [on | off]".to_string());
                 return true;
             };
             let status = host.set_thinking(on);
@@ -407,7 +407,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
 
         "paste" => {
             let Some(text) = host.read_clipboard().filter(|t| !t.is_empty()) else {
-                host.info("clipboard unavailable or empty".to_string());
+                host.error("clipboard unavailable or empty".to_string());
                 return true;
             };
             // A single-line path to an existing file → attach as `@path`.
@@ -437,7 +437,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
         }
         "init" => {
             if host.is_busy() {
-                host.info(busy_guard("/init"));
+                host.error(busy_guard("/init"));
                 return true;
             }
             host.info("/init — exploring the project to write AGENTS.md…".to_string());
@@ -445,7 +445,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
         }
         "grill-me" => {
             if host.is_busy() {
-                host.info(busy_guard("/grill-me"));
+                host.error(busy_guard("/grill-me"));
                 return true;
             }
             let notice = if arg.is_empty() {
@@ -488,7 +488,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                     // The original case is the goal's text, so it goes in
                     // unchanged.
                     if host.is_busy() {
-                        host.info(busy_guard("/goal"));
+                        host.error(busy_guard("/goal"));
                         return true;
                     }
                     host.info("/goal — asking the model to set a tracked goal…".to_string());
@@ -518,7 +518,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                     ));
                 }
                 Err(_) => {
-                    host.info("usage: /todo-ttl <turns> (a whole number, e.g. 5)".to_string())
+                    host.error("usage: /todo-ttl <turns> (a whole number, e.g. 5)".to_string())
                 }
             }
         }
@@ -556,7 +556,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 "truncate" | "trunc" => StatusBarMode::Truncate,
                 "wrap" => StatusBarMode::Wrap,
                 _ => {
-                    host.info("usage: /statusbar [none | truncate | wrap]".to_string());
+                    host.error("usage: /statusbar [none | truncate | wrap]".to_string());
                     return true;
                 }
             };
@@ -577,7 +577,10 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
         "reload" => host.reload_config(),
         "commands" => {
             if !arg.is_empty() {
-                host.info("/commands takes no argument — commands run via `:name`".to_string());
+                host.error("/commands takes no argument — commands run via `:name`".to_string());
+                if host.is_hub_origin() {
+                    return true;
+                }
             }
             // Interactive picker where supported; the default host lists the
             // commands as text (see CommandHost::begin_command_selector).
@@ -585,7 +588,10 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
         }
         "login" => {
             if !arg.is_empty() {
-                host.info("/login takes no argument".to_string());
+                host.error("/login takes no argument".to_string());
+                if host.is_hub_origin() {
+                    return true;
+                }
             }
             host.begin_login();
         }
@@ -597,7 +603,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 return true;
             }
             if host.is_busy() {
-                host.info(RESUME_BUSY_MSG.to_string());
+                host.error(RESUME_BUSY_MSG.to_string());
                 return true;
             }
             match crate::resolve_session(
@@ -606,7 +612,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 host.unix_style_paths(),
             ) {
                 Some((id, session)) => host.resume(id, session),
-                None => host.info(format!("no session matching '{arg}' (see /resume)")),
+                None => host.error(format!("no session matching '{arg}' (see /resume)")),
             }
         }
         "usage" => {

@@ -1101,14 +1101,13 @@ model.
 Run `hrdr hub` on an always-on machine to view and control live `hrdr` sessions
 across all of your machines from a single desktop or mobile browser. `hrdr hub`
 serves both the HTTP/1.1 + SSE API (`/api/sessions`,
-`/api/sessions/:hub_session_id/stream`, `prompt`, `cancel`, `ask`, `approval`)
-and an embedded, zero-CDN Web / Mobile PWA at `/` and `/manifest.webmanifest`.
-Each `/api/sessions` entry carries a collision-free `hub_session_id`
-(`hs_<64 hex>`) derived from the node's authenticated Noise fingerprint and its
-local session slug, alongside the node-local `session_id` and the node's
-`node_fingerprint`; callers address every route by `hub_session_id` (read it
-from `/api/sessions`), and node-local `session_id` values are not accepted as
-route identifiers.
+`/api/sessions/:hub_session_id/stream`, `prompt`, `cancel`, `ask`) and an
+embedded, zero-CDN Web / Mobile PWA at `/` and `/manifest.webmanifest`. Each
+`/api/sessions` entry carries a collision-free `hub_session_id` (`hs_<64 hex>`)
+derived from the node's authenticated Noise fingerprint and its local session
+slug, alongside the node-local `session_id` and the node's `node_fingerprint`;
+callers address every route by `hub_session_id` (read it from `/api/sessions`),
+and node-local `session_id` values are not accepted as route identifiers.
 
 Each `hrdr` session connects **outbound** to the hub over TCP + mutual Noise IK
 with a pinned hub `InstallKey` configured under `[hub]` in `config.toml` (as
@@ -1150,6 +1149,50 @@ All HTTP/SSE and API auth uses the `Authorization: Bearer <token>` header (or
 is refused with `400 Bad Request` on `/api/...` routes and must not be used; the
 embedded PWA streams SSE with a header-authenticated `fetch` request so the
 token stays out of URLs.
+
+Remote command semantics:
+
+- **`POST .../prompt`** routes through the same input path as a local Enter:
+  slash commands, `!command` shell escapes, and queueing behind an active turn
+  all work. It never consumes or edits the local composer draft, pending
+  attachments, or history; recognized slash commands run their normal local
+  behavior, hub-originated composer-mutating commands such as `/paste` are
+  rejected, and command paths that launch turns (including `/acp` and quit/new
+  commands) use the non-consuming path. A malformed or empty request body
+  returns `400`. Session rejections (a busy or invalid slash command such as
+  `/init` during a turn or invalid `/cwd`/`/temp`, unknown slash command,
+  refused `!command`, full mailbox, rejected composer-editing slash command,
+  etc.) acknowledge failure and return `409` with an error JSON body, so `200`
+  means the session accepted and handled the command.
+- **`POST .../prompt` with `"steer": true`** injects a literal model steering
+  message into the active model turn only; it is rejected with `409` when no
+  turn is active or while compacting. It never executes slash or `!` commands
+  and never touches the local editor, history, or pending attachments.
+- **`POST .../cancel`** stops the active model turn and any running user
+  `!command`, discards queued prompts/steers without restoring them into the
+  local composer, and emits a transcript summary plus a hub `Notice`. An idle
+  cancel is an `ok` no-op only when nothing is active, queued, or awaiting
+  delivery; a finished `!command` whose output was still undelivered is
+  discarded and reported.
+- **`POST .../ask/:request_id`** answers an open `ask` prompt. Send
+  `{"option": <0-based index>}`, `{"chat_about_it": true}`, or neither to
+  cancel; sending both `option` and `chat_about_it: true` returns `400`.
+  Guardrail approvals arrive as ordinary ask prompts with options
+  `["Deny", "Allow once"]` and are answered through this same route, not a
+  separate approval endpoint. The TUI validates the open request id, option
+  bounds, and the not-both rule before changing state; invalid replies leave the
+  ask untouched and acknowledge failure.
+- **Acknowledgements and capabilities:** a command acknowledgement means the
+  session accepted and handled the command (or its local UI action, for
+  recognized slash commands); a failed ack becomes `409` with the error message.
+  The hub enforces advertised capabilities before signing or dispatching:
+  `cancel` requires `interrupt`, and ask replies require `ask`; `prompt`/`steer`
+  are baseline. Missing capabilities return `409` and send no command.
+- **Token warning:** the bearer token (and Tailscale identity) is
+  shell-equivalent local control of connected sessions — remote `prompt` routes
+  slash commands and `!command` shell escapes exactly like local input. Keep
+  `--token` / `$HRDR_HUB_TOKEN` out of logs, URLs, and commits, and prefer a
+  loopback listener behind a TLS reverse proxy.
 
 ### Asking the user
 

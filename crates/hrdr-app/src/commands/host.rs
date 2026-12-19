@@ -41,6 +41,18 @@ pub const VIEW_ONLY_PANE_MSG: &str = "this is a restored transcript — it is vi
 pub trait CommandHost {
     /// Emit a system line immediately (on the UI thread).
     fn info(&mut self, line: String);
+    /// Report a command refusal or invalid usage. Defaults to [`Self::info`];
+    /// frontends that track command outcomes (the hub bridge) override this so
+    /// a refused slash command is acknowledged as failed rather than handled.
+    fn error(&mut self, line: String) {
+        self.info(line);
+    }
+    /// Whether the command was originated by the remote hub. Frontends with a
+    /// remote bridge override this so refusal early-returns apply only to hub
+    /// commands, preserving local slash-command behavior.
+    fn is_hub_origin(&self) -> bool {
+        false
+    }
     /// Show `text` in an Esc-dismissible popup (a slash command's data output:
     /// `/help`, `/status`, `/cost`, …) instead of a transcript line. A
     /// frontend with no popup drops it.

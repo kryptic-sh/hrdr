@@ -94,6 +94,24 @@ pub(crate) struct UserShell {
     command: String,
 }
 
+/// What a model-turn cancellation did, for callers that report or discard the
+/// queued messages instead of restoring them into the composer.
+pub(crate) struct CancelOutcome {
+    pub(crate) peer_count: usize,
+    pub(crate) discarded: usize,
+}
+
+/// What cancelling a user `!command` actually did, so a remote `Cancel` can
+/// report only what was stopped or discarded.
+pub(crate) enum UserShellCancelOutcome {
+    /// Nothing was running (or the result had already been delivered).
+    Noop,
+    /// A running command was stopped.
+    Stopped,
+    /// The command had finished on its own; its output was discarded.
+    FinishedDiscarded,
+}
+
 /// Which kind of full-page notice popup is currently open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PopupKind {
@@ -329,6 +347,14 @@ pub(crate) enum SelectionArea {
 use hrdr_agent::EntryId;
 pub(crate) use hrdr_app::{Entry, EntryKind};
 
+/// Whether a hub-originated disconnect has been requested and whether its
+/// acknowledgement flush has already been scheduled for that connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HubDisconnectState {
+    Requested(u64),
+    Flushing(u64),
+}
+
 /// Messages from the background agent task back to the UI loop.
 pub(crate) enum TurnMsg {
     Event(AgentEvent),
@@ -360,6 +386,9 @@ pub(crate) enum TurnMsg {
     PeerReady,
     /// A verified `Origin::User` command received from the remote-control hub.
     HubCommand(hrdr_agent::hub::VerifiedHubCommand),
+    /// The hub command acknowledgement has been flushed; finish a deferred
+    /// hub-originated `/remote-control off` if that connection is still current.
+    HubDisconnect(u64),
     /// A failed messaging start is due a retry; the loop iteration this wakes
     /// makes it.
     MessagingRetry,
@@ -1187,6 +1216,11 @@ pub(crate) struct App {
     pub(crate) rx: Option<mpsc::Receiver<TurnMsg>>,
     pub(crate) hub_client: Option<hrdr_agent::hub::HubClientHandle>,
     hub_forwarder: Option<hub::HubForwarderGuard>,
+    /// Generation of the current hub connection; bumped on every local connect
+    /// and disconnect so stale deferred `HubDisconnect` events are ignored.
+    hub_generation: u64,
+    /// One-shot deferred disconnect for the hub-originated `/remote-control off`.
+    pending_hub_disconnect: Option<HubDisconnectState>,
     pub(crate) should_quit: bool,
     /// Set by a turn task that *caught* a tool panic: the process-global panic
     /// hook already tore the terminal down (left the alt screen, dropped raw
@@ -1560,6 +1594,8 @@ impl App {
             rx: Some(rx),
             hub_client: None,
             hub_forwarder: None,
+            hub_generation: 0,
+            pending_hub_disconnect: None,
             should_quit: false,
             terminal_lost: Arc::new(AtomicBool::new(false)),
         };
@@ -2042,102 +2078,162 @@ impl App {
     /// when a refused-default picker is open, but only if it would otherwise become
     /// a model turn. A command is never held — it has no model to wait for.
     fn submit_input_routed(&mut self, input: String, hold_while_picker: bool) -> Action {
-        {
-            if input.trim().is_empty() {
-                return Action::None;
-            }
+        self.route_submitted_input(input, hold_while_picker, false)
+            .unwrap_or(Action::None)
+    }
+
+    /// Route a Prompt command from the authenticated hub through the same
+    /// slash/`!`/queue routing as local input, without consuming the local
+    /// composer draft, history or pending attachments.
+    pub(in crate::app) fn route_hub_prompt(&mut self, input: String) -> Result<(), String> {
+        self.route_submitted_input(input, false, true).map(|_| ())
+    }
+
+    /// The routing [`Self::submit_input`] performs, plus the one caller-specific
+    /// rule: a line handed to hrdr on the command line (`hold_while_picker`) waits
+    /// when a refused-default picker is open, but only if it would otherwise become
+    /// a model turn. A command is never held — it has no model to wait for.
+    ///
+    /// `from_hub` leaves the local composer, history and pending attachments
+    /// untouched and returns an error for input that was not accepted.
+    fn route_submitted_input(
+        &mut self,
+        input: String,
+        hold_while_picker: bool,
+        from_hub: bool,
+    ) -> Result<Action, String> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return if from_hub {
+                Err("prompt must not be empty".to_string())
+            } else {
+                Ok(Action::None)
+            };
+        }
+        if !from_hub {
             self.record_history(&input);
-            // Common quit commands exit the session instead of being sent.
-            if is_quit_command(input.trim()) {
+        }
+        // Common quit commands exit the session instead of being sent.
+        if is_quit_command(trimmed) {
+            if from_hub {
+                self.request_quit_from_hub();
+            } else {
                 self.request_quit();
-                return Action::None;
             }
-            // `!command` — the user-initiated shell escape: run it detached as a
-            // background command (no sandbox, no guardrails, no transcript tool
-            // block), and let its output reach the model as a normal background
-            // delivery. `:!command` is the same escape under the ex-style
-            // prefix — vim muscle memory means the shell, never a command named
-            // `!`.
-            let trimmed = input.trim();
-            if let Some(cmd) = trimmed
-                .strip_prefix('!')
-                .or_else(|| trimmed.strip_prefix(":!"))
-            {
-                let cmd = cmd.trim().to_string();
+            return Ok(Action::None);
+        }
+        // `!command` — the user-initiated shell escape: run it detached as a
+        // background command (no sandbox, no guardrails, no transcript tool
+        // block), and let its output reach the model as a normal background
+        // delivery. `:!command` is the same escape under the ex-style
+        // prefix — vim muscle memory means the shell, never a command named
+        // `!`.
+        if let Some(cmd) = trimmed
+            .strip_prefix('!')
+            .or_else(|| trimmed.strip_prefix(":!"))
+        {
+            let cmd = cmd.trim().to_string();
+            if !from_hub {
                 self.editor.set_content("");
                 self.scroll_offset = 0;
-                if cmd.is_empty() {
-                    self.system("usage: !<shell command>  (e.g. !git status)".to_string());
-                } else {
-                    self.user_shell_command(cmd);
-                }
-                return Action::None;
             }
-            // Slash commands are handled locally, not sent to the model.
-            if self.handle_slash(input.trim()) {
+            if cmd.is_empty() {
+                let msg = "usage: !<shell command>  (e.g. !git status)".to_string();
+                if !from_hub {
+                    self.system(msg.clone());
+                }
+                return Err(msg);
+            }
+            return match self.user_shell_command(cmd) {
+                Ok(()) => Ok(Action::None),
+                Err(msg) => {
+                    if !from_hub {
+                        self.system(msg.clone());
+                    }
+                    Err(msg)
+                }
+            };
+        }
+        // Slash commands are handled locally, not sent to the model.
+        let slash_handled = if trimmed.starts_with('/') {
+            if from_hub {
+                self.handle_hub_slash(trimmed)?
+            } else {
+                self.handle_slash(trimmed)
+            }
+        } else {
+            false
+        };
+        if slash_handled {
+            if !from_hub {
                 self.editor.set_content("");
                 self.scroll_offset = 0;
                 if let Some(path) = self.pending_edit.take() {
-                    return Action::OpenFile(path);
+                    return Ok(Action::OpenFile(path));
                 }
-                return Action::None;
             }
-            // `handle_slash` returned false: not a recognized command. If the
-            // input still *looks* like an attempted slash command — a single
-            // leading `/word` token, command-name-shaped (letters/digits/
-            // hyphens only, no further `/` or `.`) — a typo (`/exprot`) would
-            // otherwise become a full model turn instead of an error. A real
-            // path-like message (`/etc/hosts looks wrong`) falls outside this
-            // shape (it has another `/` or a `.`) and is sent as usual.
-            if let Some(first) = input.split_whitespace().next()
-                && first.len() > 1
-                && first.starts_with('/')
-                && first[1..]
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
-                && !is_known_command(first)
-                && !self.is_acp_available_command(first)
-            {
+            return Ok(Action::None);
+        }
+        // `handle_slash` returned false: not a recognized command. If the
+        // input still *looks* like an attempted slash command — a single
+        // leading `/word` token, command-name-shaped (letters/digits/
+        // hyphens only, no further `/` or `.`) — a typo (`/exprot`) would
+        // otherwise become a full model turn instead of an error. A real
+        // path-like message (`/etc/hosts looks wrong`) falls outside this
+        // shape (it has another `/` or a `.`) and is sent as usual.
+        if let Some(first) = input.split_whitespace().next()
+            && first.len() > 1
+            && first.starts_with('/')
+            && first[1..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !is_known_command(first)
+            && !self.is_acp_available_command(first)
+        {
+            let msg = format!(
+                "unknown command: {first} (see /help — or drop the leading '/' to send it as a message)"
+            );
+            if !from_hub {
                 self.editor.set_content("");
                 self.scroll_offset = 0;
-                self.system(format!(
-                    "unknown command: {first} (see /help — or drop the leading '/' to send it as a message)"
-                ));
-                return Action::None;
+                self.system(msg.clone());
             }
-            // A launch line that would become a model turn waits for the pick: the
-            // picker that is open exists to replace the identity the account just
-            // refused. Everything above already ran, so `/commands`, `!cmd` and
-            // `:!cmd` keep doing their work immediately — as do quit words.
-            if hold_while_picker && self.model_selector.is_some() {
-                self.held_startup_input = Some(input);
-                return Action::None;
-            }
-            self.cancel_pending_auto_resume();
+            return Err(msg);
+        }
+        // A launch line that would become a model turn waits for the pick: the
+        // picker that is open exists to replace the identity the account just
+        // refused. Everything above already ran, so `/commands`, `!cmd` and
+        // `:!cmd` keep doing their work immediately — as do quit words.
+        if hold_while_picker && self.model_selector.is_some() {
+            self.held_startup_input = Some(input);
+            return Ok(Action::None);
+        }
+        self.cancel_pending_auto_resume();
+        if !from_hub {
             self.editor.set_content("");
             self.scroll_offset = 0; // auto-follow on new submission
-            // The input box talks to whichever agent you are looking at. On a
-            // sub-agent pane that means *that* sub-agent — steered if a turn is in
-            // flight, or run as a fresh turn only while the run is still inside its
-            // retention window.
-            if !self.panes.active().is_main() {
-                self.send_to_subagent(self.panes.active().key(), input);
-                return Action::None;
-            }
-            if self.running() || self.compacting() {
-                // Busy. The message is never injected mid-stream: it waits on the
-                // agent's own queue, and `Agent::run` picks it up before its next
-                // request — which only happens after a round's tool results, so the
-                // model reads them together. If the model ends the turn instead,
-                // nothing drains it and `Done` re-sends it as a turn of its own.
-                // (While compacting, nothing is in `run()` to drain it at all.)
-                let (steer, inlined) = self.steer_for_main(input);
-                self.queue_main(steer, &inlined);
-            } else {
-                self.spawn_turn(input);
-            }
-            Action::None
         }
+        // The input box talks to whichever agent you are looking at. On a
+        // sub-agent pane that means *that* sub-agent — steered if a turn is in
+        // flight, or run as a fresh turn only while the run is still inside its
+        // retention window.
+        if !from_hub && !self.panes.active().is_main() {
+            self.send_to_subagent(self.panes.active().key(), input);
+            return Ok(Action::None);
+        }
+        if self.running() || self.compacting() {
+            // Busy. The message is never injected mid-stream: it waits on the
+            // agent's own queue, and `Agent::run` picks it up before its next
+            // request — which only happens after a round's tool results, so the
+            // model reads them together. If the model ends the turn instead,
+            // nothing drains it and `Done` re-sends it as a turn of its own.
+            // (While compacting, nothing is in `run()` to drain it at all.)
+            let (steer, inlined) = self.prepare_main_steer(&input, !from_hub);
+            self.queue_main_ex(steer, &inlined, !from_hub)?;
+        } else {
+            self.spawn_turn_ex(input, !from_hub)?;
+        }
+        Ok(Action::None)
     }
 
     /// Act on the line hrdr was launched with, holding it when the session's first
@@ -2165,14 +2261,14 @@ impl App {
     /// User-initiated, so hrdr's shell guardrails and sandbox don't apply — this
     /// is the user's own shell. Rejected while a turn is running, and while
     /// another `!command` is still running.
-    pub(crate) fn user_shell_command(&mut self, command: String) {
+    /// `!command` — run it detached, or report why it was refused.
+    pub(crate) fn user_shell_command(&mut self, command: String) -> Result<(), String> {
         if self.running() {
-            self.system(
+            return Err(
                 "a turn is running — wait for it (or interrupt with Esc Esc) before running \
                  !commands"
                     .to_string(),
             );
-            return;
         }
         // A finished command keeps its registry entry for `/background`, so the
         // slot being taken says nothing about whether it is still running.
@@ -2182,18 +2278,16 @@ impl App {
         // Refuse a second `!command` before anything is registered: a refused
         // command must leave no panel row and no delivery owed.
         if self.user_shell.is_some() {
-            self.system(
+            return Err(
                 "a !command is already running — wait for it (or cancel with Esc Esc)".to_string(),
             );
-            return;
         }
         let Some(shell) = hrdr_tools::Shell::detect() else {
-            self.system(
+            return Err(
                 "no shell found — !commands need bash or a POSIX shell on PATH (on Windows, \
                  use WSL or Git Bash)"
                     .to_string(),
             );
-            return;
         };
         let cwd = self.tools_cwd();
         let mut ctx = hrdr_tools::ToolContext::new(&cwd);
@@ -2223,37 +2317,50 @@ impl App {
             bg_id: started.id,
             command,
         });
+        Ok(())
     }
 
     /// Cancel the running `!command`: mark its background entry cancelled — so
     /// its result is never delivered, and its supervisor kills the process tree
     /// — and leave a history note saying the command didn't finish.
-    pub(crate) fn cancel_user_shell(&mut self) {
-        if !self.user_command_running() {
-            self.user_shell = None; // it finished; the delivery is already owed
-            return;
+    pub(crate) fn cancel_user_shell(&mut self) -> UserShellCancelOutcome {
+        let Some(shell) = &self.user_shell else {
+            return UserShellCancelOutcome::Noop;
+        };
+        let cancellable = self.background_tasks.lock().is_ok_and(|tasks| {
+            tasks.iter().any(|task| {
+                task.id == shell.bg_id && !task.cancelled && !(task.done && task.delivered)
+            })
+        });
+        if !cancellable {
+            self.user_shell = None;
+            return UserShellCancelOutcome::Noop;
         }
         let Some(shell) = self.user_shell.take() else {
-            return;
+            return UserShellCancelOutcome::Noop;
         };
         // What the cancel did, as the user and the model should hear it. A
         // command can end between the running check above and the cancel, and
         // the cancel then reports that from the row as it found it — so this
         // never claims a stop for work that had already finished on its own.
-        let (message, note) = cancel_reply(
-            hrdr_tools::cancel_background_task(
-                &self.background_tasks,
-                shell.bg_id,
-                std::time::SystemTime::now(),
-            ),
+        let outcome = hrdr_tools::cancel_background_task(
+            &self.background_tasks,
             shell.bg_id,
-            &shell.command,
+            std::time::SystemTime::now(),
         );
+        let result = match &outcome {
+            Some(hrdr_tools::CancelOutcome::AlreadyFinished(_)) => UserShellCancelOutcome::Noop,
+            Some(hrdr_tools::CancelOutcome::Cancelled(row)) if row.finished_on_its_own => {
+                UserShellCancelOutcome::FinishedDiscarded
+            }
+            _ => UserShellCancelOutcome::Stopped,
+        };
+        let (message, note) = cancel_reply(outcome, shell.bg_id, &shell.command);
         self.system(message);
         let Some(note) = note else {
             // The output had already reached the model, so nothing was stopped
             // and no "I cancelled it" note belongs in history.
-            return;
+            return result;
         };
         match self.agent.try_lock() {
             Ok(mut a) => a.push_user_note(note),
@@ -2265,10 +2372,11 @@ impl App {
                 tokio::spawn(async move {
                     agent.lock().await.push_user_note(note);
                 });
-                return;
+                return result;
             }
         }
         self.autosave();
+        result
     }
 
     /// Route pasted text: the `/login` key field takes it whole (an API key
@@ -2382,15 +2490,27 @@ impl App {
     /// model never received or disarming the read-before-edit guard for a file
     /// the model never saw.
     fn steer_for_main(&mut self, input: String) -> (hrdr_agent::Steer, Vec<std::path::PathBuf>) {
+        self.prepare_main_steer(&input, true)
+    }
+
+    /// Build the message `input` becomes for the main agent, optionally taking
+    /// the composer's pending attachments. Remote hub input leaves them alone.
+    fn prepare_main_steer(
+        &mut self,
+        input: &str,
+        take_pending_attachments: bool,
+    ) -> (hrdr_agent::Steer, Vec<std::path::PathBuf>) {
         let mut out = hrdr_app::prepare_outgoing_via(
             &self.agent,
-            &input,
+            input,
             self.project_instructions,
             self.unix_style_paths(),
         );
-        out.attach(std::mem::take(&mut self.pending_attachments));
+        if take_pending_attachments {
+            out.attach(std::mem::take(&mut self.pending_attachments));
+        }
         let inlined = out.inlined().to_vec();
-        (out.into_steer(input), inlined)
+        (out.into_steer(input.to_string()), inlined)
     }
 
     /// Put a line in the transcript naming what a message is carrying beside its
@@ -2742,7 +2862,11 @@ impl App {
                 }
                 crate::ui::RowHit::ShowGoals => {
                     // The panel's row and a bare `/goal` are one implementation.
-                    let mut host = commands::TuiHost { app: self };
+                    let mut host = commands::TuiHost {
+                        app: self,
+                        from_hub: false,
+                        hub_error: None,
+                    };
                     hrdr_app::CommandHost::show_goals(&mut host);
                 }
                 crate::ui::RowHit::Background(id, owner) => {
@@ -4011,6 +4135,14 @@ impl App {
     /// composer and visibly discarding peers. Returns the number of peer
     /// messages removed from the mailbox. Cancel never starts the next turn.
     fn cancel_turn(&mut self) -> usize {
+        self.cancel_model_turn(true).peer_count
+    }
+
+    /// The model-turn half of cancellation. `restore_queued` puts queued human
+    /// prompts back into the composer (the local Esc/Ctrl+C path); when false,
+    /// remote hub cancellation discards them without touching the local editor
+    /// or pending attachments.
+    fn cancel_model_turn(&mut self, restore_queued: bool) -> CancelOutcome {
         // Cancel is kill-only: a `Park` left behind by an interrupt must not
         // turn a later Esc-Esc into a detach.
         self.park_intent
@@ -4043,9 +4175,20 @@ impl App {
             .filter(|envelope| !envelope.from.is_peer())
             .map(|envelope| envelope.body.display)
             .collect();
+        let discarded = pending.len();
+        if !restore_queued {
+            self.push_entry(Entry::system(hrdr_app::cancel_message(discarded)));
+            return CancelOutcome {
+                peer_count,
+                discarded,
+            };
+        }
         if pending.is_empty() {
             self.push_entry(Entry::system(hrdr_app::cancel_message(0)));
-            return peer_count;
+            return CancelOutcome {
+                peer_count,
+                discarded,
+            };
         }
         let restored = pending.join("\n");
         let restored_lines = restored.lines().count();
@@ -4060,7 +4203,10 @@ impl App {
         self.push_entry(Entry::system(hrdr_app::cancel_message_restored(
             restored_lines,
         )));
-        peer_count
+        CancelOutcome {
+            peer_count,
+            discarded,
+        }
     }
 
     /// Ctrl+Enter: send what is typed, then deliver the focused agent's queued
@@ -4206,13 +4352,34 @@ impl App {
     /// double Ctrl+C, `/exit`) never drops the visible
     /// user message or a partial reply.
     fn request_quit(&mut self) {
-        if self.running() {
-            // The cancel discards every peer message the mailbox holds; on the
-            // way out each is a message the exit report owes its sender. Count
-            // the exact envelopes `cancel_turn` drains, so `shutdown_messaging`
-            // does not count them again and nothing accepted right before the
-            // drain goes uncounted.
-            self.messaging.undelivered_on_exit += self.cancel_turn();
+        self.request_quit_with(true);
+    }
+
+    /// Quit requested by the remote hub: cancel an active turn without putting
+    /// queued prompts back into the local composer.
+    fn request_quit_from_hub(&mut self) {
+        self.request_quit_with(false);
+    }
+
+    fn request_quit_with(&mut self, restore_queued: bool) {
+        if restore_queued {
+            if self.running() {
+                // The cancel discards every peer message the mailbox holds; on the
+                // way out each is a message the exit report owes its sender. Count
+                // the exact envelopes `cancel_turn` drains, so `shutdown_messaging`
+                // does not count them again and nothing accepted right before the
+                // drain goes uncounted.
+                self.messaging.undelivered_on_exit += self.cancel_turn();
+            }
+        } else if self.running() || self.turn_handle.is_some() {
+            let outcome = self.cancel_model_turn(false);
+            self.messaging.undelivered_on_exit += outcome.peer_count;
+        } else {
+            let pending = self.registry.drain_pending(hrdr_agent::MAIN_KEY);
+            self.messaging.undelivered_on_exit += pending
+                .iter()
+                .filter(|envelope| envelope.from.is_peer())
+                .count();
         }
         self.should_quit = true;
     }
@@ -4241,17 +4408,23 @@ impl App {
     }
 
     fn spawn_turn(&mut self, input: String) {
+        let _ = self.spawn_turn_ex(input, true);
+    }
+
+    fn spawn_turn_ex(
+        &mut self,
+        input: String,
+        take_pending_attachments: bool,
+    ) -> Result<(), String> {
         self.cancel_pending_auto_resume();
         // Prepare the outgoing message: expand `@file` mentions and route any
         // `@agent` mention to the matching sub-agent via a delegation directive.
-        let (steer, inlined) = self.steer_for_main(input);
+        let (steer, inlined) = self.prepare_main_steer(&input, take_pending_attachments);
         // Queue the opener first. The mailbox is bounded, and a refusal must leave
         // nothing behind: reserving the id first would mint a session, mark a turn
         // in progress and seed its mirror with a message the agent never gets.
         let sent = steer.sent.clone();
-        if !self.queue_main(steer, &inlined) {
-            return;
-        }
+        self.queue_main_ex(steer, &inlined, take_pending_attachments)?;
         // Reserve the session id from what the user actually sent (seeds the saved
         // mirror so a first save is named), then launch the turn over the opener
         // now queued on the agent's own mailbox. `run` drains it, emits `Steered`,
@@ -4260,6 +4433,7 @@ impl App {
         // it runs after both of the steps above.
         self.reserve_session_id_with_turn(&sent, true);
         self.launch_turn();
+        Ok(())
     }
 
     /// Queue a message for the session's agent, or put it back where it was
@@ -4271,7 +4445,19 @@ impl App {
     /// [`hrdr_tools::Attachment`]'s bytes live behind an `Arc`, so holding a copy
     /// costs a pointer — and are only noted in the transcript (and inlined
     /// `@file` paths only marked read) once the agent has taken the message.
+    ///
+    /// Remote hub commands pass `restore_on_refusal = false`: a failure must not
+    /// overwrite the local composer or its pending attachments.
     fn queue_main(&mut self, steer: hrdr_agent::Steer, inlined: &[std::path::PathBuf]) -> bool {
+        self.queue_main_ex(steer, inlined, true).is_ok()
+    }
+
+    fn queue_main_ex(
+        &mut self,
+        steer: hrdr_agent::Steer,
+        inlined: &[std::path::PathBuf],
+        restore_on_refusal: bool,
+    ) -> Result<(), String> {
         let display = steer.display.clone();
         let attachments = steer.attachments.clone();
         let envelope = hrdr_agent::Envelope::user(steer);
@@ -4279,22 +4465,24 @@ impl App {
         // so calling it a full queue would promise a retry that cannot work.
         if envelope.len_bytes() > hrdr_agent::seam::MAX_INBOX_BYTES {
             let bytes = envelope.len_bytes();
-            self.restore_composer(&display, attachments);
-            self.system(format!(
+            let msg = format!(
                 "that message costs {bytes} against the agent's {}-byte queue budget — \
                  shorten it or split it into several messages",
                 hrdr_agent::seam::MAX_INBOX_BYTES
-            ));
-            return false;
+            );
+            if restore_on_refusal {
+                self.restore_composer(&display, attachments);
+                self.system(msg.clone());
+            }
+            return Err(msg);
         }
         match self.registry.enqueue(hrdr_agent::MAIN_KEY, envelope) {
             hrdr_agent::messaging::SendStatus::Accepted => {
                 self.note_attachments(&attachments);
                 hrdr_app::mark_inlined_files_read(&self.agent, inlined);
-                true
+                Ok(())
             }
             status => {
-                self.restore_composer(&display, attachments);
                 let why = match status {
                     hrdr_agent::messaging::SendStatus::Unavailable => {
                         "there is no agent to send to"
@@ -4304,10 +4492,16 @@ impl App {
                     // handled above; either way the message was not taken.
                     _ => "the agent did not take the message",
                 };
-                self.system(format!(
-                    "{why} — that message was not queued and is back in the input box"
-                ));
-                false
+                let msg = if restore_on_refusal {
+                    format!("{why} — that message was not queued and is back in the input box")
+                } else {
+                    format!("{why} — that message was not queued")
+                };
+                if restore_on_refusal {
+                    self.restore_composer(&display, attachments);
+                    self.system(msg.clone());
+                }
+                Err(msg)
             }
         }
     }
@@ -4711,6 +4905,17 @@ impl App {
             TurnMsg::HubCommand(cmd) => {
                 self.handle_hub_command(cmd);
             }
+            TurnMsg::HubDisconnect(generation) => {
+                if self.hub_generation == generation
+                    && matches!(
+                        self.pending_hub_disconnect,
+                        Some(HubDisconnectState::Flushing(flushing)) if flushing == generation
+                    )
+                {
+                    self.pending_hub_disconnect = None;
+                    self.disconnect_hub();
+                }
+            }
             TurnMsg::Done(err) => {
                 // A cancelled turn took the handle with it *and* marked the agent
                 // idle; a `Done` arriving after that is stale. Both signals are
@@ -5113,7 +5318,11 @@ impl App {
         model: &str,
         window: Option<u32>,
     ) {
-        let mut host = commands::TuiHost { app: self };
+        let mut host = commands::TuiHost {
+            app: self,
+            from_hub: false,
+            hub_error: None,
+        };
         hrdr_app::apply_choice(&mut host, provider, model.to_string(), window)
             .expect("the model switch is applied");
     }
@@ -5518,7 +5727,12 @@ mod tests {
             )
             .unwrap();
         }
-        super::commands::TuiHost { app: &mut app }.begin_theme_selector();
+        super::commands::TuiHost {
+            app: &mut app,
+            from_hub: false,
+            hub_error: None,
+        }
+        .begin_theme_selector();
         let sel = app.theme_selector.as_mut().unwrap();
         for c in "style-reload".chars() {
             sel.push_char(c);
@@ -5588,7 +5802,12 @@ mod tests {
             ..Default::default()
         };
         let mut app = App::new(cfg.clone(), ui.clone(), "logo").unwrap();
-        super::commands::TuiHost { app: &mut app }.begin_command_selector();
+        super::commands::TuiHost {
+            app: &mut app,
+            from_hub: false,
+            hub_error: None,
+        }
+        .begin_command_selector();
         app.editor.set_content(":described");
         assert_eq!(
             app.active_completions().unwrap().items,

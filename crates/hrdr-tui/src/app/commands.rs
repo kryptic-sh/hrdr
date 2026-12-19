@@ -10,13 +10,29 @@ impl super::App {
     /// command (and thus shouldn't be sent to the model); unknown `/…` input
     /// returns `false` so it goes to the model (e.g. a literal path).
     pub(super) fn handle_slash(&mut self, input: &str) -> bool {
+        self.handle_slash_origin(input, false).unwrap_or(true)
+    }
+
+    /// Dispatch a slash command from the authenticated hub. Returns an error for
+    /// commands that would mutate the local composer or fail to launch/queue.
+    pub(super) fn handle_hub_slash(&mut self, input: &str) -> Result<bool, String> {
+        self.handle_slash_origin(input, true)
+    }
+
+    fn handle_slash_origin(&mut self, input: &str, from_hub: bool) -> Result<bool, String> {
         let Some(rest) = input.strip_prefix('/') else {
-            return false;
+            return Ok(false);
         };
         let mut parts = rest.splitn(2, char::is_whitespace);
         // Canonical, case-folded name; the argument keeps its own case.
         let cmd = resolve_alias(parts.next().unwrap_or(""));
         let arg = parts.next().unwrap_or("").trim();
+        if from_hub && cmd == "paste" {
+            return Err(
+                "`/paste` is not available from the remote hub: it edits the local composer"
+                    .to_string(),
+            );
+        }
         // Commands with a richer TUI rendering or that touch terminal-only state
         // are handled here; everything else falls through to the shared
         // `hrdr_app` dispatcher (so every frontend runs one implementation).
@@ -29,24 +45,34 @@ impl super::App {
             // unknown name there returns `false` — which would turn the input into
             // a model turn. The background list is a frontend view of state the
             // frontend holds, so it is handled here.
-            "background" => self.background_cmd(arg),
+            "background" => self.background_cmd_origin(arg, from_hub)?,
             // The diagnostics ring lives in `hrdr-app`, but the page it opens is
             // the TUI's notice popup, so the command is handled here like
             // `/background`.
             "errors" => self.errors_cmd(),
             "usage" => self.usage_cmd(),
-            "mode" => self.mode_cmd(arg),
-            "acp" => self.acp_cmd(arg),
-            "remote-control" => self.remote_control_cmd(arg),
+            "mode" => self.mode_cmd_origin(arg, from_hub)?,
+            "acp" => self.acp_cmd_origin(arg, from_hub)?,
+            "remote-control" => self.remote_control_cmd_origin(arg, from_hub)?,
             // help, clear, model, tools, diff, rename, thinking,
             // sessions, resume, export → shared dispatcher (TuiHost overrides
             // route /diff to the colored EntryKind::Diff rendering).
             _ => {
-                let mut host = TuiHost { app: self };
-                return hrdr_app::dispatch(&mut host, input);
+                let mut host = TuiHost {
+                    app: self,
+                    from_hub,
+                    hub_error: None,
+                };
+                let handled = hrdr_app::dispatch(&mut host, input);
+                let error = host.hub_error.take();
+                drop(host);
+                if let Some(error) = error {
+                    return Err(error);
+                }
+                return Ok(handled);
             }
         }
-        true
+        Ok(true)
     }
 
     /// `/background`: bare opens the interactive list of detached commands across
@@ -55,6 +81,10 @@ impl super::App {
     /// id matching nothing — or a bare call with an empty session — says so in a
     /// toast rather than opening an empty popup.
     pub(super) fn background_cmd(&mut self, arg: &str) {
+        let _ = self.background_cmd_origin(arg, false);
+    }
+
+    fn background_cmd_origin(&mut self, arg: &str, from_hub: bool) -> Result<(), String> {
         let sources = self.background_task_sources();
         if arg.is_empty() {
             let entries = hrdr_app::command_tasks_across(&sources);
@@ -73,7 +103,7 @@ impl super::App {
                     items,
                 ));
             }
-            return;
+            return Ok(());
         }
         let trimmed = arg.trim();
         let (owner_filter, id_part) = match trimmed.rsplit_once('/') {
@@ -96,9 +126,15 @@ impl super::App {
                     entry.owner,
                     false,
                 ));
+                Ok(())
             }
             None => {
-                self.toasts.info(format!("no background command '{arg}'"));
+                let message = format!("no background command '{arg}'");
+                if from_hub {
+                    return Err(message);
+                }
+                self.toasts.info(message);
+                Ok(())
             }
         }
     }
@@ -486,24 +522,40 @@ impl super::App {
 
     /// `/mode [mode_id]`: list available ACP modes (marking the active one) or
     /// switch the active ACP session mode via `session/set_mode`.
-    pub(super) fn mode_cmd(&mut self, arg: &str) {
+    pub(super) fn mode_cmd_origin(&mut self, arg: &str, from_hub: bool) -> Result<(), String> {
         if !self.panes.active().is_main() {
-            self.system("switch to the main pane to use /mode".to_string());
-            return;
+            let message = "switch to the main pane to use /mode".to_string();
+            if from_hub {
+                return Err(message);
+            }
+            self.system(message);
+            return Ok(());
         }
         if self.running() {
-            self.toasts
-                .warn("wait for the current turn to finish before switching ACP mode");
-            return;
+            let message =
+                "wait for the current turn to finish before switching ACP mode".to_string();
+            if from_hub {
+                return Err(message);
+            }
+            self.toasts.warn(message);
+            return Ok(());
         }
         let Ok(agent_guard) = self.agent.try_lock() else {
-            self.toasts.warn("agent is busy — try again in a moment");
-            return;
+            let message = "agent is busy — try again in a moment".to_string();
+            if from_hub {
+                return Err(message);
+            }
+            self.toasts.warn(message);
+            return Ok(());
         };
         if !agent_guard.is_acp() {
             drop(agent_guard);
-            self.system("`/mode` is only available when using an ACP provider".to_string());
-            return;
+            let message = "`/mode` is only available when using an ACP provider".to_string();
+            if from_hub {
+                return Err(message);
+            }
+            self.system(message);
+            return Ok(());
         }
         if arg.is_empty() {
             let modes = agent_guard.acp_modes();
@@ -541,10 +593,43 @@ impl super::App {
                     self.system(lines.join("\n"));
                 }
             }
-            return;
+            return Ok(());
+        }
+        // Validate against the advertised modes before spawning the switch so
+        // invalid modes fail the command result (and the hub ack) immediately.
+        let mode_id = arg.trim();
+        let validation = match agent_guard.acp_modes() {
+            None => Err(
+                "no active ACP session yet (send a message first to start the session)".to_string(),
+            ),
+            Some(state) => {
+                if !state.available_modes.is_empty()
+                    && !state.available_modes.iter().any(|mode| mode.id == mode_id)
+                {
+                    let available: Vec<&str> = state
+                        .available_modes
+                        .iter()
+                        .map(|mode| mode.id.as_str())
+                        .collect();
+                    Err(format!(
+                        "unknown ACP mode `{mode_id}` (available: {})",
+                        available.join(", ")
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(error) = validation {
+            drop(agent_guard);
+            if from_hub {
+                return Err(error);
+            }
+            self.system(format!("failed to set ACP mode `{mode_id}`: {error}"));
+            return Ok(());
         }
         drop(agent_guard);
-        let mode_id = arg.to_string();
+        let mode_id = mode_id.to_string();
         let agent = std::sync::Arc::clone(&self.agent);
         let tx = self.tx.clone();
         tokio::spawn(async move {
@@ -555,14 +640,19 @@ impl super::App {
             };
             let _ = tx.send(TurnMsg::System(msg)).await;
         });
+        Ok(())
     }
 
     /// `/acp <command...>`: explicitly forward an ACP-native slash command as a
     /// turn prompt (or list advertised ACP commands when invoked bare).
-    pub(super) fn acp_cmd(&mut self, arg: &str) {
+    fn acp_cmd_origin(&mut self, arg: &str, from_hub: bool) -> Result<(), String> {
         if !self.panes.active().is_main() {
-            self.system("switch to the main pane to use /acp".to_string());
-            return;
+            let message = "switch to the main pane to use /acp".to_string();
+            if from_hub {
+                return Err(message);
+            }
+            self.system(message);
+            return Ok(());
         }
         let (is_acp, available) = match self.agent.try_lock() {
             Ok(agent) => (agent.is_acp(), agent.acp_available_commands()),
@@ -570,15 +660,23 @@ impl super::App {
                 // While a turn is running the agent lock is held; allow queuing
                 // an explicit `/acp <cmd>` only when non-empty.
                 if arg.is_empty() {
-                    self.toasts.warn("agent is busy — try again in a moment");
-                    return;
+                    let message = "agent is busy — try again in a moment".to_string();
+                    if from_hub {
+                        return Err(message);
+                    }
+                    self.toasts.warn(message);
+                    return Ok(());
                 }
                 (true, Vec::new())
             }
         };
         if !is_acp {
-            self.system("`/acp` is only available when using an ACP provider".to_string());
-            return;
+            let message = "`/acp` is only available when using an ACP provider".to_string();
+            if from_hub {
+                return Err(message);
+            }
+            self.system(message);
+            return Ok(());
         }
         if arg.is_empty() {
             if available.is_empty() {
@@ -599,7 +697,7 @@ impl super::App {
                 }
                 self.system(lines.join("\n"));
             }
-            return;
+            return Ok(());
         }
         let forwarded = if arg.starts_with('/') {
             arg.to_string()
@@ -607,10 +705,19 @@ impl super::App {
             format!("/{arg}")
         };
         if self.running() || self.compacting() {
-            let (steer, inlined) = self.steer_for_main(forwarded);
-            self.queue_main(steer, &inlined);
+            if from_hub {
+                let (steer, inlined) = self.prepare_main_steer(&forwarded, false);
+                self.queue_main_ex(steer, &inlined, false)
+            } else {
+                let (steer, inlined) = self.steer_for_main(forwarded);
+                let _ = self.queue_main(steer, &inlined);
+                Ok(())
+            }
+        } else if from_hub {
+            self.spawn_turn_ex(forwarded, false)
         } else {
             self.spawn_turn(forwarded);
+            Ok(())
         }
     }
 
@@ -668,6 +775,10 @@ impl super::App {
     /// history and re-reads `AGENTS.md`; this resets the view + interaction
     /// state. The shared `/clear` command emits the confirmation line.
     pub(super) fn clear_all(&mut self) {
+        self.clear_all_with(true);
+    }
+
+    pub(super) fn clear_all_with(&mut self, restore_queued: bool) {
         self.cancel_pending_auto_resume();
         self.transcript_backfill_generation = self.transcript_backfill_generation.wrapping_add(1);
         // A `/clear` replaces the conversation, so a peer message accepted for
@@ -680,8 +791,14 @@ impl super::App {
         // then write the old history into a brand-new session. Cancel the turn
         // first, then clear through an awaited lock (the abort releases it at
         // the task's next yield).
-        let mut discarded_peers = if self.running() {
-            self.cancel_turn()
+        let mut discarded_peers = if restore_queued {
+            if self.running() {
+                self.cancel_turn()
+            } else {
+                0
+            }
+        } else if self.running() || self.turn_handle.is_some() {
+            self.cancel_model_turn(false).peer_count
         } else {
             0
         };
@@ -1227,9 +1344,28 @@ const HELP_TIPS: &str = "  @path attaches a file · Up/Down recalls history\n   
 /// stay in [`App::handle_slash`] and never reach here.
 pub(super) struct TuiHost<'a> {
     pub(super) app: &'a mut super::App,
+    /// True while a remote hub command drives the shared slash dispatcher:
+    /// composer/attachment-mutating commands are refused instead of touching
+    /// the local draft.
+    pub(super) from_hub: bool,
+    /// Error captured by a hub-originated command for the hub acknowledgement.
+    pub(super) hub_error: Option<String>,
 }
 
 impl TuiHost<'_> {
+    /// Refuse a composer-editing command that came from the remote hub, recording
+    /// the error for the command acknowledgement.
+    fn refuse_hub_input(&mut self) -> bool {
+        if !self.from_hub {
+            return false;
+        }
+        self.hub_error.get_or_insert_with(|| {
+            "this command is not available from the remote hub: it edits the local composer"
+                .to_string()
+        });
+        true
+    }
+
     /// Mutate the visible pane's goal list under its own mutex, then autosave
     /// when the main pane's copy changed. Only the main agent's goals are session
     /// state; the save `try_lock`s the agent and is skipped mid-turn, which is
@@ -1260,7 +1396,7 @@ impl TuiHost<'_> {
     ) {
         self.app.spawn_provider_models_refresh();
         if choices.is_empty() && !chatgpt_ready && !acp_ready {
-            self.info(
+            self.error(
                 "no models to choose from yet — refreshing provider model lists; configure a \
                  provider (or run a turn so the models.dev catalog is cached), then try /model \
                  again"
@@ -1288,7 +1424,7 @@ impl TuiHost<'_> {
         let agent = self.app.active_agent();
         if agent.is_none() {
             let notice = self.app.no_agent_notice();
-            self.info(notice);
+            self.error(notice);
         }
         agent
     }
@@ -1300,6 +1436,15 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         // is transient session chrome: it goes to the toast stack, not the
         // transcript — the transcript belongs to the conversation.
         self.app.toasts.info(line);
+    }
+    fn error(&mut self, line: String) {
+        if self.from_hub {
+            self.hub_error.get_or_insert(line.clone());
+        }
+        self.app.toasts.info(line);
+    }
+    fn is_hub_origin(&self) -> bool {
+        self.from_hub
     }
     fn popup(&mut self, text: String) {
         // A slash command's data output (`/status`, `/cost`, `/help`, …)
@@ -1432,7 +1577,11 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.thinking
     }
     fn clear_conversation(&mut self) {
-        self.app.clear_all();
+        if self.from_hub {
+            self.app.clear_all_with(false);
+        } else {
+            self.app.clear_all();
+        }
     }
     fn session_id(&self) -> Option<String> {
         self.app.state().id.clone()
@@ -1467,7 +1616,13 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         // copy is discarded — `resume_locked_path` re-loads under the lock so we
         // never adopt a session we couldn't own.
         let path = hrdr_app::session_file_path(&session.state.cwd, &id);
-        self.app.resume_locked_path(id, &path);
+        if self.from_hub {
+            if let Err(error) = self.app.resume_locked_path_origin(id, &path, true) {
+                self.hub_error.get_or_insert(error);
+            }
+        } else {
+            self.app.resume_locked_path(id, &path);
+        }
     }
     fn supports_command(&self, _cmd: &str) -> bool {
         true // the TUI implements the full registry
@@ -1477,7 +1632,13 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     }
     fn send_prompt(&mut self, prompt: String, show_as_user: bool) {
         if show_as_user {
-            self.app.spawn_turn(prompt);
+            if self.from_hub {
+                if let Err(error) = self.app.spawn_turn_ex(prompt, false) {
+                    self.hub_error.get_or_insert(error);
+                }
+            } else {
+                self.app.spawn_turn(prompt);
+            }
         } else {
             self.app.scroll_offset = 0;
             self.app.launch_hidden(prompt);
@@ -1514,13 +1675,22 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.edit_goals(|goals| hrdr_app::resume_goals(goals))
     }
     fn set_input(&mut self, text: String) {
+        if self.refuse_hub_input() {
+            return;
+        }
         self.app.editor.set_content(&text);
     }
     fn prepend_input(&mut self, text: String) {
+        if self.refuse_hub_input() {
+            return;
+        }
         let existing = self.app.editor.content();
         self.app.editor.set_content(&format!("{text}{existing}"));
     }
     fn insert_input(&mut self, text: String) {
+        if self.refuse_hub_input() {
+            return;
+        }
         self.app.editor.paste(&text);
     }
     fn read_clipboard(&self) -> Option<String> {
@@ -1701,7 +1871,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         // apart, and the fuzzy filter narrows by it too.
         let sessions = hrdr_app::list_sessions(self.app.unix_style_paths());
         if sessions.is_empty() {
-            self.info(format!(
+            self.error(format!(
                 "no saved sessions yet in {}",
                 hrdr_tools::display_path(&hrdr_app::sessions_dir(), self.app.unix_style_paths())
             ));
@@ -1755,7 +1925,11 @@ impl super::App {
             return;
         }
         {
-            let mut host = TuiHost { app: self };
+            let mut host = TuiHost {
+                app: self,
+                from_hub: false,
+                hub_error: None,
+            };
             host.begin_model_selector_for(refusal.refused.provider().as_str());
         }
         if self.model_selector.is_some() {
@@ -1842,7 +2016,11 @@ impl super::App {
         }
         // Scope the host borrow so the confirmation line can be pushed after.
         let (line, switching) = {
-            let mut host = TuiHost { app: self };
+            let mut host = TuiHost {
+                app: self,
+                from_hub: false,
+                hub_error: None,
+            };
             match hrdr_app::apply_choice(&mut host, &c.provider, c.model.clone(), c.context_window)
             {
                 Ok(()) => {
@@ -1990,7 +2168,11 @@ impl super::App {
                         return;
                     }
                     let pick = {
-                        let mut host = TuiHost { app: self };
+                        let mut host = TuiHost {
+                            app: self,
+                            from_hub: false,
+                            hub_error: None,
+                        };
                         hrdr_app::login_pick_choice(&c, &mut host)
                     };
                     self.login_modal = match pick {
@@ -2037,7 +2219,11 @@ impl super::App {
                     }
                     let (name, key_text) = (name.clone(), input.clone());
                     self.login_modal = None;
-                    let mut host = TuiHost { app: self };
+                    let mut host = TuiHost {
+                        app: self,
+                        from_hub: false,
+                        hub_error: None,
+                    };
                     hrdr_app::login_enter_key(&name, &key_text, &mut host);
                 }
                 KeyCode::Char(ch) if !ctrl => input.push(ch),
@@ -2064,7 +2250,11 @@ impl super::App {
         self.next_login_id += 1;
         let id = self.next_login_id;
         let start = {
-            let mut host = TuiHost { app: self };
+            let mut host = TuiHost {
+                app: self,
+                from_hub: false,
+                hub_error: None,
+            };
             hrdr_app::browser_login_start(name, id, &mut host)
         };
         let start = match start {
@@ -2139,7 +2329,11 @@ impl super::App {
         // (OpenRouter is a no-op here — it minted a key and keeps the picker).
         hrdr_app::record_oauth_default_model(&outcome.provider);
         {
-            let mut host = TuiHost { app: self };
+            let mut host = TuiHost {
+                app: self,
+                from_hub: false,
+                hub_error: None,
+            };
             match hrdr_app::apply_provider_or_pick(&mut host, &outcome.provider) {
                 Ok((p, reference)) => {
                     // Persist the resolved identity as one `provider://model` value
@@ -2181,7 +2375,11 @@ impl super::App {
         // fetch: the overlap is intentional and safe (idempotent GETs, atomic
         // cache writes with the same credential).
         {
-            let mut host = TuiHost { app: self };
+            let mut host = TuiHost {
+                app: self,
+                from_hub: false,
+                hub_error: None,
+            };
             host.refresh_provider_models(provider);
         }
         // The ChatGPT OAuth login now targets the merged `openai` provider.
@@ -2700,7 +2898,11 @@ mod acp_picker_tests {
         //    re-probing (`acp_model_loading` stays false).
         app.close_model_selector();
         {
-            let mut host = TuiHost { app: &mut app };
+            let mut host = TuiHost {
+                app: &mut app,
+                from_hub: false,
+                hub_error: None,
+            };
             host.begin_model_selector();
         }
         assert!(
@@ -2820,7 +3022,11 @@ mod acp_picker_tests {
         };
         let mut app = App::new(config, ui, "").expect("App::new succeeds");
         {
-            let mut host = TuiHost { app: &mut app };
+            let mut host = TuiHost {
+                app: &mut app,
+                from_hub: false,
+                hub_error: None,
+            };
             host.begin_model_selector_for("local");
         }
         assert!(app.model_selector.is_some(), "local picker opened");
@@ -2916,7 +3122,11 @@ mod provider_refresh_tests {
             let _ = std::fs::remove_file(&cache);
             let (mut app, _cwd) = app_with_provider(PICKER_PROVIDER);
             {
-                let mut host = TuiHost { app: &mut app };
+                let mut host = TuiHost {
+                    app: &mut app,
+                    from_hub: false,
+                    hub_error: None,
+                };
                 if filtered {
                     host.begin_model_selector_for(PICKER_PROVIDER);
                 } else {
@@ -2965,7 +3175,11 @@ mod provider_refresh_tests {
     async fn empty_model_choices_still_queue_a_provider_refresh() {
         let (mut app, _cwd) = app_with_provider("pickerrefreshcold");
         {
-            let mut host = TuiHost { app: &mut app };
+            let mut host = TuiHost {
+                app: &mut app,
+                from_hub: false,
+                hub_error: None,
+            };
             host.open_model_selector(Vec::new(), false, false);
         }
         assert!(
@@ -2981,7 +3195,11 @@ mod provider_refresh_tests {
 
         let (mut app, _cwd) = app_with_provider("pickerrefreshcold");
         {
-            let mut host = TuiHost { app: &mut app };
+            let mut host = TuiHost {
+                app: &mut app,
+                from_hub: false,
+                hub_error: None,
+            };
             host.begin_model_selector_for("no-such-provider");
         }
         assert!(

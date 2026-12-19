@@ -47,6 +47,65 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reader and node-tested SSE parser using `AbortController`, incremental
   decoding, bounded reconnect backoff, and the existing auth modal on 401,
   keeping bearer tokens out of URLs. (`crates/hrdr-agent`, `apps/hrdr`).
+- **Hub protocol v2 removes the dead approval path.** `HUB_PROTOCOL_VERSION` is
+  now `2`, the Noise IK prologue is `hrdr-hub-v2`, and the command signing
+  domain is `hrdr-hub-command-v2`; `HubCommand::ApprovalReply`,
+  `HubRunState::WaitingApproval`, `HubCapabilities::approvals`, the
+  `POST /api/sessions/:hub_session_id/approval/:request_id` route, and the PWA
+  approval bar were removed. Guardrail approvals arrive as ordinary ask prompts
+  (`["Deny", "Allow once"]`) answered through `/ask/:request_id`. Existing v1
+  nodes and hubs are incompatible. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **Hub command acknowledgements now mean accepted and handled.** The node no
+  longer auto-acknowledges a verified command on read; `VerifiedHubCommand`
+  exposes `ack(ok, error)` consumed once, and dropping it unhandled sends one
+  failure ack. The TUI acknowledges after the command is accepted and handled or
+  its error is reported (recognized slash commands execute their normal local UI
+  behavior and are acknowledged as handled), and the hub maps a `false` ack to
+  HTTP `409` with an error JSON body instead of a `200` false success.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
+### Changed
+
+- **Remote Prompt, Steer, and Cancel semantics.** Remote `prompt` now routes
+  like local Enter (slash commands, `!command` shell escapes, and queueing while
+  a turn runs) without consuming or editing the local composer draft, history,
+  or pending attachments. A malformed or empty request body returns `400`;
+  session rejections acknowledge failure and return `409`. Hub-originated
+  `/paste` is rejected, `/acp` and turn-launching slash commands use
+  non-consuming paths, hub `/new`/`/clear` and quit words/`/exit` discard queued
+  prompts without restoring them into the local composer, busy or invalid slash
+  commands acknowledge failure with `409`, and a hub-originated
+  `/remote-control off` flushes its success acknowledgement before
+  disconnecting. Remote `steer` injects literal model steering into an active
+  model turn only (rejected when idle or compacting), never running slash/`!`
+  commands or touching composer state. Remote `cancel` stops both the active
+  model turn and any running user `!command`, discards queued prompts/steers
+  without restoring them into the local composer, drains pending asks, and emits
+  a transcript summary plus a hub `Notice` built from what was actually stopped
+  or discarded; it is an `ok` no-op only when nothing is active, queued, or
+  awaiting delivery (a finished `!command` with undelivered output is discarded
+  and reported). Local Esc/Ctrl+C cancellation still restores queued prompts.
+  (`crates/hrdr-tui`).
+- **Hub capability enforcement and ask-reply validation.** The hub checks
+  advertised capabilities before signing or dispatching (`cancel` requires
+  `interrupt`, ask replies require `ask`; `prompt`/`steer` are baseline) and
+  rejects missing capabilities with `409` without sending a command.
+  `AskReplyRequest` with both `option` and `chat_about_it: true` returns `400`;
+  the TUI rejects stale request ids, out-of-range options, and both-fields
+  replies while leaving the ask untouched, and treats
+  `option: None, chat_about_it: false` as cancelling the pending ask.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
+### Fixed
+
+- **Remote hub commands no longer report false success or mutate local state on
+  failure.** Rejected commands acknowledge failure and surface as HTTP `409`;
+  invalid or stale ask replies leave the ask untouched instead of succeeding
+  silently; remote Cancel and hub quit/`/new` discard queued prompts without
+  restoring them into the local composer; hub `/paste` is refused and `/acp` /
+  turn-launching slash commands do not take pending attachments; and guardrail
+  approvals are handled as validated ask prompts rather than the unreachable
+  approval API. (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ## [0.31.0] - 2026-12-18
 

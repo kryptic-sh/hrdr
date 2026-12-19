@@ -801,12 +801,6 @@ struct AskReplyRequest {
     chat_about_it: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ApprovalReplyRequest {
-    approved: bool,
-}
-
 enum Route {
     PwaIndex,
     PwaManifest,
@@ -822,10 +816,6 @@ enum Route {
         hub_session_id: String,
     },
     SessionAsk {
-        hub_session_id: String,
-        request_id: String,
-    },
-    SessionApproval {
         hub_session_id: String,
         request_id: String,
     },
@@ -860,12 +850,6 @@ fn match_route(path: &str) -> Result<Option<Route>, ()> {
         })),
         [raw_id, "ask", raw_req] if !raw_id.is_empty() && !raw_req.is_empty() => {
             Ok(Some(Route::SessionAsk {
-                hub_session_id: percent_decode(raw_id)?,
-                request_id: percent_decode(raw_req)?,
-            }))
-        }
-        [raw_id, "approval", raw_req] if !raw_id.is_empty() && !raw_req.is_empty() => {
-            Ok(Some(Route::SessionApproval {
                 hub_session_id: percent_decode(raw_id)?,
                 request_id: percent_decode(raw_req)?,
             }))
@@ -1115,10 +1099,9 @@ async fn handle_http_connection(
         | Route::Health
         | Route::Sessions
         | Route::SessionStream { .. } => "GET",
-        Route::SessionPrompt { .. }
-        | Route::SessionCancel { .. }
-        | Route::SessionAsk { .. }
-        | Route::SessionApproval { .. } => "POST",
+        Route::SessionPrompt { .. } | Route::SessionCancel { .. } | Route::SessionAsk { .. } => {
+            "POST"
+        }
     };
     if method != expected_method {
         send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed").await?;
@@ -1220,32 +1203,19 @@ async fn handle_http_connection(
                     .await;
                 }
             };
+            if req.option.is_some() && req.chat_about_it {
+                return send_json_error(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "ask reply must specify either option or chat_about_it, not both",
+                )
+                .await;
+            }
             let cmd = HubCommand::AskReply {
                 request_id,
                 option: req.option,
                 chat_about_it: req.chat_about_it,
-            };
-            dispatch_http_command(&mut stream, &state, &hub_session_id, cmd).await
-        }
-        Route::SessionApproval {
-            hub_session_id,
-            request_id,
-        } => {
-            let req: ApprovalReplyRequest = match serde_json::from_slice(&body) {
-                Ok(r) => r,
-                Err(err) => {
-                    return send_json_error(
-                        &mut stream,
-                        400,
-                        "Bad Request",
-                        &format!("invalid approval reply body: {err}"),
-                    )
-                    .await;
-                }
-            };
-            let cmd = HubCommand::ApprovalReply {
-                request_id,
-                approved: req.approved,
             };
             dispatch_http_command(&mut stream, &state, &hub_session_id, cmd).await
         }
@@ -1335,6 +1305,19 @@ async fn write_sse_event(stream: &mut TcpStream, env: &HubEventEnvelope) -> io::
     stream.flush().await
 }
 
+fn command_capability_error(
+    command: &HubCommand,
+    capabilities: &HubCapabilities,
+) -> Option<&'static str> {
+    match command {
+        HubCommand::Cancel if !capabilities.interrupt => {
+            Some("session does not support interrupt/cancel")
+        }
+        HubCommand::AskReply { .. } if !capabilities.ask => Some("session does not support ask"),
+        _ => None,
+    }
+}
+
 async fn dispatch_http_command(
     stream: &mut TcpStream,
     state: &HubServerState,
@@ -1347,12 +1330,20 @@ async fn dispatch_http_command(
             None => Err((404, "Not Found", "session not found")),
             Some(record) if !record.connected => Err((409, "Conflict", "session is offline")),
             Some(record) => match record.command_tx.clone() {
-                Some(tx) => Ok((
-                    tx,
-                    record.connection_id,
-                    record.registration.session_id.clone(),
-                )),
                 None => Err((409, "Conflict", "session is offline")),
+                Some(tx) => {
+                    if let Some(message) =
+                        command_capability_error(&command, &record.registration.capabilities)
+                    {
+                        Err((409, "Conflict", message))
+                    } else {
+                        Ok((
+                            tx,
+                            record.connection_id,
+                            record.registration.session_id.clone(),
+                        ))
+                    }
+                }
             },
         }
     };
@@ -1388,10 +1379,16 @@ async fn dispatch_http_command(
     }
 
     match timeout(HUB_COMMAND_ACK_TIMEOUT, ack_rx).await {
-        Ok(Ok(ack)) => {
+        Ok(Ok(ack)) if ack.ok => {
             let body = serde_json::to_value(&ack)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
             send_json_response(stream, 200, "OK", &body).await
+        }
+        Ok(Ok(ack)) => {
+            let message = ack
+                .error
+                .unwrap_or_else(|| "session rejected command".to_string());
+            send_json_error(stream, 409, "Conflict", &message).await
         }
         Ok(Err(_)) => {
             state.pending_acks.lock().unwrap().remove(&request_id);
@@ -1780,6 +1777,25 @@ mod tests {
         (status, response)
     }
 
+    fn spawn_post_command(
+        http: &reqwest::Client,
+        url: String,
+        token: &str,
+        body: Option<Value>,
+    ) -> tokio::task::JoinHandle<reqwest::Response> {
+        let http = http.clone();
+        let token = token.to_string();
+        tokio::spawn(async move {
+            let mut req = http
+                .post(url)
+                .header("Authorization", format!("Bearer {token}"));
+            if let Some(body) = body {
+                req = req.json(&body);
+            }
+            req.send().await.expect("POST command")
+        })
+    }
+
     #[tokio::test]
     async fn hub_server_registers_node_streams_sse_replay_and_dispatches_signed_prompt_and_cancel()
     {
@@ -1898,23 +1914,16 @@ mod tests {
         );
 
         // Dispatch POST /api/sessions/:hub_session_id/prompt -> verified command + 200 OK ack.
-        let prompt_resp = http
-            .post(format!("{base_url}/api/sessions/{hub_session_id}/prompt"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&json!({ "text": "run cargo test", "steer": false }))
-            .send()
-            .await
-            .expect("POST prompt");
-        assert_eq!(prompt_resp.status().as_u16(), 200);
-        let prompt_ack: HubCommandAckResponse = prompt_resp.json().await.expect("prompt ack json");
-        assert!(prompt_ack.ok);
-        assert_eq!(prompt_ack.error, None);
-
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_session_id}/prompt"),
+            &token,
+            Some(json!({ "text": "run cargo test", "steer": false })),
+        );
         let received_prompt = timeout(Duration::from_secs(5), node.recv_command())
             .await
             .expect("node receives prompt command")
             .expect("command channel open");
-        assert_eq!(received_prompt.request_id, prompt_ack.request_id);
         assert_eq!(received_prompt.session_id, "sess-e2e");
         assert_eq!(
             received_prompt.command,
@@ -1922,25 +1931,33 @@ mod tests {
                 text: "run cargo test".to_string()
             }
         );
+        received_prompt.ack(true, None);
+
+        let prompt_resp = prompt_task.await.expect("prompt task");
+        assert_eq!(prompt_resp.status().as_u16(), 200);
+        let prompt_ack: HubCommandAckResponse = prompt_resp.json().await.expect("prompt ack json");
+        assert!(prompt_ack.ok);
+        assert_eq!(prompt_ack.error, None);
 
         // Dispatch POST /api/sessions/:hub_session_id/cancel -> verified command + 200 OK ack.
-        let cancel_resp = http
-            .post(format!("{base_url}/api/sessions/{hub_session_id}/cancel"))
-            .header("Authorization", format!("Bearer {token}"))
-            .send()
-            .await
-            .expect("POST cancel");
-        assert_eq!(cancel_resp.status().as_u16(), 200);
-        let cancel_ack: HubCommandAckResponse = cancel_resp.json().await.expect("cancel ack json");
-        assert!(cancel_ack.ok);
-
+        let cancel_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_session_id}/cancel"),
+            &token,
+            None,
+        );
         let received_cancel = timeout(Duration::from_secs(5), node.recv_command())
             .await
             .expect("node receives cancel command")
             .expect("command channel open");
-        assert_eq!(received_cancel.request_id, cancel_ack.request_id);
         assert_eq!(received_cancel.session_id, "sess-e2e");
         assert_eq!(received_cancel.command, HubCommand::Cancel);
+        received_cancel.ack(true, None);
+
+        let cancel_resp = cancel_task.await.expect("cancel task");
+        assert_eq!(cancel_resp.status().as_u16(), 200);
+        let cancel_ack: HubCommandAckResponse = cancel_resp.json().await.expect("cancel ack json");
+        assert!(cancel_ack.ok);
 
         // Disconnect the node and verify the session stays visible as `offline`
         // with its last replay snapshot intact, and prompt returns 409 Conflict.
@@ -2726,6 +2743,19 @@ mod tests {
                 !body.contains("tokenQuery"),
                 "PWA must not build a query-string token"
             );
+            for forbidden in [
+                "approval-bar",
+                "submitApprovalReply",
+                "waiting_approval",
+                "Approval pending",
+                "approval-req-input",
+                "approve actions",
+            ] {
+                assert!(
+                    !body.contains(forbidden),
+                    "PWA must not contain removed approval identifier {forbidden:?}"
+                );
+            }
         }
 
         let manifest_resp = http
@@ -3019,14 +3049,12 @@ console.log("hrdr-stream-core-tests: passed");
         drop(sse_a);
 
         // Prompt routed by hub id reaches only node A.
-        let prompt_resp = http
-            .post(format!("{base_url}/api/sessions/{hub_a}/prompt"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&json!({ "text": "for node a", "steer": false }))
-            .send()
-            .await
-            .expect("POST prompt to node a");
-        assert_eq!(prompt_resp.status().as_u16(), 200);
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_a}/prompt"),
+            &token,
+            Some(json!({ "text": "for node a", "steer": false })),
+        );
         let cmd_a = timeout(Duration::from_secs(5), node_a.recv_command())
             .await
             .expect("node a receives command")
@@ -3044,15 +3072,17 @@ console.log("hrdr-stream-core-tests: passed");
                 .is_err(),
             "node b must not receive node a's command"
         );
+        cmd_a.ack(true, None);
+        let prompt_resp = prompt_task.await.expect("prompt task");
+        assert_eq!(prompt_resp.status().as_u16(), 200);
 
         // Cancel routed by hub id reaches only node B.
-        let cancel_resp = http
-            .post(format!("{base_url}/api/sessions/{hub_b}/cancel"))
-            .header("Authorization", format!("Bearer {token}"))
-            .send()
-            .await
-            .expect("POST cancel to node b");
-        assert_eq!(cancel_resp.status().as_u16(), 200);
+        let cancel_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_b}/cancel"),
+            &token,
+            None,
+        );
         let cmd_b = timeout(Duration::from_secs(5), node_b.recv_command())
             .await
             .expect("node b receives command")
@@ -3065,6 +3095,9 @@ console.log("hrdr-stream-core-tests: passed");
                 .is_err(),
             "node a must not receive node b's command"
         );
+        cmd_b.ack(true, None);
+        let cancel_resp = cancel_task.await.expect("cancel task");
+        assert_eq!(cancel_resp.status().as_u16(), 200);
 
         // The node-local slug is rejected as a route identifier.
         let local_resp = http
@@ -3159,14 +3192,12 @@ console.log("hrdr-stream-core-tests: passed");
         .await;
         assert_eq!(sessions[0].session_id, "sess-stable");
 
-        let prompt_resp = http
-            .post(format!("{base_url}/api/sessions/{expected_hub_id}/prompt"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&json!({ "text": "after reconnect", "steer": false }))
-            .send()
-            .await
-            .expect("POST prompt after reconnect");
-        assert_eq!(prompt_resp.status().as_u16(), 200);
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{expected_hub_id}/prompt"),
+            &token,
+            Some(json!({ "text": "after reconnect", "steer": false })),
+        );
         let cmd = timeout(Duration::from_secs(5), reconnected.recv_command())
             .await
             .expect("reconnected node receives command")
@@ -3178,6 +3209,9 @@ console.log("hrdr-stream-core-tests: passed");
                 text: "after reconnect".to_string()
             }
         );
+        cmd.ack(true, None);
+        let prompt_resp = prompt_task.await.expect("prompt task");
+        assert_eq!(prompt_resp.status().as_u16(), 200);
 
         // A replacement connection with the same key and slug takes over the hub record.
         let mut replacement = HubClient::start(
@@ -3186,27 +3220,46 @@ console.log("hrdr-stream-core-tests: passed");
             sample_registration("sess-stable"),
         );
         wait_until_connected(&replacement).await;
-        let mut got_takeover = None;
+        let mut got_takeover = false;
         for _ in 0..50 {
-            let resp = http
-                .post(format!("{base_url}/api/sessions/{expected_hub_id}/prompt"))
-                .header("Authorization", format!("Bearer {token}"))
-                .json(&json!({ "text": "takeover", "steer": false }))
-                .send()
-                .await
-                .expect("POST takeover prompt");
-            if resp.status().as_u16() == 200
-                && let Ok(Some(cmd)) =
-                    timeout(Duration::from_millis(200), replacement.recv_command()).await
-                && matches!(&cmd.command, HubCommand::Prompt { text } if text == "takeover")
-            {
-                got_takeover = Some(cmd);
+            let prompt_task = spawn_post_command(
+                &http,
+                format!("{base_url}/api/sessions/{expected_hub_id}/prompt"),
+                &token,
+                Some(json!({ "text": "takeover", "steer": false })),
+            );
+            let mut on_replacement = false;
+            tokio::select! {
+                res = timeout(Duration::from_secs(5), replacement.recv_command()) => {
+                    if let Ok(Some(cmd)) = res {
+                        assert_eq!(cmd.session_id, "sess-stable");
+                        if matches!(&cmd.command, HubCommand::Prompt { text } if text == "takeover") {
+                            cmd.ack(true, None);
+                            on_replacement = true;
+                        } else {
+                            cmd.ack(false, Some("unexpected prompt".to_string()));
+                        }
+                    }
+                }
+                res = timeout(Duration::from_secs(5), reconnected.recv_command()) => {
+                    if let Ok(Some(cmd)) = res {
+                        cmd.ack(false, Some("superseded connection owns the route".to_string()));
+                    }
+                }
+            }
+            let resp = prompt_task.await.expect("takeover prompt task");
+            if on_replacement {
+                assert_eq!(resp.status().as_u16(), 200);
+                got_takeover = true;
                 break;
             }
+            assert_eq!(resp.status().as_u16(), 409);
             sleep(Duration::from_millis(20)).await;
         }
-        let takeover_cmd = got_takeover.expect("replacement connection should receive commands");
-        assert_eq!(takeover_cmd.session_id, "sess-stable");
+        assert!(
+            got_takeover,
+            "replacement connection should receive commands"
+        );
 
         // Dropping the older connection must not mark the replacement's record offline.
         drop(reconnected);
@@ -3218,14 +3271,12 @@ console.log("hrdr-stream-core-tests: passed");
         assert_eq!(sessions[0].session_id, "sess-stable");
         assert_eq!(sessions[0].node_fingerprint, expected_fp);
 
-        let prompt_resp = http
-            .post(format!("{base_url}/api/sessions/{expected_hub_id}/prompt"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&json!({ "text": "after old drop", "steer": false }))
-            .send()
-            .await
-            .expect("POST prompt after old connection drop");
-        assert_eq!(prompt_resp.status().as_u16(), 200);
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{expected_hub_id}/prompt"),
+            &token,
+            Some(json!({ "text": "after old drop", "steer": false })),
+        );
         let cmd = timeout(Duration::from_secs(5), replacement.recv_command())
             .await
             .expect("replacement node receives command")
@@ -3237,6 +3288,9 @@ console.log("hrdr-stream-core-tests: passed");
                 text: "after old drop".to_string()
             }
         );
+        cmd.ack(true, None);
+        let prompt_resp = prompt_task.await.expect("prompt task");
+        assert_eq!(prompt_resp.status().as_u16(), 200);
     }
 
     #[test]
@@ -3666,5 +3720,183 @@ console.log("hrdr-stream-core-tests: passed");
             .is_err(),
             "superseded connection must not receive commands"
         );
+    }
+
+    #[tokio::test]
+    async fn hub_server_enforces_capabilities_and_rejects_malformed_approval_and_ask_paths() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let hub_id = derive_hub_session_id(&fp, "sess-caps");
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]),
+        )
+        .await
+        .expect("start hub server");
+        let client_cfg = HubClientConfig {
+            addr: server.node_addr().to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+        let mut reg = sample_registration("sess-caps");
+        reg.capabilities.interrupt = false;
+        reg.capabilities.ask = false;
+        let mut node = HubClient::start(node_key, client_cfg, reg);
+        wait_until_connected(&node).await;
+
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
+        })
+        .await;
+
+        // Cancel is rejected with 409 when interrupt capability is off; no command is sent.
+        let cancel_resp = http
+            .post(format!("{base_url}/api/sessions/{hub_id}/cancel"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("POST cancel");
+        assert_eq!(cancel_resp.status().as_u16(), 409);
+        assert!(
+            timeout(Duration::from_millis(200), node.recv_command())
+                .await
+                .is_err(),
+            "capability-rejected cancel must not reach the node"
+        );
+
+        // AskReply is rejected with 409 when ask capability is off; no command is sent.
+        let ask_resp = http
+            .post(format!("{base_url}/api/sessions/{hub_id}/ask/ask-req-1"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "option": 0 }))
+            .send()
+            .await
+            .expect("POST ask");
+        assert_eq!(ask_resp.status().as_u16(), 409);
+        assert!(
+            timeout(Duration::from_millis(200), node.recv_command())
+                .await
+                .is_err(),
+            "capability-rejected ask reply must not reach the node"
+        );
+
+        // Both option and chat_about_it are rejected with 400 before dispatch.
+        let both_resp = http
+            .post(format!("{base_url}/api/sessions/{hub_id}/ask/ask-req-1"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "option": 1, "chat_about_it": true }))
+            .send()
+            .await
+            .expect("POST ask both");
+        assert_eq!(both_resp.status().as_u16(), 400);
+        assert!(
+            timeout(Duration::from_millis(200), node.recv_command())
+                .await
+                .is_err(),
+            "malformed ask reply must not reach the node"
+        );
+
+        // The removed approval route is gone: unknown route returns 404.
+        let approval_resp = http
+            .post(format!("{base_url}/api/sessions/{hub_id}/approval/req-1"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "approved": true }))
+            .send()
+            .await
+            .expect("POST approval");
+        assert_eq!(approval_resp.status().as_u16(), 404);
+
+        // Prompt and Steer are baseline: still delivered and acknowledged.
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_id}/prompt"),
+            &token,
+            Some(json!({ "text": "baseline prompt", "steer": false })),
+        );
+        let prompt_cmd = timeout(Duration::from_secs(5), node.recv_command())
+            .await
+            .expect("prompt delivered")
+            .expect("command channel open");
+        assert_eq!(
+            prompt_cmd.command,
+            HubCommand::Prompt {
+                text: "baseline prompt".to_string()
+            }
+        );
+        prompt_cmd.ack(true, None);
+        assert_eq!(
+            prompt_task.await.expect("prompt task").status().as_u16(),
+            200
+        );
+
+        let steer_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_id}/prompt"),
+            &token,
+            Some(json!({ "text": "baseline steer", "steer": true })),
+        );
+        let steer_cmd = timeout(Duration::from_secs(5), node.recv_command())
+            .await
+            .expect("steer delivered")
+            .expect("command channel open");
+        assert_eq!(
+            steer_cmd.command,
+            HubCommand::Steer {
+                text: "baseline steer".to_string()
+            }
+        );
+        steer_cmd.ack(true, None);
+        assert_eq!(steer_task.await.expect("steer task").status().as_u16(), 200);
+    }
+
+    #[tokio::test]
+    async fn hub_http_command_failure_ack_returns_conflict_with_error_json() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let fp = node_fingerprint(&node_key);
+        let hub_id = derive_hub_session_id(&fp, "sess-reject");
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [fp.clone()]),
+        )
+        .await
+        .expect("start hub server");
+        let client_cfg = HubClientConfig {
+            addr: server.node_addr().to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+        let mut node = HubClient::start(node_key, client_cfg, sample_registration("sess-reject"));
+        wait_until_connected(&node).await;
+
+        let http = http_client();
+        let base_url = format!("http://{}", server.http_addr());
+        wait_for_sessions(&http, &base_url, &token, |list| {
+            list.len() == 1 && list[0].connected && list[0].hub_session_id == hub_id
+        })
+        .await;
+
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_id}/prompt"),
+            &token,
+            Some(json!({ "text": "will fail", "steer": false })),
+        );
+        let cmd = timeout(Duration::from_secs(5), node.recv_command())
+            .await
+            .expect("prompt delivered")
+            .expect("command channel open");
+        cmd.ack(false, Some("rejected by test".to_string()));
+        let resp = prompt_task.await.expect("prompt task");
+        assert_eq!(resp.status().as_u16(), 409);
+        let body: Value = resp.json().await.expect("error json");
+        assert_eq!(body["error"], "rejected by test");
     }
 }

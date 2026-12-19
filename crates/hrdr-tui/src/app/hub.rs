@@ -10,7 +10,7 @@ use hrdr_agent::messaging::InstallKey;
 
 use tokio::task::JoinHandle;
 
-use super::{App, TurnMsg};
+use super::{App, HubDisconnectState, TurnMsg, UserShellCancelOutcome};
 
 /// Abort-on-drop guard for the background task forwarding hub commands into `App::tx`.
 pub(super) struct HubForwarderGuard(JoinHandle<()>);
@@ -75,7 +75,6 @@ impl App {
                 live_stream: true,
                 interrupt: true,
                 ask: true,
-                approvals: false,
             },
         }
     }
@@ -172,6 +171,9 @@ impl App {
 
     /// Start the outbound hub client using `[hub]` config and the local [`InstallKey`].
     pub(super) fn connect_hub(&mut self) -> Result<String, String> {
+        // A local connect attempt cancels any deferred hub-originated disconnect;
+        // a stale `HubDisconnect` for the old connection must not touch the new one.
+        self.pending_hub_disconnect = None;
         if let Some(hub) = &self.hub_client {
             return Ok(format!(
                 "remote-control: {} ({}, {})",
@@ -209,6 +211,7 @@ impl App {
                 }
             })));
         }
+        self.hub_generation = self.hub_generation.wrapping_add(1);
         self.hub_client = Some(handle);
         Ok(summary)
     }
@@ -228,12 +231,18 @@ impl App {
 
     /// Disconnect from the remote-control hub and stop the command forwarder.
     pub(super) fn disconnect_hub(&mut self) {
+        self.pending_hub_disconnect = None;
+        self.hub_generation = self.hub_generation.wrapping_add(1);
         self.hub_forwarder = None;
         self.hub_client = None;
     }
 
     /// `/remote-control [on|off|status]` slash command handler.
-    pub(super) fn remote_control_cmd(&mut self, arg: &str) {
+    pub(super) fn remote_control_cmd_origin(
+        &mut self,
+        arg: &str,
+        from_hub: bool,
+    ) -> Result<(), String> {
         let sub = arg.trim().to_ascii_lowercase();
         match sub.as_str() {
             "" | "status" => {
@@ -265,65 +274,203 @@ impl App {
                     }
                 };
                 self.toasts.info(msg);
+                Ok(())
             }
             "on" | "connect" => match self.connect_hub() {
                 Ok(msg) => {
                     self.toasts.info(msg);
+                    Ok(())
                 }
                 Err(msg) => {
+                    if from_hub {
+                        return Err(msg);
+                    }
                     self.toasts.warn(msg);
+                    Ok(())
                 }
             },
             "off" | "disconnect" => {
                 if self.hub_client.is_some() {
-                    self.disconnect_hub();
+                    if from_hub {
+                        // The ack must reach the hub before the link is torn
+                        // down; `handle_hub_command` schedules the flush and
+                        // disconnects once it completes.
+                        if self.pending_hub_disconnect.is_none() {
+                            self.pending_hub_disconnect =
+                                Some(HubDisconnectState::Requested(self.hub_generation));
+                        }
+                    } else {
+                        self.disconnect_hub();
+                    }
                     self.toasts.info("remote-control: disconnected");
                 } else {
                     self.toasts.info("remote-control: already off");
                 }
+                Ok(())
             }
             _ => {
-                self.toasts.info("usage: /remote-control [on|off|status]");
+                let message = "usage: /remote-control [on|off|status]".to_string();
+                if from_hub {
+                    return Err(message);
+                }
+                self.toasts.info(message);
+                Ok(())
             }
         }
     }
 
     /// Execute an authenticated `Origin::User` command received from the pinned hub.
+    ///
+    /// Every command is acknowledged exactly once, after validation and
+    /// execution: `ok: true` only when it was accepted and applied.
     pub(super) fn handle_hub_command(&mut self, verified: VerifiedHubCommand) {
-        match verified.command {
-            HubCommand::Prompt { text } | HubCommand::Steer { text } => {
-                let _ = self.submit_input_routed(text, false);
-                self.sync_hub_registration();
-            }
+        let result = match &verified.command {
+            HubCommand::Prompt { text } => self.route_hub_prompt(text.clone()),
+            HubCommand::Steer { text } => self.hub_steer(text.clone()),
             HubCommand::Cancel => {
-                if self.turn_handle.is_some() || self.running() {
-                    self.cancel_turn();
-                    self.sync_hub_registration();
-                }
+                self.cancel_from_hub();
+                Ok(())
             }
             HubCommand::AskReply {
                 request_id,
                 option,
                 chat_about_it,
-            } => {
-                if self.ask_open()
-                    && self
-                        .ask
-                        .as_ref()
-                        .is_some_and(|ask| ask.request_id == request_id)
-                {
-                    if chat_about_it {
-                        self.answer_front_ask(hrdr_tools::AskReply::ChatAboutIt);
-                    } else if let Some(idx) = option {
-                        self.pick_ask_row(idx);
-                    } else {
-                        self.cancel_front_ask();
+            } => self.apply_hub_ask_reply(request_id, *option, *chat_about_it),
+        };
+        let pending_disconnect = self.pending_hub_disconnect;
+        match result {
+            Ok(()) => {
+                match pending_disconnect {
+                    Some(HubDisconnectState::Requested(generation))
+                        if generation == self.hub_generation && self.hub_client.is_some() =>
+                    {
+                        self.pending_hub_disconnect =
+                            Some(HubDisconnectState::Flushing(generation));
+                        let flushed = verified.ack_flushed(true, None);
+                        let tx = self.tx.clone();
+                        tokio::spawn(async move {
+                            flushed.await;
+                            let _ = tx.send(TurnMsg::HubDisconnect(generation)).await;
+                        });
+                    }
+                    Some(HubDisconnectState::Flushing(generation))
+                        if generation == self.hub_generation && self.hub_client.is_some() =>
+                    {
+                        // A second off while the first flush is in flight: ack
+                        // only, never schedule a duplicate disconnect.
+                        verified.ack(true, None);
+                    }
+                    _ => {
+                        if matches!(
+                            self.pending_hub_disconnect,
+                            Some(HubDisconnectState::Requested(generation))
+                                if generation != self.hub_generation || self.hub_client.is_none()
+                        ) {
+                            self.pending_hub_disconnect = None;
+                        }
+                        self.sync_hub_registration();
+                        verified.ack(true, None);
                     }
                 }
             }
-            HubCommand::ApprovalReply { .. } => {
-                // Guardrail approval modal is not yet interactive in Slice 1.
+            Err(error) => {
+                // An unrelated failing command must not cancel a queued
+                // `/remote-control off` disconnect.
+                verified.ack(false, Some(error));
             }
         }
+    }
+
+    /// Steer the active main model turn only: never runs slash/`!` commands,
+    /// never touches the local editor, history, or pending attachments.
+    fn hub_steer(&mut self, text: String) -> Result<(), String> {
+        if text.trim().is_empty() {
+            return Err("steer text must not be empty".to_string());
+        }
+        if self.compacting() {
+            return Err("cannot steer while context is compacting".to_string());
+        }
+        if !self.running() {
+            return Err("no active model turn to steer".to_string());
+        }
+        let (steer, inlined) = self.prepare_main_steer(&text, false);
+        self.queue_main_ex(steer, &inlined, false)
+    }
+
+    /// Remote Cancel: stop an active model turn (discarding queued prompts
+    /// without restoring them into the composer), discard queued pending
+    /// envelopes when no turn is active, cancel a running `!command`, and drain
+    /// pending asks. Emits a transcript summary and a `Notice` when anything
+    /// was stopped or discarded; it is a no-op only when nothing is active,
+    /// queued, or awaiting delivery (a finished `!command` output still owed to
+    /// the model is discarded and reported).
+    fn cancel_from_hub(&mut self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let model_active = self.running() || self.turn_handle.is_some();
+        let had_ask = self.ask_open() || self.ask.is_some();
+
+        if model_active {
+            let outcome = self.cancel_model_turn(false);
+            parts.push("cancelled active model turn".to_string());
+            if outcome.discarded > 0 {
+                parts.push(format!("discarded {} queued message(s)", outcome.discarded));
+            }
+            if outcome.peer_count > 0 {
+                parts.push(format!(
+                    "discarded {} queued peer message(s)",
+                    outcome.peer_count
+                ));
+            }
+            if had_ask {
+                parts.push("discarded pending ask prompt".to_string());
+            }
+        } else {
+            let pending = self.registry.drain_pending(hrdr_agent::MAIN_KEY);
+            if !pending.is_empty() {
+                let peer_count = pending.iter().filter(|e| e.from.is_peer()).count();
+                if peer_count != 0 {
+                    self.push_entry(super::Entry::system(format!(
+                        "Discarded {peer_count} queued peer messages on cancellation."
+                    )));
+                }
+                let human_count = pending.len() - peer_count;
+                self.push_entry(super::Entry::system(hrdr_app::cancel_message(human_count)));
+                if human_count > 0 {
+                    parts.push(format!("discarded {human_count} queued message(s)"));
+                }
+                if peer_count > 0 {
+                    parts.push(format!("discarded {peer_count} queued peer message(s)"));
+                }
+                if had_ask {
+                    self.drain_asks_cancelled();
+                    parts.push("discarded pending ask prompt".to_string());
+                }
+            } else if had_ask {
+                self.drain_asks_cancelled();
+                parts.push("discarded pending ask prompt".to_string());
+            }
+        }
+
+        match self.cancel_user_shell() {
+            UserShellCancelOutcome::Stopped => {
+                parts.push("cancelled running !command".to_string());
+            }
+            UserShellCancelOutcome::FinishedDiscarded => {
+                parts.push("discarded !command output from a finished command".to_string());
+            }
+            UserShellCancelOutcome::Noop => {}
+        }
+
+        self.sync_hub_registration();
+        if parts.is_empty() {
+            return "nothing to cancel".to_string();
+        }
+        let summary = parts.join("; ");
+        if let Some(hub) = &self.hub_client {
+            hub.send_event(HubEvent::Notice {
+                message: summary.clone(),
+            });
+        }
+        summary
     }
 }

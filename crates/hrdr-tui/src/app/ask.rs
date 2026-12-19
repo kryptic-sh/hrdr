@@ -155,6 +155,49 @@ impl App {
         self.answer_front_ask(AskReply::Cancelled);
     }
 
+    /// Apply an authenticated hub `AskReply` to the open `ask` page.
+    ///
+    /// Validates the open request, forbids specifying both an option and
+    /// `chat_about_it`, and bounds `option` to the model's options. An error
+    /// leaves the ask page and queue untouched. `option: None,
+    /// chat_about_it: false` cancels the pending ask.
+    pub(super) fn apply_hub_ask_reply(
+        &mut self,
+        request_id: &str,
+        option: Option<usize>,
+        chat_about_it: bool,
+    ) -> Result<(), String> {
+        if !self.ask_open() {
+            return Err("no ask prompt is open".to_string());
+        }
+        let ask = self.ask.as_ref().ok_or("no ask prompt is open")?;
+        if ask.request_id != request_id {
+            return Err(format!(
+                "ask request_id mismatch: expected {}",
+                ask.request_id
+            ));
+        }
+        if option.is_some() && chat_about_it {
+            return Err("ask reply cannot specify both option and chat_about_it".to_string());
+        }
+        if let Some(idx) = option {
+            if idx >= ask.options.len() {
+                return Err(format!(
+                    "ask option index {idx} out of range ({} options)",
+                    ask.options.len()
+                ));
+            }
+            self.pick_ask_row(idx);
+            Ok(())
+        } else if chat_about_it {
+            self.answer_front_ask(AskReply::ChatAboutIt);
+            Ok(())
+        } else {
+            self.cancel_front_ask();
+            Ok(())
+        }
+    }
+
     /// Prune closed requests, cancel every remaining queued request, and close
     /// the modal. Called on turn abort, flush wait-out drain, and turn end.
     pub(super) fn drain_asks_cancelled(&mut self) {

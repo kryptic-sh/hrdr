@@ -13758,7 +13758,14 @@ async fn a_full_event_queue_delays_the_switch_completion_instead_of_losing_it() 
     use hrdr_app::CommandHost;
 
     let mut h = Harness::new(vec![]).await;
-    let poster = { super::commands::TuiHost { app: &mut h.app }.switch_completion_poster() };
+    let poster = {
+        super::commands::TuiHost {
+            app: &mut h.app,
+            from_hub: false,
+            hub_error: None,
+        }
+        .switch_completion_poster()
+    };
 
     // Fill the queue to capacity: the fast path cannot take the completion now.
     for _ in 0..super::TUI_EVENT_CAP {
@@ -20004,6 +20011,241 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
     );
 }
 
+/// Loopback Noise IK mock hub used by the remote-control hub command tests.
+///
+/// The test asks it to send signed commands and reads the session's
+/// acknowledgements and streamed events back, without any HTTP server.
+struct TestHub {
+    addr: std::net::SocketAddr,
+    public_key: String,
+    noise_public_key: String,
+    fingerprint: String,
+    cmd_tx: mpsc::UnboundedSender<(String, hrdr_agent::hub::HubCommand)>,
+    ack_rx: mpsc::UnboundedReceiver<(String, bool, Option<String>)>,
+    event_rx: mpsc::UnboundedReceiver<hrdr_agent::hub::HubEvent>,
+    registered_rx: tokio::sync::watch::Receiver<Option<String>>,
+    next_id: u32,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TestHub {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl TestHub {
+    async fn start() -> Self {
+        use hrdr_agent::hub::{
+            HubFrame, SignedHubCommand, noise_accept_node, read_hub_frame, write_hub_frame,
+        };
+        use hrdr_agent::messaging::identity::{InstallKey, unix_now_secs};
+        use std::time::Duration;
+
+        let key = InstallKey::generate();
+        let public_key = key.public_key_b64();
+        let noise_public_key = key.noise_keypair().public_key_b64();
+        let fingerprint = key.fingerprint();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (cmd_tx, mut cmd_rx) =
+            mpsc::unbounded_channel::<(String, hrdr_agent::hub::HubCommand)>();
+        let (ack_tx, ack_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (registered_tx, registered_rx) = tokio::sync::watch::channel::<Option<String>>(None);
+        let noise_keypair = key.noise_keypair();
+        let task_registered_rx = registered_rx.clone();
+
+        let task = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.expect("accept app connection");
+            let (stream, _) =
+                noise_accept_node(sock, &noise_keypair, |_| true, Duration::from_secs(10))
+                    .await
+                    .expect("accept Noise IK session");
+            let (mut reader, mut writer) = stream.into_split();
+            let reader_task = tokio::spawn(async move {
+                loop {
+                    match read_hub_frame(&mut reader, Duration::from_secs(60)).await {
+                        Ok(HubFrame::Register(reg)) => {
+                            let _ = registered_tx.send(Some(reg.session_id));
+                        }
+                        Ok(HubFrame::CommandAck {
+                            request_id,
+                            ok,
+                            error,
+                        }) => {
+                            let _ = ack_tx.send((request_id, ok, error));
+                        }
+                        Ok(HubFrame::Event(env)) => {
+                            let _ = event_tx.send(env.event);
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+            });
+            let mut reg_rx = task_registered_rx;
+            while let Some((request_id, command)) = cmd_rx.recv().await {
+                let session = loop {
+                    if let Some(session) = reg_rx.borrow().clone() {
+                        break session;
+                    }
+                    if reg_rx.changed().await.is_err() {
+                        reader_task.abort();
+                        return;
+                    }
+                };
+                let signed = SignedHubCommand::new_signed(
+                    &key,
+                    request_id,
+                    unix_now_secs(),
+                    session,
+                    command,
+                );
+                if write_hub_frame(
+                    &mut writer,
+                    &HubFrame::Command(signed),
+                    Duration::from_secs(5),
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+            }
+            reader_task.abort();
+        });
+
+        Self {
+            addr,
+            public_key,
+            noise_public_key,
+            fingerprint,
+            cmd_tx,
+            ack_rx,
+            event_rx,
+            registered_rx,
+            next_id: 0,
+            task,
+        }
+    }
+
+    fn configure(&self, app: &mut App) {
+        app.cfg.hub = hrdr_agent::HubConfig {
+            addr: Some(self.addr.to_string()),
+            public_key: Some(self.public_key.clone()),
+            noise_public_key: Some(self.noise_public_key.clone()),
+            fingerprint: Some(self.fingerprint.clone()),
+            auto_connect: false,
+        };
+    }
+
+    fn send(&mut self, command: hrdr_agent::hub::HubCommand) -> String {
+        self.next_id += 1;
+        let request_id = format!("{:032x}", self.next_id);
+        self.cmd_tx
+            .send((request_id.clone(), command))
+            .expect("hub command channel open");
+        request_id
+    }
+
+    async fn wait_registered(&mut self) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if self.registered_rx.borrow().is_some() {
+                    break;
+                }
+                if self.registered_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("hub saw session registration");
+    }
+}
+
+async fn connect_to_test_hub(h: &mut Harness, hub: &mut TestHub) {
+    use hrdr_agent::hub::HubConnectionStatus;
+
+    hub.configure(&mut h.app);
+    h.submit("/remote-control on").await;
+    assert!(h.app.hub_client.is_some(), "hub client started");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if h.app
+                .hub_client
+                .as_ref()
+                .is_some_and(|client| client.status() == HubConnectionStatus::Connected)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("hub client connected");
+    hub.wait_registered().await;
+}
+
+/// Pump the TUI event loop until the hub receives the acknowledgement for
+/// `request_id`, returning `(ok, error)`.
+async fn pump_until_hub_ack(
+    h: &mut Harness,
+    hub: &mut TestHub,
+    request_id: &str,
+) -> (bool, Option<String>) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            tokio::select! {
+                msg = h.rx.recv() => {
+                    let msg = msg.expect("turn channel open");
+                    h.app.on_turn_msg(msg);
+                }
+                ack = hub.ack_rx.recv() => {
+                    let (id, ok, error) = ack.expect("hub ack channel open");
+                    if id == request_id {
+                        return (ok, error);
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("command acknowledged within timeout")
+}
+
+/// Wait for a hub event matching `pred`, discarding unrelated events.
+async fn wait_hub_event(
+    hub: &mut TestHub,
+    pred: impl Fn(&hrdr_agent::hub::HubEvent) -> bool,
+) -> hrdr_agent::hub::HubEvent {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let event = hub.event_rx.recv().await.expect("hub event channel open");
+            if pred(&event) {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("expected hub event within timeout")
+}
+
+fn install_png_clipboard(h: &mut Harness) {
+    let m = mock_clipboard(hjkl_clipboard::Capabilities::all());
+    m.preset_available(
+        hjkl_clipboard::Selection::Clipboard,
+        Ok(vec![hjkl_clipboard::MimeType::Png]),
+    );
+    m.preset_get(
+        hjkl_clipboard::Selection::Clipboard,
+        hjkl_clipboard::MimeType::Png,
+        Ok(png_bytes(64)),
+    );
+    h.app.clipboard = Some(hjkl_clipboard::Clipboard::with_backend(Box::new(m)));
+}
+
 #[tokio::test]
 async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_and_cancel() {
     use hrdr_agent::hub::{
@@ -20253,6 +20495,977 @@ async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_
     // 6. `/remote-control off` disconnects cleanly.
     h.submit("/remote-control off").await;
     assert!(h.app.hub_client.is_none());
+}
+
+#[tokio::test]
+async fn hub_prompt_routes_like_local_input_and_preserves_draft_and_attachments() {
+    use hrdr_agent::hub::HubCommand;
+
+    let mut h = Harness::new(vec![MockReply::Text("remote reply".to_string())]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    install_png_clipboard(&mut h);
+    h.app.editor.set_content("local draft");
+    h.ctrl(']');
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    h.app.history.record("local history anchor");
+
+    let req = hub.send(HubCommand::Prompt {
+        text: "hello from hub".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "prompt accepted: {err:?}");
+    h.pump().await;
+    assert_eq!(
+        h.app.history.recall_prev(""),
+        Some("local history anchor".to_string()),
+        "remote prompt must not record local history"
+    );
+    assert_eq!(h.app.editor.content().trim(), "local draft");
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    let bodies = h._mock.bodies();
+    assert!(
+        bodies[0].contains("hello from hub"),
+        "remote prompt reached model: {}",
+        bodies[0]
+    );
+    assert!(
+        !bodies[0].contains("local draft"),
+        "remote prompt must not consume the local draft: {}",
+        bodies[0]
+    );
+    assert!(h.render().contains("remote reply"));
+
+    // Empty input and malformed slash input fail the acknowledgement.
+    let req = hub.send(HubCommand::Prompt {
+        text: "   ".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "empty prompt must be rejected");
+    assert!(err.is_some());
+    let req = hub.send(HubCommand::Prompt {
+        text: "/definitely-not-a-command".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "unknown slash command must be rejected");
+    assert!(err.unwrap_or_default().contains("unknown command"));
+
+    // Slash commands route locally without touching the composer.
+    let req = hub.send(HubCommand::Prompt {
+        text: "/help".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "slash prompt accepted: {err:?}");
+    assert_eq!(h.app.editor.content().trim(), "local draft");
+    assert_eq!(h.app.pending_attachments.len(), 1);
+
+    // `!command` routes to the user shell, still leaving draft/attachments alone.
+    if !no_user_shell() {
+        let req = hub.send(HubCommand::Prompt {
+            text: "!sleep 30".to_string(),
+        });
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(ok, "shell prompt accepted: {err:?}");
+        assert!(
+            h.app.user_shell.is_some(),
+            "hub !command started user shell"
+        );
+        assert_eq!(h.app.editor.content().trim(), "local draft");
+        assert_eq!(h.app.pending_attachments.len(), 1);
+        let req = hub.send(HubCommand::Cancel);
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(ok, "cancel accepted: {err:?}");
+        assert!(h.app.user_shell.is_none(), "remote cancel stopped !command");
+    }
+}
+
+#[tokio::test]
+async fn hub_prompt_while_running_queues_and_runs_as_next_turn() {
+    use hrdr_agent::hub::HubCommand;
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "slow_marker".to_string(),
+            args: "{}".to_string(),
+        },
+        MockReply::Text("queued reply".to_string()),
+    ])
+    .await;
+    let marker = h._tmp.path().join("hub-queue-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker,
+                delay: Duration::from_millis(500),
+            }))
+    );
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("start slow");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_marker").await;
+    assert!(h.app.running());
+
+    let req = hub.send(HubCommand::Prompt {
+        text: "queued from hub".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "busy prompt queued: {err:?}");
+    assert!(
+        h.app
+            .pending()
+            .iter()
+            .any(|msg| msg.contains("queued from hub")),
+        "queued prompt waiting on the mailbox: {:?}",
+        h.app.pending()
+    );
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert!(bodies.len() >= 2);
+    assert!(
+        bodies[1].contains("queued from hub"),
+        "next model request carried the queued prompt: {}",
+        bodies[1]
+    );
+    assert!(h.render().contains("queued reply"));
+}
+
+#[tokio::test]
+async fn hub_steer_reaches_active_turn_only_and_never_runs_commands_or_touches_composer() {
+    use hrdr_agent::hub::HubCommand;
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "slow_marker".to_string(),
+            args: "{}".to_string(),
+        },
+        MockReply::Text("steered reply".to_string()),
+    ])
+    .await;
+    let marker = h._tmp.path().join("hub-steer-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker,
+                delay: Duration::from_millis(500),
+            }))
+    );
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    // Idle steer is rejected without touching the draft/attachments.
+    install_png_clipboard(&mut h);
+    h.app.editor.set_content("local draft");
+    h.ctrl(']');
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    let req = hub.send(HubCommand::Steer {
+        text: "idle steer".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "idle steer must be rejected");
+    assert!(err.unwrap_or_default().contains("no active model turn"));
+    assert!(!h.app.running());
+    assert_eq!(h.app.editor.content().trim(), "local draft");
+    assert_eq!(h.app.pending_attachments.len(), 1);
+
+    // Compacting rejects steer even while the registry reports a turn running.
+    h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+        entry.running = true;
+        entry.compacting = true;
+    });
+    let req = hub.send(HubCommand::Steer {
+        text: "compacting steer".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "steer while compacting must be rejected");
+    assert!(err.unwrap_or_default().contains("compacting"));
+    assert!(h.app.pending().is_empty());
+    assert_eq!(h.app.editor.content().trim(), "local draft");
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+        entry.running = false;
+        entry.compacting = false;
+    });
+
+    // Clear the local draft so the local turn starts clean.
+    h.app.editor.set_content("");
+    h.app.pending_attachments.clear();
+    h.type_str("start slow");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_marker").await;
+
+    // A local draft and attachment placed while the turn runs must survive.
+    h.app.editor.set_content("keep draft");
+    h.ctrl(']');
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    assert_eq!(h.app.editor.content().trim(), "keep draft");
+
+    let req = hub.send(HubCommand::Steer {
+        text: "!echo steer-not-shell /help".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "active steer accepted: {err:?}");
+    assert!(
+        h.app.user_shell.is_none(),
+        "steer must never execute a ! command"
+    );
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert!(bodies.len() >= 2);
+    assert!(
+        bodies[1].contains("!echo steer-not-shell /help"),
+        "steer text reached the next model request literally: {}",
+        bodies[1]
+    );
+    assert_eq!(h.app.editor.content().trim(), "keep draft");
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    assert!(h.render().contains("steered reply"));
+}
+
+#[tokio::test]
+async fn hub_cancel_stops_model_and_shell_discards_queue_and_preserves_composer() {
+    use hrdr_agent::hub::{HubCommand, HubEvent};
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![MockReply::ToolCall {
+        name: "slow_marker".to_string(),
+        args: "{}".to_string(),
+    }])
+    .await;
+    let marker = h._tmp.path().join("hub-cancel-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker,
+                delay: Duration::from_secs(30),
+            }))
+    );
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    let has_shell = !no_user_shell();
+    if has_shell {
+        h.type_str("!sleep 30");
+        h.press(KeyCode::Enter);
+        assert!(
+            h.app.user_shell.is_some(),
+            "user shell started before the turn"
+        );
+    }
+
+    h.type_str("start slow");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_marker").await;
+    assert!(h.app.running());
+
+    install_png_clipboard(&mut h);
+    h.app.editor.set_content("keep draft");
+    h.ctrl(']');
+    assert_eq!(h.app.pending_attachments.len(), 1);
+
+    let req = hub.send(HubCommand::Prompt {
+        text: "queued discard".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "queued prompt accepted: {err:?}");
+    assert_eq!(h.app.pending().len(), 1);
+
+    let req = hub.send(HubCommand::Cancel);
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "remote cancel acked: {err:?}");
+    assert!(!h.app.running(), "model turn stopped");
+    assert!(h.app.turn_handle.is_none());
+    assert!(h.app.pending().is_empty(), "queued prompt discarded");
+    if has_shell {
+        assert!(h.app.user_shell.is_none(), "user !command cancelled");
+    }
+    assert_eq!(h.app.editor.content().trim(), "keep draft");
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    assert!(
+        h.app.transcript().iter().any(|entry| {
+            matches!(
+                &entry.kind,
+                EntryKind::System(msg)
+                    if msg.contains("[cancelled · 1 queued message(s) discarded]")
+            )
+        }),
+        "transcript carries the cancellation summary"
+    );
+    let notice = wait_hub_event(&mut hub, |event| {
+        matches!(event, HubEvent::Notice { message } if message.contains("cancelled active model turn"))
+    })
+    .await;
+    let HubEvent::Notice { message } = notice else {
+        unreachable!();
+    };
+    assert!(
+        message.contains("discarded 1 queued message(s)"),
+        "notice names discarded queue: {message}"
+    );
+    if has_shell {
+        assert!(
+            message.contains("cancelled running !command"),
+            "notice names the cancelled shell command: {message}"
+        );
+    }
+
+    // Queued-only cancellation discards pending envelopes without restoring them,
+    // counting human and peer messages separately in the Notice.
+    let status = h.app.registry.enqueue(
+        hrdr_agent::MAIN_KEY,
+        hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("orphan queued")),
+    );
+    assert_eq!(status, hrdr_agent::messaging::SendStatus::Accepted);
+    let status = h
+        .app
+        .registry
+        .enqueue(hrdr_agent::MAIN_KEY, queued_peer("orphan peer"));
+    assert_eq!(status, hrdr_agent::messaging::SendStatus::Accepted);
+    assert_eq!(h.app.pending().len(), 2);
+    let req = hub.send(HubCommand::Cancel);
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "queued-only cancel acked: {err:?}");
+    assert!(h.app.pending().is_empty());
+    assert_eq!(h.app.editor.content().trim(), "keep draft");
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    let notice = wait_hub_event(&mut hub, |event| {
+        matches!(event, HubEvent::Notice { message } if message.contains("discarded 1 queued message(s)"))
+    })
+    .await;
+    let HubEvent::Notice { message } = notice else {
+        unreachable!();
+    };
+    assert!(
+        message.contains("discarded 1 queued message(s)"),
+        "notice names one discarded human message: {message}"
+    );
+    assert!(
+        message.contains("discarded 1 queued peer message(s)"),
+        "notice names one discarded peer message: {message}"
+    );
+    assert!(
+        !message.contains("discarded 2 queued message(s)"),
+        "notice must not fold peers into the human count: {message}"
+    );
+
+    // Idle Cancel with nothing active or queued is an ok no-op.
+    while hub.event_rx.try_recv().is_ok() {}
+    let entries_before = h.app.transcript().len();
+    let req = hub.send(HubCommand::Cancel);
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "idle cancel acked ok: {err:?}");
+    assert_eq!(h.app.transcript().len(), entries_before);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), hub.event_rx.recv())
+            .await
+            .is_err(),
+        "idle cancel emits no summary notice"
+    );
+    assert!(
+        matches!(
+            h.app.cancel_user_shell(),
+            super::UserShellCancelOutcome::Noop
+        ),
+        "cancelling a finished/absent !command reports Noop"
+    );
+}
+
+#[tokio::test]
+async fn hub_prompt_rejects_slash_paste_without_mutating_local_composer() {
+    use hrdr_agent::hub::HubCommand;
+
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    install_png_clipboard(&mut h);
+    h.app.editor.set_content("local draft");
+    h.ctrl(']');
+    assert_eq!(h.app.pending_attachments.len(), 1);
+
+    // Put text on the clipboard that `/paste` would insert locally.
+    let m = mock_clipboard(hjkl_clipboard::Capabilities::all());
+    m.preset_available(
+        hjkl_clipboard::Selection::Clipboard,
+        Ok(vec![hjkl_clipboard::MimeType::Text]),
+    );
+    m.preset_get(
+        hjkl_clipboard::Selection::Clipboard,
+        hjkl_clipboard::MimeType::Text,
+        Ok(b"pasted words".to_vec()),
+    );
+    h.app.clipboard = Some(hjkl_clipboard::Clipboard::with_backend(Box::new(m)));
+
+    let req = hub.send(HubCommand::Prompt {
+        text: "/paste".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "remote /paste must be rejected");
+    assert!(
+        err.unwrap_or_default().contains("/paste"),
+        "error names the rejected command"
+    );
+    assert_eq!(h.app.editor.content().trim(), "local draft");
+    assert!(
+        !h.app.editor.content().contains("pasted words"),
+        "remote /paste must not paste into the local composer: {:?}",
+        h.app.editor.content()
+    );
+    assert_eq!(h.app.pending_attachments.len(), 1);
+}
+
+#[tokio::test]
+async fn hub_prompt_acp_slash_while_running_preserves_pending_attachments() {
+    use hrdr_agent::hub::HubCommand;
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![MockReply::ToolCall {
+        name: "slow_marker".to_string(),
+        args: "{}".to_string(),
+    }])
+    .await;
+    let marker = h._tmp.path().join("hub-acp-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker,
+                delay: Duration::from_secs(30),
+            }))
+    );
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("start slow");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_marker").await;
+
+    install_png_clipboard(&mut h);
+    h.app.editor.set_content("local draft");
+    h.ctrl(']');
+    assert_eq!(h.app.pending_attachments.len(), 1);
+
+    // The running turn holds the agent lock, so /acp accepts and queues the
+    // forwarded command; it must not take the local pending attachment.
+    let req = hub.send(HubCommand::Prompt {
+        text: "/acp plan".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "busy /acp accepted: {err:?}");
+    assert!(
+        h.app
+            .pending()
+            .iter()
+            .any(|message| message.contains("/plan")),
+        "forwarded ACP command queued: {:?}",
+        h.app.pending()
+    );
+    assert_eq!(h.app.editor.content().trim(), "local draft");
+    assert_eq!(
+        h.app.pending_attachments.len(),
+        1,
+        "remote /acp must not consume the local pending attachment"
+    );
+
+    let req = hub.send(HubCommand::Cancel);
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "cancel accepted: {err:?}");
+    assert_eq!(h.app.editor.content().trim(), "local draft");
+    assert_eq!(h.app.pending_attachments.len(), 1);
+}
+
+#[tokio::test]
+async fn hub_prompt_quit_words_discard_queued_prompts_without_restoring_composer() {
+    use hrdr_agent::hub::HubCommand;
+
+    for quit in ["/exit", "quit"] {
+        let mut h = Harness::new(vec![]).await;
+        let mut hub = TestHub::start().await;
+        connect_to_test_hub(&mut h, &mut hub).await;
+
+        h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+        install_png_clipboard(&mut h);
+        h.app.editor.set_content("keep draft");
+        h.ctrl(']');
+        assert_eq!(h.app.pending_attachments.len(), 1);
+
+        let req = hub.send(HubCommand::Prompt {
+            text: "queued before quit".to_string(),
+        });
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(ok, "queued prompt accepted before {quit}: {err:?}");
+        assert_eq!(h.app.pending().len(), 1);
+
+        let req = hub.send(HubCommand::Prompt {
+            text: quit.to_string(),
+        });
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(ok, "remote quit {quit} accepted: {err:?}");
+        assert!(h.app.should_quit, "{quit} requests quit");
+        assert!(h.app.pending().is_empty(), "{quit} discards queued prompts");
+        assert_eq!(
+            h.app.editor.content().trim(),
+            "keep draft",
+            "{quit} must not restore queued prompts into the local composer"
+        );
+        assert_eq!(h.app.pending_attachments.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn hub_prompt_new_and_clear_discard_queued_prompts_without_mutating_composer() {
+    use hrdr_agent::hub::HubCommand;
+
+    for cmd in ["/new", "/clear"] {
+        let mut h = Harness::new(vec![]).await;
+        let mut hub = TestHub::start().await;
+        connect_to_test_hub(&mut h, &mut hub).await;
+
+        h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+        install_png_clipboard(&mut h);
+        h.app.editor.set_content("keep draft");
+        h.ctrl(']');
+        assert_eq!(h.app.pending_attachments.len(), 1);
+
+        let req = hub.send(HubCommand::Prompt {
+            text: "queued before reset".to_string(),
+        });
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(ok, "queued prompt accepted before {cmd}: {err:?}");
+        assert_eq!(h.app.pending().len(), 1);
+
+        let req = hub.send(HubCommand::Prompt {
+            text: cmd.to_string(),
+        });
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(ok, "remote {cmd} accepted: {err:?}");
+        assert!(!h.app.should_quit, "{cmd} does not quit");
+        assert!(h.app.pending().is_empty(), "{cmd} discards queued prompts");
+        assert_eq!(h.app.editor.content().trim(), "keep draft");
+        assert_eq!(h.app.pending_attachments.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn local_submit_cancels_pending_auto_resume_on_subagent_branch_and_queue_refusal() {
+    // Queue refusal: the mailbox is full, so the human submit is refused but
+    // must still cancel any pending/in-flight auto resume.
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    for i in 0..hrdr_agent::seam::MAX_INBOX_MESSAGES {
+        assert_eq!(
+            h.app.mailbox.send(queued_peer(&format!("peer {i}"))),
+            hrdr_agent::messaging::SendStatus::Accepted
+        );
+    }
+    h.app.pending_auto_resume = true;
+    h.app.auto_resume_in_flight = true;
+    let generation = h.app.auto_resume_generation;
+    h.type_str("one too many");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.editor.content(), "one too many");
+    assert!(
+        !h.app.pending_auto_resume,
+        "queue refusal must cancel pending auto_resume"
+    );
+    assert!(!h.app.auto_resume_in_flight);
+    assert_ne!(h.app.auto_resume_generation, generation);
+
+    // Sub-agent branch: submitting to a focused sub-agent must cancel pending
+    // auto_resume before the branch returns early.
+    let mut h = Harness::new(vec![]).await;
+    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "ok");
+    h.app.registry.update(sub_key, |entry| {
+        entry.running = true;
+        entry.done = false;
+    });
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(sub_key));
+    h.app.pending_auto_resume = true;
+    h.app.auto_resume_in_flight = true;
+    let generation = h.app.auto_resume_generation;
+    h.type_str("for the sub");
+    h.press(KeyCode::Enter);
+    assert!(
+        !h.app.pending_auto_resume,
+        "sub-agent submit must cancel pending auto_resume"
+    );
+    assert!(!h.app.auto_resume_in_flight);
+    assert_ne!(h.app.auto_resume_generation, generation);
+    assert!(
+        h.app
+            .registry
+            .pending(sub_key)
+            .iter()
+            .any(|message| message.contains("for the sub")),
+        "sub-agent received the prompt"
+    );
+}
+
+#[tokio::test]
+async fn hub_slash_busy_and_invalid_refusals_fail_ack_and_valid_slash_succeeds() {
+    use hrdr_agent::hub::HubCommand;
+
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    let original_cwd = h.app.current_cwd();
+
+    // Busy guards across the shared dispatcher all fail the acknowledgement.
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    for (command, needle) in [
+        ("/init", "/init"),
+        ("/grill-me", "/grill-me"),
+        ("/goal finish tests", "/goal"),
+        ("/resume some-session", "/resume"),
+    ] {
+        let req = hub.send(HubCommand::Prompt {
+            text: command.to_string(),
+        });
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(!ok, "{command} while busy must fail its ack");
+        assert!(
+            err.unwrap_or_default().contains(needle),
+            "{command} error names the refused command"
+        );
+    }
+    h.app.registry.end_turn(hrdr_agent::MAIN_KEY);
+
+    // Invalid arguments fail the acknowledgement without changing state.
+    let req = hub.send(HubCommand::Prompt {
+        text: "/cwd definitely-missing-hub-dir".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "invalid /cwd must fail its ack");
+    assert!(err.unwrap_or_default().contains("not a directory"));
+    assert_eq!(h.app.current_cwd(), original_cwd);
+
+    let temp_before = h.app.agent.lock().await.temperature();
+    let req = hub.send(HubCommand::Prompt {
+        text: "/temp 9".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "invalid /temp must fail its ack");
+    assert!(err.unwrap_or_default().contains("usage: /temp"));
+    assert_eq!(h.app.agent.lock().await.temperature(), temp_before);
+
+    for command in [
+        "/background 999999",
+        "/remote-control bogus",
+        "/mode whatever",
+        "/commands foo",
+        "/login foo",
+    ] {
+        let req = hub.send(HubCommand::Prompt {
+            text: command.to_string(),
+        });
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(!ok, "{command} must fail its ack");
+        assert!(err.is_some(), "{command} reports an error");
+    }
+    assert!(
+        h.app.command_selector.is_none(),
+        "/commands foo must not open the command selector"
+    );
+    assert!(
+        h.app.login_modal.is_none(),
+        "/login foo must not open the login wizard"
+    );
+
+    // A valid slash command still succeeds.
+    let req = hub.send(HubCommand::Prompt {
+        text: "/status".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "valid /status succeeds: {err:?}");
+}
+
+#[tokio::test]
+async fn hub_prompt_remote_control_off_acks_before_disconnecting() {
+    use hrdr_agent::hub::HubCommand;
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    assert!(h.app.hub_client.is_some());
+
+    let req = hub.send(HubCommand::Prompt {
+        text: "/remote-control off".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(
+        ok,
+        "/remote-control off acked success before disconnect: {err:?}"
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if h.app.hub_client.is_none() {
+                break;
+            }
+            let msg = h.rx.recv().await.expect("turn channel open");
+            h.app.on_turn_msg(msg);
+        }
+    })
+    .await
+    .expect("hub disconnected after acknowledgment");
+    assert!(h.app.hub_client.is_none());
+}
+
+#[tokio::test]
+async fn hub_remote_control_off_disconnects_after_failing_followup_command() {
+    use hrdr_agent::hub::HubCommand;
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    let off_id = hub.send(HubCommand::Prompt {
+        text: "/remote-control off".to_string(),
+    });
+    let temp_id = hub.send(HubCommand::Prompt {
+        text: "/temp 9".to_string(),
+    });
+
+    // Process both hub commands before feeding any deferred HubDisconnect, so
+    // the failing `/temp 9` runs while `/remote-control off` is in flight.
+    let mut processed = 0;
+    let mut stored_disconnect = None;
+    while processed < 2 {
+        let msg = tokio::time::timeout(Duration::from_secs(5), h.rx.recv())
+            .await
+            .expect("hub commands arrive")
+            .expect("turn channel open");
+        match msg {
+            TurnMsg::HubCommand(_) => {
+                h.app.on_turn_msg(msg);
+                processed += 1;
+            }
+            TurnMsg::HubDisconnect(generation) => stored_disconnect = Some(generation),
+            other => h.app.on_turn_msg(other),
+        }
+    }
+
+    let mut off_ok = None;
+    let mut temp_ok = None;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while off_ok.is_none() || temp_ok.is_none() {
+            let (id, ok, _error) = hub.ack_rx.recv().await.expect("hub ack channel open");
+            if id == off_id {
+                off_ok = Some(ok);
+            } else if id == temp_id {
+                temp_ok = Some(ok);
+            }
+        }
+    })
+    .await
+    .expect("both acknowledgements arrive");
+    assert_eq!(off_ok, Some(true), "/remote-control off acked ok");
+    assert_eq!(temp_ok, Some(false), "failing /temp 9 acked false");
+
+    if stored_disconnect.is_none() {
+        let generation = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), h.rx.recv())
+                .await
+                .expect("HubDisconnect arrives")
+                .expect("turn channel open");
+            if let TurnMsg::HubDisconnect(generation) = msg {
+                break generation;
+            }
+            h.app.on_turn_msg(msg);
+        };
+        stored_disconnect = Some(generation);
+    }
+    h.app.on_turn_msg(TurnMsg::HubDisconnect(
+        stored_disconnect.expect("disconnect scheduled"),
+    ));
+    assert!(
+        h.app.hub_client.is_none(),
+        "hub still disconnects after the failing follow-up command"
+    );
+}
+
+#[tokio::test]
+async fn stale_hub_disconnect_does_not_disconnect_a_reconnected_hub() {
+    use hrdr_agent::hub::HubCommand;
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![]).await;
+    let mut hub1 = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub1).await;
+
+    let off_id = hub1.send(HubCommand::Prompt {
+        text: "/remote-control off".to_string(),
+    });
+    let msg = tokio::time::timeout(Duration::from_secs(5), h.rx.recv())
+        .await
+        .expect("off command arrives")
+        .expect("turn channel open");
+    assert!(
+        matches!(msg, TurnMsg::HubCommand(_)),
+        "expected the off command"
+    );
+    h.app.on_turn_msg(msg);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (id, ok, _error) = hub1.ack_rx.recv().await.expect("ack channel open");
+            if id == off_id {
+                assert!(ok, "off acked ok");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("off acknowledgement arrives");
+    let stale_disconnect = loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), h.rx.recv())
+            .await
+            .expect("HubDisconnect arrives")
+            .expect("turn channel open");
+        if matches!(msg, TurnMsg::HubDisconnect(_)) {
+            break msg;
+        }
+        h.app.on_turn_msg(msg);
+    };
+
+    // Local disconnect and reconnect before the stale deferred message lands.
+    h.submit("/remote-control off").await;
+    assert!(h.app.hub_client.is_none());
+    let mut hub2 = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub2).await;
+    assert!(h.app.hub_client.is_some());
+
+    h.app.on_turn_msg(stale_disconnect);
+    assert!(
+        h.app.hub_client.is_some(),
+        "stale HubDisconnect must not disconnect the new hub connection"
+    );
+
+    // The new connection still serves commands.
+    let req = hub2.send(HubCommand::Prompt {
+        text: "/status".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub2, &req).await;
+    assert!(ok, "reconnected hub still works: {err:?}");
+}
+
+#[tokio::test]
+async fn hub_resume_busy_reports_error_without_arming_local_fork_offer() {
+    use hrdr_agent::hub::HubCommand;
+    use std::path::PathBuf;
+
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let cwd = h.app.current_cwd();
+    let st = hrdr_app::SessionState {
+        name: "Other".into(),
+        cwd: cwd.clone(),
+        model: "local://test-model".parse().unwrap(),
+        messages: vec![hrdr_agent::Message::user("hello there")],
+        ..Default::default()
+    };
+    let outcome = hrdr_app::save_session(&st, true).unwrap().unwrap();
+    let busy_id = outcome.id.clone();
+    let _other = outcome.open_lock.expect("first save takes the open-lock");
+
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    h.app.pending_fork = Some(("local-offer".to_string(), PathBuf::from("/local-offer")));
+
+    let req = hub.send(HubCommand::Prompt {
+        text: format!("/resume {busy_id}"),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "busy hub /resume must fail its ack");
+    assert!(err.unwrap_or_default().contains("another hrdr window"));
+    assert_eq!(
+        h.app.pending_fork,
+        Some(("local-offer".to_string(), PathBuf::from("/local-offer"))),
+        "hub refused resume leaves local fork offer untouched"
+    );
+    assert!(h.app.state().id.is_none());
+}
+
+#[tokio::test]
+async fn hub_cancel_discards_output_of_finished_undelivered_user_command() {
+    use hrdr_agent::hub::{HubCommand, HubEvent};
+
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.app.user_shell = Some(super::UserShell {
+        bg_id: 42,
+        command: "echo done".to_string(),
+    });
+    *h.app.background_tasks.lock().unwrap() = vec![hrdr_tools::BackgroundTask {
+        id: 42,
+        label: "echo done".to_string(),
+        done: true,
+        result: Some("done".to_string()),
+        delivered: false,
+        ..Default::default()
+    }];
+
+    let req = hub.send(HubCommand::Cancel);
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "cancel accepted: {err:?}");
+    let notice = wait_hub_event(&mut hub, |event| {
+        matches!(
+            event,
+            HubEvent::Notice { message }
+                if message.contains("discarded !command output from a finished command")
+        )
+    })
+    .await;
+    let HubEvent::Notice { message } = notice else {
+        unreachable!();
+    };
+    assert!(
+        message.contains("discarded !command output from a finished command"),
+        "{message}"
+    );
+    assert!(h.app.user_shell.is_none());
+}
+
+#[tokio::test]
+async fn request_quit_without_restore_drains_idle_queue_and_preserves_composer() {
+    let mut h = Harness::new(vec![]).await;
+    install_png_clipboard(&mut h);
+    h.app.editor.set_content("keep draft");
+    h.ctrl(']');
+    assert_eq!(h.app.pending_attachments.len(), 1);
+
+    let status = h.app.registry.enqueue(
+        hrdr_agent::MAIN_KEY,
+        hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("queued while idle")),
+    );
+    assert_eq!(status, hrdr_agent::messaging::SendStatus::Accepted);
+    assert_eq!(h.app.pending().len(), 1);
+
+    h.app.request_quit_with(false);
+    assert!(h.app.should_quit);
+    assert!(h.app.pending().is_empty(), "idle queue drained");
+    assert_eq!(h.app.editor.content().trim(), "keep draft");
+    assert_eq!(h.app.pending_attachments.len(), 1);
 }
 
 /// Watched-file changes during a turn emit concise notice lines (`changed`,

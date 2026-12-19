@@ -187,7 +187,6 @@
       animation: pulse 1.4s ease-in-out infinite;
     }
     .status-waiting_ask { background: var(--amber); }
-    .status-waiting_approval { background: var(--red); }
     .status-offline { background: var(--text-dim); }
 
     @keyframes pulse {
@@ -557,16 +556,12 @@
       padding: 2px 10px;
     }
 
-    /* Interactive Ask & Approval cards */
+    /* Interactive Ask cards */
     .interactive-card {
       background: var(--bg-elevated);
       border: 1px solid var(--amber);
       border-radius: var(--radius);
       padding: 12px 14px;
-    }
-
-    .interactive-card.approval {
-      border-color: var(--red);
     }
 
     .interactive-title {
@@ -576,10 +571,6 @@
       letter-spacing: 0.06em;
       color: var(--amber);
       margin-bottom: 6px;
-    }
-
-    .interactive-card.approval .interactive-title {
-      color: #ff7b72;
     }
 
     .interactive-question {
@@ -607,34 +598,6 @@
       border-top: 1px solid var(--border);
       background: var(--bg-elevated);
       padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
-    }
-
-    .approval-bar {
-      display: none;
-      margin-bottom: 10px;
-      padding: 10px 12px;
-      background: rgba(248, 81, 73, 0.08);
-      border: 1px solid rgba(248, 81, 73, 0.45);
-      border-radius: var(--radius);
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-
-    .approval-bar.visible {
-      display: flex;
-    }
-
-    .approval-input {
-      background: var(--bg-input);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      color: var(--text);
-      padding: 5px 8px;
-      font-family: var(--mono);
-      font-size: 12px;
-      min-width: 170px;
     }
 
     .composer {
@@ -833,24 +796,12 @@
       <section id="transcript" class="transcript" aria-live="polite">
         <div class="placeholder">
           <h2>hrdr hub</h2>
-          <p>Select a connected session from the sidebar to stream live turns, send prompts or steers, answer questions, and approve actions.</p>
+          <p>Select a connected session from the sidebar to stream live turns, send prompts or steers, and answer questions.</p>
         </div>
       </section>
 
       <footer class="composer-wrap">
         <div id="toast" class="toast" role="alert"></div>
-
-        <div id="approval-bar" class="approval-bar">
-          <div>
-            <strong>Approval pending</strong>
-            <span id="approval-bar-detail" style="margin-left:8px;color:var(--text-muted);font-size:12px;"></span>
-          </div>
-          <div class="interactive-actions">
-            <input id="approval-req-input" class="approval-input" type="text" placeholder="request_id" aria-label="Approval request ID">
-            <button id="approval-approve-btn" class="btn btn-primary" type="button">Approve</button>
-            <button id="approval-deny-btn" class="btn btn-danger" type="button">Deny</button>
-          </div>
-        </div>
 
         <form id="composer-form" class="composer">
           <textarea id="prompt-input" placeholder="Send a prompt to this session…" disabled></textarea>
@@ -1029,8 +980,7 @@
         steerManual: false,
         activeAssistantEl: null,
         activeReasoningEl: null,
-        toolCards: new Map(),
-        pendingApprovalReqId: ""
+        toolCards: new Map()
       };
 
       const el = {
@@ -1047,11 +997,6 @@
         cancelBtn: document.getElementById("cancel-btn"),
         transcript: document.getElementById("transcript"),
         toast: document.getElementById("toast"),
-        approvalBar: document.getElementById("approval-bar"),
-        approvalBarDetail: document.getElementById("approval-bar-detail"),
-        approvalReqInput: document.getElementById("approval-req-input"),
-        approvalApproveBtn: document.getElementById("approval-approve-btn"),
-        approvalDenyBtn: document.getElementById("approval-deny-btn"),
         composerForm: document.getElementById("composer-form"),
         promptInput: document.getElementById("prompt-input"),
         steerToggle: document.getElementById("steer-toggle"),
@@ -1169,7 +1114,6 @@
           case "idle":
           case "running":
           case "waiting_ask":
-          case "waiting_approval":
           case "offline":
             return "status-" + runState;
           default:
@@ -1267,7 +1211,6 @@
           el.cancelBtn.style.display = "none";
           el.promptInput.disabled = true;
           el.sendBtn.disabled = true;
-          el.approvalBar.classList.remove("visible");
           return;
         }
 
@@ -1289,15 +1232,6 @@
           el.steerToggle.checked = isRunning;
         }
         el.sendBtn.textContent = el.steerToggle.checked ? "Steer" : "Send";
-
-        if (sess.run_state === "waiting_approval") {
-          el.approvalBar.classList.add("visible");
-          if (state.pendingApprovalReqId && !el.approvalReqInput.value) {
-            el.approvalReqInput.value = state.pendingApprovalReqId;
-          }
-        } else {
-          el.approvalBar.classList.remove("visible");
-        }
       }
 
       function setStreamBadge(text, live) {
@@ -1320,9 +1254,6 @@
         state.activeAssistantEl = null;
         state.activeReasoningEl = null;
         state.toolCards.clear();
-        state.pendingApprovalReqId = "";
-        el.approvalReqInput.value = "";
-        el.approvalBarDetail.textContent = "";
       }
 
       function selectSession(hubSessionId) {
@@ -1614,46 +1545,6 @@
         }
       }
 
-      async function submitApprovalReply(requestId, approved) {
-        const hubSessionId = state.selectedHubSessionId;
-        const reqId = (requestId || "").trim();
-        if (!hubSessionId || !reqId) {
-          showToast("Enter the pending approval request_id first.");
-          return;
-        }
-        showToast("");
-        el.approvalApproveBtn.disabled = true;
-        el.approvalDenyBtn.disabled = true;
-        try {
-          const resp = await apiFetch(
-            "/api/sessions/" + encodeURIComponent(hubSessionId) + "/approval/" + encodeURIComponent(reqId),
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ approved: Boolean(approved) })
-            }
-          );
-          const data = await resp.json().catch(() => ({}));
-          if (!resp.ok || data.ok === false) {
-            throw new Error(data.error || ("HTTP " + resp.status));
-          }
-          const note = document.createElement("div");
-          note.className = "notice-card";
-          note.textContent = (approved ? "Approved" : "Denied") + " request " + reqId;
-          el.transcript.appendChild(note);
-          state.pendingApprovalReqId = "";
-          el.approvalReqInput.value = "";
-          refreshSessions();
-        } catch (err) {
-          if (err.message !== "unauthorized") {
-            showToast("Approval failed: " + err.message);
-          }
-        } finally {
-          el.approvalApproveBtn.disabled = false;
-          el.approvalDenyBtn.disabled = false;
-        }
-      }
-
       function renderHubEvent(ev) {
         if (!ev || typeof ev !== "object") return;
         const wasNear = isNearBottom(el.transcript);
@@ -1744,9 +1635,6 @@
             const sess = getSelectedSession();
             if (sess && ev.run_state) {
               sess.run_state = ev.run_state;
-              if (ev.run_state === "waiting_approval" && ev.detail) {
-                el.approvalBarDetail.textContent = String(ev.detail);
-              }
               updateActiveHeaderAndControls();
               renderSessionList();
             }
@@ -1941,14 +1829,6 @@
       });
 
       el.cancelBtn.addEventListener("click", cancelTurn);
-
-      el.approvalApproveBtn.addEventListener("click", () => {
-        submitApprovalReply(el.approvalReqInput.value, true);
-      });
-
-      el.approvalDenyBtn.addEventListener("click", () => {
-        submitApprovalReply(el.approvalReqInput.value, false);
-      });
 
       // Boot
       updateSignoutVisibility();

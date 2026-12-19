@@ -30,17 +30,17 @@ use crate::messaging::network::{
 use crate::messaging::outbox::is_valid_request_id;
 
 /// Current hub wire protocol version.
-pub const HUB_PROTOCOL_VERSION: u32 = 1;
+pub const HUB_PROTOCOL_VERSION: u32 = 2;
 
 /// Maximum logical JSON frame size (in bytes) carried over a hub Noise link.
 pub const HUB_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Handshake prologue binding the Noise IK transcript to the hub wire protocol
 /// (domain-separated from peer messaging's `hrdr-net-v1`).
-const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v1";
+const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v2";
 
 /// Domain separation prefix for [`SignedHubCommand`] Ed25519 signatures.
-const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v1\0";
+const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v2\0";
 
 /// Live execution state of a connected `hrdr` session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +49,6 @@ pub enum HubRunState {
     #[default]
     Idle,
     Running,
-    WaitingApproval,
     WaitingAsk,
     Offline,
 }
@@ -59,7 +58,6 @@ impl HubRunState {
         match self {
             Self::Idle => "idle",
             Self::Running => "running",
-            Self::WaitingApproval => "waiting_approval",
             Self::WaitingAsk => "waiting_ask",
             Self::Offline => "offline",
         }
@@ -73,7 +71,6 @@ pub struct HubCapabilities {
     pub live_stream: bool,
     pub interrupt: bool,
     pub ask: bool,
-    pub approvals: bool,
 }
 
 impl Default for HubCapabilities {
@@ -82,7 +79,6 @@ impl Default for HubCapabilities {
             live_stream: true,
             interrupt: true,
             ask: true,
-            approvals: false,
         }
     }
 }
@@ -189,10 +185,6 @@ pub enum HubCommand {
         option: Option<usize>,
         #[serde(default)]
         chat_about_it: bool,
-    },
-    ApprovalReply {
-        request_id: String,
-        approved: bool,
     },
 }
 
@@ -359,8 +351,12 @@ fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 fn hub_command_signing_bytes(cmd: &SignedHubCommand) -> Vec<u8> {
+    hub_command_signing_bytes_for_domain(cmd, HUB_COMMAND_DOMAIN)
+}
+
+fn hub_command_signing_bytes_for_domain(cmd: &SignedHubCommand, domain: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(256);
-    out.extend_from_slice(HUB_COMMAND_DOMAIN);
+    out.extend_from_slice(domain);
     out.extend_from_slice(&cmd.version.to_be_bytes());
     push_len_prefixed(&mut out, cmd.request_id.as_bytes());
     out.extend_from_slice(&cmd.ts.to_be_bytes());
@@ -393,14 +389,6 @@ fn hub_command_signing_bytes(cmd: &SignedHubCommand) -> Vec<u8> {
                 None => out.push(0),
             }
             out.push(u8::from(*chat_about_it));
-        }
-        HubCommand::ApprovalReply {
-            request_id,
-            approved,
-        } => {
-            out.push(5);
-            push_len_prefixed(&mut out, request_id.as_bytes());
-            out.push(u8::from(*approved));
         }
     }
     out
@@ -786,5 +774,95 @@ mod tests {
             ),
             Err(HubCommandError::ClockSkew { .. })
         ));
+    }
+
+    #[test]
+    fn protocol_v2_rejects_version_one_and_v1_signing_domain() {
+        let hub_key = InstallKey::generate();
+        let now = 1_700_000_000u64;
+        let cmd = SignedHubCommand::new_signed(
+            &hub_key,
+            "0123456789abcdef0123456789abcdef",
+            now,
+            "sess-v2",
+            HubCommand::Cancel,
+        );
+        cmd.verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
+            .expect("current v2 command verifies");
+
+        let mut old_version = cmd.clone();
+        old_version.version = 1;
+        assert_eq!(
+            old_version
+                .verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
+                .unwrap_err(),
+            HubCommandError::UnsupportedVersion(1)
+        );
+
+        let mut v1_domain = cmd.clone();
+        let v1_bytes = hub_command_signing_bytes_for_domain(&v1_domain, b"hrdr-hub-command-v1\0");
+        assert_ne!(
+            hub_command_signing_bytes(&v1_domain),
+            v1_bytes,
+            "v2 signing bytes must differ from the v1 domain"
+        );
+        v1_domain.signature = STANDARD.encode(hub_key.sign_bytes(&v1_bytes));
+        assert_eq!(
+            v1_domain
+                .verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
+                .unwrap_err(),
+            HubCommandError::SignatureVerificationFailed
+        );
+    }
+
+    #[tokio::test]
+    async fn noise_handshake_with_v1_prologue_is_rejected() {
+        use std::time::Duration;
+
+        use tokio::net::TcpListener;
+
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let hub_noise_pk = hub_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |_| true,
+                Duration::from_secs(2),
+            )
+            .await
+        });
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut handshake = snow::Builder::new(noise_params())
+            .local_private_key(&node_key.noise_keypair().private)
+            .unwrap()
+            .remote_public_key(&hub_noise_pk)
+            .unwrap()
+            .prologue(b"hrdr-hub-v1")
+            .unwrap()
+            .build_initiator()
+            .unwrap();
+        let mut buf = vec![0u8; NOISE_MESSAGE_MAX_BYTES];
+        let n = handshake.write_message(&[], &mut buf).unwrap();
+        write_raw_frame(
+            &mut stream,
+            &buf[..n],
+            NOISE_MESSAGE_MAX_BYTES,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+
+        let accepted = server.await.unwrap();
+        assert!(
+            accepted.is_err(),
+            "a v1 Noise prologue handshake must be rejected by the v2 hub"
+        );
     }
 }

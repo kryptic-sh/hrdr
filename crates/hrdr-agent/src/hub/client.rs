@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, sleep, timeout};
 
@@ -145,14 +145,78 @@ impl HubConnectionStatus {
     }
 }
 
+/// One queued `CommandAck` frame, with an optional notification fired after the
+/// frame was written so a caller can safely tear the link down afterwards.
+struct AckEnvelope {
+    frame: HubFrame,
+    flushed: Option<oneshot::Sender<()>>,
+}
+
 /// A hub command whose Ed25519 signature, pinned hub fingerprint, timestamp,
-/// session_id, and `request_id` uniqueness have all been verified.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `session_id`, and `request_id` uniqueness have all been verified.
+///
+/// The command is not acknowledged until the session calls [`Self::ack`].
+/// Dropping it unacknowledged sends a failure [`HubFrame::CommandAck`], so the
+/// hub never mistakes a dropped command for a successful one.
+#[derive(Debug)]
 pub struct VerifiedHubCommand {
     pub request_id: String,
     pub ts: u64,
     pub session_id: String,
     pub command: HubCommand,
+    ack: Option<mpsc::UnboundedSender<AckEnvelope>>,
+}
+
+impl VerifiedHubCommand {
+    /// Acknowledge this command with whether the session accepted and handled it.
+    ///
+    /// Consumes the command so it can be acknowledged at most once.
+    pub fn ack(mut self, ok: bool, error: Option<String>) {
+        let _ = self.send_ack(ok, error);
+    }
+
+    /// Acknowledge this command and return a future that resolves once the ack
+    /// frame has been written to the hub connection (or the connection ended).
+    ///
+    /// For a command whose effect tears the connection down (e.g. `/remote-control
+    /// off`), awaiting this before disconnecting lets the acknowledgement go out.
+    pub fn ack_flushed(
+        mut self,
+        ok: bool,
+        error: Option<String>,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let flushed = self.send_ack(ok, error);
+        async move {
+            if let Some(flushed) = flushed {
+                let _ = flushed.await;
+            }
+        }
+    }
+
+    fn send_ack(&mut self, ok: bool, error: Option<String>) -> Option<oneshot::Receiver<()>> {
+        let tx = self.ack.take()?;
+        let (flushed_tx, flushed_rx) = oneshot::channel();
+        let _ = tx.send(AckEnvelope {
+            frame: HubFrame::CommandAck {
+                request_id: std::mem::take(&mut self.request_id),
+                ok,
+                error,
+            },
+            flushed: Some(flushed_tx),
+        });
+        Some(flushed_rx)
+    }
+}
+
+impl Drop for VerifiedHubCommand {
+    fn drop(&mut self) {
+        if self.ack.is_some() {
+            let _ = self.send_ack(
+                false,
+                Some("command was dropped without acknowledgement".to_string()),
+            );
+        }
+    }
 }
 
 enum OutboundMsg {
@@ -389,7 +453,7 @@ async fn run_client_loop(
 
         // Spawn dedicated reader task so `read_hub_frame_unbounded` is never
         // cancelled mid-frame by outbound writes or heartbeats.
-        let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<HubFrame>();
+        let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<AckEnvelope>();
         let (reader_done_tx, mut reader_done_rx) = tokio::sync::oneshot::channel::<String>();
         let reader_shared = Arc::clone(&shared);
         let expected_fp = config.hub_fingerprint.clone();
@@ -443,30 +507,32 @@ async fn run_client_loop(
                                 }
                             };
                             if is_dup {
-                                let _ = ack_tx.send(HubFrame::CommandAck {
-                                    request_id: req_id,
-                                    ok: false,
-                                    error: Some("duplicate request_id".to_string()),
+                                let _ = ack_tx.send(AckEnvelope {
+                                    frame: HubFrame::CommandAck {
+                                        request_id: req_id,
+                                        ok: false,
+                                        error: Some("duplicate request_id".to_string()),
+                                    },
+                                    flushed: None,
                                 });
                             } else {
-                                let _ = ack_tx.send(HubFrame::CommandAck {
-                                    request_id: req_id,
-                                    ok: true,
-                                    error: None,
-                                });
                                 let _ = reader_cmd_tx.send(VerifiedHubCommand {
                                     request_id: signed.request_id,
                                     ts: signed.ts,
                                     session_id: signed.session_id,
                                     command: signed.command,
+                                    ack: Some(ack_tx.clone()),
                                 });
                             }
                         }
                         Err(err) => {
-                            let _ = ack_tx.send(HubFrame::CommandAck {
-                                request_id: req_id,
-                                ok: false,
-                                error: Some(err),
+                            let _ = ack_tx.send(AckEnvelope {
+                                frame: HubFrame::CommandAck {
+                                    request_id: req_id,
+                                    ok: false,
+                                    error: Some(err),
+                                },
+                                flushed: None,
                             });
                         }
                     }
@@ -485,10 +551,15 @@ async fn run_client_loop(
                     break Some(res.unwrap_or_else(|_| "hub reader closed".to_string()));
                 }
                 ack = ack_rx.recv() => {
-                    if let Some(frame) = ack
-                        && let Err(err) = write_hub_frame(&mut writer, &frame, HUB_IO_DEADLINE).await
-                    {
-                        break Some(err.to_string());
+                    if let Some(ack) = ack {
+                        match write_hub_frame(&mut writer, &ack.frame, HUB_IO_DEADLINE).await {
+                            Ok(()) => {
+                                if let Some(flushed) = ack.flushed {
+                                    let _ = flushed.send(());
+                                }
+                            }
+                            Err(err) => break Some(err.to_string()),
+                        }
                     }
                 }
                 msg = outbound_rx.recv() => match msg {
@@ -528,6 +599,11 @@ async fn run_client_loop(
             reader_task.abort();
             let _ = reader_task.await;
         }
+        // Connection is over: resolve any queued ack-flush waiters now rather
+        // than holding them through the reconnect backoff, and close the ack
+        // channel so later acks fail immediately too.
+        drain_ack_envelopes(&mut ack_rx);
+        drop(ack_rx);
         dedupe = match Arc::try_unwrap(dedupe_mutex) {
             Ok(mutex) => mutex.into_inner().unwrap(),
             Err(_) => RequestDedupe::default(),
@@ -553,6 +629,14 @@ fn push_replay(buf: &mut VecDeque<HubEventEnvelope>, env: HubEventEnvelope) {
         buf.pop_front();
     }
     buf.push_back(env);
+}
+
+/// Drop every queued acknowledgement envelope, resolving any `ack_flushed`
+/// waiters immediately when the connection ends.
+fn drain_ack_envelopes(ack_rx: &mut mpsc::UnboundedReceiver<AckEnvelope>) {
+    while let Ok(ack) = ack_rx.try_recv() {
+        drop(ack);
+    }
 }
 
 #[cfg(test)]
@@ -722,6 +806,7 @@ mod tests {
                 text: "ping".to_string()
             }
         );
+        cmd1.ack(true, None);
 
         // Next received command MUST be Cancel (the replayed Prompt was dropped by dedupe).
         let cmd2 = timeout(Duration::from_secs(5), handle.recv_command())
@@ -730,8 +815,178 @@ mod tests {
             .expect("command channel open");
         assert_eq!(cmd2.request_id, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         assert_eq!(cmd2.command, HubCommand::Cancel);
+        cmd2.ack(true, None);
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn hub_client_acks_only_when_called_and_drop_sends_one_failure_ack() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (allow_ack_tx, allow_ack_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+
+            let first = SignedHubCommand::new_signed(
+                &hub_key,
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                unix_now_secs(),
+                "sess-ack",
+                HubCommand::Prompt {
+                    text: "ack me".to_string(),
+                },
+            );
+            stream
+                .write_frame(&HubFrame::Command(first), Duration::from_secs(5))
+                .await
+                .unwrap();
+            // No auto-ack: nothing arrives until the caller explicitly acks.
+            assert!(
+                timeout(
+                    Duration::from_millis(200),
+                    stream.read_frame(Duration::from_secs(1))
+                )
+                .await
+                .is_err(),
+                "client must not acknowledge a command before the caller does"
+            );
+            let _ = allow_ack_tx.send(());
+            let ack1 = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert_eq!(
+                ack1,
+                HubFrame::CommandAck {
+                    request_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                    ok: true,
+                    error: None,
+                }
+            );
+
+            let second = SignedHubCommand::new_signed(
+                &hub_key,
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                unix_now_secs(),
+                "sess-ack",
+                HubCommand::Cancel,
+            );
+            stream
+                .write_frame(&HubFrame::Command(second), Duration::from_secs(5))
+                .await
+                .unwrap();
+            let ack2 = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert_eq!(
+                ack2,
+                HubFrame::CommandAck {
+                    request_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+                    ok: false,
+                    error: Some("command was dropped without acknowledgement".to_string()),
+                }
+            );
+            // Dropping the command sends one failure ack, never a second.
+            assert!(
+                timeout(
+                    Duration::from_millis(300),
+                    stream.read_frame(Duration::from_secs(1))
+                )
+                .await
+                .is_err(),
+                "dropped command must not send a duplicate ack"
+            );
+        });
+
+        let mut handle = HubClient::start(node_key, config, sample_registration("sess-ack"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+
+        let first = timeout(Duration::from_secs(5), handle.recv_command())
+            .await
+            .expect("first command")
+            .expect("command channel open");
+        assert_eq!(first.request_id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        allow_ack_rx.await.expect("server allows ack");
+        first.ack(true, None);
+
+        let second = timeout(Duration::from_secs(5), handle.recv_command())
+            .await
+            .expect("second command")
+            .expect("command channel open");
+        assert_eq!(second.request_id, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        drop(second);
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn draining_queued_ack_envelopes_resolves_flush_waiters_immediately() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<AckEnvelope>();
+        let (flush1_tx, flush1_rx) = oneshot::channel();
+        let (flush2_tx, flush2_rx) = oneshot::channel();
+        tx.send(AckEnvelope {
+            frame: HubFrame::CommandAck {
+                request_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                ok: true,
+                error: None,
+            },
+            flushed: Some(flush1_tx),
+        })
+        .unwrap();
+        tx.send(AckEnvelope {
+            frame: HubFrame::CommandAck {
+                request_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+                ok: false,
+                error: None,
+            },
+            flushed: Some(flush2_tx),
+        })
+        .unwrap();
+
+        drain_ack_envelopes(&mut rx);
+        assert!(
+            timeout(Duration::from_millis(50), flush1_rx).await.is_ok(),
+            "first queued flush waiter resolves when drained"
+        );
+        assert!(
+            timeout(Duration::from_millis(50), flush2_rx).await.is_ok(),
+            "second queued flush waiter resolves when drained"
+        );
+        drop(rx);
+        let (flush3_tx, _flush3_rx) = oneshot::channel();
+        assert!(
+            tx.send(AckEnvelope {
+                frame: HubFrame::CommandAck {
+                    request_id: "cccccccccccccccccccccccccccccccc".to_string(),
+                    ok: true,
+                    error: None,
+                },
+                flushed: Some(flush3_tx),
+            })
+            .is_err(),
+            "closed ack channel rejects subsequent acks"
+        );
     }
 
     #[tokio::test]

@@ -543,3 +543,335 @@ async fn too_small_area_draws_nothing_leaves_ask_hits_empty_and_esc_still_cancel
         bodies[1]
     );
 }
+
+#[tokio::test]
+async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
+    use hrdr_agent::hub::{HubCommand, HubEvent};
+
+    let mut h = Harness::new(vec![
+        ask_call("Q1", &["A", "B"]),
+        ask_call("Q2", &["C", "D"]),
+        ask_call("Q3", &["E", "F"]),
+        MockReply::Text("all done".to_string()),
+    ])
+    .await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("go");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+    let ask1_id = h.app.ask.as_ref().unwrap().request_id.clone();
+    assert_eq!(h.app.ask.as_ref().unwrap().options, vec!["A", "B"]);
+    h.press(KeyCode::Down);
+    assert_eq!(h.app.ask.as_ref().unwrap().selected, 1);
+
+    let event = wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::AskPrompt { question, .. } if question == "Q1"),
+    )
+    .await;
+    let HubEvent::AskPrompt {
+        request_id,
+        options,
+        ..
+    } = event
+    else {
+        unreachable!();
+    };
+    assert_eq!(request_id, ask1_id);
+    assert_eq!(options, vec!["A".to_string(), "B".to_string()]);
+
+    // Stale request_id is rejected without touching ask state.
+    let req = hub.send(HubCommand::AskReply {
+        request_id: "00000000000000000000000000000000".to_string(),
+        option: Some(0),
+        chat_about_it: false,
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "stale ask request_id must be rejected");
+    assert!(err.is_some());
+    assert!(h.app.ask_open());
+    assert_eq!(h.app.ask.as_ref().unwrap().request_id, ask1_id);
+    assert_eq!(h.app.ask.as_ref().unwrap().selected, 1);
+    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 1);
+
+    // Out-of-range option (including the fixed chat row index) is rejected.
+    let req = hub.send(HubCommand::AskReply {
+        request_id: ask1_id.clone(),
+        option: Some(2),
+        chat_about_it: false,
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "out-of-range option must be rejected");
+    assert!(err.unwrap_or_default().contains("out of range"));
+    assert!(h.app.ask_open());
+    assert_eq!(h.app.ask.as_ref().unwrap().selected, 1);
+    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 1);
+
+    // Specifying both option and chat_about_it is rejected.
+    let req = hub.send(HubCommand::AskReply {
+        request_id: ask1_id.clone(),
+        option: Some(0),
+        chat_about_it: true,
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "option plus chat_about_it must be rejected");
+    assert!(err.unwrap_or_default().contains("both"));
+    assert!(h.app.ask_open());
+    assert_eq!(h.app.ask.as_ref().unwrap().selected, 1);
+    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 1);
+
+    // Valid option reply is applied and opens the next ask (emitting AskPrompt).
+    let req = hub.send(HubCommand::AskReply {
+        request_id: ask1_id.clone(),
+        option: Some(1),
+        chat_about_it: false,
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "valid option accepted: {err:?}");
+    h.await_ask().await;
+    let ask2_id = h.app.ask.as_ref().unwrap().request_id.clone();
+    assert_ne!(ask2_id, ask1_id);
+    assert_eq!(h.app.ask.as_ref().unwrap().options, vec!["C", "D"]);
+    let event = wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::AskPrompt { question, .. } if question == "Q2"),
+    )
+    .await;
+    let HubEvent::AskPrompt {
+        request_id: second_prompt_id,
+        ..
+    } = event
+    else {
+        unreachable!();
+    };
+    assert_eq!(second_prompt_id, ask2_id);
+
+    // None/false cancels the pending ask; next ask emits its own AskPrompt.
+    let req = hub.send(HubCommand::AskReply {
+        request_id: ask2_id,
+        option: None,
+        chat_about_it: false,
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "cancel reply accepted: {err:?}");
+    h.await_ask().await;
+    let ask3_id = h.app.ask.as_ref().unwrap().request_id.clone();
+    assert_eq!(h.app.ask.as_ref().unwrap().options, vec!["E", "F"]);
+    let event = wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::AskPrompt { question, .. } if question == "Q3"),
+    )
+    .await;
+    let HubEvent::AskPrompt {
+        request_id: third_prompt_id,
+        ..
+    } = event
+    else {
+        unreachable!();
+    };
+    assert_eq!(third_prompt_id, ask3_id);
+
+    // chat_about_it reply is applied and completes the turn.
+    let req = hub.send(HubCommand::AskReply {
+        request_id: ask3_id,
+        option: None,
+        chat_about_it: true,
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "chat reply accepted: {err:?}");
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert!(
+        bodies.len() >= 4,
+        "expected four requests, got {}",
+        bodies.len()
+    );
+    assert!(
+        bodies[1].contains("the user chose option 2 of 2: \\\"B\\\""),
+        "option reply reached the model: {}",
+        bodies[1]
+    );
+    assert!(
+        bodies[2].contains("the user cancelled without answering"),
+        "cancel reply reached the model: {}",
+        bodies[2]
+    );
+    assert!(
+        bodies[3].contains("the user wants to talk about this") && bodies[3].contains("Q3"),
+        "chat reply reached the model: {}",
+        bodies[3]
+    );
+    assert!(h.render().contains("all done"));
+}
+
+#[tokio::test]
+async fn hub_guardrail_approval_is_an_ask_prompt_deny_fails_closed_and_allow_once_is_per_call() {
+    use hrdr_agent::hub::{HubCommand, HubEvent, HubRunState};
+
+    if no_user_shell() {
+        return;
+    }
+    let shell_args = serde_json::json!({ "command": "git branch -D test-branch" }).to_string();
+    let mut h = Harness::build_with(
+        vec![
+            MockReply::ToolCall {
+                name: "shell".to_string(),
+                args: shell_args.clone(),
+            },
+            MockReply::ToolCall {
+                name: "shell".to_string(),
+                args: shell_args,
+            },
+            MockReply::Text("guardrail done".to_string()),
+        ],
+        50,
+        hrdr_tools::SandboxMode::Read,
+        false,
+        |_| {},
+    )
+    .await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("try dangerous");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+    let ask1_id = h.app.ask.as_ref().unwrap().request_id.clone();
+    assert_eq!(
+        h.app.ask.as_ref().unwrap().options,
+        vec!["Deny".to_string(), "Allow once".to_string()],
+        "guardrail approval options"
+    );
+    assert_eq!(
+        h.app.current_hub_run_state(),
+        HubRunState::WaitingAsk,
+        "ask modal sets waiting_ask"
+    );
+    let event = wait_hub_event(&mut hub, |event| {
+        matches!(event, HubEvent::AskPrompt { question, .. } if question.contains("Allow destructive shell command?"))
+    })
+    .await;
+    let HubEvent::AskPrompt {
+        request_id,
+        options,
+        ..
+    } = event
+    else {
+        unreachable!();
+    };
+    assert_eq!(request_id, ask1_id);
+    assert_eq!(options, vec!["Deny".to_string(), "Allow once".to_string()]);
+
+    // A bad (out-of-range) reply is rejected and leaves the approval pending.
+    let req = hub.send(HubCommand::AskReply {
+        request_id: ask1_id.clone(),
+        option: Some(9),
+        chat_about_it: false,
+    });
+    let (ok, _) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "invalid approval option must be rejected");
+    assert!(h.app.ask_open());
+    assert_eq!(h.app.ask.as_ref().unwrap().request_id, ask1_id);
+
+    // Allow once runs the first command; a second matching call asks again.
+    let req = hub.send(HubCommand::AskReply {
+        request_id: ask1_id.clone(),
+        option: Some(1),
+        chat_about_it: false,
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "Allow once accepted: {err:?}");
+    h.await_ask().await;
+    let ask2_id = h.app.ask.as_ref().unwrap().request_id.clone();
+    assert_ne!(ask2_id, ask1_id, "a later call asks for approval again");
+    assert_eq!(
+        h.app.ask.as_ref().unwrap().options,
+        vec!["Deny".to_string(), "Allow once".to_string()]
+    );
+    let event = wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::AskPrompt { request_id, .. } if request_id == &ask2_id),
+    )
+    .await;
+    let HubEvent::AskPrompt { request_id, .. } = event else {
+        unreachable!();
+    };
+    assert_eq!(request_id, ask2_id);
+
+    // Deny fails closed: the command is blocked and the turn completes.
+    let req = hub.send(HubCommand::AskReply {
+        request_id: ask2_id,
+        option: Some(0),
+        chat_about_it: false,
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "Deny accepted: {err:?}");
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert!(
+        bodies.len() >= 3,
+        "expected three requests, got {}",
+        bodies.len()
+    );
+    assert!(
+        !bodies[1].contains("command blocked: user denied approval"),
+        "first call was approved once: {}",
+        bodies[1]
+    );
+    assert!(
+        bodies[2].contains("command blocked: user denied approval"),
+        "denied second call fails closed: {}",
+        bodies[2]
+    );
+    assert!(h.render().contains("guardrail done"));
+}
+
+#[tokio::test]
+async fn hub_steer_queued_while_ask_is_open_delivers_after_the_ask_is_answered() {
+    use hrdr_agent::hub::HubCommand;
+
+    let mut h = Harness::new(vec![
+        ask_call("Continue?", &["Yes", "No"]),
+        MockReply::Text("steered after ask".to_string()),
+    ])
+    .await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("start");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+
+    let req = hub.send(HubCommand::Steer {
+        text: "steer after ask".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "steer while ask is open accepted: {err:?}");
+    assert!(h.app.ask_open(), "ask remains open");
+    assert!(
+        h.app
+            .pending()
+            .iter()
+            .any(|msg| msg.contains("steer after ask")),
+        "steer waits on the mailbox until the ask settles: {:?}",
+        h.app.pending()
+    );
+
+    h.press(KeyCode::Char('1'));
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert!(bodies.len() >= 2);
+    assert!(
+        bodies[1].contains("steer after ask"),
+        "queued steer reached the next request after the ask: {}",
+        bodies[1]
+    );
+    assert!(
+        bodies[1].contains("the user chose option 1 of 2"),
+        "ask answer and steer both reached the model: {}",
+        bodies[1]
+    );
+    assert!(h.render().contains("steered after ask"));
+}
