@@ -48,6 +48,36 @@ tagged on `d6eedc2`):
    - **Terminal migration to `ttyr 0.3`**
      ([details](#terminal-migration-to-ttyr--requested-2026-12-11)).
 
+## Parked slice: message seam plan 19 — `temp/post-v0.32.0`
+
+- **Plan 19 implementation is parked on remote branch `temp/post-v0.32.0`
+  (`6543f77`, one commit on `e87a0cd`) pending final re-review + landing.** The
+  branch adds `Origin::Orchestrator`, `Origin::Peer(identity, PeerKind)` with
+  verified-agent framing (`wrap_verified_peer`), role-aware
+  `SessionListTool`/`SessionMessageTool` (main → other mains + own subagents;
+  subagent → own main + grant-gated siblings), subagent→main mailbox delivery
+  with main wake/headless report handling, removes `agent_steer`/`SteerTool`,
+  adds capability-gated coordination prompt guidance (`templates/messaging.md`),
+  updates docs/USAGE/CHANGELOG and closes `docs/plan/19-message-seam.md` on the
+  branch (including its backlog entry). Accepted scope for this slice: sub-agent
+  `session_message` is text-only (no attachments; backlog note added on the
+  branch) and headless `hrdr run` wires local IPC only (`[[peers]]` remote
+  discovery/outbox stays TUI-side; docs narrowed on the branch). State: coder's
+  final-tree full workspace nextest passed (3538 passed, 7 skipped),
+  clippy/build/rustdoc/fmt/prettier clean, two prior review blockers fixed
+  (attachment secret/sandbox validation; headless report/wake handling), and the
+  last two determinism nits addressed (`PeerRelayed` recorded before envelope
+  visibility; retained-follow-up test polls settlement artifacts). What is left:
+  fresh independent reviewer re-read of the final whole diff after those last
+  nits, main-session full workspace gate on the final tree, then fast-forward
+  `main` to `temp/post-v0.32.0`, push, and remove the temp branch once approved.
+  Do not treat the parked branch as landed until then.
+
+- **Headless hub client decision remains open.** `hrdr run` sessions still do
+  not connect to `hrdr hub` (only interactive TUI sessions do); deciding whether
+  headless sessions should connect is the remaining open item in
+  `docs/plan/20-hub-remote.md`.
+
 ## Hub PWA and remote-control gaps — 2026-12-20
 
 - **No real browser/headless DOM E2E for the hub PWA.** Test coverage is Node
