@@ -6,8 +6,9 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use hrdr_agent::hub::{
-    DEFAULT_HUB_HTTP_LISTEN_ADDR, DEFAULT_HUB_LISTEN_ADDR, HubHttpAuth, HubServer, HubServerConfig,
-    HubServerHandle, generate_hub_bearer_token, parse_hub_host_port, parse_node_allow_entry,
+    DEFAULT_HUB_HTTP_LISTEN_ADDR, DEFAULT_HUB_LISTEN_ADDR, DEFAULT_HUB_SHUTDOWN_GRACE, HubHttpAuth,
+    HubServer, HubServerConfig, HubServerHandle, generate_hub_bearer_token, parse_hub_host_port,
+    parse_node_allow_entry,
 };
 use hrdr_agent::messaging::{InstallKey, PeerConfig};
 use hrdr_agent::{AgentConfig, ConfigDiagnostics};
@@ -121,6 +122,27 @@ struct ResolvedHubOptions {
     generated_token: Option<String>,
     bearer_token_source: Option<BearerTokenSource>,
     advertise_addr: Option<AdvertiseAddr>,
+    token_file_warning: Option<String>,
+}
+
+#[cfg(unix)]
+fn token_file_permission_warning(path: &str) -> Result<Option<String>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata =
+        std::fs::metadata(path).with_context(|| format!("reading --token-file {path:?}"))?;
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 == 0 {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "WARNING: --token-file {path:?} has mode {mode:04o}; it holds a bearer token, so make it owner-only (mode 0600)."
+    )))
+}
+
+#[cfg(not(unix))]
+fn token_file_permission_warning(_path: &str) -> Result<Option<String>> {
+    Ok(None)
 }
 
 fn has_whitespace_or_control(value: &str) -> bool {
@@ -330,6 +352,7 @@ fn resolve_hub_options(
 
     let mut generated_token = None;
     let mut bearer_token_source = None;
+    let mut token_file_warning = None;
     let http_auth = if args.tailscale_auth {
         if !http_listen_addr.ip().is_loopback() {
             bail!(
@@ -376,6 +399,7 @@ fn resolve_hub_options(
             }
             let contents = std::fs::read_to_string(raw_path)
                 .with_context(|| format!("reading --token-file {raw_path:?}"))?;
+            token_file_warning = token_file_permission_warning(raw_path)?;
             let trimmed = contents.trim();
             if trimmed.is_empty() {
                 bail!("--token-file {raw_path:?} is empty");
@@ -435,6 +459,7 @@ fn resolve_hub_options(
         generated_token,
         bearer_token_source,
         advertise_addr,
+        token_file_warning,
     })
 }
 
@@ -457,6 +482,71 @@ fn load_hub_paired_peers() -> Result<Vec<PeerConfig>> {
     hub_paired_peers_from_loaded_config(config, diags, |msg| eprintln!("{msg}"))
 }
 
+#[cfg(unix)]
+struct ShutdownSignals {
+    sigint: tokio::signal::unix::Signal,
+    sigterm: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+fn install_shutdown_signals() -> Result<ShutdownSignals> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let sigint = signal(SignalKind::interrupt())
+        .map_err(|err| anyhow::anyhow!("failed installing SIGINT handler: {err}"))?;
+    let sigterm = signal(SignalKind::terminate())
+        .map_err(|err| anyhow::anyhow!("failed installing SIGTERM handler: {err}"))?;
+    Ok(ShutdownSignals { sigint, sigterm })
+}
+
+#[cfg(unix)]
+impl ShutdownSignals {
+    async fn recv(&mut self) -> Result<&'static str> {
+        tokio::select! {
+            _ = self.sigint.recv() => Ok("SIGINT"),
+            _ = self.sigterm.recv() => Ok("SIGTERM"),
+        }
+    }
+}
+
+#[cfg(windows)]
+struct ShutdownSignals {
+    ctrl_c: tokio::signal::windows::CtrlC,
+}
+
+#[cfg(windows)]
+fn install_shutdown_signals() -> Result<ShutdownSignals> {
+    let ctrl_c = tokio::signal::windows::ctrl_c()
+        .map_err(|err| anyhow::anyhow!("failed installing Ctrl+C handler: {err}"))?;
+    Ok(ShutdownSignals { ctrl_c })
+}
+
+#[cfg(windows)]
+impl ShutdownSignals {
+    async fn recv(&mut self) -> Result<&'static str> {
+        self.ctrl_c.recv().await;
+        Ok("Ctrl+C")
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+struct ShutdownSignals;
+
+#[cfg(not(any(unix, windows)))]
+fn install_shutdown_signals() -> Result<ShutdownSignals> {
+    Ok(ShutdownSignals)
+}
+
+#[cfg(not(any(unix, windows)))]
+impl ShutdownSignals {
+    async fn recv(&mut self) -> Result<&'static str> {
+        tokio::signal::ctrl_c()
+            .await
+            .map_err(|err| anyhow::anyhow!("failed listening for Ctrl+C: {err}"))?;
+        Ok("Ctrl+C")
+    }
+}
+
 pub(crate) async fn run(args: HubArgs) -> Result<()> {
     if args.print_node {
         let key_path = InstallKey::default_path().context("resolving install key path")?;
@@ -466,9 +556,16 @@ pub(crate) async fn run(args: HubArgs) -> Result<()> {
         return Ok(());
     }
 
+    // Install signal handlers before startup can report readiness so a signal
+    // that arrives immediately after the summary still takes the graceful path.
+    let mut shutdown_signals = install_shutdown_signals()?;
+
     let paired_peers = load_hub_paired_peers()?;
     let resolved = resolve_hub_options(&args, |k| std::env::var(k).ok(), &paired_peers)?;
     if let Some(warning) = bearer_token_warning(resolved.bearer_token_source) {
+        eprintln!("{warning}");
+    }
+    if let Some(warning) = resolved.token_file_warning.as_deref() {
         eprintln!("{warning}");
     }
     if let Some(warning) = insecure_http_warning(&resolved.config) {
@@ -510,12 +607,15 @@ pub(crate) async fn run(args: HubArgs) -> Result<()> {
         )
     );
     println!();
+    #[cfg(unix)]
+    println!("Press Ctrl+C or send SIGTERM to stop.");
+    #[cfg(not(unix))]
     println!("Press Ctrl+C to stop.");
 
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        bail!("failed listening for Ctrl+C: {err}");
-    }
-    drop(handle);
+    let signal = shutdown_signals.recv().await?;
+    println!("hrdr hub shutting down ({signal})...");
+    handle.shutdown(DEFAULT_HUB_SHUTDOWN_GRACE).await;
+    println!("hrdr hub stopped.");
     Ok(())
 }
 
@@ -1132,6 +1232,39 @@ mod tests {
         assert!(!summary.contains("secret-token-value"), "{summary}");
         assert!(!summary.contains("env-token-value"), "{summary}");
         assert!(bearer_token_warning(resolved.bearer_token_source).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hub_cli_warns_on_permissive_token_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (peer, _) = paired_peer("paired");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub-token");
+        std::fs::write(&path, "secret-token-value\n").unwrap();
+        let path_str = path.to_str().unwrap();
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let args = parse_hub(&["--token-file", path_str]).unwrap();
+        let resolved = resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer))
+            .expect("resolve permissive token file");
+        let warning = resolved
+            .token_file_warning
+            .expect("permissive token file must warn");
+        assert!(warning.contains(path_str), "{warning}");
+        assert!(warning.contains("0644"), "{warning}");
+        assert!(warning.contains("0600"), "{warning}");
+        assert!(!warning.contains("secret-token-value"), "{warning}");
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let args = parse_hub(&["--token-file", path_str]).unwrap();
+        let resolved = resolve_hub_options(&args, |_| None, &[peer]).expect("resolve 0600 file");
+        assert!(
+            resolved.token_file_warning.is_none(),
+            "0600 token file must not warn: {:?}",
+            resolved.token_file_warning
+        );
     }
 
     #[test]

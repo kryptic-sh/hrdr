@@ -32,6 +32,7 @@ toml.workspace = true
 toml_edit.workspace = true
 jiff.workspace = true
 zstd.workspace = true
+tracing.workspace = true
 ed25519-dalek = "3.0.0"
 snow = "0.10.3"
 
@@ -40,3 +41,4 @@ snow = "0.10.3"
 hrdr-test-support.workspace = true
 shell-words = "1.1.1"
 tempfile.workspace = true
+tracing-subscriber.workspace = true

@@ -71,6 +71,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   HTTP `409` with an error JSON body instead of a `200` false success.
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
+### Added
+
+- **Structured hub lifecycle logging and HTTP/SSE access logs.** `hrdr-agent`
+  now logs through `tracing` (`RUST_LOG=hrdr_agent::hub=info`): every completed
+  HTTP response emits one access log with peer, method, query-stripped sanitized
+  and truncated path, response status, and duration (early pre-request failures
+  warn without a fabricated status; reads aborted by shutdown are not logged);
+  node lifecycle logs cover connections, registration acceptance/rejection,
+  offline transitions, and closes; SSE logs open and close events (close with
+  duration); commands log command kind, session id, request id, and result
+  status; and warnings cover listener accept errors, Noise handshake failures,
+  idle timeouts, rejected registrations, and shutdown grace expiry. Logs never
+  include bearer tokens, authorization or Tailscale headers, query strings,
+  request/response bodies, prompt or command text, or key material.
+  (`crates/hrdr-agent`).
+- **Graceful hub shutdown on SIGTERM and Ctrl+C.** `HubServerHandle::shutdown`
+  takes a grace period (`DEFAULT_HUB_SHUTDOWN_GRACE`, 10 seconds): it stops
+  accepting new node and HTTP connections, closes active SSE streams, aborts
+  half-open Noise handshakes and idle HTTP reads, answers in-flight command
+  dispatches with `503 hub is shutting down`, and waits for active connections
+  bounded by the grace period (warning with the remaining count on expiry).
+  `hrdr hub` installs Unix SIGINT/SIGTERM handlers synchronously before printing
+  its startup summary, prints the signal name and shutdown/stopped notices, and
+  uses the same graceful path. (`crates/hrdr-agent`, `apps/hrdr`).
+- **Production hub deployment documentation.** The README gains a "Running the
+  hub in production" section covering bind versus advertised addresses and
+  `[hub]` client config, Tailscale end-to-end setup (direct node TCP or Serve
+  TCP mode plus Serve's HTTP proxy, Tailscale header auth warnings), token
+  handling (`--token-file`, `$HRDR_HUB_TOKEN`, one-time generated tokens,
+  `--print-node` pairing), a systemd unit, a Docker/container example, and hub
+  logging and configuration scope. (`README.md`).
+
 ### Changed
 
 - **Hub startup advertises a concrete node address and `[hub]` block.**
@@ -91,10 +123,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `$HRDR_HUB_TOKEN` or a generated token), and warns that it exposes the token
   in process listings and shell history. `--token-file` trims outer whitespace,
   rejects an empty path or file and internal whitespace/control characters, and
-  conflicts with `--token` and `--tailscale-auth`; `$HRDR_HUB_TOKEN` trims outer
-  whitespace, treats empty as unset, and rejects internal whitespace/control
-  characters. Configured token values are never printed in the startup summary,
-  and generated tokens are not auto-persisted. (`apps/hrdr`).
+  conflicts with `--token` and `--tailscale-auth`; on Unix it warns when group
+  or other permission bits are set so other users could read the token.
+  `$HRDR_HUB_TOKEN` trims outer whitespace, treats empty as unset, and rejects
+  internal whitespace/control characters. Configured token values are never
+  printed in the startup summary, and generated tokens are not auto-persisted.
+  (`apps/hrdr`).
 - **Bounded hub server memory, sessions, and command queues.** `HubServerConfig`
   now carries `max_connected_sessions` (`DEFAULT_HUB_MAX_CONNECTED_SESSIONS`,
   256), `replay_capacity` (`DEFAULT_HUB_REPLAY_CAPACITY`, 500), and

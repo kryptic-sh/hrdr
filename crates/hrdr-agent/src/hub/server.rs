@@ -6,16 +6,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, timeout};
 
@@ -68,6 +68,12 @@ pub const HUB_COMMAND_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default maximum silence between node frames before the hub marks the node
 /// offline and fails its pending command acknowledgements.
 pub const DEFAULT_HUB_NODE_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Default maximum time hub shutdown waits for active connections to finish.
+pub const DEFAULT_HUB_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// Maximum characters of a sanitized HTTP request path kept in access logs.
+const HUB_ACCESS_LOG_PATH_MAX_CHARS: usize = 256;
 
 /// Maximum HTTP request header block size in bytes.
 const HUB_HTTP_HEADER_MAX_BYTES: usize = 16 * 1024;
@@ -454,12 +460,48 @@ struct HubServerState {
     replay_capacity: usize,
     replay_max_bytes: usize,
     metrics: HubServerMetricCounters,
+    active_connections: AtomicUsize,
+    connections_drained: Notify,
     sessions: Mutex<HashMap<String, HubSessionRecord>>,
     pending_acks: Mutex<HashMap<String, PendingAck>>,
     next_connection_id: AtomicU64,
 }
 
+struct ConnectionGuard {
+    state: Arc<HubServerState>,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if self.state.active_connections.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.state.connections_drained.notify_waiters();
+        }
+    }
+}
+
 impl HubServerState {
+    fn begin_connection(self: &Arc<Self>) -> ConnectionGuard {
+        self.active_connections.fetch_add(1, Ordering::AcqRel);
+        ConnectionGuard {
+            state: Arc::clone(self),
+        }
+    }
+
+    async fn wait_for_connections(&self) {
+        loop {
+            if self.active_connections.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            let notified = self.connections_drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.active_connections.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     fn snapshot_metrics(&self) -> HubServerMetrics {
         self.metrics.snapshot()
     }
@@ -701,17 +743,26 @@ impl HubServerState {
     }
 
     fn mark_connection_offline(&self, hub_session_id: &str, connection_id: u64) {
+        let mut transitioned = false;
         {
             let mut sessions = self.sessions.lock().unwrap();
             if let Some(record) = sessions.get_mut(hub_session_id)
                 && record.connection_id == connection_id
             {
+                transitioned = record.connected;
                 record.connected = false;
                 record.registration.run_state = HubRunState::Offline;
                 record.command_tx = None;
                 record.last_seen_ts = unix_now_secs();
             }
             evict_excess_offline_sessions(&mut sessions);
+        }
+        if transitioned {
+            tracing::info!(
+                hub_session_id = %hub_session_id,
+                connection_id,
+                "hub session transitioned offline"
+            );
         }
 
         // Fail any in-flight command acks awaiting this disconnected link immediately.
@@ -769,6 +820,83 @@ impl Drop for AbortTaskOnDrop {
             handle.abort();
         }
     }
+}
+
+/// Resolves when hub shutdown is signaled (or the shutdown channel closes).
+async fn wait_for_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        if shutdown_rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+struct HttpAccessLog {
+    peer: Option<SocketAddr>,
+    method: String,
+    path: String,
+    status: Option<u16>,
+    started: Instant,
+}
+
+impl HttpAccessLog {
+    fn new(peer: Option<SocketAddr>) -> Self {
+        Self {
+            peer,
+            method: "-".to_string(),
+            path: "-".to_string(),
+            status: None,
+            started: Instant::now(),
+        }
+    }
+
+    fn set_request_line(&mut self, method: &str, path: &str) {
+        self.method = sanitize_access_log_field(method, HUB_ACCESS_LOG_PATH_MAX_CHARS);
+        self.path = sanitize_access_log_field(path, HUB_ACCESS_LOG_PATH_MAX_CHARS);
+    }
+
+    fn set_status(&mut self, status: u16) {
+        self.status = Some(status);
+    }
+
+    fn warn_early_failure(&self) {
+        match self.status {
+            Some(status) => tracing::warn!(
+                peer = ?self.peer,
+                status,
+                "hub http request failed before request line"
+            ),
+            None => tracing::warn!(
+                peer = ?self.peer,
+                "hub http request failed before request line with no response"
+            ),
+        }
+    }
+}
+
+impl Drop for HttpAccessLog {
+    fn drop(&mut self) {
+        if let Some(status) = self.status {
+            tracing::info!(
+                peer = ?self.peer,
+                method = %self.method,
+                path = %self.path,
+                status,
+                duration_ms = self.started.elapsed().as_millis() as u64,
+                "hub http request"
+            );
+        }
+    }
+}
+
+fn sanitize_access_log_field(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .map(|ch| if ch.is_control() { '?' } else { ch })
+        .take(max_chars)
+        .collect()
 }
 
 /// Factory namespace for starting a [`HubServerHandle`].
@@ -873,6 +1001,8 @@ impl HubServer {
             replay_capacity: config.replay_capacity,
             replay_max_bytes: config.replay_max_bytes,
             metrics: HubServerMetricCounters::default(),
+            active_connections: AtomicUsize::new(0),
+            connections_drained: Notify::new(),
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -953,6 +1083,30 @@ impl HubServerHandle {
     pub fn metrics(&self) -> HubServerMetrics {
         self.state.snapshot_metrics()
     }
+
+    /// Stop accepting new connections, signal active connections to close, and
+    /// wait up to `grace` for them to finish before returning.
+    pub async fn shutdown(mut self, grace: Duration) {
+        let _ = self.shutdown_tx.send(true);
+        let node_accept_task = self._node_accept_task.0.take();
+        let http_accept_task = self._http_accept_task.0.take();
+        if let Some(task) = node_accept_task {
+            let _ = task.await;
+        }
+        if let Some(task) = http_accept_task {
+            let _ = task.await;
+        }
+        if timeout(grace, self.state.wait_for_connections())
+            .await
+            .is_err()
+        {
+            let remaining_connections = self.state.active_connections.load(Ordering::Acquire);
+            tracing::warn!(
+                remaining_connections,
+                "hub shutdown grace period elapsed with connections still active"
+            );
+        }
+    }
 }
 
 impl Drop for HubServerHandle {
@@ -972,19 +1126,22 @@ async fn node_accept_loop(
 ) {
     loop {
         tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    break;
-                }
-            }
+            biased;
+            _ = wait_for_shutdown(&mut shutdown_rx) => break,
             accepted = listener.accept() => {
-                let Ok((stream, _peer)) = accepted else {
-                    continue;
+                let (stream, _peer) = match accepted {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        tracing::warn!(listener = "node", error = %err, "hub listener accept failed");
+                        continue;
+                    }
                 };
                 let _ = stream.set_nodelay(true);
                 let conn_state = Arc::clone(&state);
                 let conn_shutdown = shutdown_rx.clone();
+                let guard = state.begin_connection();
                 tokio::spawn(async move {
+                    let _guard = guard;
                     handle_node_connection(stream, conn_state, conn_shutdown).await;
                 });
             }
@@ -1012,20 +1169,35 @@ async fn handle_node_connection(
     state: Arc<HubServerState>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
+    let peer = stream.peer_addr().ok();
     let allowed = &state.allowed_node_fingerprints;
-    let Ok((noise_stream, remote_static)) = noise_accept_node(
-        stream,
-        &state.hub_noise_keypair,
-        |remote_pk| allowed.contains(&fingerprint_from_bytes(remote_pk)),
-        HUB_NODE_HANDSHAKE_TIMEOUT,
-    )
-    .await
-    else {
+    let handshake_result = {
+        let handshake = noise_accept_node(
+            stream,
+            &state.hub_noise_keypair,
+            |remote_pk| allowed.contains(&fingerprint_from_bytes(remote_pk)),
+            HUB_NODE_HANDSHAKE_TIMEOUT,
+        );
+        tokio::pin!(handshake);
+        tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown_rx) => return,
+            result = &mut handshake => result,
+        }
+    };
+    let Ok((noise_stream, remote_static)) = handshake_result else {
+        tracing::warn!(peer = ?peer, "hub node noise handshake failed");
         return;
     };
 
     let node_fingerprint = fingerprint_from_bytes(&remote_static);
     let connection_id = state.next_connection_id.fetch_add(1, Ordering::Relaxed);
+    tracing::info!(
+        connection_id,
+        node_fingerprint = %node_fingerprint,
+        peer = ?peer,
+        "hub node connected"
+    );
     let idle_timeout = state.node_idle_timeout;
     let (mut reader, mut writer) = noise_stream.into_split();
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<SignedHubCommand>(HUB_NODE_COMMAND_QUEUE_CAPACITY);
@@ -1041,6 +1213,7 @@ async fn handle_node_connection(
         loop {
             tokio::select! {
                 biased;
+                _ = wait_for_shutdown(&mut writer_shutdown) => break,
                 maybe_control = control_rx.recv() => match maybe_control {
                     Some(NodeWriterControl::Send(frame)) => {
                         if write_hub_frame(&mut writer, &frame, HUB_IO_DEADLINE)
@@ -1063,11 +1236,6 @@ async fn handle_node_connection(
                     }
                     None => break,
                 },
-                _ = writer_shutdown.changed() => {
-                    if *writer_shutdown.borrow() {
-                        break;
-                    }
-                }
                 maybe_cmd = cmd_rx.recv() => {
                     let Some(cmd) = maybe_cmd else {
                         break;
@@ -1089,12 +1257,8 @@ async fn handle_node_connection(
 
     loop {
         let frame = tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    break;
-                }
-                continue;
-            }
+            biased;
+            _ = wait_for_shutdown(&mut shutdown_rx) => break,
             _ = &mut writer_failed_rx => break,
             res = read_hub_frame(&mut reader, idle_timeout) => match res {
                 Ok(frame) => frame,
@@ -1104,6 +1268,11 @@ async fn handle_node_connection(
                             .metrics
                             .node_idle_timeouts
                             .fetch_add(1, Ordering::Relaxed);
+                        tracing::warn!(
+                            connection_id,
+                            hub_session_id = %active_session_trace_id(&active_session),
+                            "hub node connection idle timeout"
+                        );
                     }
                     break;
                 }
@@ -1123,6 +1292,12 @@ async fn handle_node_connection(
                 ) {
                     Ok(registered_hub_id) => {
                         registration_accepted = true;
+                        tracing::info!(
+                            connection_id,
+                            hub_session_id = %registered_hub_id,
+                            local_session_id = %local_session_id,
+                            "hub node registration accepted"
+                        );
                         if let Some((prev_hub_id, _)) = active_session.as_ref()
                             && prev_hub_id != &registered_hub_id
                         {
@@ -1135,6 +1310,11 @@ async fn handle_node_connection(
                         // a newer connection; ignore without disturbing the link.
                     }
                     Err(RegisterSessionError::Rejected(reason)) => {
+                        tracing::warn!(
+                            connection_id,
+                            reason = %reason,
+                            "hub node registration rejected"
+                        );
                         reject_node_registration(&control_tx, reason).await;
                         drain_node_after_rejection(&mut reader).await;
                         break;
@@ -1176,9 +1356,21 @@ async fn handle_node_connection(
     }
 
     drop(writer_guard);
-    if let Some((hub_session_id, _)) = active_session {
-        state.mark_connection_offline(&hub_session_id, connection_id);
+    if let Some((hub_session_id, _)) = active_session.as_ref() {
+        state.mark_connection_offline(hub_session_id, connection_id);
     }
+    tracing::info!(
+        connection_id,
+        node_fingerprint = %node_fingerprint,
+        hub_session_id = %active_session_trace_id(&active_session),
+        "hub node connection closed"
+    );
+}
+
+fn active_session_trace_id(active_session: &Option<(String, String)>) -> &str {
+    active_session
+        .as_ref()
+        .map_or("-", |(hub_session_id, _)| hub_session_id.as_str())
 }
 
 /// Send a registration rejection frame through the connection writer task and
@@ -1226,19 +1418,22 @@ async fn http_accept_loop(
 ) {
     loop {
         tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    break;
-                }
-            }
+            biased;
+            _ = wait_for_shutdown(&mut shutdown_rx) => break,
             accepted = listener.accept() => {
-                let Ok((stream, _peer)) = accepted else {
-                    continue;
+                let (stream, _peer) = match accepted {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        tracing::warn!(listener = "http", error = %err, "hub listener accept failed");
+                        continue;
+                    }
                 };
                 let _ = stream.set_nodelay(true);
                 let conn_state = Arc::clone(&state);
                 let conn_shutdown = shutdown_rx.clone();
+                let guard = state.begin_connection();
                 tokio::spawn(async move {
+                    let _guard = guard;
                     let _ = handle_http_connection(stream, conn_state, conn_shutdown).await;
                 });
             }
@@ -1323,63 +1518,92 @@ fn match_route(path: &str) -> Result<Option<Route>, ()> {
 async fn handle_http_connection(
     mut stream: TcpStream,
     state: Arc<HubServerState>,
-    shutdown_rx: watch::Receiver<bool>,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) -> io::Result<()> {
+    let mut access = HttpAccessLog::new(stream.peer_addr().ok());
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
 
-    let header_end = match timeout(HUB_HTTP_READ_TIMEOUT, async {
-        loop {
-            if let Some(pos) = find_header_end(&buf) {
-                if pos + 4 > HUB_HTTP_HEADER_MAX_BYTES {
+    let header_end = tokio::select! {
+        biased;
+        _ = wait_for_shutdown(&mut shutdown_rx) => return Ok(()),
+        read = timeout(HUB_HTTP_READ_TIMEOUT, async {
+            loop {
+                if let Some(pos) = find_header_end(&buf) {
+                    if pos + 4 > HUB_HTTP_HEADER_MAX_BYTES {
+                        return Ok(None);
+                    }
+                    return Ok(Some(pos));
+                }
+                if buf.len() > HUB_HTTP_HEADER_MAX_BYTES {
                     return Ok(None);
                 }
-                return Ok(Some(pos));
+                let n = stream.read(&mut chunk).await?;
+                if n == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "eof before headers",
+                    ));
+                }
+                buf.extend_from_slice(&chunk[..n]);
             }
-            if buf.len() > HUB_HTTP_HEADER_MAX_BYTES {
-                return Ok(None);
+        }) => match read {
+            Ok(Ok(Some(pos))) => pos,
+            Ok(Ok(None)) => {
+                send_json_error(&mut stream, &mut access,431,
+                    "Request Header Fields Too Large",
+                    "request headers exceed size limit",
+                )
+                .await?;
+                access.warn_early_failure();
+                return Ok(());
             }
-            let n = stream.read(&mut chunk).await?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "eof before headers",
-                ));
+            Ok(Err(_)) | Err(_) => {
+                access.warn_early_failure();
+                return Ok(());
             }
-            buf.extend_from_slice(&chunk[..n]);
-        }
-    })
-    .await
-    {
-        Ok(Ok(Some(pos))) => pos,
-        Ok(Ok(None)) => {
-            send_json_error(
-                &mut stream,
-                431,
-                "Request Header Fields Too Large",
-                "request headers exceed size limit",
-            )
-            .await?;
-            return Ok(());
-        }
-        Ok(Err(_)) | Err(_) => return Ok(()),
+        },
     };
 
     let Ok(header_text) = std::str::from_utf8(&buf[..header_end]) else {
-        send_json_error(&mut stream, 400, "Bad Request", "invalid utf-8 headers").await?;
+        send_json_error(
+            &mut stream,
+            &mut access,
+            400,
+            "Bad Request",
+            "invalid utf-8 headers",
+        )
+        .await?;
+        access.warn_early_failure();
         return Ok(());
     };
 
     let mut lines = header_text.split("\r\n");
     let Some(request_line) = lines.next() else {
-        send_json_error(&mut stream, 400, "Bad Request", "missing request line").await?;
+        send_json_error(
+            &mut stream,
+            &mut access,
+            400,
+            "Bad Request",
+            "missing request line",
+        )
+        .await?;
+        access.warn_early_failure();
         return Ok(());
     };
     let mut req_parts = request_line.split_whitespace();
     let (Some(method), Some(raw_target), Some(_version)) =
         (req_parts.next(), req_parts.next(), req_parts.next())
     else {
-        send_json_error(&mut stream, 400, "Bad Request", "malformed request line").await?;
+        send_json_error(
+            &mut stream,
+            &mut access,
+            400,
+            "Bad Request",
+            "malformed request line",
+        )
+        .await?;
+        access.warn_early_failure();
         return Ok(());
     };
 
@@ -1387,6 +1611,7 @@ async fn handle_http_connection(
         Some((p, q)) => (p, Some(q)),
         None => (raw_target, None),
     };
+    access.set_request_line(method, path);
 
     let mut authorization: Option<&str> = None;
     let mut tailscale_user_login: Option<&str> = None;
@@ -1397,6 +1622,7 @@ async fn handle_http_connection(
         if line.starts_with(' ') || line.starts_with('\t') {
             send_json_error(
                 &mut stream,
+                &mut access,
                 400,
                 "Bad Request",
                 "obs-fold header continuation is not supported",
@@ -1405,11 +1631,25 @@ async fn handle_http_connection(
             return Ok(());
         }
         let Some((name, raw_value)) = line.split_once(':') else {
-            send_json_error(&mut stream, 400, "Bad Request", "malformed header line").await?;
+            send_json_error(
+                &mut stream,
+                &mut access,
+                400,
+                "Bad Request",
+                "malformed header line",
+            )
+            .await?;
             return Ok(());
         };
         if name.is_empty() || !name.bytes().all(is_http_token_byte) {
-            send_json_error(&mut stream, 400, "Bad Request", "invalid header name").await?;
+            send_json_error(
+                &mut stream,
+                &mut access,
+                400,
+                "Bad Request",
+                "invalid header name",
+            )
+            .await?;
             return Ok(());
         }
         let value = raw_value.trim();
@@ -1417,6 +1657,7 @@ async fn handle_http_connection(
             if authorization.is_some() {
                 send_json_error(
                     &mut stream,
+                    &mut access,
                     400,
                     "Bad Request",
                     "duplicate Authorization header",
@@ -1429,6 +1670,7 @@ async fn handle_http_connection(
             if tailscale_user_login.is_some() {
                 send_json_error(
                     &mut stream,
+                    &mut access,
                     400,
                     "Bad Request",
                     "duplicate Tailscale-User-Login header",
@@ -1441,6 +1683,7 @@ async fn handle_http_connection(
             if last_event_id.is_some() {
                 send_json_error(
                     &mut stream,
+                    &mut access,
                     400,
                     "Bad Request",
                     "duplicate Last-Event-ID header",
@@ -1451,6 +1694,7 @@ async fn handle_http_connection(
             if value.is_empty() || value.len() > HUB_LAST_EVENT_ID_MAX_BYTES {
                 send_json_error(
                     &mut stream,
+                    &mut access,
                     400,
                     "Bad Request",
                     "invalid Last-Event-ID header length",
@@ -1463,7 +1707,14 @@ async fn handle_http_connection(
             has_transfer_encoding = true;
         } else if name.eq_ignore_ascii_case("content-length") {
             let Ok(len) = value.parse::<usize>() else {
-                send_json_error(&mut stream, 400, "Bad Request", "invalid Content-Length").await?;
+                send_json_error(
+                    &mut stream,
+                    &mut access,
+                    400,
+                    "Bad Request",
+                    "invalid Content-Length",
+                )
+                .await?;
                 return Ok(());
             };
             if let Some(prev) = content_length
@@ -1471,6 +1722,7 @@ async fn handle_http_connection(
             {
                 send_json_error(
                     &mut stream,
+                    &mut access,
                     400,
                     "Bad Request",
                     "conflicting Content-Length headers",
@@ -1485,6 +1737,7 @@ async fn handle_http_connection(
     if has_transfer_encoding {
         send_json_error(
             &mut stream,
+            &mut access,
             501,
             "Not Implemented",
             "Transfer-Encoding is not supported",
@@ -1504,18 +1757,25 @@ async fn handle_http_connection(
                 "query-string token authentication is not supported; Tailscale auth uses the Tailscale-User-Login header"
             }
         };
-        send_json_error(&mut stream, 400, "Bad Request", message).await?;
+        send_json_error(&mut stream, &mut access, 400, "Bad Request", message).await?;
         return Ok(());
     }
 
     let route = match match_route(path) {
         Ok(Some(r)) => r,
         Ok(None) => {
-            send_json_error(&mut stream, 404, "Not Found", "not found").await?;
+            send_json_error(&mut stream, &mut access, 404, "Not Found", "not found").await?;
             return Ok(());
         }
         Err(()) => {
-            send_json_error(&mut stream, 400, "Bad Request", "invalid percent-encoding").await?;
+            send_json_error(
+                &mut stream,
+                &mut access,
+                400,
+                "Bad Request",
+                "invalid percent-encoding",
+            )
+            .await?;
             return Ok(());
         }
     };
@@ -1526,12 +1786,19 @@ async fn handle_http_connection(
     match route {
         Route::PwaIndex => {
             if method != "GET" {
-                send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed")
-                    .await?;
+                send_json_error(
+                    &mut stream,
+                    &mut access,
+                    405,
+                    "Method Not Allowed",
+                    "method not allowed",
+                )
+                .await?;
                 return Ok(());
             }
             send_static_response(
                 &mut stream,
+                &mut access,
                 "text/html; charset=utf-8",
                 &[
                     ("Content-Security-Policy", HUB_PWA_CSP),
@@ -1545,12 +1812,19 @@ async fn handle_http_connection(
         }
         Route::PwaManifest => {
             if method != "GET" {
-                send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed")
-                    .await?;
+                send_json_error(
+                    &mut stream,
+                    &mut access,
+                    405,
+                    "Method Not Allowed",
+                    "method not allowed",
+                )
+                .await?;
                 return Ok(());
             }
             send_static_response(
                 &mut stream,
+                &mut access,
                 "application/manifest+json; charset=utf-8",
                 &[
                     ("X-Content-Type-Options", "nosniff"),
@@ -1563,18 +1837,31 @@ async fn handle_http_connection(
         }
         Route::Health => {
             if method != "GET" {
-                send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed")
-                    .await?;
+                send_json_error(
+                    &mut stream,
+                    &mut access,
+                    405,
+                    "Method Not Allowed",
+                    "method not allowed",
+                )
+                .await?;
                 return Ok(());
             }
-            send_json_response(&mut stream, 200, "OK", &json!({ "ok": true })).await?;
+            send_json_response(&mut stream, &mut access, 200, "OK", &json!({ "ok": true })).await?;
             return Ok(());
         }
         _ => {}
     }
 
     if !is_http_authorized(&state.http_auth, authorization, tailscale_user_login) {
-        send_json_error(&mut stream, 401, "Unauthorized", "unauthorized").await?;
+        send_json_error(
+            &mut stream,
+            &mut access,
+            401,
+            "Unauthorized",
+            "unauthorized",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -1589,7 +1876,14 @@ async fn handle_http_connection(
         }
     };
     if method != expected_method {
-        send_json_error(&mut stream, 405, "Method Not Allowed", "method not allowed").await?;
+        send_json_error(
+            &mut stream,
+            &mut access,
+            405,
+            "Method Not Allowed",
+            "method not allowed",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -1598,6 +1892,7 @@ async fn handle_http_connection(
         if content_len > HUB_HTTP_BODY_MAX_BYTES {
             send_json_error(
                 &mut stream,
+                &mut access,
                 413,
                 "Payload Too Large",
                 "request body exceeds size limit",
@@ -1610,23 +1905,33 @@ async fn handle_http_connection(
         if body.len() > content_len {
             body.truncate(content_len);
         }
-        let read_res = timeout(HUB_HTTP_READ_TIMEOUT, async {
-            while body.len() < content_len {
-                let remaining = content_len - body.len();
-                let to_read = remaining.min(chunk.len());
-                let n = stream.read(&mut chunk[..to_read]).await?;
-                if n == 0 {
-                    return Ok(false);
+        let read_res = tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown_rx) => return Ok(()),
+            res = timeout(HUB_HTTP_READ_TIMEOUT, async {
+                while body.len() < content_len {
+                    let remaining = content_len - body.len();
+                    let to_read = remaining.min(chunk.len());
+                    let n = stream.read(&mut chunk[..to_read]).await?;
+                    if n == 0 {
+                        return Ok(false);
+                    }
+                    body.extend_from_slice(&chunk[..n]);
                 }
-                body.extend_from_slice(&chunk[..n]);
-            }
-            Ok::<bool, io::Error>(true)
-        })
-        .await;
+                Ok::<bool, io::Error>(true)
+            }) => res,
+        };
         match read_res {
             Ok(Ok(true)) => body,
             _ => {
-                send_json_error(&mut stream, 400, "Bad Request", "incomplete request body").await?;
+                send_json_error(
+                    &mut stream,
+                    &mut access,
+                    400,
+                    "Bad Request",
+                    "incomplete request body",
+                )
+                .await?;
                 return Ok(());
             }
         }
@@ -1640,11 +1945,12 @@ async fn handle_http_connection(
             let summaries = state.list_sessions();
             let value = serde_json::to_value(&summaries)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            send_json_response(&mut stream, 200, "OK", &value).await
+            send_json_response(&mut stream, &mut access, 200, "OK", &value).await
         }
         Route::SessionStream { hub_session_id } => {
             serve_sse_stream(
                 &mut stream,
+                &mut access,
                 &state,
                 &hub_session_id,
                 last_event_id,
@@ -1658,6 +1964,7 @@ async fn handle_http_connection(
                 Err(err) => {
                     return send_json_error(
                         &mut stream,
+                        &mut access,
                         400,
                         "Bad Request",
                         &format!("invalid prompt body: {err}"),
@@ -1666,18 +1973,40 @@ async fn handle_http_connection(
                 }
             };
             if req.text.trim().is_empty() {
-                return send_json_error(&mut stream, 400, "Bad Request", "text must not be empty")
-                    .await;
+                return send_json_error(
+                    &mut stream,
+                    &mut access,
+                    400,
+                    "Bad Request",
+                    "text must not be empty",
+                )
+                .await;
             }
             let cmd = if req.steer {
                 HubCommand::Steer { text: req.text }
             } else {
                 HubCommand::Prompt { text: req.text }
             };
-            dispatch_http_command(&mut stream, &state, &hub_session_id, cmd).await
+            dispatch_http_command(
+                &mut stream,
+                &mut access,
+                &state,
+                &hub_session_id,
+                cmd,
+                shutdown_rx,
+            )
+            .await
         }
         Route::SessionCancel { hub_session_id } => {
-            dispatch_http_command(&mut stream, &state, &hub_session_id, HubCommand::Cancel).await
+            dispatch_http_command(
+                &mut stream,
+                &mut access,
+                &state,
+                &hub_session_id,
+                HubCommand::Cancel,
+                shutdown_rx,
+            )
+            .await
         }
         Route::SessionAsk {
             hub_session_id,
@@ -1688,6 +2017,7 @@ async fn handle_http_connection(
                 Err(err) => {
                     return send_json_error(
                         &mut stream,
+                        &mut access,
                         400,
                         "Bad Request",
                         &format!("invalid ask reply body: {err}"),
@@ -1698,6 +2028,7 @@ async fn handle_http_connection(
             if req.option.is_some() && req.chat_about_it {
                 return send_json_error(
                     &mut stream,
+                    &mut access,
                     400,
                     "Bad Request",
                     "ask reply must specify either option or chat_about_it, not both",
@@ -1709,7 +2040,15 @@ async fn handle_http_connection(
                 option: req.option,
                 chat_about_it: req.chat_about_it,
             };
-            dispatch_http_command(&mut stream, &state, &hub_session_id, cmd).await
+            dispatch_http_command(
+                &mut stream,
+                &mut access,
+                &state,
+                &hub_session_id,
+                cmd,
+                shutdown_rx,
+            )
+            .await
         }
     }
 }
@@ -1801,6 +2140,7 @@ fn catch_up_from_state(
 
 async fn serve_sse_stream(
     stream: &mut TcpStream,
+    access: &mut HttpAccessLog,
     state: &HubServerState,
     hub_session_id: &str,
     last_event_id: Option<&str>,
@@ -1819,7 +2159,7 @@ async fn serve_sse_stream(
         })
     };
     let Some((catch_up, mut events_rx)) = snapshot else {
-        send_json_error(stream, 404, "Not Found", "session not found").await?;
+        send_json_error(stream, access, 404, "Not Found", "session not found").await?;
         return Ok(());
     };
 
@@ -1831,42 +2171,62 @@ async fn serve_sse_stream(
         "X-Accel-Buffering: no\r\n",
         "\r\n",
     );
+    access.set_status(200);
     sse_write_all(stream, head.as_bytes()).await?;
 
-    let mut last_epoch = String::new();
-    let mut last_sent_seq = None;
-    apply_stream_catch_up(
-        stream,
-        &mut last_epoch,
-        &mut last_sent_seq,
-        catch_up,
-        &state.metrics,
-    )
-    .await?;
+    let started = Instant::now();
+    tracing::info!(hub_session_id = %hub_session_id, "hub sse stream opened");
+    let result: io::Result<()> = async {
+        let mut last_epoch = String::new();
+        let mut last_sent_seq = None;
+        apply_stream_catch_up(
+            stream,
+            &mut last_epoch,
+            &mut last_sent_seq,
+            catch_up,
+            &state.metrics,
+        )
+        .await?;
 
-    let mut keepalive = interval(HUB_SSE_KEEPALIVE_INTERVAL);
-    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Skip immediate first tick.
-    keepalive.tick().await;
+        let mut keepalive = interval(HUB_SSE_KEEPALIVE_INTERVAL);
+        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Skip immediate first tick.
+        keepalive.tick().await;
 
-    loop {
-        tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    break;
+        loop {
+            tokio::select! {
+                biased;
+                _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                _ = keepalive.tick() => {
+                    sse_write_all(stream, b": keepalive\n\n").await?;
                 }
-            }
-            _ = keepalive.tick() => {
-                sse_write_all(stream, b": keepalive\n\n").await?;
-            }
-            received = events_rx.recv() => match received {
-                Ok(stored) => {
-                    let env = &stored.envelope;
-                    let next_seq = last_sent_seq.map_or(1, |seq| seq.saturating_add(1));
-                    if env.stream_epoch == last_epoch && env.seq < next_seq {
-                        continue;
+                received = events_rx.recv() => match received {
+                    Ok(stored) => {
+                        let env = &stored.envelope;
+                        let next_seq = last_sent_seq.map_or(1, |seq| seq.saturating_add(1));
+                        if env.stream_epoch == last_epoch && env.seq < next_seq {
+                            continue;
+                        }
+                        if env.stream_epoch != last_epoch || env.seq > next_seq {
+                            match catch_up_from_state(state, hub_session_id, &last_epoch, last_sent_seq) {
+                                Some(plan) => {
+                                    apply_stream_catch_up(
+                                        stream,
+                                        &mut last_epoch,
+                                        &mut last_sent_seq,
+                                        plan,
+                                        &state.metrics,
+                                    )
+                                    .await?;
+                                }
+                                None => break,
+                            }
+                            continue;
+                        }
+                        write_sse_event(stream, &stored).await?;
+                        last_sent_seq = Some(env.seq);
                     }
-                    if env.stream_epoch != last_epoch || env.seq > next_seq {
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
                         match catch_up_from_state(state, hub_session_id, &last_epoch, last_sent_seq) {
                             Some(plan) => {
                                 apply_stream_catch_up(
@@ -1880,32 +2240,20 @@ async fn serve_sse_stream(
                             }
                             None => break,
                         }
-                        continue;
                     }
-                    write_sse_event(stream, &stored).await?;
-                    last_sent_seq = Some(env.seq);
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    match catch_up_from_state(state, hub_session_id, &last_epoch, last_sent_seq) {
-                        Some(plan) => {
-                            apply_stream_catch_up(
-                                stream,
-                                &mut last_epoch,
-                                &mut last_sent_seq,
-                                plan,
-                                &state.metrics,
-                            )
-                            .await?;
-                        }
-                        None => break,
-                    }
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
+        Ok(())
     }
-
-    Ok(())
+    .await;
+    tracing::info!(
+        hub_session_id = %hub_session_id,
+        duration_ms = started.elapsed().as_millis() as u64,
+        "hub sse stream closed"
+    );
+    result
 }
 
 async fn apply_stream_catch_up(
@@ -1974,13 +2322,25 @@ fn command_capability_error(
     }
 }
 
+fn hub_command_kind(command: &HubCommand) -> &'static str {
+    match command {
+        HubCommand::Prompt { .. } => "prompt",
+        HubCommand::Steer { .. } => "steer",
+        HubCommand::Cancel => "cancel",
+        HubCommand::AskReply { .. } => "ask_reply",
+    }
+}
+
 async fn dispatch_http_command(
     stream: &mut TcpStream,
+    access: &mut HttpAccessLog,
     state: &HubServerState,
     hub_session_id: &str,
     command: HubCommand,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let request_id = generate_request_id();
+    let command_kind = hub_command_kind(&command);
     let (ack_tx, ack_rx) = oneshot::channel();
     // Session lookup, pending-ack admission, insertion, and the non-blocking
     // command send are atomic under the sessions -> pending_acks lock order, so
@@ -2051,26 +2411,78 @@ async fn dispatch_http_command(
     let ack_rx = match dispatch {
         Ok(rx) => rx,
         Err((status, reason, message)) => {
-            return send_json_error(stream, status, reason, message).await;
+            tracing::info!(
+                command = %command_kind,
+                hub_session_id = %hub_session_id,
+                request_id = %request_id,
+                status,
+                "hub command dispatch"
+            );
+            return send_json_error(stream, access, status, reason, message).await;
         }
     };
 
-    match timeout(HUB_COMMAND_ACK_TIMEOUT, ack_rx).await {
+    let ack_outcome = tokio::select! {
+        biased;
+        _ = wait_for_shutdown(&mut shutdown_rx) => {
+            state.pending_acks.lock().unwrap().remove(&request_id);
+            tracing::info!(
+                command = %command_kind,
+                hub_session_id = %hub_session_id,
+                request_id = %request_id,
+                status = 503,
+                "hub command dispatch"
+            );
+            return send_json_error(
+                stream,
+                access,
+                503,
+                "Service Unavailable",
+                "hub is shutting down",
+            )
+            .await;
+        }
+        res = timeout(HUB_COMMAND_ACK_TIMEOUT, ack_rx) => res,
+    };
+
+    match ack_outcome {
         Ok(Ok(ack)) if ack.ok => {
+            tracing::info!(
+                command = %command_kind,
+                hub_session_id = %hub_session_id,
+                request_id = %request_id,
+                status = 200,
+                "hub command dispatch"
+            );
             let body = serde_json::to_value(&ack)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            send_json_response(stream, 200, "OK", &body).await
+            send_json_response(stream, access, 200, "OK", &body).await
         }
         Ok(Ok(ack)) => {
+            tracing::info!(
+                command = %command_kind,
+                hub_session_id = %hub_session_id,
+                request_id = %request_id,
+                status = 409,
+                "hub command dispatch"
+            );
             let message = ack
                 .error
                 .unwrap_or_else(|| "session rejected command".to_string());
-            send_json_error(stream, 409, "Conflict", &message).await
+            send_json_error(stream, access, 409, "Conflict", &message).await
         }
         Ok(Err(_)) => {
             state.pending_acks.lock().unwrap().remove(&request_id);
+            tracing::info!(
+                command = %command_kind,
+                hub_session_id = %hub_session_id,
+                request_id = %request_id,
+                status = 409,
+                "hub command dispatch"
+            );
             send_json_error(
                 stream,
+                access,
                 409,
                 "Conflict",
                 "session disconnected before acknowledging command",
@@ -2079,8 +2491,16 @@ async fn dispatch_http_command(
         }
         Err(_) => {
             state.pending_acks.lock().unwrap().remove(&request_id);
+            tracing::info!(
+                command = %command_kind,
+                hub_session_id = %hub_session_id,
+                request_id = %request_id,
+                status = 504,
+                "hub command dispatch"
+            );
             send_json_error(
                 stream,
+                access,
                 504,
                 "Gateway Timeout",
                 "timed out waiting for session command acknowledgement",
@@ -2209,10 +2629,12 @@ fn percent_decode(input: &str) -> Result<String, ()> {
 
 async fn send_static_response(
     stream: &mut TcpStream,
+    access: &mut HttpAccessLog,
     content_type: &str,
     extra_headers: &[(&str, &str)],
     body: &[u8],
 ) -> io::Result<()> {
+    access.set_status(200);
     let mut head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n",
         body.len()
@@ -2228,19 +2650,22 @@ async fn send_static_response(
 
 async fn send_json_error(
     stream: &mut TcpStream,
+    access: &mut HttpAccessLog,
     status: u16,
     reason: &str,
     message: &str,
 ) -> io::Result<()> {
-    send_json_response(stream, status, reason, &json!({ "error": message })).await
+    send_json_response(stream, access, status, reason, &json!({ "error": message })).await
 }
 
 async fn send_json_response(
     stream: &mut TcpStream,
+    access: &mut HttpAccessLog,
     status: u16,
     reason: &str,
     body: &Value,
 ) -> io::Result<()> {
+    access.set_status(status);
     let bytes =
         serde_json::to_vec(body).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     let head = format!(
@@ -2263,9 +2688,60 @@ mod tests {
     use crate::hub::client::{HubClient, HubClientConfig, HubClientHandle, HubConnectionStatus};
     use crate::hub::protocol::{
         HUB_FRAME_MAX_BYTES, HUB_PRODUCER_EPOCH_MAX_BYTES, HUB_PRODUCER_SEQ_MAX,
-        HUB_REGISTRATION_CWD_MAX_BYTES, HUB_REGISTRATION_SESSION_ID_MAX_BYTES, HubNoiseStream,
-        noise_connect_to_hub,
+        HUB_REGISTRATION_CWD_MAX_BYTES, HUB_REGISTRATION_SESSION_ID_MAX_BYTES,
+        HUB_REGISTRATION_SESSION_NAME_MAX_BYTES, HubNoiseStream, noise_connect_to_hub,
     };
+
+    #[derive(Clone, Default)]
+    struct CaptureLogs(Arc<Mutex<Vec<u8>>>);
+
+    impl CaptureLogs {
+        fn contents(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    impl std::io::Write for CaptureLogs {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureLogs {
+        type Writer = CaptureLogs;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn install_capture_subscriber(logs: &CaptureLogs) -> tracing::subscriber::DefaultGuard {
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(logs.clone())
+            .finish();
+        tracing::subscriber::set_default(subscriber)
+    }
+
+    async fn wait_for_log(logs: &CaptureLogs, predicate: impl Fn(&str) -> bool) -> String {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let text = logs.contents();
+                if predicate(&text) {
+                    return text;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("expected log line was not emitted")
+    }
 
     fn http_client() -> reqwest::Client {
         reqwest::Client::builder()
@@ -2537,6 +3013,8 @@ mod tests {
             replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
             replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
             metrics: HubServerMetricCounters::default(),
+            active_connections: AtomicUsize::new(0),
+            connections_drained: Notify::new(),
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -2671,9 +3149,18 @@ mod tests {
         let addr = listener.local_addr().expect("dispatch addr");
         let mut client = TcpStream::connect(addr).await.expect("connect dispatch");
         let (mut server_sock, _) = listener.accept().await.expect("accept dispatch");
-        dispatch_http_command(&mut server_sock, state, hub_id, command)
-            .await
-            .expect("dispatch command");
+        let mut access = HttpAccessLog::new(None);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        dispatch_http_command(
+            &mut server_sock,
+            &mut access,
+            state,
+            hub_id,
+            command,
+            shutdown_rx,
+        )
+        .await
+        .expect("dispatch command");
         drop(server_sock);
         let mut response = String::new();
         client
@@ -5354,8 +5841,10 @@ runRefreshCoordinatorTests()
         let serve_hub_id = hub_id.clone();
         let serve_task = tokio::spawn(async move {
             let mut server_sock = server_sock;
+            let mut access = HttpAccessLog::new(None);
             let _ = serve_sse_stream(
                 &mut server_sock,
+                &mut access,
                 &serve_state,
                 &serve_hub_id,
                 None,
@@ -5881,6 +6370,8 @@ runRefreshCoordinatorTests()
             replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
             replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
             metrics: HubServerMetricCounters::default(),
+            active_connections: AtomicUsize::new(0),
+            connections_drained: Notify::new(),
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -6607,11 +7098,15 @@ runRefreshCoordinatorTests()
         let dispatch_id = hub_id.clone();
         let dispatch = tokio::spawn(async move {
             let _ = started_tx.send(());
+            let mut access = HttpAccessLog::new(None);
+            let (_shutdown_tx, shutdown_rx) = watch::channel(false);
             dispatch_http_command(
                 &mut server_sock,
+                &mut access,
                 &dispatch_state,
                 &dispatch_id,
                 HubCommand::Cancel,
+                shutdown_rx,
             )
             .await
         });
@@ -7017,6 +7512,8 @@ runRefreshCoordinatorTests()
             replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
             replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
             metrics: HubServerMetricCounters::default(),
+            active_connections: AtomicUsize::new(0),
+            connections_drained: Notify::new(),
             sessions: Mutex::new(HashMap::new()),
             pending_acks: Mutex::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
@@ -7186,6 +7683,365 @@ runRefreshCoordinatorTests()
                 .as_str()
                 .is_some_and(|error| error.contains("timed out")),
             "unexpected error body: {body}"
+        );
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn hub_logs_lifecycle_and_http_access_without_secrets() {
+        let logs = CaptureLogs::default();
+        let _guard = install_capture_subscriber(&logs);
+
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let node_fp = node_fingerprint(&node_key);
+        let expected_hub_id = derive_hub_session_id(&node_fp, "sess-log");
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [node_fp.clone()]),
+        )
+        .await
+        .expect("start hub server");
+        let node_addr = server.node_addr();
+        let http_addr = server.http_addr();
+        let client_cfg = HubClientConfig {
+            addr: node_addr.to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+        let mut node = HubClient::start(node_key, client_cfg, sample_registration("sess-log"));
+        wait_until_connected(&node).await;
+
+        let http = http_client();
+        let base_url = format!("http://{http_addr}");
+        let sessions = fetch_sessions(&http, &base_url, &token).await;
+        assert_eq!(sessions[0].hub_session_id, expected_hub_id);
+
+        let sse_reader = open_sse_stream(http_addr, &expected_hub_id, &token).await;
+
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{expected_hub_id}/prompt"),
+            &token,
+            Some(json!({
+                "text": "TOP-SECRET-PROMPT",
+                "steer": false
+            })),
+        );
+        let received = timeout(Duration::from_secs(5), node.recv_command())
+            .await
+            .expect("node receives prompt")
+            .expect("command channel open");
+        assert_eq!(
+            received.command,
+            HubCommand::Prompt {
+                text: "TOP-SECRET-PROMPT".to_string()
+            }
+        );
+        received.ack(true, None);
+        let prompt_resp = prompt_task.await.expect("prompt task");
+        assert_eq!(prompt_resp.status().as_u16(), 200);
+
+        let unauthorized = http
+            .get(format!("{base_url}/api/sessions"))
+            .send()
+            .await
+            .expect("unauthorized GET");
+        assert_eq!(unauthorized.status().as_u16(), 401);
+
+        let query_token = "TOP-SECRET-QUERY-TOKEN";
+        let query_resp = http
+            .get(format!("{base_url}/api/sessions?token={query_token}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .expect("query-token GET");
+        assert_eq!(query_resp.status().as_u16(), 400);
+
+        server.shutdown(Duration::from_secs(5)).await;
+
+        let text = wait_for_log(&logs, |text| {
+            text.contains("hub node connection closed")
+                && text.contains("hub sse stream closed")
+                && text.contains("status=401")
+                && text.contains("status=400")
+        })
+        .await;
+
+        for needle in [
+            "hub node connected",
+            "hub node registration accepted",
+            "hub session transitioned offline",
+            "hub node connection closed",
+            "hub command dispatch",
+            "hub sse stream opened",
+            "hub sse stream closed",
+            "command=prompt",
+            "method=GET",
+            "method=POST",
+            "path=/api/sessions",
+            "status=200",
+            "status=400",
+            "status=401",
+            "local_session_id=sess-log",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in logs:\n{text}");
+        }
+        assert!(
+            text.contains(&format!("hub_session_id={expected_hub_id}")),
+            "missing hub session id in logs:\n{text}"
+        );
+        for secret in [
+            token.as_str(),
+            "TOP-SECRET-PROMPT",
+            query_token,
+            "Authorization",
+            "Bearer ",
+            "?token=",
+        ] {
+            assert!(!text.contains(secret), "logs leaked {secret:?}:\n{text}");
+        }
+        drop(node);
+        drop(sse_reader);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hub_logs_registration_rejection_and_idle_timeout_without_key_material() {
+        let logs = CaptureLogs::default();
+        let _guard = install_capture_subscriber(&logs);
+
+        let node_key = InstallKey::generate();
+        let node_fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let mut cfg = config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [node_fp.clone()]);
+        cfg.node_idle_timeout = Duration::from_secs(1);
+        let server = HubServer::start(InstallKey::generate(), cfg)
+            .await
+            .expect("start hub server");
+
+        let mut rejected = connect_raw_node(&server, &node_key).await;
+        let mut bad_reg = sample_registration("bad-reg");
+        bad_reg.session_name = format!(
+            "TOP-SECRET-REGISTRATION{}",
+            "x".repeat(HUB_REGISTRATION_SESSION_NAME_MAX_BYTES)
+        );
+        write_frame(&mut rejected, &HubFrame::Register(bad_reg)).await;
+        let reply = timeout(
+            Duration::from_secs(5),
+            rejected.read_frame(Duration::from_secs(5)),
+        )
+        .await
+        .expect("rejection sent promptly")
+        .expect("read rejection frame");
+        let HubFrame::RegisterRejected { reason } = reply else {
+            panic!("expected RegisterRejected, got {reply:?}");
+        };
+        assert!(reason.contains("session_name"), "{reason}");
+        drop(rejected);
+
+        let mut idle = connect_raw_node(&server, &node_key).await;
+        let idle_hub_id = derive_hub_session_id(&node_fp, "idle-node");
+        write_frame(
+            &mut idle,
+            &HubFrame::Register(sample_registration("idle-node")),
+        )
+        .await;
+        expect_register_accepted(&mut idle).await;
+
+        let text = wait_for_log(&logs, |text| {
+            text.contains("hub node registration rejected")
+                && text.contains("hub node connection idle timeout")
+                && text.contains(&idle_hub_id)
+        })
+        .await;
+        assert!(
+            text.contains("reason=invalid registration: session_name exceeds"),
+            "missing safe rejection reason:\n{text}"
+        );
+        for secret in [
+            token.as_str(),
+            "TOP-SECRET-REGISTRATION",
+            &node_key.public_key_b64(),
+            &node_key.noise_keypair().public_key_b64(),
+        ] {
+            assert!(
+                !text.contains(secret),
+                "logs leaked key material or token {secret:?}:\n{text}"
+            );
+        }
+        drop(idle);
+        server.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_accepting_and_closes_active_sse_streams() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let node_fp = node_fingerprint(&node_key);
+        let token = generate_hub_bearer_token();
+        let server = HubServer::start(
+            hub_key,
+            config_allowing_nodes(HubHttpAuth::Bearer(token.clone()), [node_fp.clone()]),
+        )
+        .await
+        .expect("start hub server");
+        let node_addr = server.node_addr();
+        let http_addr = server.http_addr();
+        let client_cfg = HubClientConfig {
+            addr: node_addr.to_string(),
+            hub_fingerprint: server.hub_fingerprint().to_string(),
+            hub_public_key: server.hub_public_key_b64().to_string(),
+            hub_noise_public_key: server.hub_noise_public_key_b64().to_string(),
+        };
+        let mut node = HubClient::start(node_key, client_cfg, sample_registration("sess-shutdown"));
+        wait_until_connected(&node).await;
+        let hub_id = derive_hub_session_id(&node_fp, "sess-shutdown");
+
+        let mut sse_reader = open_sse_stream(http_addr, &hub_id, &token).await;
+        let http = http_client();
+        let base_url = format!("http://{http_addr}");
+        let prompt_task = spawn_post_command(
+            &http,
+            format!("{base_url}/api/sessions/{hub_id}/prompt"),
+            &token,
+            Some(json!({ "text": "pending prompt", "steer": false })),
+        );
+        let pending_command = timeout(Duration::from_secs(5), node.recv_command())
+            .await
+            .expect("node receives prompt")
+            .expect("command channel open");
+
+        server.shutdown(Duration::from_secs(5)).await;
+
+        let prompt_resp = timeout(Duration::from_secs(5), prompt_task)
+            .await
+            .expect("in-flight prompt completes on shutdown")
+            .expect("prompt task");
+        assert_eq!(prompt_resp.status().as_u16(), 503);
+        let body = prompt_resp.text().await.expect("prompt response body");
+        assert!(body.contains("hub is shutting down"), "{body}");
+
+        let mut line = String::new();
+        let read = timeout(Duration::from_secs(5), sse_reader.read_line(&mut line))
+            .await
+            .expect("SSE stream closes on shutdown");
+        assert_eq!(read.expect("read SSE EOF"), 0, "expected EOF, got {line:?}");
+
+        for addr in [node_addr, http_addr] {
+            let connect = timeout(Duration::from_secs(2), TcpStream::connect(addr))
+                .await
+                .expect("connect attempt completes");
+            assert!(
+                connect.is_err(),
+                "listener at {addr} must refuse new connections after shutdown"
+            );
+        }
+        drop(pending_command);
+        drop(node);
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_half_open_node_handshakes_and_idle_http_connections() {
+        let server = HubServer::start(
+            InstallKey::generate(),
+            HubServerConfig::new(
+                loopback_addr(),
+                loopback_addr(),
+                HubHttpAuth::Bearer("tok".to_string()),
+            ),
+        )
+        .await
+        .expect("start hub server");
+        let node_addr = server.node_addr();
+        let http_addr = server.http_addr();
+        let mut node_conn = TcpStream::connect(node_addr).await.expect("connect node");
+        let mut http_conn = TcpStream::connect(http_addr).await.expect("connect http");
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if server.state.active_connections.load(Ordering::Acquire) == 2 {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both connections accepted");
+
+        let started = Instant::now();
+        server.shutdown(Duration::from_secs(5)).await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "shutdown took {elapsed:?} with half-open handshake and idle HTTP connection"
+        );
+
+        let mut buf = [0u8; 1];
+        for (name, conn) in [("node", &mut node_conn), ("http", &mut http_conn)] {
+            let read = timeout(Duration::from_secs(2), conn.read(&mut buf))
+                .await
+                .unwrap_or_else(|_| panic!("{name} connection did not close"));
+            assert_eq!(
+                read.expect("read closed connection"),
+                0,
+                "{name} connection should be EOF"
+            );
+        }
+    }
+
+    #[test]
+    fn hub_command_kind_labels_each_command() {
+        assert_eq!(
+            hub_command_kind(&HubCommand::Prompt { text: "x".into() }),
+            "prompt"
+        );
+        assert_eq!(
+            hub_command_kind(&HubCommand::Steer { text: "x".into() }),
+            "steer"
+        );
+        assert_eq!(hub_command_kind(&HubCommand::Cancel), "cancel");
+        assert_eq!(
+            hub_command_kind(&HubCommand::AskReply {
+                request_id: "r".into(),
+                option: None,
+                chat_about_it: false,
+            }),
+            "ask_reply"
+        );
+    }
+
+    #[test]
+    fn http_access_log_sanitizes_controls_and_truncates_path() {
+        let mut access = HttpAccessLog::new(None);
+        assert_eq!(access.method, "-");
+        assert_eq!(access.path, "-");
+        assert_eq!(access.status, None);
+        let long_path = format!("/{}", "a".repeat(HUB_ACCESS_LOG_PATH_MAX_CHARS * 2));
+        access.set_request_line("GET\r\n", &format!("/bad\npath\t{long_path}"));
+        assert_eq!(access.method, "GET??");
+        assert_eq!(access.path.chars().count(), HUB_ACCESS_LOG_PATH_MAX_CHARS);
+        assert!(access.path.starts_with("/bad?path?/"));
+        assert!(access.path.chars().all(|ch| !ch.is_control()));
+    }
+
+    #[test]
+    fn http_access_log_does_not_log_a_response_status_when_none_was_sent() {
+        let logs = CaptureLogs::default();
+        let _guard = install_capture_subscriber(&logs);
+        let access = HttpAccessLog::new(None);
+        access.warn_early_failure();
+        drop(access);
+        let text = logs.contents();
+        assert!(
+            text.contains("hub http request failed before request line with no response"),
+            "missing early failure warning:\n{text}"
+        );
+        assert!(
+            !text.contains("status="),
+            "fabricated status in log:\n{text}"
+        );
+        assert!(
+            !text.contains("duration_ms="),
+            "no-response failure must not emit an access log:\n{text}"
         );
     }
 }

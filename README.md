@@ -1148,21 +1148,23 @@ non-loopback `--http-listen` address is refused unless you explicitly pass
 If you do pass `--allow-insecure-http`, the server prints a warning because the
 bearer token and API travel in cleartext; the token is shell-equivalent local
 control of connected sessions (it can drive prompts and shell escapes), and
-configured tokens must not be leaked or committed. Token resolution order is
-`--token`, then `--token-file <PATH>`, then `$HRDR_HUB_TOKEN`, otherwise a
-random 32-byte hex token is generated for the run and printed once at startup
-(it is never persisted; set `HRDR_HUB_TOKEN` or pass `--token-file` to keep it
-across restarts). `--token` trims outer whitespace, rejects empty values and
-internal whitespace or control characters, and prints a warning because the
-value is exposed in process listings and shell history; prefer `--token-file` or
+configured tokens must not be leaked or committed. Without Tailscale auth, the
+bearer token comes from `--token` or `--token-file <PATH>` (mutually exclusive),
+else `$HRDR_HUB_TOKEN`, otherwise a random 32-byte hex token is generated for
+the run and printed once at startup (it is never persisted; set
+`HRDR_HUB_TOKEN`, pass `--token-file`, or supply `--token` to keep it across
+restarts). `--token` trims outer whitespace, rejects empty values and internal
+whitespace or control characters, and prints a warning because the value is
+exposed in process listings and shell history; prefer `--token-file` or
 `HRDR_HUB_TOKEN`. An explicit empty or whitespace-only `--token` is an error
 rather than falling back to `$HRDR_HUB_TOKEN` or a generated token.
 `--token-file` trims outer whitespace, rejects an empty path or empty file and
-internal whitespace or control characters, and conflicts with `--token` and
-`--tailscale-auth`. `$HRDR_HUB_TOKEN` trims outer whitespace, treats an empty
-value as unset, and rejects internal whitespace or control characters. Startup
-summaries and warnings name only the token source, never the configured token
-value.
+internal whitespace or control characters, conflicts with `--token` and
+`--tailscale-auth`, and warns on Unix when group or other permission bits are
+set so other users could read the token; keep it owner-only (mode `0600`).
+`$HRDR_HUB_TOKEN` trims outer whitespace, treats an empty value as unset, and
+rejects internal whitespace or control characters. Startup summaries and
+warnings name only the token source, never the configured token value.
 
 Tailscale header auth is loopback-only and requires an explicit user policy:
 `--tailscale-auth` must be paired with `--tailscale-user <LOGIN>` (exact login
@@ -1338,6 +1340,147 @@ Remote command semantics:
   `--token-file` or `$HRDR_HUB_TOKEN` over `--token`, keep a loopback listener
   behind a TLS reverse proxy, and remember that a generated token is printed
   only once at startup.
+
+#### Running the hub in production
+
+Keep the bind address separate from what nodes are told to dial. `--listen` /
+`$HRDR_HUB_LISTEN_ADDR` (default `127.0.0.1:45850`) is where the hub accepts
+Noise IK node connections, while `--advertise-addr <HOST[:PORT]>` /
+`$HRDR_HUB_ADVERTISE_ADDR` is the address printed in the startup summary and in
+the `[hub]` block nodes copy into `config.toml` (`addr = "host:port"` with the
+printed `public_key`, `noise_public_key`, and `fingerprint`). An omitted
+advertise port uses the bound node listener port, so `--listen 127.0.0.1:0`
+prints the real ephemeral port. Binding `0.0.0.0` or `::` without an advertise
+address prints a `<hub-host-or-ip>:<port>` placeholder plus a warning, and a
+loopback bind prints a note that only local nodes can reach it. For remote
+nodes, bind an address those nodes can reach and advertise their real
+`host:port`; nodes connect outbound over Noise IK and opt in per session with
+`/remote-control` or `--remote-control` (or `auto_connect = true` under
+`[hub]`). The `[hub]` block is client configuration with the real advertised
+`host:port`, never the placeholder.
+
+**Tailscale end to end.** The node Noise listener is a raw TCP port: either
+expose it directly on the tailnet (bind `--listen 0.0.0.0:45850` or the node's
+Tailscale IP and allow `tcp/45850`), or keep it on loopback and optionally
+forward it with Tailscale Serve TCP mode
+(`tailscale serve --tcp=45850 tcp://127.0.0.1:45850`). Advertise the machine's
+Tailscale MagicDNS name, e.g. `--advertise-addr hub.tailnet.ts.net:45850`. Keep
+the HTTP/SSE API bound to loopback (`--http-listen 127.0.0.1:45851`) and expose
+it with Serve's HTTP mode (`tailscale serve --bg http://127.0.0.1:45851`) or a
+trusted local TLS reverse proxy; do not bind HTTP directly to the tailnet.
+Serve's HTTP proxy supplies the `Tailscale-User-Login` header used by the
+Tailscale auth modes. For HTTP identity from Tailscale, use
+`--tailscale-auth --tailscale-user <login>` to accept one exact login, or
+`--allow-any-tailscale-user` to accept any non-empty `Tailscale-User-Login`
+(every login on the tailnet can then control sessions). Both modes trust the
+loopback header: local processes can forge `Tailscale-User-Login` and
+impersonate that user, so only put it behind trusted `tailscale serve` or a
+trusted local proxy, and heed the startup warning. `--allow-insecure-http` is an
+explicit opt-in to send bearer-authenticated HTTP and the bearer token in
+cleartext on a non-loopback listener; anyone on the network path can capture it,
+so prefer the loopback listener behind TLS.
+
+**Token handling.** With no token configured, `hrdr hub` generates a random
+token, prints it once in the startup summary, and never persists it — every
+restart rotates it. Prefer `--token-file <PATH>` (owner-only permissions, mode
+`0600`; `hrdr hub` warns on Unix when group or other permission bits are set,
+and trims/requires one token with no internal whitespace or control characters)
+or `$HRDR_HUB_TOKEN` over `--token`, which warns because the value is exposed in
+process listings and shell history. The token is shell-equivalent local control
+of every connected session: never commit it, never place it in URLs (`?token=`
+is rejected; use the `Authorization: Bearer <token>` header), and never put it
+in logs. Startup summaries and warnings name only the token source, never the
+value. Pair nodes with `hrdr hub --print-node` (prints public keys and the Noise
+fingerprint only), `--allow-node <KEY|FINGERPRINT>` on the hub, and paired
+`[[peers]]` entries in `config.toml`; `--allow-node` replaces paired-peer
+discovery, and the hub refuses to start with an empty allowlist.
+
+**systemd example.** Run the hub as a dedicated service with the token in a
+root-owned `0600` file and persistent config state for the install key:
+
+```ini
+[Unit]
+Description=hrdr hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/hrdr hub --listen 0.0.0.0:45850 --http-listen 127.0.0.1:45851 --advertise-addr hub.example:45850 --token-file /etc/hrdr/hub-token --allow-node sha256:REPLACE_WITH_NODE_NOISE_FINGERPRINT
+Environment=RUST_LOG=hrdr_agent::hub=info
+Restart=on-failure
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`hrdr hub` handles SIGTERM and Ctrl+C gracefully: it stops accepting new
+connections, closes active node/HTTP/SSE connections, answers in-flight commands
+with `503 hub is shutting down`, waits up to `DEFAULT_HUB_SHUTDOWN_GRACE` (`10`
+seconds) for active connections to drain, and logs a warning with the remaining
+count if the grace period expires. Set `TimeoutStopSec` above that grace so
+systemd waits for the shutdown. Hub state (registrations, replay ring, pending
+commands) is memory-only and does not survive restarts; persist the config
+directory for the install key at `$XDG_CONFIG_HOME/hrdr/install.key` (default
+`~/.config/hrdr/install.key`, mode `0600`), or pinned hub identities change
+across restarts.
+
+**Docker/container example.** Keep the install key on a volume, expose the node
+Noise TCP port, and pass the token through a read-only secret file rather than
+the command line. Use an image that contains the `hrdr` binary, set `HRDR_IMAGE`
+to it, and set the entrypoint explicitly. This example assumes the container
+runs as uid/gid `1000:1000`, `$XDG_CONFIG_HOME` is a persistent volume writable
+by that user, and the bind-mounted token file is owned by it with mode `0600`:
+
+```bash
+HRDR_IMAGE=example/hrdr:latest
+docker volume create hrdr-config
+docker run -d --name hrdr-hub \
+  --init --stop-timeout 20 \
+  --user 1000:1000 \
+  -e XDG_CONFIG_HOME=/var/lib/hrdr/config \
+  -p 45850:45850 \
+  -v hrdr-config:/var/lib/hrdr/config \
+  --mount type=bind,source=/srv/hrdr/hub-token,target=/run/secrets/hub-token,readonly \
+  --entrypoint hrdr \
+  "$HRDR_IMAGE" \
+  hub \
+  --listen 0.0.0.0:45850 \
+  --http-listen 127.0.0.1:45851 \
+  --advertise-addr hub.example:45850 \
+  --token-file /run/secrets/hub-token \
+  --allow-node sha256:REPLACE_WITH_NODE_NOISE_FINGERPRINT
+```
+
+Before starting, make `/srv/hrdr/hub-token` readable only by uid `1000`
+(`chown 1000:1000` and `chmod 600`) and ensure the volume directory is writable
+by that user (the image's `/var/lib/hrdr/config` directory, or pre-chown the
+volume). Publish or allow the node TCP port (`45850`) and advertise an address
+nodes can reach. The HTTP listener is loopback inside the container, so a TLS
+reverse proxy in another container cannot reach it: run the proxy in the same
+network namespace/pod (or a sidecar sharing loopback), or bind
+`--http-listen 0.0.0.0:45851`, publish it only to a trusted local
+address/network, and pass `--allow-insecure-http` when the proxy path is trusted
+(the bearer token then travels in cleartext inside that network). `--init` gives
+the process a PID 1 that forwards SIGTERM, and `--stop-timeout 20` exceeds the
+shutdown grace; hub state is memory-only, and the volume at `$XDG_CONFIG_HOME`
+(`hrdr/install.key`) preserves the install key across container recreation.
+
+**Logging and configuration scope.** Set `RUST_LOG=hrdr_agent::hub=info` to emit
+structured hub lifecycle and HTTP access logs: one access log per completed HTTP
+response with peer, method, query-stripped path, response status, and duration;
+early pre-request failures warn without a fabricated status, while reads aborted
+by shutdown are not logged; node connection, registration, offline, and close
+events; SSE open and close events (close with duration); command dispatch with
+command kind, session id, request id, and status; and warnings for accept
+errors, Noise handshake failures, idle timeouts, rejected registrations, and
+shutdown grace expiry. Logs omit bearer tokens, authorization/Tailscale headers,
+query strings, request and response bodies, prompt or command text, and key
+material; paths are query-stripped, sanitized, and truncated. Hub server options
+come from CLI flags and `HRDR_HUB_*` environment variables plus paired
+`[[peers]]` entries in `config.toml`; each node's `[hub]` config uses the real
+advertised `host:port`.
 
 ### Asking the user
 
