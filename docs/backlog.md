@@ -569,6 +569,8 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
+- **Read OpenCode Go's usage route** (plan 29 decision 3 assumed none).
+  _Behaviour decisions waiting on the owner._
 - **ACP billing defaults** for `gemini-acp`/`codex-acp` and for a custom ACP
   provider without `billing`. _Behaviour decisions waiting on the owner._
 - **A failed OAuth token save goes unnoticed**, and the uncalled public
@@ -1087,6 +1089,18 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   touches the provider seam and every place a call id is stored; (c) adds a
   third piece of id-reuse machinery.
 
+- **Read OpenCode Go's usage route? — raised 2026-12-21.** Plan 29 decision 3
+  (capture the 429 `GoUsageLimitError`, otherwise label "no remote usage
+  source") assumed Go has no usage route. It has one:
+  `GET https://opencode.ai/zen/go/v1/usage` (also `/inference/go/v1/usage`),
+  Bearer API key, returning
+  `{usage:{rolling|weekly|monthly:{status, percent, resetsAt}}}`; OpenCode
+  documents it (`console/go.mdx`, "Usage") and its own client reads it
+  (`packages/core/src/usage-limits.ts` `readGo`, a 403 meaning no Go
+  subscription). Options: (a) read it as an `HttpFetch` card on `/usage`
+  refresh, beside the 429 capture (recommended: all three windows with their
+  resets, from a documented route, using the key hrdr already holds); (b) keep
+  decision 3 as it stands, 429 capture plus a "usage route not read" label.
 - **ACP billing defaults that plan 29 S5 cannot pick — raised 2026-12-21.** S5
   adds `billing = "subscription" | "metered"` for ACP providers; a wrong
   `subscription` lets real API-key spend skip `max_cost`, the session cost and
