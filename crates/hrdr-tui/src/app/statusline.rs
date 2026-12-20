@@ -421,7 +421,7 @@ async fn caught(
 /// flooded [`MAX_OUTPUT`], or outlived [`TIMEOUT`] — comes back as the reason
 /// the previous line is kept.
 async fn run(command: &str, payload: &str) -> Result<Vec<Span<'static>>, String> {
-    let mut child = shell(command)?;
+    let (mut child, mut group) = shell(command)?;
     let exchange = async {
         if let Some(mut stdin) = child.stdin.take() {
             match stdin.write_all(payload.as_bytes()).await {
@@ -460,13 +460,20 @@ async fn run(command: &str, payload: &str) -> Result<Vec<Span<'static>>, String>
         let status = child.wait().await.map_err(|e| format!("wait: {e}"))?;
         Ok::<_, String>((status, out))
     };
-    // The child is killed when it is dropped, so a timeout does not leave the
-    // shell we started running. What that shell started is its own: a command
-    // that backgrounds a child keeps it alive past the kill (see the backlog's
-    // process-group entry).
-    let (status, out) = tokio::time::timeout(TIMEOUT, exchange)
-        .await
-        .map_err(|_| format!("timed out after {}s", TIMEOUT.as_secs()))??;
+    let outcome = tokio::time::timeout(TIMEOUT, exchange).await;
+    // A run cut short (the timeout, flooded output, a stdin error other than a
+    // broken pipe, a failed stdout read or wait) takes down the whole tree the
+    // command started, not just the shell: a child it backgrounded would
+    // otherwise outlive the kill. A panic inside the exchange unwinds through
+    // `group`'s drop, which does the same. A run that finished releases the
+    // group instead, so a child the command detached on purpose (stdout
+    // redirected away) survives.
+    match outcome {
+        Ok(Ok(_)) => group.release(),
+        _ => group.kill(),
+    }
+    let (status, out) =
+        outcome.map_err(|_| format!("timed out after {}s", TIMEOUT.as_secs()))??;
     if !status.success() {
         // `ExitStatus`'s Display is platform prose ("exit status: 3",
         // "exit code: 3"); the row says the number and nothing else.
@@ -482,15 +489,16 @@ async fn run(command: &str, payload: &str) -> Result<Vec<Span<'static>>, String>
     Ok(spans)
 }
 
-/// The child, wired to the payload on stdin and the line on stdout. stderr is
-/// the command's own business and is dropped.
-fn shell(command: &str) -> Result<tokio::process::Child, String> {
+/// The child, wired to the payload on stdin and the line on stdout, and the
+/// handle that kills everything it starts (its own process group on Unix, a Job
+/// Object on Windows). stderr is the command's own business and is dropped.
+fn shell(command: &str) -> Result<(tokio::process::Child, hrdr_tools::GroupKill), String> {
     let mut cmd = shell_command(command);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    cmd.spawn().map_err(|e| format!("could not start: {e}"))
+    hrdr_tools::spawn_group(&mut cmd).map_err(|e| format!("could not start: {e}"))
 }
 
 #[cfg(unix)]
@@ -814,6 +822,61 @@ mod unix_tests {
             .await
             .expect_err("a command past the timeout");
         assert!(error.contains("timed out"), "{error}");
+    }
+
+    /// The timeout kills everything the command started, not just the shell: a
+    /// child it backgrounded (`hudr &`, a wrapper that forks) is gone too.
+    #[tokio::test]
+    async fn the_timeout_kills_what_the_command_backgrounded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("pid");
+        let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let error = run(&command, "{}")
+            .await
+            .expect_err("a command past the timeout");
+        assert!(error.contains("timed out"), "{error}");
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("the command wrote its child's pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        // The kill is synchronous, but the orphan still has to be reaped, and
+        // `kill -0` succeeds on a zombie: wait for it, bounded.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hrdr_tools::process_alive(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "the backgrounded child {pid} outlived the timeout"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// A run that finishes leaves alone a child the command detached on
+    /// purpose (its stdout sent elsewhere): only a run cut short kills the tree.
+    #[tokio::test]
+    async fn a_finished_run_leaves_a_detached_child_running() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("pid");
+        let command = format!(
+            "sleep 30 >/dev/null 2>&1 & echo $! > '{}'; printf ok",
+            pid_file.display()
+        );
+        let spans = run(&command, "{}").await.expect("the command finished");
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, "ok");
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("the command wrote its child's pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        // Give a stray group-kill the time it would need to land.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let alive = hrdr_tools::process_alive(pid);
+        let _ = std::process::Command::new("kill")
+            .arg(pid.to_string())
+            .status();
+        assert!(alive, "the detached child {pid} was killed with the run");
     }
 
     /// A command that floods stdout is cut off at the cap and reported as that,

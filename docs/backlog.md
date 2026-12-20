@@ -382,9 +382,8 @@ small.
    hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
    missing backfill on connect is fixed by the durable store in tier 2.)
 2. Smaller defects: a multi-line ANSI string sequence leaks its continuation
-   lines; the status-line timeout kills the shell it started but not what that
-   shell started; models keep sending `timeout_secs` below the default (reject
-   unknown argument keys).
+   lines; models keep sending `timeout_secs` below the default (reject unknown
+   argument keys).
 
 **Between tiers 1 and 2 — finish `/usage`** (owner, 2026-12-21):
 [plan 29](plan/29-usage-subscriptions.md) — subscription usage windows for every
@@ -884,15 +883,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     and reset on hrdr's config reload; a change to `~/.config/hudr/config.toml`
     alone shows up only when the payload moves or `/reload` runs. Fix: watch
     hudr's file mtime alongside hrdr's, or include it in the cache key.
-  - **The timeout kills the shell it started, not what that shell started.** A
-    `statusline_command` that backgrounds a child (`hudr &`, a wrapper script
-    that forks) keeps it alive past the 2 s timeout and past a panic in the
-    runner: `tokio::process` kills the child it owns, and `kill_on_drop` covers
-    only that one process. The payload is written to its stdin and stdout is
-    closed with the pipe, so the orphan usually exits on its own — but nothing
-    enforces it. Fix: put the child in its own process group (Unix
-    `setsid`/`process_group`) or a Windows Job object and kill the group; the
-    docs' "killed at the timeout" wording stays scoped to the shell until then.
   - **A panicking status-line runner does not mark the terminal lost.** The
     `caught()` guard turns a panic into an error, but the process-global panic
     hook has already left the alt screen and dropped raw mode; unlike a

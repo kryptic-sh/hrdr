@@ -6,8 +6,8 @@ in-process hudr bar are live. hudr's renderer is the **default** status row
 `statusbar_renderer = "native"` opt-out; `statusline_command` outranks both. A
 hudr row is one row and publishes no click targets (the clickable `bg N` count
 belongs to the native bar), and a hudr `wrap` layout is not used yet. What
-remains — hudr learning the flat payload keys, the custom command's
-process-group kill — is in the [backlog](../backlog.md).
+remains — hudr learning the flat payload keys — is in the
+[backlog](../backlog.md).
 
 ## What is wanted
 
@@ -131,9 +131,8 @@ What remains is hudr learning the flat keys; see the backlog.
   = the line, stderr ignored (a failing command shows its last successful line
   plus a dim `status line failed` marker rather than breaking the TUI; a command
   that has never produced a line paints the reason in the native bar's place).
-  Timeout: 2 s, then the child shell is killed. What that shell started is not
-  (a backgrounded grandchild survives) — the backlog carries the
-  process-group/Job-object fix.
+  Timeout: 2 s, then the command's whole process tree is killed (its own process
+  group on Unix, a Job Object on Windows).
 - Refresh on: turn start/finish, usage change, sub-agent count change, cwd /
   session rename, terminal resize, and the interval ticker while a turn runs. No
   spawn while the app is not drawing (idle with nothing changed).

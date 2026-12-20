@@ -193,6 +193,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A status-line command that runs too long is stopped with everything it
+  started.** At the 2 s timeout, or when it floods its output, hrdr killed only
+  the shell it ran `statusline_command` in, so a child that command had
+  backgrounded (`hudr &`, a wrapper script that forks) kept running. The command
+  now runs in its own process group on Unix and a Job Object on Windows, and the
+  whole group is killed; a run that finishes still leaves a child it detached on
+  purpose running. (`crates/hrdr-tui`, `crates/hrdr-tools`)
+
 - **A sub-agent's file changes stay in its own pane.** While the main agent's
   turn ran, the file watcher put every change on disk down to the main agent,
   because it only knew the main agent's tool calls: a sub-agent's `edit`,

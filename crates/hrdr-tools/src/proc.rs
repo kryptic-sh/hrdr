@@ -644,8 +644,8 @@ pub(crate) fn configure(cmd: &mut tokio::process::Command) {
     }
 }
 
-/// Spawn `cmd` with its whole process tree made killable: [`configure`] it,
-/// `spawn()` it, and [`attach`](ProcessGroup::attach) a group to the resulting
+/// Spawn `cmd` with its whole process tree made killable: `configure` it,
+/// `spawn()` it, and `ProcessGroup::attach` a group to the resulting
 /// child — the three steps that only work together, in that order.
 ///
 /// Prefer this over a bare `cmd.spawn()` for anything long-running. The stdio
@@ -668,10 +668,10 @@ pub(crate) fn configure(cmd: &mut tokio::process::Command) {
 /// group handle have to be captured while the `Child` is still in hand, and the
 /// timed future typically consumes it (`wait_with_output()`).
 ///
-/// A failed attach is fatal here — the child is dropped (and so reaped by
-/// `kill_on_drop`) and the error propagates. Callers that would rather run a
-/// child un-guarded than not run it at all use [`spawn_group_best_effort`].
-pub(crate) fn spawn_group(
+/// A failed attach is fatal: the child is dropped (and so reaped by
+/// `kill_on_drop`) and the error propagates, so a caller never runs a child
+/// whose tree it cannot kill.
+pub fn spawn_group(
     cmd: &mut tokio::process::Command,
 ) -> io::Result<(tokio::process::Child, GroupKill)> {
     configure(cmd);
@@ -705,14 +705,14 @@ pub(crate) fn spawn_group_best_effort(
     Ok((child, GroupKill { group, pid }))
 }
 
-/// A spawned child's tree-kill handle: the [`ProcessGroup`] guard plus the pid
-/// [`ProcessGroup::kill`] needs, captured at spawn so the caller doesn't have to
+/// A spawned child's tree-kill handle: the `ProcessGroup` guard plus the pid
+/// `ProcessGroup::kill` needs, captured at spawn so the caller doesn't have to
 /// carry it past the point where the `Child` is moved into a timed future.
 ///
-/// `group` is `None` only for a [`spawn_group_best_effort`] child whose attach
+/// `group` is `None` only for a `spawn_group_best_effort` child whose attach
 /// failed; [`kill`](GroupKill::kill) is then a no-op and only `kill_on_drop` (or
 /// an explicit child kill) reaches the leader.
-pub(crate) struct GroupKill {
+pub struct GroupKill {
     group: Option<ProcessGroup>,
     pid: Option<u32>,
 }
@@ -721,7 +721,7 @@ impl GroupKill {
     /// Kill the whole tree, now — the explicit path (timeout, output cap).
     /// Pair with a direct child kill where the leader must also be reaped
     /// immediately rather than whenever the `Child` is dropped.
-    pub(crate) fn kill(&self) {
+    pub fn kill(&self) {
         if let Some(group) = &self.group {
             group.kill(self.pid);
         }
@@ -739,7 +739,7 @@ impl GroupKill {
     /// neither leaks it nor kills the child at hrdr's exit. If clearing fails,
     /// the group is forgotten instead, leaving the handle open rather than
     /// killing descendants after a success.
-    pub(crate) fn release(&mut self) {
+    pub fn release(&mut self) {
         if let Some(mut group) = self.group.take()
             && group.release().is_err()
         {

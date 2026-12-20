@@ -2044,12 +2044,14 @@ start/finish, usage, the sub-agent and task counts, a rename, a terminal resize
 — and, while a turn is in flight, once per `statusline_interval_secs` (set `0`
 to re-render on events only, so a command that animates stands still between
 them). At most one run is in flight at a time, none of it blocks the UI, and a
-run is killed after 2 seconds (the shell hrdr started; a child that shell
-backgrounds is its own). A run that fails — non-zero exit, no output, the
-timeout, or more than 64 KiB of output — leaves the last good line in place with
-a dim `status line failed (…)` beside it, so the bar is never blanked; a command
-that has not produced a single line yet paints that reason in the native bar's
-place, and the failure is raised as a notice once rather than on every frame.
+run is killed after 2 seconds, together with everything it started (its own
+process group on Unix, a Job Object on Windows); a run that finishes leaves a
+child it detached on purpose (its output sent elsewhere) running. A run that
+fails — non-zero exit, no output, the timeout, or more than 64 KiB of output —
+leaves the last good line in place with a dim `status line failed (…)` beside
+it, so the bar is never blanked; a command that has not produced a single line
+yet paints that reason in the native bar's place, and the failure is raised as a
+notice once rather than on every frame.
 
 The document (one line; keys are only ever added, and an unknown value is
 `null`, never absent — except the hudr-compatibility keys below, which are

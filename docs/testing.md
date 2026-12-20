@@ -116,8 +116,12 @@ Unattributed flakes are open work: see the backlog (Older open items).
   the child/pipe/timeout path compile but were never exercised on this machine —
   Linux is what the slice's tests ran on. The status-line e2e tests are
   `#[cfg(unix)]` (they assert through a shell script), so a Windows-only
-  regression in the spawn path surfaces only in CI's runner. The hudr render
-  path is platform-neutral (no child, no shell).
+  regression in the spawn path surfaces only in CI's runner. That includes the
+  tree kill: the tests that a timeout kills a backgrounded child and a finished
+  run leaves a detached one alone run on Unix only, and on Windows the runner
+  relies on `spawn_group`'s Job Object, which `hrdr-tools`' own process-group
+  tests cover through Git Bash rather than `cmd /C`. The hudr render path is
+  platform-neutral (no child, no shell).
 
 - **The warm models.dev catalog path is uncovered, deliberately.**
   `catalog::load_cached` reads process-global state (`HRDR_MODELS_PATH` / the

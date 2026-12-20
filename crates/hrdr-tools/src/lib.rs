@@ -60,8 +60,8 @@ pub use presentation::display_path;
 pub use proc::{
     CommandEnvironment, CommandRun as CommandProbeRun, CommandRunKind,
     CommandRunKind as CommandProbeRunKind, CommandRunner, CommandRunner as CommandProbeRunner,
-    GitRun, GitRunKind, GitRunner, ProcessLease, ProcessLiveness, current_process_lease,
-    process_alive, process_lease_liveness, resolve_program, same_live_process,
+    GitRun, GitRunKind, GitRunner, GroupKill, ProcessLease, ProcessLiveness, current_process_lease,
+    process_alive, process_lease_liveness, resolve_program, same_live_process, spawn_group,
 };
 pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
