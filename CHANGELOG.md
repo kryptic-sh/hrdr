@@ -108,20 +108,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Usage events and counters carry the provider's quota report.**
+  `AgentEvent::Usage` and `AgentUsage` gain `quota`
+  (`Option<Arc<hrdr_llm::QuotaReport>>`, read off the client with
+  `Client::quota_report`) beside the Anthropic `rate_limits`, so every
+  constructor of `AgentEvent::Usage` names it; `AgentUsage` is no longer `Copy`.
+  `collect_connected_provider_usage` takes `Option<&QuotaReport>` in place of
+  `Option<&RateLimits>`. (`crates/hrdr-llm`, `crates/hrdr-agent`,
+  `crates/hrdr-app`).
+
 - **Provider usage is modelled as quota pools and meters.** `QuotaWindow` is
   gone: `ProviderBilling::Subscription` and `ProviderBilling::Acp` carry
   `QuotaPool`s of `QuotaMeter`s, shaped like ACP's quota RFD (pool state
   `available` / `exhausted` / `unavailable`, an unknown state read as
   `unavailable`; meter status `ok` / `warning` / `exceeded`, an unknown status
-  shown as neutral), and `ProviderUsageSnapshot` names its `source`.
-  `quota_windows_from_rate_limits` is now `quota_pool_from_rate_limits`. The
-  model is in place, but no provider fills a pool yet: the ChatGPT OAuth windows
-  and ACP quota that will are still to come. When pools arrive, `/usage` lists
-  every pool and meter (state, description, URL, bar, used/limit and a `warning`
-  or `exceeded` status), the status bar's badge adds the worst trouble to its
-  first two meters, and the meters of an unavailable pool are hidden from the
-  bar. Today the only visible change is the wording of a subscription card with
-  no quota: "no quota pools reported". (`crates/hrdr-agent`, `crates/hrdr-app`,
+  shown as neutral), and `ProviderUsageSnapshot` names its `source`. The pool
+  types now live in `hrdr-llm` (re-exported from `hrdr-agent` and `hrdr-app` as
+  before), and `quota_windows_from_rate_limits` is gone: the ChatGPT OAuth card
+  is filled from the Codex response's own report (Fixed, below), not from
+  `RateLimits`, and ACP quota is still to come. `/usage` lists every pool and
+  meter (state, description, URL, bar, used/limit and a `warning` or `exceeded`
+  status), the status bar's badge adds the worst trouble to its first two
+  meters, the meters of an unavailable pool are hidden from the bar, and a
+  subscription card with no quota says "no quota pools reported".
+  (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`,
   `crates/hrdr-tui`).
 - **Base prompt requires a short mid-task acknowledgment for new user
   messages.** The Workflow rule in `crates/hrdr-agent/src/templates/base.md` now
@@ -226,6 +236,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`crates/hrdr-agent`, `crates/hrdr-tools`, `crates/hrdr-app`).
 
 ### Fixed
+
+- **ChatGPT OAuth plan windows now reach `/usage` and the status line.** 0.29.0
+  promised OAuth rate-limit windows on the `/usage` page, but the Codex backend
+  never read any, so a ChatGPT sign-in always showed an empty subscription card.
+  hrdr now reads the account's quota off every Codex response, as the Codex CLI
+  does: the `x-codex-*` headers (the default `codex` limit and every other
+  `x-<limit-id>-*` limit, with its name), the `x-codex-credits-*` credits, and
+  the `codex.rate_limits` event inside the stream, which updates its limit and
+  names the plan. On the `openai` card each limit is a pool, its 5-hour and
+  weekly windows are meters with their share used, length and reset time, the
+  credits are a balance meter (a plan without credits shows the pool as
+  unavailable), and the plan is the tier. The focused pane's windows fill the
+  status line's `quota` map as soon as a response reports them, without opening
+  `/usage`. Nothing is known before a session's first response: hrdr does not
+  poll OpenAI's usage endpoint. The native bar's badge shows the live windows
+  too, ahead of an older `/usage` snapshot, and a provider switch clears them.
+  (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-tui`).
 
 - **A status-line command that runs too long is stopped with everything it
   started.** At the 2 s timeout, or when it floods its output, hrdr killed only

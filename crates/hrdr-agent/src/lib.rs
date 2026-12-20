@@ -238,10 +238,10 @@ pub use models::{
 pub use provider_usage::{
     MONTH_WINDOW_SECS, OpenRouterKeyUsage, PROVIDER_USAGE_HTTP_TIMEOUT, PeriodTotals,
     PrepaidBalance, ProviderAuthKind, ProviderBilling, ProviderUsageSnapshot, QuotaMeter,
-    QuotaMeterStatus, QuotaPool, QuotaPoolState, USAGE_LEDGER_MAX_BYTES, UsageLedgerEntry,
-    UsageSource, WEEK_WINDOW_SECS, aggregate_usage_ledger, aggregate_usage_ledger_at,
-    collect_connected_provider_usage, fetch_deepseek_balance, fetch_openrouter_key_usage,
-    quota_pool_from_rate_limits, record_usage_ledger_entry, record_usage_ledger_entry_at,
+    QuotaMeterStatus, QuotaPool, QuotaPoolState, QuotaReport, USAGE_LEDGER_MAX_BYTES,
+    UsageLedgerEntry, UsageSource, WEEK_WINDOW_SECS, aggregate_usage_ledger,
+    aggregate_usage_ledger_at, collect_connected_provider_usage, fetch_deepseek_balance,
+    fetch_openrouter_key_usage, record_usage_ledger_entry, record_usage_ledger_entry_at,
     usage_ledger_path,
 };
 pub use usage::AgentUsage;

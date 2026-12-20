@@ -1,12 +1,12 @@
 //! Provider-reported rate limits, read off a successful response's headers.
 //!
-//! Anthropic is the one backend that reports quota on the response itself: four
-//! buckets (`requests`, `tokens`, `input-tokens`, `output-tokens`), each sent as
-//! a `-limit` / `-remaining` / `-reset` header triple. The endpoints hrdr speaks
-//! besides it (OpenAI-compatible chat completions, the Codex Responses API)
-//! report per-call usage only — no account quota — so their client leaves
-//! [`Client::rate_limits`] at `None` and the status line's `quota` is simply
-//! absent.
+//! Anthropic is the one backend that reports API rate limits on the response
+//! itself: four buckets (`requests`, `tokens`, `input-tokens`, `output-tokens`),
+//! each sent as a `-limit` / `-remaining` / `-reset` header triple. The other
+//! endpoints hrdr speaks leave [`Client::rate_limits`] at `None`:
+//! OpenAI-compatible chat completions report per-call usage only, and the
+//! Codex Responses API reports a subscription's plan windows instead, which
+//! `codex_quota` reads into [`Client::quota_report`].
 //!
 //! Nothing here can fail: a header that is missing, partial or malformed drops
 //! its bucket (or just its reset time) rather than erroring a response that
@@ -14,6 +14,7 @@
 //! a turn fails.
 //!
 //! [`Client::rate_limits`]: crate::Client::rate_limits
+//! [`Client::quota_report`]: crate::Client::quota_report
 
 use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};

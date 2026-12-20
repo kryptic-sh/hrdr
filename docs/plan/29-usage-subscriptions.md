@@ -51,13 +51,11 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
 
 - The internal model is pools and meters (decision 1):
   `ProviderBilling::Subscription` and `ProviderBilling::Acp` carry `QuotaPool`s,
-  and every snapshot names its `UsageSource`. No real session fills a pool yet:
-  `quota_pool_from_rate_limits` is called only with a ChatGPT-OAuth pane's
-  `rate_limits`, which `codex.rs` never fills (below), and nothing fills an ACP
-  card's pools; S2 and S4 are the first producers.
-- The ChatGPT OAuth card never has windows: `codex.rs` fills no `rate_limits`
-  and drops unknown SSE events. The 0.29.0 changelog's "OAuth rate-limit
-  windows" is therefore not delivered.
+  and every snapshot names its `UsageSource`. The ChatGPT OAuth card is the one
+  producer so far: the Codex backend reads its `x-codex-*` headers and
+  `codex.rate_limits` event into a `QuotaReport` (`codex_quota.rs`), which
+  reaches the card and the status-line `quota` map through `AgentUsage::quota`.
+  Nothing fills an ACP card's pools until S4.
 - ACP turns send `cost_usd: None` and `rate_limits: None`;
   `SessionUpdate::UsageUpdate` ignores `cost`; the reader loop in `acp/mod.rs`
   drops every notification but `session/update`; `initialize` ignores agent
@@ -71,8 +69,8 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
 
 ## Slices
 
-Each slice is one coder/reviewer slice, testable offline. Order: S0, S2, S4, S5,
-S7, S6, S8, S9. (S3, the `wham/usage` poll, is declined — decision 2; S10, hub
+Each slice is one coder/reviewer slice, testable offline. Order: S0, S4, S5, S7,
+S6, S8, S9. (S3, the `wham/usage` poll, is declined — decision 2; S10, hub
 carriage, lives in [plan 21](21-hub-tui-parity.md).)
 
 ### S0 — Docs own the usage topic
@@ -84,25 +82,6 @@ carriage, lives in [plan 21](21-hub-tui-parity.md).)
 - Test: none (docs); `prettier --check` on the touched files.
 - Done when: the above lands and every usage-related backlog entry is either a
   pointer to a slice here or listed as out of scope in the coverage table below.
-
-### S2 — ChatGPT OAuth live windows
-
-- In `hrdr-llm`, parse the `x-codex-*` header families (default `codex` and
-  every `x-<limit_id>-*` family, credits, limit name) on each Codex response,
-  and the `codex.rate_limits` SSE event in `map_event`, into a provider-neutral
-  quota report on the client's slot (beside or replacing `RateLimits`).
-- Carry it through `AgentEvent::Usage` and `AgentUsage`; map it in
-  `collect_connected_provider_usage`: each limit family is a pool, primary and
-  secondary windows are meters (`window_minutes` to `window_secs`), credits a
-  balance meter, `plan_type` the tier.
-- Test: header fixtures for one and several families, a zero/absent window and
-  credits; an SSE fixture through the existing `codex_stream` mock-server helper
-  in `codex.rs`; and rewrite
-  `collect_connected_provider_usage_combines_oauth_prepaid_acp_and_ledger` (or
-  add a sibling) so the OAuth windows come from a parsed Codex response, not a
-  hand-built `RateLimits`.
-- Done when: a mocked Codex stream with these headers and the event yields
-  meters on the `openai` OAuth card and in the status-line `quota` map.
 
 ### S4 — ACP quota client
 
@@ -286,8 +265,8 @@ Every usage-related backlog entry and plan item, re-verified 2026-12-21.
 | "TUI hub forwarding drops event kinds and sub-agent events" (`Usage` drops cache, reasoning, `cost_partial`, `rate_limits`)             | [Plan 21](21-hub-tui-parity.md) Slice 3 (tier 2), carrying the quota-pool snapshot rather than `RateLimits`     |
 | Plan 21 remote `/usage`                                                                                                                 | Plan 21 Slice 12, reusing S9's report                                                                           |
 | Plan 05's false Codex-headers claim                                                                                                     | S0 (corrected in place; the plan's deletion is tier 2 item 13)                                                  |
-| Plan 05 order-of-work item 5, "provider quota/rate-limit fields, per provider"                                                          | S2 (Codex), S4 (ACP agents)                                                                                     |
-| Plan 14's unmet promises (deleted plan): Claude/Codex OAuth windows                                                                     | S2 (Codex); S4 (Claude, through `claude-acp`, decision 4)                                                       |
+| Plan 05 order-of-work item 5, "provider quota/rate-limit fields, per provider"                                                          | S4 (ACP agents); Codex shipped                                                                                  |
+| Plan 14's unmet promises (deleted plan): Claude/Codex OAuth windows                                                                     | S4 (Claude, through `claude-acp`, decision 4); Codex shipped                                                    |
 | Plan 14's unmet promise: map ACP `usage_update` / `AcpUsage` into the snapshot                                                          | S5                                                                                                              |
 | "Grok (xAI) provider and CLI support", `grok-acp` subscription usage                                                                    | S4 covers it once the preset exists, if `grok-acp` advertises `quota` (not checked); the preset stays tier 3    |
 | `providers.md` § Usage sources                                                                                                          | S0 (moved to `usage.md`)                                                                                        |

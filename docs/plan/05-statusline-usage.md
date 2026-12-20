@@ -188,10 +188,10 @@ What remains is hudr learning the flat keys; see the backlog.
   - OpenAI: no account-usage endpoint is called today; the per-call `usage`
     object is the source, so `quota` is absent. Note the gap rather than
     scraping the dashboard.
-  - Codex: `map_usage` already normalises its usage. The ChatGPT OAuth backend
-    does send plan windows — `x-codex-*` response headers and a
-    `codex.rate_limits` stream event — but hrdr does not read them yet; see
-    [usage.md](../usage.md) and [plan 29](29-usage-subscriptions.md).
+  - Codex: `map_usage` already normalises its usage, and hrdr reads the ChatGPT
+    OAuth backend's plan windows — `x-codex-*` response headers and the
+    `codex.rate_limits` stream event — into the status line's `quota`; see
+    [usage.md](../usage.md#chatgpt-oauth-codex).
 - `/cost` keeps its detailed view; the status line shows the compact form.
 
 ## Order of work

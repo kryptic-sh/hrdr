@@ -6581,6 +6581,90 @@ async fn an_openai_compatible_response_reports_no_quota() {
     );
 }
 
+/// A ChatGPT/Codex response carrying the account's quota both ways Codex sends
+/// it: `x-codex-*` headers for the default limit (named `GPT-5.5`), a second
+/// limit (`codex_other`) and the credits, and a `codex.rate_limits` event in
+/// the stream that updates the default limit and names the plan.
+pub(crate) fn codex_quota_response() -> MockResp {
+    MockResp::RawSseWithHeaders(
+        [
+            ("x-codex-primary-used-percent", "25"),
+            ("x-codex-primary-window-minutes", "300"),
+            ("x-codex-primary-reset-at", "4102444800"),
+            ("x-codex-secondary-used-percent", "60"),
+            ("x-codex-secondary-window-minutes", "10080"),
+            ("x-codex-limit-name", "GPT-5.5"),
+            ("x-codex-other-primary-used-percent", "90"),
+            ("x-codex-other-primary-window-minutes", "300"),
+            ("x-codex-credits-has-credits", "true"),
+            ("x-codex-credits-unlimited", "false"),
+            ("x-codex-credits-balance", "12.5"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect(),
+        "event: codex.rate_limits\n\
+         data: {\"type\":\"codex.rate_limits\",\"plan_type\":\"plus\",\"rate_limits\":{\"primary\":{\"used_percent\":30.0,\"window_minutes\":300,\"reset_at\":4102444800},\"secondary\":{\"used_percent\":60.0,\"window_minutes\":10080}}}\n\n\
+         event: response.output_text.delta\n\
+         data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n\
+         event: response.completed\n\
+         data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":1}}}\n\n"
+            .to_string(),
+    )
+}
+
+/// Run one turn against `resp` on the Codex backend and return the counters
+/// its events left — what a frontend holds for the agent afterwards.
+pub(crate) async fn codex_turn_counters(resp: MockResp) -> crate::AgentUsage {
+    let server = MockServer::start(vec![resp]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    // Detection keys on the host, so a loopback mock is OpenAI-shaped unless the
+    // backend is forced.
+    agent.client.set_backend_for_test(hrdr_llm::Backend::Codex);
+    let mut counters = crate::AgentUsage::default();
+    agent
+        .run_input("hi", |event| counters.record_event(&event))
+        .await
+        .expect("the turn completes");
+    counters
+}
+
+/// The ChatGPT/Codex response's quota reaches the agent's counters the way
+/// Anthropic's rate limits do: the client stores it, the round's `Usage` event
+/// carries it, and `AgentUsage` folds it — headers first, then the stream event
+/// folded over them.
+#[tokio::test]
+async fn codex_quota_headers_and_event_reach_the_usage_counters() {
+    let counters = codex_turn_counters(codex_quota_response()).await;
+
+    assert_eq!(counters.rate_limits, None, "Codex sends no API rate limits");
+    let quota = counters
+        .quota
+        .expect("the response's quota reached the counters");
+    assert_eq!(quota.source, crate::UsageSource::StreamEvent);
+    assert_eq!(quota.tier.as_deref(), Some("plus"));
+    let ids: Vec<&str> = quota.pools.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["codex", "codex_other", "credits"]);
+    let codex = &quota.pools[0];
+    assert_eq!(codex.label.as_deref(), Some("GPT-5.5"));
+    let used: Vec<Option<f64>> = codex.meters.iter().map(|m| m.used_pct).collect();
+    assert_eq!(used, [Some(30.0), Some(60.0)], "the event's reading wins");
+    assert_eq!(codex.meters[0].window_secs, Some(18_000));
+    assert_eq!(codex.meters[0].resets_at, Some(4_102_444_800));
+    assert_eq!(quota.pools[1].meters[0].used_pct, Some(90.0));
+    assert_eq!(quota.pools[2].meters[0].remaining, Some(12.5));
+}
+
+/// The control: a Codex response with no quota leaves the counters with none,
+/// so the test above cannot pass on a report from anywhere else.
+#[tokio::test]
+async fn a_codex_response_without_quota_reports_none() {
+    let counters = codex_turn_counters(native_summary_response(hrdr_llm::Backend::Codex)).await;
+    assert_eq!(counters.quota, None);
+    assert!(counters.tokens_in > 0, "the turn really ran");
+}
+
 /// The summary is a distinguished message, and there is never more than
 /// one of it.
 ///

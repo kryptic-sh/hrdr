@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 /// used to keep a hand-rolled copy of the same five values under different
 /// field names. One type, so a caller cannot silently pair the wrong figure
 /// with the wrong label.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct CallSpend {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
@@ -40,6 +40,11 @@ pub(crate) struct CallSpend {
     /// one ([`crate::RateLimits`]). Read off the client after the call: only the
     /// native Anthropic backend publishes these headers.
     pub rate_limits: Option<crate::RateLimits>,
+    /// The account's own quota report (plan windows, credits, plan tier) as the
+    /// client held it after the call ([`crate::QuotaReport`]). Only the
+    /// ChatGPT/Codex backend publishes one. Shared, not copied: every frame
+    /// that reads the counters clones them.
+    pub quota: Option<std::sync::Arc<crate::QuotaReport>>,
 }
 
 /// One agent's token and cost counters.
@@ -49,7 +54,7 @@ pub(crate) struct CallSpend {
 /// — the prompt half is the live context size ("X of Y"). `context_window` is the
 /// model's advertised maximum, kept so the "of Y" is right immediately on resume,
 /// before the endpoint has been re-probed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentUsage {
     #[serde(default)]
     pub tokens_in: usize,
@@ -120,6 +125,14 @@ pub struct AgentUsage {
     /// until the first response of the resumed run reports one.
     #[serde(skip)]
     pub rate_limits: Option<crate::RateLimits>,
+    /// The account's own quota report from the agent's last model call: a
+    /// subscription's plan windows, credits and tier
+    /// ([`crate::QuotaReport`]). Only the ChatGPT/Codex backend sends one, so
+    /// `None` everywhere else. Like [`rate_limits`](Self::rate_limits) it is
+    /// the last call's reading, replaced and never merged, and not persisted
+    /// for the same reason: a saved reading is a stale one.
+    #[serde(skip)]
+    pub quota: Option<std::sync::Arc<crate::QuotaReport>>,
 }
 
 impl AgentUsage {
@@ -183,6 +196,7 @@ impl AgentUsage {
             session_cost_usd,
             cost_partial,
             rate_limits,
+            quota,
             ..
         } = ev
         {
@@ -205,6 +219,7 @@ impl AgentUsage {
             // Replaced, never merged: a quota report is the last response's
             // reading of each window, not a running total.
             self.rate_limits = *rate_limits;
+            self.quota = quota.clone();
         }
     }
 
@@ -291,6 +306,7 @@ mod tests {
             session_cost_usd: Some(0.5),
             cost_partial: false,
             rate_limits: None,
+            quota: None,
         });
         assert_eq!(u.tokens_in, 10);
         assert_eq!(u.tokens_out, 4);
@@ -323,6 +339,7 @@ mod tests {
             session_cost_usd: Some(0.25),
             cost_partial: true,
             rate_limits: None,
+            quota: None,
         });
         assert_eq!(u.cost_usd, 0.25, "priced usage still counts");
         assert!(u.cost_partial, "the excluded unpriced call is admitted");
@@ -338,6 +355,7 @@ mod tests {
             session_cost_usd: Some(0.35),
             cost_partial: false,
             rate_limits: None,
+            quota: None,
         });
         assert!(u.cost_partial, "partial latches for the whole session");
     }
@@ -356,6 +374,7 @@ mod tests {
             session_cost_usd: session,
             cost_partial: false,
             rate_limits: None,
+            quota: None,
         }
     }
 
@@ -424,6 +443,7 @@ mod tests {
             session_cost_usd: None,
             cost_partial: false,
             rate_limits: Some(first),
+            quota: None,
         });
         assert_eq!(u.rate_limits, Some(first));
 
@@ -446,6 +466,7 @@ mod tests {
             session_cost_usd: None,
             cost_partial: false,
             rate_limits: Some(second),
+            quota: None,
         });
         assert_eq!(
             u.rate_limits,
@@ -465,6 +486,7 @@ mod tests {
             session_cost_usd: None,
             cost_partial: false,
             rate_limits: None,
+            quota: None,
         });
         assert_eq!(u.rate_limits, None);
     }

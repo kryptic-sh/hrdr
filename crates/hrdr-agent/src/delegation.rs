@@ -1481,7 +1481,7 @@ impl Agent {
             todos: Default::default(),
             goals: Default::default(),
             background_tasks: Default::default(),
-            usage: saved.state.usage,
+            usage: saved.state.usage.clone(),
             events: registry::event_log(),
             reasoning_open: false,
             pending_notices: Vec::new(),

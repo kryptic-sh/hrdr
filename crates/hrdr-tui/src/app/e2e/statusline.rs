@@ -771,6 +771,7 @@ async fn a_chrome_update_keeps_the_session_spend_the_registry_folded_in() {
             session_cost_usd: None,
             cost_partial: false,
             rate_limits: None,
+            quota: None,
         },
     );
     h.app
@@ -860,6 +861,7 @@ async fn spend(h: &Harness, key: u64, cost_usd: Option<f64>) {
             session_cost_usd: (session > 0.0).then_some(session),
             cost_partial: false,
             rate_limits: None,
+            quota: None,
         },
     );
 }
@@ -945,5 +947,109 @@ async fn each_agents_usage_row_shows_its_own_spend() {
         focused.matches("researcher").count(),
         1,
         "the focused sub-agent appears once:\n{focused}"
+    );
+}
+
+/// A ChatGPT/Codex pane's plan windows reach the status line's `quota` map
+/// and the native bar's badge from the moment its response reports them,
+/// without `/usage` having been opened — and a fresh report is not hidden behind
+/// an older cached snapshot.
+#[tokio::test]
+async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+        entry.provider = Some("chatgpt".to_string());
+        entry.model = "gpt-5.5".to_string();
+    });
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let meter =
+        |id: &str, label: &str, used_pct: f64, resets_at: Option<u64>| hrdr_app::QuotaMeter {
+            id: id.to_string(),
+            label: Some(label.to_string()),
+            used_pct: Some(used_pct),
+            resets_at,
+            ..Default::default()
+        };
+    let pool = |meters: Vec<hrdr_app::QuotaMeter>| hrdr_app::QuotaPool {
+        id: "codex".to_string(),
+        label: None,
+        description: None,
+        url: None,
+        state: hrdr_app::QuotaPoolState::Available,
+        meters,
+    };
+    // What the Codex parser makes of a `codex.rate_limits` event.
+    let report = hrdr_app::QuotaReport {
+        source: hrdr_app::UsageSource::StreamEvent,
+        received_at: now,
+        tier: Some("plus".to_string()),
+        pools: vec![pool(vec![
+            meter("primary", "5h", 30.0, Some(now + 3_600)),
+            meter("secondary", "7d", 60.0, None),
+        ])],
+    };
+    h.app.registry.record(
+        hrdr_agent::MAIN_KEY,
+        &hrdr_agent::AgentEvent::Usage {
+            prompt_tokens: 10,
+            completion_tokens: 1,
+            decode_ms: 0,
+            cached_prompt_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+            session_cost_usd: None,
+            cost_partial: false,
+            rate_limits: None,
+            quota: Some(std::sync::Arc::new(report)),
+        },
+    );
+    h.app.sync_panes();
+
+    let payload: serde_json::Value =
+        serde_json::from_str(&crate::app::statusline::payload_for(&h.app)).expect("JSON");
+    let quota = &payload["quota"];
+    let primary = quota["primary"]["remaining_fraction"]
+        .as_f64()
+        .expect("the 5-hour window is a bucket");
+    assert!((primary - 0.7).abs() < 1e-9, "{payload}");
+    let secondary = quota["secondary"]["remaining_fraction"]
+        .as_f64()
+        .expect("the weekly window is a bucket");
+    assert!((secondary - 0.4).abs() < 1e-9, "{payload}");
+    let reset = quota["primary"]["reset_in_seconds"]
+        .as_u64()
+        .expect("the reset time counts down");
+    assert!(reset > 0 && reset <= 3_600, "{payload}");
+    assert_eq!(
+        h.app.focused_provider_usage_badge().as_deref(),
+        Some("plus · 5h 30% 7d 60%"),
+        "the native bar shows the live windows before /usage is opened"
+    );
+
+    // An older `/usage` snapshot does not win over the live report.
+    h.app.on_turn_msg(TurnMsg::ProviderUsageRefreshed(vec![
+        hrdr_app::ProviderUsageSnapshot {
+            provider: "openai".to_string(),
+            auth_kind: hrdr_app::ProviderAuthKind::OAuth,
+            billing: hrdr_app::ProviderBilling::Subscription {
+                tier: Some("plus".to_string()),
+                pools: vec![pool(vec![meter("primary", "5h", 5.0, None)])],
+            },
+            weekly: hrdr_app::PeriodTotals::default(),
+            monthly: hrdr_app::PeriodTotals::default(),
+            source: hrdr_app::UsageSource::ResponseHeaders,
+            fetched_at: Some(now - 600),
+            error: None,
+        },
+    ]));
+    h.app.sync_panes();
+    assert_eq!(
+        h.app.focused_provider_usage_badge().as_deref(),
+        Some("plus · 5h 30% 7d 60%"),
+        "the live reading, not the cached 5%"
     );
 }

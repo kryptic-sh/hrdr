@@ -1398,14 +1398,6 @@ What the redesign taught is in
 
 ## Consistency / robustness
 
-- **The rate-limit bucket list is written out twice.**
-  `quota_pool_from_rate_limits` (`crates/hrdr-agent/src/provider_usage.rs`) and
-  `quota_from_rate_limits` (`crates/hrdr-app/src/statusline.rs`) each list
-  `RateLimits`' `requests`, `tokens`, `input-tokens` and `output-tokens` buckets
-  with their names, so a new bucket added to one is missed in the other. Fix:
-  one `RateLimits` method in `crates/hrdr-llm/src/ratelimit.rs` yielding each
-  named bucket, called by both.
-
 - **A parked call's cancelled end can land in the next session's log (low
   impact).** `/clear` cancels the parked calls (`Agent::clear` →
   `abort_background_tasks`), and each collector records its cancelled `ToolEnd`

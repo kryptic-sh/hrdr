@@ -348,6 +348,7 @@ mod tests {
             session_cost_usd: None,
             cost_partial: false,
             rate_limits: None,
+            quota: None,
         }
     }
 

@@ -2027,7 +2027,7 @@ impl AgentRegistry {
 
     /// A snapshot of `key`'s usage, for a frontend showing that agent.
     pub fn usage(&self, key: u64) -> Option<crate::AgentUsage> {
-        self.with(|v| v.iter().find(|e| e.key == key).map(|e| e.usage))
+        self.with(|v| v.iter().find(|e| e.key == key).map(|e| e.usage.clone()))
     }
 
     /// The mailbox and agent handle for `key`, if it is still live.
@@ -2939,7 +2939,7 @@ mod tests {
             .register_restored_run(
                 record,
                 vec![crate::Entry::assistant("the token leak is in auth.rs:42")],
-                usage,
+                usage.clone(),
             )
             .expect("a run this process never spawned registers");
 
@@ -4076,6 +4076,7 @@ mod tests {
                 session_cost_usd: Some(0.02),
                 cost_partial: false,
                 rate_limits: None,
+                quota: None,
             },
         );
         // Everything else in the stream leaves the counters alone.
@@ -4120,6 +4121,7 @@ mod tests {
                 session_cost_usd: session,
                 cost_partial: partial.load(std::sync::atomic::Ordering::Relaxed),
                 rate_limits: None,
+                quota: None,
             },
         );
     }

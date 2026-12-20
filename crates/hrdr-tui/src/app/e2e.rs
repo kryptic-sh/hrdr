@@ -3479,7 +3479,7 @@ async fn resume_restores_the_status_bar_token_counters() {
     let mut h = Harness::new(vec![MockReply::Text("hello".into())]).await;
     h.submit("hi").await;
 
-    let usage = h.app.state().usage;
+    let usage = h.app.state().usage.clone();
     assert!(
         usage.tokens_in > 0 && usage.tokens_out > 0,
         "turn accumulated tokens"
@@ -3496,7 +3496,7 @@ async fn resume_restores_the_status_bar_token_counters() {
         cwd: h2.app.current_cwd(),
         messages: vec![hrdr_agent::Message::system("sys")],
         transcript: h.app.transcript().clone(),
-        usage,
+        usage: usage.clone(),
         ..Default::default()
     };
     h2.app

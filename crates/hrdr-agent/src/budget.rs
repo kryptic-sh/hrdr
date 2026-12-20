@@ -189,6 +189,7 @@ impl Agent {
             // Read off the client, which stored the response's own headers when
             // it answered — the one place a provider reports quota at all.
             rate_limits: self.client.rate_limits(),
+            quota: self.client.quota_report().map(std::sync::Arc::new),
         }
     }
 }

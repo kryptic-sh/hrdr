@@ -17,6 +17,7 @@ pub mod capped_read;
 pub mod catalog;
 mod client;
 mod codex;
+mod codex_quota;
 pub mod fs;
 pub mod media;
 mod pdf;
@@ -36,7 +37,9 @@ pub use fs::{
     write_atomic,
 };
 pub use media::{Attachment, AttachmentError, MediaType, TokenTarget, sha256_hex};
-pub use quota::{QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, UsageSource};
+pub use quota::{
+    QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, QuotaReport, UsageSource,
+};
 pub use ratelimit::{RateLimitBucket, RateLimits};
 pub use retry::{
     MAX_BACKOFF, RetryAttempt, RetryBudget, RetryPolicy, UnsupportedParam, is_context_overflow,

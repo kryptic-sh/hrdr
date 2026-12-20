@@ -1037,6 +1037,7 @@ impl Agent {
                 session_cost_usd: spend.session_cost_usd,
                 cost_partial: self.session_cost_partial(),
                 rate_limits: spend.rate_limits,
+                quota: spend.quota,
             });
 
             // The reply hit the output cap — warn so a silently-truncated answer
@@ -1349,6 +1350,7 @@ impl Agent {
             session_cost_usd: spend.session_cost_usd,
             cost_partial: self.session_cost_partial(),
             rate_limits: spend.rate_limits,
+            quota: spend.quota,
         });
         let mut wrap_up_reply = acc.into_message();
         ensure_assistant_has_content(&mut wrap_up_reply);
@@ -1880,6 +1882,7 @@ impl Agent {
             session_cost_usd: (session_cost > 0.0).then_some(session_cost),
             cost_partial: self.session_cost_partial(),
             rate_limits: None,
+            quota: None,
         });
 
         let mut assistant = ChatMessage::assistant(assistant_text);

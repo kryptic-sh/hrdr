@@ -16,17 +16,20 @@ Verified against the tree on 2026-12-21.
   `error`. `ProviderBilling` is `Subscription { tier, pools }`,
   `Prepaid { balances }`, `Metered` or `Acp { tier, pools }`.
 - **Pools and meters** follow the ACP quota RFD's shape (below), in hrdr's
-  names. A `QuotaPool` is `id`, optional `label`, `description` and `url`,
-  `state` (`QuotaPoolState`: `available`, `exhausted`, `unavailable`; a state
-  hrdr does not know decodes as `unavailable`) and `meters`. A `QuotaMeter` is
-  `id` and optional `label`, `used_pct`, `used`, `limit`, `remaining`, `unit`,
-  `window_secs`, `resets_at` (Unix seconds) and `status` (`QuotaMeterStatus`:
-  `ok`, `warning`, `exceeded`, or `unknown` for a status hrdr does not know,
-  which is shown as neutral). `QuotaMeter::percent_used` is `used_pct`, else
-  `used / limit`. `UsageSource` says where the remote figures came from:
-  `response_headers`, `stream_event`, `acp`, `too_many_requests` (a 429),
-  `http_fetch` or `none`. Snapshots are held in memory only
-  (`App::provider_usage`), so changing their shape needs no migration.
+  names, and live in `crates/hrdr-llm/src/quota.rs` (re-exported from
+  `hrdr-agent` and `hrdr-app`) because a backend fills them. A `QuotaPool` is
+  `id`, optional `label`, `description` and `url`, `state` (`QuotaPoolState`:
+  `available`, `exhausted`, `unavailable`; a state hrdr does not know decodes as
+  `unavailable`) and `meters`. A `QuotaMeter` is `id` and optional `label`,
+  `used_pct`, `used`, `limit`, `remaining`, `unit`, `window_secs`, `resets_at`
+  (Unix seconds) and `status` (`QuotaMeterStatus`: `ok`, `warning`, `exceeded`,
+  or `unknown` for a status hrdr does not know, which is shown as neutral).
+  `QuotaMeter::percent_used` is `used_pct`, else `used / limit`. `UsageSource`
+  says where the remote figures came from: `response_headers`, `stream_event`,
+  `acp`, `too_many_requests` (a 429), `http_fetch` or `none`. A `QuotaReport` is
+  what a backend reads off a model response: `source`, `received_at`, `tier` and
+  `pools`. Snapshots and reports are held in memory only (`App::provider_usage`,
+  `AgentUsage::quota`), so changing their shape needs no migration.
 - **The local ledger** is `usage_ledger_path()`
   (`$XDG_DATA_HOME/hrdr/usage-ledger.jsonl`), one `UsageLedgerEntry` per model
   call, appended by `Agent::record_usage_ledger` from the normal, compaction and
@@ -37,44 +40,54 @@ Verified against the tree on 2026-12-21.
   configured model's provider, every `[providers.*]` entry, every
   `BUILTIN_PROVIDERS` entry with a key or OAuth login, every provider in the
   ledger, and every live ACP tier. ACP candidates become `Acp { tier }` with no
-  pools; the ChatGPT OAuth login becomes `Subscription` with one pool mapped
-  from the live `RateLimits` passed in, if any (`quota_pool_from_rate_limits`,
-  source `response_headers`; none arrive today, below); `deepseek` calls
-  `fetch_deepseek_balance` (`/user/balance`); `openrouter` calls
-  `fetch_openrouter_key_usage` (`/api/v1/key`, `Prepaid` when `limit_remaining`
-  is set, else `Metered`, with remote weekly/monthly USD used when larger than
-  the ledger's); everything else is `Metered`. Fetches run at most
-  `PROVIDER_USAGE_MAX_CONCURRENCY` at once under `PROVIDER_USAGE_HTTP_TIMEOUT`.
+  pools; the ChatGPT OAuth login becomes `Subscription` with the tier and pools
+  of the live Codex `QuotaReport` passed in, if any, its `source` and
+  `fetched_at` the report's own (`response_headers` or `stream_event`, and when
+  it arrived), nothing fetched; `deepseek` calls `fetch_deepseek_balance`
+  (`/user/balance`); `openrouter` calls `fetch_openrouter_key_usage`
+  (`/api/v1/key`, `Prepaid` when `limit_remaining` is set, else `Metered`, with
+  remote weekly/monthly USD used when larger than the ledger's); everything else
+  is `Metered`. Fetches run at most `PROVIDER_USAGE_MAX_CONCURRENCY` at once
+  under `PROVIDER_USAGE_HTTP_TIMEOUT`.
 - **Live rate limits** come only from `RateLimits::from_headers`
   (`crates/hrdr-llm/src/ratelimit.rs`), which reads Anthropic's
   `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-*` headers
   and is called only by the native Anthropic backend. They reach
   `AgentUsage::rate_limits` through `AgentEvent::Usage`. These are per-model API
-  rate limits, not plan windows. `quota_pool_from_rate_limits` maps them to one
-  `rate_limits` pool, but collection calls it only with a ChatGPT-OAuth pane's
-  limits, which Codex never fills (below), so no real session has a pool yet.
+  rate limits, not plan windows, and no usage card is built from them; the
+  status line shows them as they are.
+- **Live Codex quota** comes from `crates/hrdr-llm/src/codex_quota.rs`. The
+  Codex backend replaces the client's quota slot with `codex_quota_from_headers`
+  on every successful response, before its body is read (a response without
+  quota headers clears it), and folds each `codex.rate_limits` stream event into
+  it with `QuotaReport::merge`, which replaces the pools the event names and
+  keeps the others. `Client::quota_report` reads the slot after the call, and
+  the report reaches `AgentUsage::quota` through `AgentEvent::Usage`, beside
+  `rate_limits`. The mapping is under
+  [ChatGPT OAuth (Codex)](#chatgpt-oauth-codex).
 - **The TUI** (`crates/hrdr-tui/src/app/commands.rs`): `usage_cmd` opens the
   page at once and starts `spawn_provider_usage_refresh`; `r` calls
-  `refresh_provider_usage`. `live_oauth_rate_limits` takes `rate_limits` from a
+  `refresh_provider_usage`. `live_oauth_quota` takes `quota` from a
   ChatGPT-OAuth pane, preferring the active pane, then the main pane, then the
   sub-agents in order, and `collect_live_acp_tiers` reads `Agent::acp_tier` per
   pane with `try_lock`. `focused_provider_quota` feeds the status-line `quota`
-  map (the focused pane's live `rate_limits`, else every meter of its cached
-  pools keyed by meter id, the first pool to use an id keeping it, and a meter
-  of an unavailable pool marked `disabled`), and `focused_provider_usage_badge`
-  the native bar's badge (the tier, the first two meters with a share used, and
-  the worst of an exhausted pool, an `exceeded` or a `warning` meter, leaving
-  out unavailable pools as hudr hides their buckets). `render_usage_page` lists
-  every pool and meter.
+  map (the focused pane's live `rate_limits`, else the pools of its live
+  `quota`, else its cached pools; pools become buckets through `quota_buckets`,
+  every meter keyed by meter id, the first pool to use an id keeping it, and a
+  meter of an unavailable pool marked `disabled`), and
+  `focused_provider_usage_badge` the native bar's badge (from the focused pane's
+  live `quota`, else its cached snapshot, else its live `rate_limits`: the tier,
+  the first two meters with a share used, and the worst of an exhausted pool, an
+  `exceeded` or a `warning` meter, leaving out unavailable pools as hudr hides
+  their buckets). Keying buckets by meter id alone means two pools' meters with
+  the same id collide: a ChatGPT account's `codex` and `codex_other` limits both
+  have `primary` and `secondary`, so only the first pool's (`codex`, the
+  default) reach the bar while `/usage` lists both. The key shape for several
+  pools is [plan 29](plan/29-usage-subscriptions.md) S8's to settle, against
+  hudr 0.5's payload. `render_usage_page` lists every pool and meter.
 
 ### Gaps in today's behaviour
 
-- **ChatGPT OAuth windows are always empty.** The Codex backend
-  (`crates/hrdr-llm/src/codex.rs`) never fills the client's `rate_limits` slot
-  and its SSE `map_event` drops unknown event types, so the OAuth card shows no
-  windows. The test
-  `collect_connected_provider_usage_combines_oauth_prepaid_acp_and_ledger`
-  injects `RateLimits` by hand, so it does not catch this.
 - **ACP turns carry no cost and no quota.** `run_acp_turn` sends
   `cost_usd: None` and `rate_limits: None`, and records no cost in the ledger.
   `SessionUpdate::UsageUpdate` parses `used`, `size` and `_meta` only, not
@@ -82,6 +95,11 @@ Verified against the tree on 2026-12-21.
   notification and drops every other notification.
 - **The ACP tier** is read from `_meta.antigravity.tier` only (`acp_tier()` on
   `SessionNewResult` / `SessionLoadResult`).
+- **A refused Codex call reports no quota.** The `x-codex-*` headers are read
+  only off a successful response, so while the account is blocked (a 429) the
+  card and the bar keep the last successful reading, which can show a window
+  short of its limit. Reading the limit off the 429 is the same capture
+  [plan 29](plan/29-usage-subscriptions.md) S6 does for OpenCode Go.
 
 ## Sources by provider
 
@@ -90,7 +108,7 @@ Verified against the tree on 2026-12-21.
 | `claude` (API key)                | metered                            | `anthropic-ratelimit-*` headers (API rate limits, not plan windows)                            | yes                               |
 | Claude Pro/Max                    | subscription                       | `claude-acp` over ACP `quota/status` (below)                                                   | no                                |
 | `openai` (API key)                | metered                            | none for plan windows                                                                          | ledger only                       |
-| `openai` on ChatGPT OAuth (Codex) | subscription                       | `x-codex-*` response headers and the `codex.rate_limits` SSE event (below)                     | no                                |
+| `openai` on ChatGPT OAuth (Codex) | subscription                       | `x-codex-*` response headers and the `codex.rate_limits` SSE event (below)                     | yes                               |
 | `go` (OpenCode Go)                | subscription (5h, weekly, monthly) | no usage route; a 429 `GoUsageLimitError` when a limit is exhausted (below)                    | no                                |
 | `zen` (OpenCode Zen)              | not verified                       | none known                                                                                     | ledger only                       |
 | `command-code`                    | credits                            | none (below)                                                                                   | ledger only                       |
@@ -117,6 +135,28 @@ Verified in `openai/codex` at `ad29dc197a`
   `balance`) and `limit_name` (`parse_rate_limit_event`).
 - Both arrive only with a model response, so nothing is known before the first
   turn of a session.
+
+hrdr reads both (`codex_quota.rs`) with Codex's rules: a window needs its
+`used-percent` (a finite number), and a header window at `0` with no length and
+no reset time is the server's placeholder, not a window; credits need both
+flags. The event's limit id is `metered_limit_name`, else `limit_name`, else
+`codex`; ids are lowercased with `-` read as `_` (`x-codex-other-…` is
+`codex_other`). The mapping onto pools and meters is hrdr's:
+
+- Each limit is a pool with the limit's id, labelled with its `-limit-name` when
+  the headers send one (an event, which sends none, keeps the label the headers
+  gave). Its state is `exhausted` when a window is at 100% or more, else
+  `available`; meters carry no `status`, since Codex sends none.
+- `primary` and `secondary` are meters with those ids: `used_pct`, `window_secs`
+  (`window-minutes` × 60) labelled by the length (`5h`, `7d`), and `resets_at`.
+  A zero or negative length or reset time is no figure.
+- The credits are a `credits` pool, `available` while the account has credits or
+  they are unlimited (described as `unlimited`), else `unavailable` — a plan
+  without credits has not run out of any — with a `balance` meter (`remaining`,
+  unit `credits`) when a balance is sent.
+- `plan_type` (event only) is the card's tier, trimmed and otherwise as sent
+  (`plus`, `pro`, …); an empty one is no tier.
+- `x-codex-rate-limit-reached-type` and `x-codex-promo-message` are not read.
 
 ### OpenCode Go
 

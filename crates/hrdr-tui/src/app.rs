@@ -1679,7 +1679,7 @@ impl App {
     pub(crate) fn publish_main_agent(&mut self) {
         let (reference, base_url, usage) = {
             let s = self.state();
-            (s.model.clone(), s.base_url.clone(), s.usage)
+            (s.model.clone(), s.base_url.clone(), s.usage.clone())
         };
         // The live registry still carries the identity as two values (it is shared
         // with the agent side, which has its own reasons); it is taken apart here, at
@@ -1690,7 +1690,7 @@ impl App {
             reference.model().to_string(),
             Some(reference.provider().to_string()),
             base_url,
-            usage,
+            usage.clone(),
         );
         // The *counters* are the frontend's to seed (a resumed session carries them,
         // a `/clear` resets them). What the agent is **running on** — model,
@@ -3506,7 +3506,7 @@ impl App {
                 let restored_key = existing_restored.or_else(|| {
                     let run = self.find_persisted_subagent_run(dir, stem)?;
                     let fallback_transcript = self.panes.active_pane().transcript().clone();
-                    let fallback_usage = self.panes.active_pane().state().usage;
+                    let fallback_usage = self.panes.active_pane().state().usage.clone();
                     let (history, usage) = match run.load(self.unix_style_paths()) {
                         Ok(Some(saved)) => (saved.state.transcript, saved.state.usage),
                         _ => (fallback_transcript, fallback_usage),
@@ -3855,14 +3855,14 @@ impl App {
         // (`AgentRegistry::record`), and the pane's copy can be a frame behind it.
         let mut f = Some(f);
         self.registry.update(key, |entry| {
-            state.usage = entry.usage;
+            state.usage = entry.usage.clone();
             if let Some(f) = f.take() {
                 f(state);
             }
             entry.model = state.model.model().to_string();
             entry.provider = Some(state.model.provider().to_string());
             entry.base_url = state.base_url.clone();
-            entry.usage = state.usage;
+            entry.usage = state.usage.clone();
         });
         // No entry: the pane is all there is to write to.
         if let Some(f) = f {
@@ -5320,12 +5320,15 @@ impl App {
                     self.update_chrome(id, |s| s.base_url = url);
                 }
                 self.set_pane_context_window(id, window);
-                // The endpoint changed, so its quota did too: clearing it beside
-                // the window is what keeps an OpenAI/Codex pane from going on
-                // reporting the Anthropic account it just left — and from keeping
-                // a fresh Anthropic report the switch's compaction may have
-                // stamped on the way through.
-                self.update_chrome(id, |s| s.usage.rate_limits = None);
+                // The endpoint changed, so its quota did too: clearing both
+                // reports beside the window is what keeps a pane from going on
+                // reporting the account it just left (Anthropic's rate limits,
+                // a ChatGPT plan's windows) — and from keeping a fresh report
+                // the switch's compaction may have stamped on the way through.
+                self.update_chrome(id, |s| {
+                    s.usage.rate_limits = None;
+                    s.usage.quota = None;
+                });
                 if let Some(report) = report {
                     self.update_chrome(id, |s| s.usage.set_last(Some((report.context_after, 0))));
                 }
@@ -6500,6 +6503,7 @@ mod tests {
                 session_cost_usd: None,
                 cost_partial: false,
                 rate_limits: None,
+                quota: None,
             },
         ));
         assert_eq!(usage_last(&app.registry, key), Some((30, 7)));
@@ -6574,6 +6578,7 @@ mod tests {
                 session_cost_usd: Some(1.5),
                 cost_partial: false,
                 rate_limits: None,
+                quota: None,
             },
         );
         app.set_pane_context_window(PaneId::MAIN, Some(9_999));
@@ -6636,6 +6641,23 @@ mod tests {
                 }),
                 ..Default::default()
             });
+            entry.usage.quota = Some(std::sync::Arc::new(hrdr_app::QuotaReport {
+                source: hrdr_app::UsageSource::ResponseHeaders,
+                received_at: 0,
+                tier: Some("plus".to_string()),
+                pools: vec![hrdr_app::QuotaPool {
+                    id: "codex".to_string(),
+                    label: None,
+                    description: None,
+                    url: None,
+                    state: hrdr_app::QuotaPoolState::Available,
+                    meters: vec![hrdr_app::QuotaMeter {
+                        id: "primary".to_string(),
+                        used_pct: Some(25.0),
+                        ..Default::default()
+                    }],
+                }],
+            }));
         });
         app.sync_panes();
         let payload: serde_json::Value =
@@ -6662,6 +6684,16 @@ mod tests {
             app.panes.active_pane().state().usage.rate_limits,
             None,
             "and so does the pane the status line is built from"
+        );
+        assert_eq!(
+            app.registry.usage(key).unwrap().quota,
+            None,
+            "the registry drops the old account's plan windows"
+        );
+        assert_eq!(
+            app.panes.active_pane().state().usage.quota,
+            None,
+            "and so does the pane"
         );
         let payload: serde_json::Value =
             serde_json::from_str(&super::statusline::payload_for(&app)).expect("valid JSON");
@@ -7321,6 +7353,7 @@ mod tests {
                 session_cost_usd: Some(total),
                 cost_partial: false,
                 rate_limits: None,
+                quota: None,
             },
         );
 

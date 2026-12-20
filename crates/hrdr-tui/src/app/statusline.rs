@@ -313,9 +313,9 @@ fn frame_inputs<'a>(
             .to_string(),
         ),
         terminal_width: Some(app.terminal_width),
-        // The focused pane's own provider quota report (live rate limits, or
-        // cached subscription windows for that same provider). Never leaks
-        // another provider's quota onto a focused sub-agent.
+        // The focused pane's own provider quota report (live rate limits, its
+        // live plan windows, or cached ones for that same provider). Never
+        // leaks another provider's quota onto a focused sub-agent.
         quota: app.focused_provider_quota(),
     };
     (inputs, extras)

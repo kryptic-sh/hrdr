@@ -359,9 +359,15 @@ fn split_instructions_and_input(messages: &[ChatMessage]) -> (String, Vec<Value>
 /// the returned [`crate::ChatStream`] future. Writes its own `request` /
 /// `error_response` / `sse` wire-log records (see [`crate::client::log_wire`]),
 /// mirroring [`crate::anthropic::chat_stream`].
+///
+/// `quota` is the client's shared slot for the account's plan windows: the
+/// response's `x-codex-*` headers replace it before the body is consumed, and
+/// each `codex.rate_limits` event in the stream is folded into it as it
+/// arrives (see [`crate::codex_quota`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn chat_stream(
     http: &reqwest::Client,
+    quota: &std::sync::Arc<std::sync::Mutex<Option<crate::QuotaReport>>>,
     base_url: &str,
     api_key: Option<&str>,
     model: &str,
@@ -423,6 +429,14 @@ pub(crate) async fn chat_stream(
     // rather than the usual rescue; the text scan in `retry_after_hint` is what
     // catches the common phrasing.
     let retry_after = crate::client::retry_after_from_headers(resp.headers());
+    // The account's plan windows, read off the same response before the body is
+    // consumed. Stored unconditionally, as the Anthropic backend stores its
+    // rate limits: a response that carries none means the account reported
+    // none, and an older reading left standing would describe usage that has
+    // moved on.
+    *quota.lock().unwrap_or_else(|p| p.into_inner()) =
+        crate::codex_quota::codex_quota_from_headers(resp.headers(), crate::client::now_unix());
+    let quota = std::sync::Arc::clone(quota);
     let stream = async_stream::try_stream! {
         let mut bytes = resp.bytes_stream();
         let mut state = StreamState::default();
@@ -444,7 +458,15 @@ pub(crate) async fn chat_stream(
                 // with `response.completed`/`.incomplete`/`.failed`.
                 let ev: Value = serde_json::from_str(data)
                     .with_context(|| format!("decoding stream event: {}", crate::client::truncate_error_text(data)))?;
-                if let Some(out) = map_event(&mut state, &ev, retry_after)? {
+                let out = map_event(&mut state, &ev, retry_after)?;
+                if let Some(update) = state.quota_update.take() {
+                    let mut slot = quota.lock().unwrap_or_else(|p| p.into_inner());
+                    match slot.as_mut() {
+                        Some(report) => report.merge(update),
+                        None => *slot = Some(update),
+                    }
+                }
+                if let Some(out) = out {
                     yield out;
                 }
             }
@@ -507,6 +529,9 @@ struct StreamState {
     /// budget — the synthetic chunk that carries these has no choices, so the
     /// Accumulator's byte check never sees them (see `capture_reasoning_item`).
     captured_bytes: usize,
+    /// The reading a `codex.rate_limits` event just gave, for [`chat_stream`]
+    /// to fold into the client's quota slot and clear.
+    quota_update: Option<crate::QuotaReport>,
 }
 
 /// Translate one Responses stream event into a [`ChatChunk`] (or `None` for
@@ -522,6 +547,13 @@ fn map_event(
 ) -> Result<Option<ChatChunk>> {
     let kind = ev.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
+        // The account's plan windows, for the client's quota slot; nothing for
+        // the accumulator.
+        "codex.rate_limits" => {
+            state.quota_update =
+                crate::codex_quota::codex_quota_from_event(ev, crate::client::now_unix());
+            Ok(None)
+        }
         // Incremental assistant text.
         "response.output_text.delta" => {
             let delta = ev.get("delta").and_then(Value::as_str).unwrap_or("");
@@ -1927,7 +1959,19 @@ mod tests {
     /// the byte loop above (the reasoning-item flush, the missing-terminator
     /// truncation error) is reachable from a test only this way.
     async fn codex_stream(body: &'static str) -> (Vec<ChatChunk>, Option<anyhow::Error>) {
-        let base_url = crate::client::serve_once(body).await;
+        let (chunks, err, _) = codex_stream_with_headers("", body).await;
+        (chunks, err)
+    }
+
+    /// [`codex_stream`] with `headers` (each `Name: value\r\n`-terminated) on
+    /// the response, also handing back the client, whose quota slot the
+    /// response and its stream have filled by then.
+    async fn codex_stream_with_headers(
+        headers: &'static str,
+        body: &'static str,
+    ) -> (Vec<ChatChunk>, Option<anyhow::Error>, crate::Client) {
+        let base_url =
+            crate::client::serve_response_with_headers("HTTP/1.1 200 OK", headers, body).await;
         let mut client = crate::Client::new(base_url, Some("test-token".to_string()), "gpt-5.5");
         client.set_backend_for_test(crate::client::Backend::Codex);
         let mut stream = client
@@ -1941,7 +1985,66 @@ mod tests {
                 Err(e) => err = Some(e),
             }
         }
-        (chunks, err)
+        (chunks, err, client)
+    }
+
+    /// The response's `x-codex-*` headers fill the client's quota slot, and a
+    /// `codex.rate_limits` event later in the stream updates the limit it names
+    /// and the credits and adds the plan, leaving the other limit as the
+    /// headers reported it.
+    #[tokio::test]
+    async fn the_quota_headers_and_the_rate_limits_event_reach_the_clients_quota_slot() {
+        let headers = "x-codex-primary-used-percent: 10\r\n\
+                       x-codex-primary-window-minutes: 300\r\n\
+                       x-codex-limit-name: GPT-5.5\r\n\
+                       x-codex-other-primary-used-percent: 20\r\n";
+        let body = "event: codex.rate_limits\n\
+                    data: {\"type\":\"codex.rate_limits\",\"plan_type\":\"pro\",\"rate_limits\":{\"primary\":{\"used_percent\":35.0,\"window_minutes\":300,\"reset_at\":1800003600},\"secondary\":{\"used_percent\":5.0,\"window_minutes\":10080}},\"credits\":{\"has_credits\":true,\"unlimited\":false,\"balance\":\"12\"}}\n\n\
+                    event: response.output_text.delta\n\
+                    data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n\
+                    event: response.completed\n\
+                    data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+        let (chunks, err, client) = codex_stream_with_headers(headers, body).await;
+        assert!(err.is_none(), "{:#}", err.unwrap());
+        let text: String = chunks
+            .iter()
+            .flat_map(|c| &c.choices)
+            .filter_map(|c| c.delta.content.clone())
+            .collect();
+        assert_eq!(text, "hi", "the event yields nothing for the accumulator");
+
+        let report = client.quota_report().expect("the response reported quota");
+        assert_eq!(report.source, crate::UsageSource::StreamEvent);
+        assert_eq!(report.tier.as_deref(), Some("pro"));
+        let ids: Vec<&str> = report.pools.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["codex", "codex_other", "credits"]);
+        let codex = &report.pools[0];
+        assert_eq!(
+            codex.label.as_deref(),
+            Some("GPT-5.5"),
+            "the event keeps the name the headers gave"
+        );
+        let used: Vec<Option<f64>> = codex.meters.iter().map(|m| m.used_pct).collect();
+        assert_eq!(used, [Some(35.0), Some(5.0)], "the event's later reading");
+        assert_eq!(codex.meters[1].window_secs, Some(604_800));
+        assert_eq!(
+            report.pools[1].meters[0].used_pct,
+            Some(20.0),
+            "a limit the event does not name stays as the headers reported it"
+        );
+        assert_eq!(report.pools[2].meters[0].remaining, Some(12.0));
+    }
+
+    /// A response with no quota headers and no event leaves the slot empty —
+    /// the control for the test above, so its green cannot come from a slot
+    /// that something else filled.
+    #[tokio::test]
+    async fn a_response_without_quota_leaves_the_clients_quota_slot_empty() {
+        let body = "event: response.completed\n\
+                    data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+        let (_, err, client) = codex_stream_with_headers("", body).await;
+        assert!(err.is_none(), "{:#}", err.unwrap());
+        assert_eq!(client.quota_report(), None);
     }
 
     /// The control for the truncation test below: a stream that DOES terminate

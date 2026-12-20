@@ -68,6 +68,10 @@ pub enum AgentEvent {
         /// Only the native Anthropic backend reports this; every other endpoint
         /// leaves it `None`, which is "no quota known", not "none left".
         rate_limits: Option<crate::RateLimits>,
+        /// The account's own quota report as it stood after the call (plan
+        /// windows, credits, tier — [`crate::QuotaReport`]). Only the
+        /// ChatGPT/Codex backend sends one; `None` is "no quota known".
+        quota: Option<std::sync::Arc<crate::QuotaReport>>,
     },
     /// The durable chat history right after a completed tool round — every
     /// result committed, no dangling `tool_calls`. Emitted so a frontend can

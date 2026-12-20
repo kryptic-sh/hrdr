@@ -624,10 +624,19 @@ pub struct Client {
     /// Shared across clones and reset by [`Client::set_base_url`], like
     /// `resolved_model`: the report belongs to the endpoint that answered, so a
     /// mid-session provider switch must not leave the previous account's quota
-    /// on screen. `None` means no response has reported any —
-    /// which is every OpenAI-compatible and Codex endpoint, since neither
-    /// publishes an account quota hrdr can read.
+    /// on screen. `None` means no response has reported any — which is every
+    /// OpenAI-compatible and Codex endpoint, since neither sends these headers
+    /// (Codex's own quota goes to [`Self::quota`]).
     rate_limits: std::sync::Arc<std::sync::Mutex<Option<crate::RateLimits>>>,
+    /// The account quota (plan windows, credits, plan tier) the ChatGPT/Codex
+    /// backend reported on its last successful response: its `x-codex-*`
+    /// headers, then any `codex.rate_limits` event in its stream folded in.
+    ///
+    /// Beside [`Self::rate_limits`], not in place of it: those are Anthropic's
+    /// per-model API rate limits, counted in requests and tokens, and this is a
+    /// subscription's usage windows. Shared across clones and reset by
+    /// [`Client::set_base_url`] for the same reason as `rate_limits`.
+    quota: std::sync::Arc<std::sync::Mutex<Option<crate::QuotaReport>>>,
     /// What [`UNNAMED_MODEL`] resolved to at this endpoint, once asked.
     ///
     /// `None` = not asked yet; `Some(None)` = asked, and the endpoint named
@@ -961,6 +970,7 @@ impl Client {
             backend,
             resolved_model: std::sync::Arc::new(std::sync::Mutex::new(None)),
             rate_limits: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            quota: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -1265,6 +1275,7 @@ impl Client {
         // would show the previous provider's (or account's) windows against a
         // different one's usage.
         *self.rate_limits.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.quota.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// The rate-limit buckets the last successful native-Anthropic response
@@ -1278,12 +1289,23 @@ impl Client {
     /// stated.
     ///
     /// `None` when no response has carried the headers, which is every
-    /// OpenAI-compatible and Codex endpoint: neither publishes an account quota
-    /// this client can read, and their per-call usage is the only figure there
-    /// is. Read after a turn to surface the provider's own report — see
+    /// OpenAI-compatible and Codex endpoint: neither sends them (Codex reports
+    /// its plan windows instead, through [`Self::quota_report`]). Read after a
+    /// turn to surface the provider's own report — see
     /// `hrdr_agent::AgentUsage::rate_limits`.
     pub fn rate_limits(&self) -> Option<crate::RateLimits> {
         *self.rate_limits.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The account quota the last successful ChatGPT/Codex response reported:
+    /// its plan windows, credits and plan tier.
+    ///
+    /// Replaced by each response's headers, which name every limit, and
+    /// updated by a `codex.rate_limits` event in its stream, which names one.
+    /// `None` when that response reported none, and on every other backend.
+    /// Read after a turn — see `hrdr_agent::AgentUsage::quota`.
+    pub fn quota_report(&self) -> Option<crate::QuotaReport> {
+        self.quota.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Point this client at `backend` regardless of what [`detect_backend`] says
@@ -1685,6 +1707,7 @@ impl Client {
         if self.backend == Backend::Codex {
             return crate::codex::chat_stream(
                 &self.http,
+                &self.quota,
                 &self.base_url,
                 self.api_key.as_deref(),
                 &self.model,

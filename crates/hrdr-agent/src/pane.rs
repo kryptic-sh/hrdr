@@ -634,7 +634,7 @@ impl From<&AgentEntry> for LiveSnapshot {
             sandbox: e.sandbox,
             todos: std::sync::Arc::clone(&e.todos),
             goals: std::sync::Arc::clone(&e.goals),
-            usage: e.usage,
+            usage: e.usage.clone(),
             turn: e.turn,
             running: e.running,
             done: e.done,

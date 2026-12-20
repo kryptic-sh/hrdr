@@ -22,7 +22,9 @@ use crate::config::{
 };
 use crate::model_ref::ProviderName;
 
-pub use hrdr_llm::{QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, UsageSource};
+pub use hrdr_llm::{
+    QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, QuotaReport, UsageSource,
+};
 
 /// HTTP timeout for remote provider balance/usage lookups (DeepSeek, OpenRouter).
 pub const PROVIDER_USAGE_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -543,67 +545,20 @@ pub async fn fetch_openrouter_key_usage(
     })
 }
 
-/// Convert live [`hrdr_llm::RateLimits`] buckets into one [`QuotaPool`], one
-/// meter per bucket, with reset times relative to `now_unix_secs`.
-///
-/// `None` when no bucket has a positive limit, so a snapshot never carries an
-/// empty pool.
-pub fn quota_pool_from_rate_limits(
-    limits: &hrdr_llm::RateLimits,
-    now_unix_secs: u64,
-) -> Option<QuotaPool> {
-    let buckets = [
-        ("requests", "requests", limits.requests),
-        ("tokens", "tokens", limits.tokens),
-        ("input-tokens", "tokens", limits.input_tokens),
-        ("output-tokens", "tokens", limits.output_tokens),
-    ];
-    let mut meters = Vec::new();
-    for (id, unit, bucket) in buckets {
-        let Some(b) = bucket else {
-            continue;
-        };
-        if b.limit == 0 {
-            continue;
-        }
-        let used = b.limit.saturating_sub(b.remaining);
-        let used_pct = ((used as f64 / b.limit as f64) * 100.0).clamp(0.0, 100.0);
-        meters.push(QuotaMeter {
-            id: id.to_string(),
-            used_pct: Some(used_pct),
-            used: Some(used as f64),
-            limit: Some(b.limit as f64),
-            remaining: Some(b.remaining as f64),
-            unit: Some(unit.to_string()),
-            resets_at: b
-                .reset_in_seconds
-                .map(|secs| now_unix_secs.saturating_add(secs)),
-            ..QuotaMeter::default()
-        });
-    }
-    (!meters.is_empty()).then(|| QuotaPool {
-        id: "rate_limits".to_string(),
-        label: Some("rate limits".to_string()),
-        description: None,
-        url: None,
-        state: QuotaPoolState::Available,
-        meters,
-    })
-}
-
 /// Collect unified usage, balance, and quota snapshots across every connected
 /// or configured provider (OAuth, prepaid APIs like DeepSeek & OpenRouter,
 /// metered APIs, ACP, and local endpoints).
 ///
 /// Loads rolling 7-day and 30-day totals once from the local usage ledger,
-/// maps `live_oauth_rate_limits` onto any OAuth provider, merges `acp_tiers`
+/// maps `live_oauth_quota` (the ChatGPT/Codex response's own report) onto any
+/// OAuth provider, merges `acp_tiers`
 /// onto ACP providers, and concurrently fetches DeepSeek / OpenRouter remote
 /// balances with bounded concurrency and a short timeout. Remote fetch errors
 /// are recorded per-provider in [`ProviderUsageSnapshot::error`] without
 /// failing the rest of the collection.
 pub async fn collect_connected_provider_usage(
     cfg: &AgentConfig,
-    live_oauth_rate_limits: Option<&hrdr_llm::RateLimits>,
+    live_oauth_quota: Option<&QuotaReport>,
     acp_tiers: &BTreeMap<String, String>,
 ) -> Vec<ProviderUsageSnapshot> {
     let now_unix_secs = SystemTime::now()
@@ -617,7 +572,7 @@ pub async fn collect_connected_provider_usage(
     let oauth_ready = crate::has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, "openai");
     collect_connected_provider_usage_with(
         cfg,
-        live_oauth_rate_limits,
+        live_oauth_quota,
         acp_tiers,
         &usage_ledger_path(),
         now_unix_secs,
@@ -639,7 +594,7 @@ struct ProviderCollectCandidate {
 
 async fn collect_connected_provider_usage_with(
     cfg: &AgentConfig,
-    live_oauth_rate_limits: Option<&hrdr_llm::RateLimits>,
+    live_oauth_quota: Option<&QuotaReport>,
     acp_tiers: &BTreeMap<String, String>,
     ledger_path: &Path,
     now_unix_secs: u64,
@@ -753,19 +708,22 @@ async fn collect_connected_provider_usage_with(
                     error: None,
                 },
                 ProviderAuthKind::OAuth => {
-                    let pools: Vec<QuotaPool> = live_oauth_rate_limits
-                        .and_then(|rl| quota_pool_from_rate_limits(rl, now_unix_secs))
-                        .into_iter()
-                        .collect();
-                    let (source, fetched_at) = if pools.is_empty() {
-                        (UsageSource::None, None)
-                    } else {
-                        (UsageSource::ResponseHeaders, Some(now_unix_secs))
+                    // The report the last response carried, as it arrived: its
+                    // source and its time, not this refresh's. Nothing is
+                    // fetched here (no `wham/usage` poll; see `docs/usage.md`).
+                    let (tier, pools, source, fetched_at) = match live_oauth_quota {
+                        Some(report) => (
+                            report.tier.clone(),
+                            report.pools.clone(),
+                            report.source,
+                            Some(report.received_at),
+                        ),
+                        None => (None, Vec::new(), UsageSource::None, None),
                     };
                     ProviderUsageSnapshot {
                         provider,
                         auth_kind,
-                        billing: ProviderBilling::Subscription { tier: None, pools },
+                        billing: ProviderBilling::Subscription { tier, pools },
                         weekly,
                         monthly,
                         source,
@@ -1846,27 +1804,21 @@ mod tests {
             },
         );
 
-        let live_limits = hrdr_llm::RateLimits {
-            requests: Some(hrdr_llm::RateLimitBucket {
-                limit: 100,
-                remaining: 60,
-                reset_in_seconds: Some(1_800),
-            }),
-            tokens: Some(hrdr_llm::RateLimitBucket {
-                limit: 1_000_000,
-                remaining: 750_000,
-                reset_in_seconds: None,
-            }),
-            input_tokens: None,
-            output_tokens: None,
-        };
+        // The OAuth windows come from a real Codex turn: the mock serves the
+        // `x-codex-*` headers and a `codex.rate_limits` event, and the report is
+        // what the agent's counters hold afterwards.
+        let live_quota =
+            crate::mock_server::codex_turn_counters(crate::mock_server::codex_quota_response())
+                .await
+                .quota
+                .expect("the Codex response reported quota");
         let mut acp_tiers = BTreeMap::new();
         acp_tiers.insert("agy".to_string(), "Ultra".to_string());
 
         let client = test_http_client();
         let snapshots = collect_connected_provider_usage_with(
             &cfg,
-            Some(&live_limits),
+            Some(&*live_quota),
             &acp_tiers,
             &ledger,
             now,
@@ -1878,30 +1830,47 @@ mod tests {
         let by_name: BTreeMap<&str, &ProviderUsageSnapshot> =
             snapshots.iter().map(|s| (s.provider.as_str(), s)).collect();
 
-        // 1. OAuth provider (`openai`) maps live RateLimits into Subscription windows.
+        // 1. The ChatGPT OAuth provider (`openai`) carries the Codex response's
+        //    limits as pools, its windows as meters, its credits as a balance
+        //    meter and its plan as the tier, stamped with the report's own
+        //    source and arrival time rather than this refresh's.
         let oauth = by_name.get("openai").expect("openai oauth snapshot");
         assert_eq!(oauth.auth_kind, ProviderAuthKind::OAuth);
-        assert_eq!(oauth.source, UsageSource::ResponseHeaders);
-        assert_eq!(oauth.fetched_at, Some(now));
+        assert_eq!(oauth.source, UsageSource::StreamEvent);
+        assert_eq!(oauth.fetched_at, Some(live_quota.received_at));
         assert_eq!(oauth.error, None);
         match &oauth.billing {
             ProviderBilling::Subscription { tier, pools } => {
-                assert_eq!(*tier, None);
-                assert_eq!(pools.len(), 1, "the API buckets form one pool");
-                assert_eq!(pools[0].state, QuotaPoolState::Available);
-                let meters = &pools[0].meters;
-                assert_eq!(meters.len(), 2);
-                assert_eq!(meters[0].id, "requests");
-                assert_eq!(meters[0].used_pct, Some(40.0));
-                assert_eq!(meters[0].used, Some(40.0));
-                assert_eq!(meters[0].limit, Some(100.0));
-                assert_eq!(meters[0].remaining, Some(60.0));
-                assert_eq!(meters[0].unit.as_deref(), Some("requests"));
-                assert_eq!(meters[0].resets_at, Some(now + 1_800));
-                assert_eq!(meters[1].id, "tokens");
-                assert_eq!(meters[1].used_pct, Some(25.0));
-                assert_eq!(meters[1].unit.as_deref(), Some("tokens"));
-                assert_eq!(meters[1].resets_at, None);
+                assert_eq!(tier.as_deref(), Some("plus"));
+                let ids: Vec<&str> = pools.iter().map(|p| p.id.as_str()).collect();
+                assert_eq!(ids, ["codex", "codex_other", "credits"]);
+                let codex = &pools[0];
+                assert_eq!(codex.display_label(), "GPT-5.5");
+                assert_eq!(codex.state, QuotaPoolState::Available);
+                assert_eq!(
+                    codex.meters,
+                    [
+                        QuotaMeter {
+                            id: "primary".into(),
+                            label: Some("5h".into()),
+                            used_pct: Some(30.0),
+                            window_secs: Some(18_000),
+                            resets_at: Some(4_102_444_800),
+                            ..QuotaMeter::default()
+                        },
+                        QuotaMeter {
+                            id: "secondary".into(),
+                            label: Some("7d".into()),
+                            used_pct: Some(60.0),
+                            window_secs: Some(604_800),
+                            ..QuotaMeter::default()
+                        },
+                    ]
+                );
+                assert_eq!(pools[1].meters[0].used_pct, Some(90.0));
+                assert_eq!(pools[2].state, QuotaPoolState::Available);
+                assert_eq!(pools[2].meters[0].remaining, Some(12.5));
+                assert_eq!(pools[2].meters[0].unit.as_deref(), Some("credits"));
             }
             other => panic!("expected Subscription billing, got {other:?}"),
         }
