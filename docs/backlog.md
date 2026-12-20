@@ -569,6 +569,8 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
+- **ACP billing defaults** for `gemini-acp`/`codex-acp` and for a custom ACP
+  provider without `billing`. _Behaviour decisions waiting on the owner._
 - **A failed OAuth token save goes unnoticed**, and the uncalled public
   `valid_access_token`. Pick how a refresh whose rotated token could not be
   saved is surfaced (a status line through the frontend, a returned warning, or
@@ -1085,6 +1087,19 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   touches the provider seam and every place a call id is stored; (c) adds a
   third piece of id-reuse machinery.
 
+- **ACP billing defaults that plan 29 S5 cannot pick — raised 2026-12-21.** S5
+  adds `billing = "subscription" | "metered"` for ACP providers; a wrong
+  `subscription` lets real API-key spend skip `max_cost`, the session cost and
+  the ledger, and a wrong `metered` stops a subscription run at the `max_cost`
+  cap and books API-equivalent figures as spend. (1) `gemini-acp` and
+  `codex-acp` run on an API key or a subscription login: default `metered` (the
+  cap is safe; subscription users set the key), `subscription` (subscription
+  users need nothing; API-key users must remember the key), or no default (the
+  key is required). (2) A custom `kind = "acp"` provider without `billing`:
+  count its cost as metered, do not count it, or refuse the config without the
+  key. Also confirm or override the plan's own picks (`agy` subscription,
+  `command-code-acp` and `opencode-acp` metered, non-USD never summed with USD).
+  Options and context: [plan 29](plan/29-usage-subscriptions.md) S5.
 - **How `/usage` and `/status` report cost and tokens per agent — raised
   2026-12-21.** Two questions left by the per-agent cost change
   (`AgentUsage::own_cost_usd`, `fmt_own_cost` in `app/commands.rs`):
