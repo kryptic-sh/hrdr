@@ -1198,19 +1198,28 @@ through Tailscale. Session headers are built by a pure helper that only sends
 
 The web manifest advertises `/icon-192.png` and `/icon-512.png` (`any maskable`
 PNG icons served unauthenticated with `Cache-Control: no-cache` and `nosniff`),
-and `pwa.html` links both as favicon and apple-touch-icon. The embedded `/sw.js`
-service worker is served unauthenticated as `text/javascript; charset=utf-8`
-with `Cache-Control: no-cache`, `nosniff`, and `Service-Worker-Allowed: /`; the
-PWA registers it with scope `/` and `updateViaCache: "none"` on secure contexts
-(HTTPS or localhost), and a failed registration is logged without blocking boot.
-The worker precaches only the static shell (`/`, `/index.html`,
-`/manifest.webmanifest`, and both icons), cleans up old `hrdr-hub-shell-*`
-caches, and serves allowed shell requests network-first with an offline cache
-fallback. It strips query strings from cache keys, caches only successful
-same-origin basic non-opaque responses (never 401/404/5xx/opaque), and bypasses
-`/api/*`, `/sw.js`, SSE, POST, cross-origin, and any request carrying
-`Authorization` or `Tailscale-User-Login` headers. The PWA CSP is
-`default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`.
+and the built Svelte 5 PWA shell links `/icon-192.png` as both favicon and
+apple-touch-icon. The PWA source and build tooling live under
+`crates/hrdr-agent/web/hub/` (Vite + Svelte 5 + npm); its deterministic `dist/`
+output is checked in and embedded at compile time by `hrdr-agent`'s
+`build.rs`/`server.rs` (no runtime filesystem reads, no CDN). The built hashed
+JS/CSS bundles are served under `/assets/*` with
+`Cache-Control: public, max-age=31536000, immutable` and `nosniff`, while `/`,
+`/index.html`, `/manifest.webmanifest`, the icons and `/sw.js` stay `no-cache`.
+The embedded `/sw.js` service worker is served unauthenticated as
+`text/javascript; charset=utf-8` with `Cache-Control: no-cache`, `nosniff`, and
+`Service-Worker-Allowed: /`; the PWA registers it with scope `/` and
+`updateViaCache: "none"` on secure contexts (HTTPS or localhost), and a failed
+registration is logged without blocking boot. The worker precaches the versioned
+static shell (`/`, `/index.html`, `/manifest.webmanifest`, both icons, and every
+hashed `/assets/*` JS/CSS file) in `hrdr-hub-shell-v2`, cleans up old
+`hrdr-hub-shell-*` caches, and serves allowed shell requests network-first with
+an offline cache fallback. It strips query strings from cache keys, caches only
+successful same-origin basic non-opaque responses (never 401/404/5xx/opaque),
+and bypasses `/api/*`, `/sw.js`, SSE, POST, cross-origin, and any request
+carrying `Authorization` or `Tailscale-User-Login` headers. The PWA CSP is
+`default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
+(no inline script/style, zero external origins).
 
 Hub protocol v3: nodes and hubs speak `HUB_PROTOCOL_VERSION = 3`, the Noise IK
 prologue `hrdr-hub-v3`, and the Ed25519 command signing domain

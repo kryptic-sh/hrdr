@@ -1,0 +1,1203 @@
+<script>
+  import { onMount, tick } from "svelte";
+  import TranscriptItem from "./lib/TranscriptItem.svelte";
+  import {
+    STREAM_STABLE_LIVE_MS,
+    applyAskReplyResult,
+    applySessionEvent,
+    applyStreamControl,
+    applyStreamEnvelope,
+    authFailureMessage,
+    authUiState,
+    buildAuthHeaders,
+    buildStreamHeaders,
+    clearStreamCursor,
+    createSessionRefreshController,
+    createSseParser,
+    isSessionOnline,
+    nextRetryState,
+    parseAuthMode,
+    planSelection,
+    sentBearerAuth,
+    streamHttpAction,
+  } from "./lib/stream-core.js";
+  import {
+    formatModel,
+    groupSessions,
+    machineGroupLabel,
+    statusClass,
+  } from "./lib/presentation.js";
+
+  const TOKEN_KEY = "hrdr_hub_token";
+  const POLL_MS = 4000;
+
+  function readStoredToken() {
+    try {
+      return sessionStorage.getItem(TOKEN_KEY) || "";
+    } catch {
+      return "";
+    }
+  }
+
+  let authMode = $state("unknown");
+  let token = $state(readStoredToken());
+  let sessions = $state([]);
+  let selectedHubSessionId = $state(null);
+  let drawerOpen = $state(false);
+  let steerManual = $state(false);
+  let steerChecked = $state(false);
+  let prompt = $state("");
+  let sending = $state(false);
+  let canceling = $state(false);
+  let transcriptItems = $state([]);
+  let showPlaceholder = $state(true);
+  let toastMessage = $state("");
+  let authVisible = $state(false);
+  let authError = $state("");
+  let authTokenInput = $state("");
+  let streamBadgeText = $state("Disconnected");
+  let streamBadgeLive = $state(false);
+  let sessionsLoaded = $state(false);
+
+  let transcriptEl = $state(null);
+  let authTokenInputEl = $state(null);
+  let authRetryBtnEl = $state(null);
+
+  let authModePromise = null;
+  let authModeSeq = 0;
+  let pollTimer = null;
+  let disposed = false;
+  let streamAbort = null;
+  let streamGeneration = 0;
+  let haltedHubSessionId = null;
+  let transcriptNoticeId = null;
+  let itemCounter = 0;
+  let activeAssistantId = null;
+  let activeReasoningId = null;
+  const toolItemByKey = new Map();
+  const streamCursor = { streamEpoch: "", lastSeq: 0, lastEventId: null };
+
+  let selectedSession = $derived(
+    sessions.find((s) => s.hub_session_id === selectedHubSessionId) || null,
+  );
+  let authUi = $derived(authUiState(authMode, Boolean(token)));
+  let isOffline = $derived(!isSessionOnline(selectedSession));
+  let isRunning = $derived(!isOffline && selectedSession?.run_state === "running");
+  let promptDisabled = $derived(!selectedSession || isOffline);
+  let cancelVisible = $derived(Boolean(selectedSession) && isRunning);
+  let sessionGroups = $derived(groupSessions(sessions));
+  let authTitle = $derived(
+    authUi.kind === "tailscale"
+      ? "Tailscale authentication required"
+      : "Sign in to hrdr hub",
+  );
+  let authDescription = $derived(
+    authUi.kind === "bearer"
+      ? "Enter the hub bearer token printed by hrdr hub (or configured via --token or --token-file)."
+      : authUi.kind === "tailscale"
+        ? "This hub uses Tailscale header auth through tailscale serve or a trusted local proxy. Sign in with the allowed Tailscale account; bearer tokens are not used. To switch accounts, sign out through Tailscale."
+        : "Unable to determine this hub's authentication mode. Retry, or check the hub connection.",
+  );
+
+  $effect(() => {
+    if (!steerManual) {
+      steerChecked = isRunning;
+    }
+  });
+
+  function showToast(msg) {
+    toastMessage = msg || "";
+  }
+
+  function closeDrawer() {
+    drawerOpen = false;
+  }
+
+  function openDrawer() {
+    drawerOpen = true;
+  }
+
+  function isNearBottom(node) {
+    if (!node) return true;
+    return node.scrollHeight - node.scrollTop - node.clientHeight < 96;
+  }
+
+  function scrollToBottomIfNeeded(wasNear) {
+    if (!wasNear) return;
+    void tick().then(() => {
+      if (transcriptEl) {
+        transcriptEl.scrollTop = transcriptEl.scrollHeight;
+      }
+    });
+  }
+
+  function addItem(fields) {
+    const item = { id: "item-" + ++itemCounter, ...fields };
+    transcriptItems.push(item);
+    return transcriptItems[transcriptItems.length - 1];
+  }
+
+  function clearTranscriptNotice() {
+    if (transcriptNoticeId) {
+      const index = transcriptItems.findIndex((item) => item.id === transcriptNoticeId);
+      if (index !== -1) {
+        transcriptItems.splice(index, 1);
+      }
+      transcriptNoticeId = null;
+    }
+  }
+
+  function setTranscriptNotice(kind, message) {
+    if (transcriptNoticeId) {
+      const existing = transcriptItems.find((item) => item.id === transcriptNoticeId);
+      if (existing && existing.noticeKind === kind && existing.text === message) {
+        return;
+      }
+    }
+    clearTranscriptNotice();
+    const item = addItem({
+      type: "transcript-notice",
+      noticeKind: kind,
+      text: message,
+    });
+    transcriptNoticeId = item.id;
+  }
+
+  function hideTranscriptNotice() {
+    clearTranscriptNotice();
+  }
+
+  function resetTranscript() {
+    clearTranscriptNotice();
+    transcriptItems = [];
+    showPlaceholder = false;
+    clearStreamCursor(streamCursor);
+    activeAssistantId = null;
+    activeReasoningId = null;
+    toolItemByKey.clear();
+  }
+
+  function browserOffline() {
+    return typeof navigator !== "undefined" && navigator.onLine === false;
+  }
+
+  function getSelectedSession() {
+    return sessions.find((s) => s.hub_session_id === selectedHubSessionId) || null;
+  }
+
+  function setStreamBadge(text, live) {
+    streamBadgeText = text;
+    streamBadgeLive = Boolean(live);
+  }
+
+  function stopStream() {
+    streamGeneration += 1;
+    if (streamAbort) {
+      streamAbort.abort();
+      streamAbort = null;
+    }
+    setStreamBadge("Disconnected", false);
+  }
+
+  function clearStreamHalt() {
+    haltedHubSessionId = null;
+  }
+
+  function haltStream(hubSessionId) {
+    haltedHubSessionId = hubSessionId;
+    stopStream();
+  }
+
+  function applyAuthMode(mode) {
+    authMode = mode === "bearer" || mode === "tailscale" ? mode : "unknown";
+    const ui = authUiState(authMode, Boolean(token));
+    if (ui.clearStoredToken) {
+      token = "";
+      try {
+        sessionStorage.removeItem(TOKEN_KEY);
+      } catch {
+        // Storage can be unavailable in restricted browser contexts.
+      }
+    }
+  }
+
+  async function fetchAuthMode(force) {
+    if (authModePromise && !force) {
+      return authModePromise;
+    }
+    const seq = ++authModeSeq;
+    const run = (async () => {
+      let mode = "unknown";
+      try {
+        const resp = await fetch("/api/auth", { cache: "no-store" });
+        if (resp.ok) {
+          const raw = await resp.text();
+          mode = parseAuthMode(raw) || "unknown";
+        }
+      } catch {
+        mode = "unknown";
+      }
+      if (seq === authModeSeq) {
+        applyAuthMode(mode);
+      }
+      return mode;
+    })();
+    authModePromise = run;
+    run.then(
+      () => {
+        if (authModePromise === run) {
+          authModePromise = null;
+        }
+      },
+      () => {
+        if (authModePromise === run) {
+          authModePromise = null;
+        }
+      },
+    );
+    return run;
+  }
+
+  async function showAuthModal(errorMsg) {
+    authError = errorMsg || "";
+    authVisible = true;
+    await tick();
+    const ui = authUiState(authMode, Boolean(token));
+    if (ui.tokenForm) {
+      authTokenInputEl?.focus();
+    } else {
+      authRetryBtnEl?.focus();
+    }
+  }
+
+  function hideAuthModal() {
+    authVisible = false;
+    authError = "";
+  }
+
+  function authHeaders(extra) {
+    return buildAuthHeaders(authMode, token, extra);
+  }
+
+  async function ensureAuthMode() {
+    if (authMode === "unknown") {
+      await fetchAuthMode();
+    }
+  }
+
+  async function handleUnauthorized(sentBearer) {
+    stopStream();
+    const mode = await fetchAuthMode(true);
+    void showAuthModal(authFailureMessage(mode, token, Boolean(sentBearer)));
+  }
+
+  function discardResponseBody(resp) {
+    try {
+      if (resp && resp.body && typeof resp.body.cancel === "function") {
+        return Promise.resolve(resp.body.cancel()).catch(() => {});
+      }
+    } catch {
+      // Ignore cleanup failures on an already-unusable response body.
+    }
+    return Promise.resolve();
+  }
+
+  async function apiFetch(path, options) {
+    const opts = Object.assign({}, options || {});
+    opts.headers = authHeaders(opts.headers);
+    const sentBearer = sentBearerAuth(authMode, token);
+    const resp = await fetch(path, opts);
+    if (resp.status === 401) {
+      await discardResponseBody(resp);
+      await handleUnauthorized(sentBearer);
+      throw new Error("unauthorized");
+    }
+    return resp;
+  }
+
+  const refreshController = createSessionRefreshController(
+    async () => {
+      const resp = await apiFetch("/api/sessions");
+      if (!resp.ok) {
+        throw new Error("HTTP " + resp.status);
+      }
+      const list = await resp.json();
+      return Array.isArray(list) ? list : [];
+    },
+    (list) => {
+      hideAuthModal();
+      sessionsLoaded = true;
+      sessions = list;
+      syncSelectedSession();
+    },
+    (err) => {
+      if (err.message !== "unauthorized" && !browserOffline()) {
+        showToast("Failed to load sessions: " + err.message);
+      }
+    },
+  );
+
+  async function refreshSessions() {
+    await ensureAuthMode();
+    await refreshController.refresh();
+  }
+
+  async function pollSessions() {
+    if (browserOffline()) {
+      return;
+    }
+    if (authVisible) {
+      return;
+    }
+    await refreshSessions();
+  }
+
+  function sleepAbortable(ms, signal) {
+    return new Promise((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      let timer = null;
+      const onAbort = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+        }
+        resolve();
+      };
+      timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  function renderAskCard(ev) {
+    addItem({
+      type: "ask",
+      requestId: ev.request_id,
+      question: ev.question || "",
+      options: Array.isArray(ev.options) ? ev.options : [],
+      status: "",
+      pending: false,
+    });
+  }
+
+  async function submitAskReply(requestId, optionIdx, chatAboutIt, itemId) {
+    const hubSessionId = selectedHubSessionId;
+    if (!hubSessionId) return;
+    let item = transcriptItems.find((candidate) => candidate.id === itemId);
+    if (item) {
+      item.pending = true;
+      item.status = "Sending reply…";
+    }
+    try {
+      const resp = await apiFetch(
+        "/api/sessions/" + encodeURIComponent(hubSessionId) + "/ask/" + encodeURIComponent(requestId),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ option: optionIdx, chat_about_it: chatAboutIt }),
+        },
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data.error || "HTTP " + resp.status);
+      }
+      item = transcriptItems.find((candidate) => candidate.id === itemId);
+      if (item) {
+        item.status = chatAboutIt
+          ? "Selected: Chat about it"
+          : "Selected option #" + String(optionIdx + 1);
+      }
+      applyAskReplyResult(sessions, hubSessionId, true);
+    } catch (err) {
+      if (err.message !== "unauthorized") {
+        item = transcriptItems.find((candidate) => candidate.id === itemId);
+        if (item) {
+          item.status = "Failed: " + err.message;
+          item.pending = false;
+        }
+      }
+    }
+  }
+
+  function getOrCreateToolCard(id, name) {
+    const key = id || "tool-" + toolItemByKey.size;
+    const existingId = toolItemByKey.get(key);
+    if (existingId) {
+      const existing = transcriptItems.find((item) => item.id === existingId);
+      if (existing) {
+        return existing;
+      }
+    }
+    const item = addItem({
+      type: "tool",
+      name: name || "tool",
+      status: "running",
+      args: null,
+      output: null,
+      result: null,
+    });
+    toolItemByKey.set(key, item.id);
+    return item;
+  }
+
+  function renderHubEvent(ev) {
+    if (!ev || typeof ev !== "object") return;
+    const wasNear = isNearBottom(transcriptEl);
+
+    switch (ev.kind) {
+      case "turn_start": {
+        activeAssistantId = null;
+        activeReasoningId = null;
+        addItem({ type: "turn-divider", text: "Turn started" });
+        const sess = getSelectedSession();
+        if (sess && applySessionEvent(sess, ev)) {
+          refreshController.invalidate();
+          syncSelectedSession();
+        }
+        break;
+      }
+      case "text_delta": {
+        activeReasoningId = null;
+        if (!activeAssistantId) {
+          const item = addItem({ type: "assistant", text: "" });
+          activeAssistantId = item.id;
+        }
+        const item = transcriptItems.find((candidate) => candidate.id === activeAssistantId);
+        if (item) {
+          item.text += String(ev.text || "");
+        }
+        break;
+      }
+      case "reasoning_delta": {
+        activeAssistantId = null;
+        if (!activeReasoningId) {
+          const item = addItem({ type: "reasoning", text: "" });
+          activeReasoningId = item.id;
+        }
+        const item = transcriptItems.find((candidate) => candidate.id === activeReasoningId);
+        if (item) {
+          item.text += String(ev.text || "");
+        }
+        break;
+      }
+      case "tool_start": {
+        activeAssistantId = null;
+        activeReasoningId = null;
+        const entry = getOrCreateToolCard(ev.id, ev.name);
+        if (ev.args) {
+          entry.args = String(ev.args);
+        }
+        break;
+      }
+      case "tool_output": {
+        const entry = getOrCreateToolCard(ev.id, "tool");
+        if (entry.output === null) {
+          entry.output = "";
+        }
+        entry.output += String(ev.chunk || "");
+        break;
+      }
+      case "tool_end": {
+        const entry = getOrCreateToolCard(ev.id, ev.name);
+        if (ev.name) {
+          entry.name = ev.name;
+        }
+        entry.status = ev.ok ? "ok" : "err";
+        if (ev.result) {
+          entry.result = String(ev.result);
+        }
+        break;
+      }
+      case "notice": {
+        activeAssistantId = null;
+        activeReasoningId = null;
+        addItem({ type: "notice", text: String(ev.message || "") });
+        break;
+      }
+      case "status_update": {
+        const sess = getSelectedSession();
+        const changed = sess ? applySessionEvent(sess, ev) : false;
+        refreshController.invalidate();
+        if (changed) {
+          syncSelectedSession();
+        }
+        if (ev.detail) {
+          addItem({
+            type: "notice",
+            text: "Status (" + String(ev.run_state || "") + "): " + String(ev.detail),
+          });
+        }
+        void refreshSessions();
+        break;
+      }
+      case "ask_prompt": {
+        activeAssistantId = null;
+        activeReasoningId = null;
+        const sess = getSelectedSession();
+        if (sess && applySessionEvent(sess, ev)) {
+          refreshController.invalidate();
+          syncSelectedSession();
+        }
+        renderAskCard(ev);
+        break;
+      }
+      case "turn_end": {
+        activeAssistantId = null;
+        activeReasoningId = null;
+        if (ev.error) {
+          addItem({ type: "error", text: "Turn error: " + String(ev.error) });
+        }
+        const sess = getSelectedSession();
+        if (sess && applySessionEvent(sess, ev)) {
+          refreshController.invalidate();
+          syncSelectedSession();
+        }
+        break;
+      }
+      case "usage": {
+        const parts = [
+          "in: " + String(ev.prompt_tokens || 0),
+          "out: " + String(ev.completion_tokens || 0),
+        ];
+        if (typeof ev.cost_usd === "number") {
+          parts.push("turn: $" + ev.cost_usd.toFixed(4));
+        }
+        if (typeof ev.session_cost_usd === "number") {
+          parts.push("session: $" + ev.session_cost_usd.toFixed(4));
+        }
+        addItem({ type: "usage", text: parts.join(" · ") });
+        break;
+      }
+      default:
+        break;
+    }
+
+    scrollToBottomIfNeeded(wasNear);
+  }
+
+  async function readSseStream(body, isCurrent, onData) {
+    const reader = body.getReader();
+    const parser = createSseParser((sse) => {
+      if (!isCurrent()) {
+        return;
+      }
+      if (sse.event === "hrdr-control") {
+        const control = applyStreamControl(sse.data, streamCursor);
+        if (control) {
+          const wasNear = isNearBottom(transcriptEl);
+          addItem({ type: "notice", text: control.message });
+          scrollToBottomIfNeeded(wasNear);
+          if (onData) {
+            onData();
+          }
+        }
+        return;
+      }
+      if (sse.event !== "message") {
+        return;
+      }
+      if (applyStreamEnvelope(sse.data, streamCursor, renderHubEvent, sse.id)) {
+        if (onData) {
+          onData();
+        }
+      }
+    });
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (!isCurrent()) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Reader cancellation is best-effort after an abort.
+          }
+          break;
+        }
+        if (done) {
+          parser.finish();
+          break;
+        }
+        parser.push(value);
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // Reader cancellation is best-effort.
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // The reader may already be released.
+      }
+      try {
+        if (body && typeof body.cancel === "function") {
+          await body.cancel();
+        }
+      } catch {
+        // Stream cancellation is best-effort.
+      }
+    }
+  }
+
+  async function runStreamLoop(hubSessionId, generation, controller) {
+    const isCurrent = () =>
+      generation === streamGeneration &&
+      streamAbort === controller &&
+      !controller.signal.aborted;
+    let retryAttempt = 0;
+
+    try {
+      while (isCurrent()) {
+        setStreamBadge(retryAttempt > 0 ? "Reconnecting…" : "Connecting…", false);
+        let liveStartedAt = 0;
+        let receivedData = false;
+        try {
+          const sentBearer = sentBearerAuth(authMode, token);
+          const resp = await fetch(
+            "/api/sessions/" + encodeURIComponent(hubSessionId) + "/stream",
+            {
+              method: "GET",
+              headers: buildStreamHeaders(
+                authHeaders({ Accept: "text/event-stream" }),
+                streamCursor.lastEventId,
+              ),
+              signal: controller.signal,
+              cache: "no-store",
+            },
+          );
+          if (!isCurrent()) {
+            await discardResponseBody(resp);
+            return;
+          }
+          if (!resp.ok || !resp.body) {
+            await discardResponseBody(resp);
+            const action = streamHttpAction(resp.status);
+            if (action === "unauthorized") {
+              await handleUnauthorized(sentBearer);
+              return;
+            }
+            if (action === "gone") {
+              haltStream(hubSessionId);
+              showToast("Session no longer exists on the hub.");
+              await refreshSessions();
+              return;
+            }
+            if (action === "fatal") {
+              haltStream(hubSessionId);
+              showToast("Stream failed: HTTP " + resp.status);
+              return;
+            }
+            throw new Error("HTTP " + resp.status);
+          }
+          liveStartedAt = Date.now();
+          setStreamBadge("Live", true);
+          await readSseStream(resp.body, isCurrent, () => {
+            receivedData = true;
+          });
+          if (!isCurrent()) {
+            return;
+          }
+          setStreamBadge("Reconnecting…", false);
+        } catch (err) {
+          if (!isCurrent()) {
+            return;
+          }
+          if (err && err.name === "AbortError") {
+            return;
+          }
+          setStreamBadge("Reconnecting…", false);
+        }
+        if (!isCurrent()) {
+          return;
+        }
+        const stable =
+          receivedData ||
+          (liveStartedAt > 0 && Date.now() - liveStartedAt >= STREAM_STABLE_LIVE_MS);
+        const retry = nextRetryState(retryAttempt, stable);
+        retryAttempt = retry.next_attempt;
+        await sleepAbortable(retry.delay_ms, controller.signal);
+      }
+    } finally {
+      if (streamAbort === controller) {
+        streamAbort = null;
+      }
+    }
+  }
+
+  function startStream(hubSessionId) {
+    stopStream();
+    const generation = streamGeneration;
+    const controller = new AbortController();
+    streamAbort = controller;
+    void runStreamLoop(hubSessionId, generation, controller);
+  }
+
+  function syncSelectedSession() {
+    const plan = planSelection(
+      sessions,
+      selectedHubSessionId,
+      Boolean(streamAbort),
+      haltedHubSessionId,
+    );
+    if (plan.changed) {
+      stopStream();
+      clearStreamHalt();
+      selectedHubSessionId = plan.selectedId;
+      steerManual = false;
+      resetTranscript();
+    }
+    if (plan.action === "clear") {
+      stopStream();
+      clearStreamHalt();
+      setStreamBadge("Disconnected", false);
+      selectedHubSessionId = null;
+      resetTranscript();
+      showToast("");
+      setTranscriptNotice("no-session", "No session selected.");
+    } else if (plan.action === "offline") {
+      stopStream();
+      setStreamBadge("Offline", false);
+      setTranscriptNotice(
+        "offline",
+        "Session is offline. The transcript is preserved and the stream will resume when the session reconnects.",
+      );
+    } else if (plan.action === "halted") {
+      stopStream();
+      setStreamBadge("Disconnected", false);
+      setTranscriptNotice(
+        "halted",
+        "Stream stopped after a non-recoverable error. Select the session or refresh to reconnect.",
+      );
+    } else if (plan.action === "start") {
+      hideTranscriptNotice();
+      if (browserOffline()) {
+        stopStream();
+        setStreamBadge("Offline", false);
+        setTranscriptNotice(
+          "offline",
+          "This browser is offline. The transcript is preserved and the stream will resume when the connection returns.",
+        );
+      } else {
+        startStream(plan.selectedId);
+      }
+    } else if (plan.action === "keep") {
+      hideTranscriptNotice();
+    }
+  }
+
+  function selectSession(hubSessionId) {
+    clearStreamHalt();
+    if (selectedHubSessionId === hubSessionId) {
+      syncSelectedSession();
+      return;
+    }
+    stopStream();
+    selectedHubSessionId = hubSessionId;
+    steerManual = false;
+    showToast("");
+    resetTranscript();
+    syncSelectedSession();
+  }
+
+  function handleSelectSession(hubSessionId) {
+    selectSession(hubSessionId);
+    closeDrawer();
+  }
+
+  async function sendPrompt() {
+    const hubSessionId = selectedHubSessionId;
+    const text = prompt.trim();
+    if (!hubSessionId || !text) return;
+    const sess = getSelectedSession();
+    if (!sess || !isSessionOnline(sess)) {
+      showToast("Session is offline; prompt not sent.");
+      return;
+    }
+
+    showToast("");
+    sending = true;
+    const steer = steerChecked;
+
+    try {
+      const resp = await apiFetch(
+        "/api/sessions/" + encodeURIComponent(hubSessionId) + "/prompt",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, steer }),
+        },
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data.error || "HTTP " + resp.status);
+      }
+      prompt = "";
+      const wasNear = isNearBottom(transcriptEl);
+      addItem({ type: "user", text: (steer ? "[steer] " : "") + text });
+      scrollToBottomIfNeeded(wasNear);
+      void refreshSessions();
+    } catch (err) {
+      if (err.message !== "unauthorized") {
+        showToast("Send failed: " + err.message);
+      }
+    } finally {
+      sending = false;
+    }
+  }
+
+  async function cancelTurn() {
+    const hubSessionId = selectedHubSessionId;
+    if (!hubSessionId) return;
+    const sess = getSelectedSession();
+    if (!sess || !isSessionOnline(sess)) {
+      showToast("Session is offline; cancel not sent.");
+      return;
+    }
+    showToast("");
+    canceling = true;
+    try {
+      const resp = await apiFetch(
+        "/api/sessions/" + encodeURIComponent(hubSessionId) + "/cancel",
+        { method: "POST" },
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data.error || "HTTP " + resp.status);
+      }
+      void refreshSessions();
+    } catch (err) {
+      if (err.message !== "unauthorized") {
+        showToast("Cancel failed: " + err.message);
+      }
+    } finally {
+      canceling = false;
+    }
+  }
+
+  function handleComposerSubmit(event) {
+    event.preventDefault();
+    void sendPrompt();
+  }
+
+  function handlePromptKeydown(event) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      void sendPrompt();
+    }
+  }
+
+  function handleRefresh() {
+    clearStreamHalt();
+    void refreshSessions();
+  }
+
+  function handleSignout() {
+    const ui = authUiState(authMode, Boolean(token));
+    if (ui.kind !== "bearer") return;
+    token = "";
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+    } catch {
+      // Storage can be unavailable in restricted browser contexts.
+    }
+    clearStreamHalt();
+    stopStream();
+    selectedHubSessionId = null;
+    sessions = [];
+    sessionsLoaded = true;
+    resetTranscript();
+    void refreshSessions();
+  }
+
+  async function handleAuthRetry() {
+    await fetchAuthMode(true);
+    if (authMode === "bearer") {
+      await showAuthModal("");
+      return;
+    }
+    await refreshSessions();
+  }
+
+  async function handleAuthSubmit(event) {
+    event.preventDefault();
+    if (authMode !== "bearer") return;
+    const tok = authTokenInput.trim();
+    if (!tok) return;
+    token = tok;
+    try {
+      sessionStorage.setItem(TOKEN_KEY, tok);
+    } catch {
+      // Storage can be unavailable in restricted browser contexts.
+    }
+    clearStreamHalt();
+    authTokenInput = "";
+    await refreshSessions();
+    if (selectedHubSessionId && !streamAbort) {
+      startStream(selectedHubSessionId);
+    }
+  }
+
+  function handleOffline() {
+    stopStream();
+    setStreamBadge("Offline", false);
+    setTranscriptNotice(
+      "offline",
+      "This browser is offline. The transcript is preserved and the stream will resume when the connection returns.",
+    );
+  }
+
+  function handleOnline() {
+    void refreshSessions();
+  }
+
+  async function boot() {
+    await fetchAuthMode();
+    if (disposed) return;
+    pollTimer = window.setInterval(() => {
+      void pollSessions();
+    }, POLL_MS);
+    await refreshSessions();
+  }
+
+  onMount(() => {
+    disposed = false;
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker
+        .register("/sw.js", { scope: "/", updateViaCache: "none" })
+        .catch((err) => {
+          console.warn("hrdr hub service worker registration failed", err);
+        });
+    }
+    void boot();
+    return () => {
+      disposed = true;
+      stopStream();
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+  });
+</script>
+
+<svelte:window onoffline={handleOffline} ononline={handleOnline} />
+
+<div class="app">
+  <div
+    id="drawer-backdrop"
+    class={["drawer-backdrop", { open: drawerOpen }]}
+    role="presentation"
+    onclick={closeDrawer}
+  ></div>
+
+  <aside id="sidebar" class={["sidebar", { open: drawerOpen }]} aria-label="Sessions">
+    <div class="sidebar-header">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>hrdr hub</span>
+      </div>
+      <div class="sidebar-actions">
+        <button
+          id="refresh-btn"
+          class="icon-btn"
+          type="button"
+          title="Refresh sessions"
+          onclick={handleRefresh}
+        >Refresh</button>
+        <button
+          id="signout-btn"
+          class="icon-btn"
+          type="button"
+          title="Clear token"
+          hidden={!authUi.signout}
+          onclick={handleSignout}
+        >Sign out</button>
+      </div>
+    </div>
+    <div id="session-list" class="session-list">
+      {#if !sessionsLoaded}
+        <div class="empty-state">Loading sessions…</div>
+      {:else if sessions.length === 0}
+        <div class="empty-state">
+          No sessions connected yet. Run /remote-control on in any hrdr session.
+        </div>
+      {:else}
+        {#each sessionGroups as group (group.key)}
+          <div class="machine-group">
+            <div class="machine-header">
+              <span title={group.title}>{group.label}</span>
+              <span class="machine-badge">{group.sessions.length}</span>
+            </div>
+            {#each group.sessions as sess (sess.hub_session_id)}
+              <button
+                type="button"
+                class={["session-item", { active: sess.hub_session_id === selectedHubSessionId }]}
+                onclick={() => handleSelectSession(sess.hub_session_id)}
+              >
+                <div class="session-row-top">
+                  <span class={"status-dot " + statusClass(sess.run_state)}></span>
+                  <span class="session-name">{sess.session_name || sess.session_id}</span>
+                  <span class="session-state-pill">{sess.run_state}</span>
+                </div>
+                <div class="session-meta">{formatModel(sess)}</div>
+                <div class="session-cwd">{sess.cwd || ""}</div>
+              </button>
+            {/each}
+          </div>
+        {/each}
+      {/if}
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button
+          id="menu-btn"
+          class="menu-btn"
+          type="button"
+          aria-label="Toggle sessions"
+          onclick={openDrawer}
+        >Sessions</button>
+        <div class="active-info">
+          <div class="active-title-row">
+            <span
+              id="active-dot"
+              class={"status-dot " + statusClass(selectedSession?.run_state)}
+              hidden={!selectedSession}
+            ></span>
+            <span
+              id="active-title"
+              class="active-title"
+              title={selectedSession?.node_fingerprint || ""}
+            >{selectedSession
+                ? (selectedSession.session_name || selectedSession.session_id) +
+                  " · " +
+                  machineGroupLabel(selectedSession, sessions)
+                : "Select a session"}</span>
+          </div>
+          <div id="active-sub" class="active-sub">{selectedSession
+              ? formatModel(selectedSession) +
+                " · " +
+                (selectedSession.cwd || "") +
+                " · " +
+                selectedSession.run_state
+              : "No session selected"}</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span id="stream-badge" class={["stream-badge", { live: streamBadgeLive }]}
+          >{streamBadgeText}</span
+        >
+        <button
+          id="cancel-btn"
+          class="btn btn-danger"
+          type="button"
+          hidden={!cancelVisible}
+          disabled={canceling}
+          onclick={cancelTurn}
+        >Cancel</button>
+      </div>
+    </header>
+
+    <section id="transcript" class="transcript" aria-live="polite" bind:this={transcriptEl}>
+      {#if showPlaceholder}
+        <div class="placeholder">
+          <h2>hrdr hub</h2>
+          <p>
+            Select a connected session from the sidebar to stream live turns, send prompts or steers,
+            and answer questions.
+          </p>
+        </div>
+      {/if}
+      {#each transcriptItems as item (item.id)}
+        <TranscriptItem {item} onAskReply={submitAskReply} />
+      {/each}
+    </section>
+
+    <footer class="composer-wrap">
+      <div id="toast" class={["toast", { visible: toastMessage !== "" }]} role="alert">
+        {toastMessage}
+      </div>
+
+      <form id="composer-form" class="composer" onsubmit={handleComposerSubmit}>
+        <textarea
+          id="prompt-input"
+          placeholder="Send a prompt to this session…"
+          disabled={promptDisabled}
+          bind:value={prompt}
+          onkeydown={handlePromptKeydown}
+        ></textarea>
+        <div class="composer-footer">
+          <div class="composer-left">
+            <label class="steer-label">
+              <input
+                id="steer-toggle"
+                type="checkbox"
+                bind:checked={steerChecked}
+                onchange={() => {
+                  steerManual = true;
+                }}
+              />
+              <span>Steer active turn</span>
+            </label>
+            <span class="shortcut-hint">Ctrl/Cmd+Enter to send</span>
+          </div>
+          <div class="composer-right">
+            <button
+              id="send-btn"
+              class="btn btn-primary"
+              type="submit"
+              disabled={promptDisabled || sending}
+            >{steerChecked ? "Steer" : "Send"}</button>
+          </div>
+        </div>
+      </form>
+    </footer>
+  </main>
+</div>
+
+<div
+  id="auth-overlay"
+  class={["auth-overlay", { visible: authVisible }]}
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="auth-title"
+>
+  <form id="auth-form" class="auth-card" onsubmit={handleAuthSubmit}>
+    <h1 id="auth-title">{authTitle}</h1>
+    <p id="auth-description">{authDescription}</p>
+    <div id="auth-token-fields" hidden={!authUi.tokenForm}>
+      <input
+        id="auth-token-input"
+        class="auth-input"
+        type="password"
+        autocomplete="current-password"
+        placeholder="Bearer token"
+        required={authUi.tokenForm}
+        bind:value={authTokenInput}
+        bind:this={authTokenInputEl}
+      />
+    </div>
+    <div id="auth-error" class="auth-error">{authError}</div>
+    <button
+      id="auth-connect-btn"
+      class="btn btn-primary"
+      type="submit"
+      hidden={!authUi.tokenForm}
+    >Connect</button>
+    <button
+      id="auth-retry-btn"
+      class="btn"
+      type="button"
+      hidden={!authUi.retry}
+      onclick={handleAuthRetry}
+      bind:this={authRetryBtnEl}
+    >Retry</button>
+  </form>
+</div>

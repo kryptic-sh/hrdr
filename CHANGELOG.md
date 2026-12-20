@@ -36,6 +36,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Hub PWA migrated to a Svelte 5 + Vite build with embedded assets and
+  real-browser tests.** The frameworkless `crates/hrdr-agent/src/hub/pwa.html`
+  monolith is replaced by a Svelte 5 runes/keyed app under
+  `crates/hrdr-agent/web/hub/` (Vite, `@sveltejs/vite-plugin-svelte`, npm
+  lockfile); its deterministic built shell (hashed `/assets/*` JS/CSS,
+  `index.html`, `manifest.webmanifest`, icons and `sw.js`) is checked in and
+  embedded at compile time by `build.rs`/`server.rs`, preserving the existing
+  auth-mode detection, bearer/Tailscale UX, session grouping, offline
+  selection/cursor preservation, SSE parser/reconnect/gap/reset handling,
+  transcript reset, tool/ask cards, prompt/cancel and toasts. The CSP is strict
+  `'self'` with no inline script/style and hashed assets use immutable caching;
+  `/sw.js` is `hrdr-hub-shell-v2`, precaches the built shell assets, bypasses
+  API/SSE/auth/POST/cross-origin/`/sw.js`, and cleans old caches. Tests moved
+  from Node `vm`/Rust marker scripts to Vitest unit/component suites, Playwright
+  headless-Chromium E2E, and Rust route/header/CSP tests, with a
+  `scripts/check-build.mjs` freshness gate and a `pwa` CI job
+  (`scripts/ci-changes.sh` selects it for `crates/hrdr-agent/web/hub/*`).
 - **Role-aware `session_list`/`session_message` tools.** Unified
   `SessionListTool`/`SessionMessageTool` replace the split TUI main and
   delegated sub-agent tool structs. Writable main agents (TUI, headless

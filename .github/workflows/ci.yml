@@ -59,6 +59,7 @@ jobs:
     outputs:
       rust: ${{ steps.select.outputs.rust }}
       deps: ${{ steps.select.outputs.deps }}
+      pwa: ${{ steps.select.outputs.pwa }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,7 +76,7 @@ jobs:
             bash scripts/ci-changes.sh < "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/selected"
           else
             : > "$RUNNER_TEMP/changed"
-            printf 'rust=true\ndeps=true\n' > "$RUNNER_TEMP/selected"
+            printf 'rust=true\ndeps=true\npwa=true\n' > "$RUNNER_TEMP/selected"
           fi
           cat "$RUNNER_TEMP/selected" >> "$GITHUB_OUTPUT"
           {
@@ -85,6 +86,8 @@ jobs:
               "$(sed -n 's/^rust=//p' "$RUNNER_TEMP/selected")"
             echo '- `deps` (cargo-deny, cargo-audit):' \
               "$(sed -n 's/^deps=//p' "$RUNNER_TEMP/selected")"
+            echo '- `pwa` (build freshness, Vitest, Playwright Chromium E2E):' \
+              "$(sed -n 's/^pwa=//p' "$RUNNER_TEMP/selected")"
             if [ -s "$RUNNER_TEMP/changed" ]; then
               echo
               echo 'Selected from these changed files:'
@@ -229,6 +232,33 @@ jobs:
           --nocapture
         env:
           HRDR_LEAK_GUARD: '1'
+
+  pwa:
+    name: hub PWA (Svelte/Vite build + browser E2E)
+    needs: [changes]
+    if: needs.changes.outputs.pwa == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: crates/hrdr-agent/web/hub
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: crates/hrdr-agent/web/hub/package-lock.json
+      - name: Install PWA dependencies with lockfile
+        run: npm ci
+      - name: Check built PWA assets are fresh
+        run: npm run check:build
+      - name: Run PWA unit and component tests
+        run: npm test
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run PWA browser E2E tests
+        run: npm run test:e2e
 
   smoke:
     name: build + smoke ${{ matrix.os }}
@@ -397,6 +427,7 @@ jobs:
         audit,
         test,
         leak-guard,
+        pwa,
         smoke,
         gui-guidance,
       ]
@@ -636,6 +667,7 @@ jobs:
         audit,
         test,
         leak-guard,
+        pwa,
         smoke,
         gui-guidance,
         build,
@@ -794,7 +826,7 @@ jobs:
   rehearse-release:
     name: Rehearse the release
     if: github.ref == 'refs/heads/main'
-    needs: [fmt, clippy, test, deny]
+    needs: [fmt, clippy, test, deny, pwa]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -924,6 +956,7 @@ jobs:
         audit,
         test,
         leak-guard,
+        pwa,
         smoke,
         gui-guidance,
         build,
@@ -961,6 +994,7 @@ jobs:
         audit,
         test,
         leak-guard,
+        pwa,
         smoke,
         gui-guidance,
         build,

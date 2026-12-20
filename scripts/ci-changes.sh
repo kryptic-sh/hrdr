@@ -3,6 +3,7 @@
 # CI job groups they need, as GitHub step outputs:
 #   rust=true  formatting, lints, unused dependencies, tests and the smoke build
 #   deps=true  the dependency audits (cargo-deny, cargo-audit)
+#   pwa=true   the hub PWA build-freshness, Vitest and Playwright E2E job
 # Every job runs workspace-wide, so the groups follow the kind of file changed,
 # not the crate it lives in. A path no rule names selects the rust group: a new
 # kind of file costs a full test run instead of slipping through untested.
@@ -10,6 +11,7 @@ set -euo pipefail
 
 rust=false
 deps=false
+pwa=false
 while IFS= read -r path || [ -n "$path" ]; do
   [ -n "$path" ] || continue
   case "$path" in
@@ -24,6 +26,14 @@ while IFS= read -r path || [ -n "$path" ]; do
       rust-toolchain | rust-toolchain.toml)
       rust=true
       deps=true
+      pwa=true
+      ;;
+    # The pinned Svelte/Vite hub PWA source, tooling, tests and built assets.
+    # The checked-in dist/ output is embedded by build.rs and covered by the
+    # hub's Rust HTTP/CSP/asset tests, so select rust as well.
+    crates/hrdr-agent/web/hub/*)
+      rust=true
+      pwa=true
       ;;
     *) rust=true ;;
   esac
@@ -31,3 +41,4 @@ done
 
 echo "rust=$rust"
 echo "deps=$deps"
+echo "pwa=$pwa"

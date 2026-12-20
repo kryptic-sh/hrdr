@@ -26,8 +26,8 @@ hub and PWA are consumers of core capabilities, commands and audio abstractions.
   speech model/cache paths should follow these roots.
 - The TUI is `crates/hrdr-tui` (with `crates/hrdr-editor` for the vim/editor
   input path); headless `hrdr run` is in `apps/hrdr/src/main.rs`; the hub
-  server/PWA are `crates/hrdr-agent/src/hub/server.rs` and
-  `crates/hrdr-agent/src/hub/pwa.html`.
+  server/PWA are `crates/hrdr-agent/src/hub/server.rs` and the Svelte 5 app in
+  `crates/hrdr-agent/web/hub/`.
 - The hub wire protocol is v3 (`HUB_PROTOCOL_VERSION`, `HubEvent`, `HubCommand`,
   `HubCapabilities`) and uses serde `deny_unknown_fields`, so adding speech
   capabilities/commands/audio frames is a protocol change (plan 21 Slice 3

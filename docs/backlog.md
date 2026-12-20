@@ -184,16 +184,17 @@ tagged on `d6eedc2`):
 ## Hub PWA and remote-control gaps — 2026-12-20
 
 Implementation order and open decisions are in
-[plan 21](plan/21-hub-tui-parity.md). The PWA framework decision is resolved
-(2026-12-20): migrate to Svelte 5 as plan 21 Slice 1. The items below are the
-still-open gaps and known limitations, with planned slices named where they
-address them; known limitations such as Tailscale sign-out identity are only
-resolved if a slice/policy decision says so (see Slice 13 and Open decisions
-2/7). The plan's open decisions (storage root/bounds, remote auth model, history
-on identity changes, sub-agent control, reasoning stats semantics, attachments,
-PWA offline cache, SSE v4 wire shape, browser E2E dependency, Markdown parser
-choice, headless client scope, Svelte build toolchain/JS dependency set) still
-need the owner's call where noted.
+[plan 21](plan/21-hub-tui-parity.md). The PWA framework and toolchain decisions
+are resolved (2026-12-20) and plan 21 Slice 1 shipped the Svelte 5/Vite PWA with
+embedded built assets, strict CSP, service-worker v2, Vitest unit/component
+tests, Playwright headless-Chromium E2E and the CI `pwa` freshness gate. The
+items below are the still-open gaps and known limitations, with planned slices
+named where they address them; known limitations such as Tailscale sign-out
+identity are only resolved if a slice/policy decision says so (see Slice 13 and
+Open decisions 2/7). The plan's remaining open decisions (storage root/bounds,
+remote auth model, history on identity changes, sub-agent control, reasoning
+stats semantics, attachments, PWA offline cache, SSE v4 wire shape, Markdown
+parser choice, headless client scope) still need the owner's call where noted.
 
 - **Hub PWA message rendering is plain text (no Markdown).** User, assistant and
   reasoning messages render via `textContent` with `white-space: pre-wrap`; the
@@ -245,14 +246,6 @@ need the owner's call where noted.
   not connect to `hrdr hub` (only interactive TUI sessions do); deciding whether
   headless sessions should connect is the remaining open item in
   `docs/plan/20-hub-remote.md`, carried by plan 21 Slice 16.
-- **No real browser/headless DOM E2E for the hub PWA.** Test coverage is Node
-  execution of the stream-core and auth/offline helper harnesses (plain Node
-  stdin), Node `vm` execution of the service worker and the PWA
-  main-script/fake-DOM runtime harness, Rust HTTP route/header tests, and static
-  marker checks. No headless browser drives the DOM, service-worker
-  registration, or offline UI against a running hub; adding Playwright or
-  another browser automation stack needs an explicit new-dependency decision
-  recorded in plan 21 Open decisions.
 - **Session list polling lag and no push list stream.** The PWA polls
   `/api/sessions` every 4 seconds; there is no hub push stream for the session
   list, so additions, metadata changes, and online/offline transitions can lag

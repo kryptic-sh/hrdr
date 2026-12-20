@@ -27,8 +27,10 @@ on the tree before changing code.
    (`server.rs:423-427`); bearer mode can bind `0.0.0.0` with prompts/token in
    cleartext. Tailscale mode trusts `Tailscale-User-Login` from any loopback
    connection and accepts any user unless `--tailscale-user` is set
-   (`server.rs:848-859,1319-1332`; `apps/hrdr/src/hub_cli.rs:102-118`). PWA
-   sends `?token=` in SSE URLs (`pwa.html:1183-1185`). Remote input runs
+   (`server.rs:848-859,1319-1332`; `apps/hrdr/src/hub_cli.rs:102-118`). At audit
+   time the old PWA sent `?token=` in SSE URLs (historical finding; the old
+   monolith was replaced by the Svelte 5 PWA under `crates/hrdr-agent/web/hub/`,
+   which streams with a header-authenticated `fetch` request). Remote input runs
    `submit_input_routed` (`apps/hrdr/src/hub.rs` / TUI), so a bearer token is
    shell-equivalent local control — this must be documented and hardened.
 4. **Approval API reports false success.** `HubCommand::ApprovalReply` is an
@@ -36,8 +38,9 @@ on the tree before changing code.
    `POST /api/sessions/:id/approval/:req` (`server.rs:770-775,1090-1111`) and
    the node reader acks before TUI execution (`client.rs:445-462`), yet
    `HubCapabilities::approvals` defaults false (`protocol.rs:79-87`) and
-   `WaitingApproval` is never emitted. The PWA approval bar
-   (`pwa.html:843-853,1138-1145,1336-1374`) is unreachable/untested. Decide:
+   `WaitingApproval` is never emitted. At audit time the old monolith's PWA
+   approval bar was unreachable/untested (historical finding; that monolith was
+   replaced by the Svelte 5 PWA under `crates/hrdr-agent/web/hub/`). Decide:
    implement real guardrail approval state/modal and emit `WaitingApproval`, or
    remove the dead approval API/bar and route guardrail approvals explicitly
    through the `ask` path.

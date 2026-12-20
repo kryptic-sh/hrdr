@@ -1,0 +1,73 @@
+<script>
+  let { item, onAskReply } = $props();
+</script>
+
+{#if item.type === "turn-divider"}
+  <div class="turn-divider">{item.text}</div>
+{:else if item.type === "assistant"}
+  <div class="msg-assistant">{item.text}</div>
+{:else if item.type === "reasoning"}
+  <details class="reasoning-card">
+    <summary>Reasoning</summary>
+    <pre class="reasoning-body">{item.text}</pre>
+  </details>
+{:else if item.type === "tool"}
+  <div class="tool-card">
+    <div class="tool-head">
+      <span class="tool-name">{item.name || "tool"}</span>
+      <span class={"tool-badge " + item.status}>
+        {item.status === "running" ? "running" : item.status === "ok" ? "ok" : "error"}
+      </span>
+    </div>
+    {#if item.args !== null && item.args !== undefined}
+      <div class="tool-section">
+        <div class="tool-label">Args</div>
+        <pre class="tool-pre">{item.args}</pre>
+      </div>
+    {/if}
+    {#if item.output !== null && item.output !== undefined}
+      <div class="tool-section">
+        <div class="tool-label">Output</div>
+        <pre class="tool-pre">{item.output}</pre>
+      </div>
+    {/if}
+    {#if item.result !== null && item.result !== undefined}
+      <div class="tool-section">
+        <div class="tool-label">Result</div>
+        <pre class="tool-pre">{item.result}</pre>
+      </div>
+    {/if}
+  </div>
+{:else if item.type === "ask"}
+  <div class="interactive-card">
+    <div class="interactive-title">Question</div>
+    <div class="interactive-question">{item.question}</div>
+    <div class="interactive-actions">
+      {#each item.options as optText, idx (idx)}
+        <button
+          type="button"
+          class="btn"
+          disabled={item.pending}
+          onclick={() => onAskReply(item.requestId, idx, false, item.id)}
+        >{String(idx + 1)}. {String(optText)}</button>
+      {/each}
+      <button
+        type="button"
+        class="btn btn-primary"
+        disabled={item.pending}
+        onclick={() => onAskReply(item.requestId, null, true, item.id)}
+      >Chat about it</button>
+    </div>
+    <div class="interactive-status">{item.status}</div>
+  </div>
+{:else if item.type === "usage"}
+  <div class="usage-pill">{item.text}</div>
+{:else if item.type === "user"}
+  <div class="msg-user">{item.text}</div>
+{:else if item.type === "error"}
+  <div class="error-card">{item.text}</div>
+{:else if item.type === "transcript-notice"}
+  <div class="notice-card" data-kind={item.noticeKind}>{item.text}</div>
+{:else if item.type === "notice"}
+  <div class="notice-card">{item.text}</div>
+{/if}

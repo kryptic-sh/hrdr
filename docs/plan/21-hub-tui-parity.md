@@ -1,7 +1,9 @@
 # 21 — Full hub ↔ TUI parity
 
-Status: **planned** — framework decision resolved 2026-12-20 (Svelte 5, Slice
-1); no slices implemented yet.
+Status: **in progress** — framework and build-toolchain decisions resolved
+2026-12-20; Slice 1 (Svelte 5/Vite PWA migration, embedded build, service
+worker, Vitest and Playwright E2E, CI freshness gate) implemented 2026-12-20.
+Remaining slices planned.
 
 `docs/plan/20-hub-remote.md` made `hrdr hub` deployable: collision-free
 `hub_session_id` identities, fail-closed node allowlists, hardened HTTP auth, a
@@ -45,12 +47,17 @@ prologue `hrdr-hub-v3`, command domain `hrdr-hub-command-v3`):
   notices and similar — is not persisted:
   `autosave_writes_the_state_and_it_loads_back_identically` pins that
   `Header`/`Stats`/`Notice` chrome does not round-trip from the JSONL.
-- The PWA is one frameworkless `crates/hrdr-agent/src/hub/pwa.html` with inline
-  CSS/JS, embedded via `include_str!` beside `sw.js` in
-  `crates/hrdr-agent/src/hub/server.rs`. It renders messages as plain text,
-  polls `/api/sessions`, caps `.reasoning-body` with an inner scrollbar, handles
-  `tool_start`/`tool_output`/`tool_end` in its script yet tool cards are missing
-  in the live UI, and has Node `vm`/fake-DOM tests plus Rust marker tests.
+- The hub PWA is a Svelte 5 app built with Vite and npm under
+  `crates/hrdr-agent/web/hub/` (Slice 1, 2026-12-20); the checked-in built
+  static shell (`dist/index.html`, hashed `dist/assets/*`, `dist/sw.js`,
+  manifest and icons) is embedded at compile time by
+  `crates/hrdr-agent/src/hub/server.rs` through `build.rs`/
+  `include_str!`/`include_bytes!`. It renders messages as plain text (Markdown
+  is Slice 2), polls `/api/sessions`, caps `.reasoning-body` with an inner
+  scrollbar, handles `tool_start`/`tool_output`/`tool_end` in its Svelte
+  components yet tool cards are still missing in the live UI (Slice 11), and is
+  covered by Vitest unit/component tests, Playwright headless Chromium E2E, and
+  Rust HTTP route/header/CSP tests.
 - TUI `EntryId` is process-local and not serialized; `transcript_log::Record`
   also carries no entry ids. Stable ids for backfill/dedupe therefore have to be
   added, not assumed.
@@ -62,62 +69,66 @@ without the owner’s call.
 
 ## Slice order
 
-### Slice 1 — Svelte 5 PWA migration, build/embed, service worker, CI freshness and Node tests
+### Slice 1 — Svelte 5 PWA migration, build/embed, service worker, CI freshness, Vitest and Playwright E2E
+
+**Status:** implemented 2026-12-20 (see decisions below; `pwa.html` and the old
+hand-written embedded shell/assets are removed).
 
 **Decision (2026-12-20):** migrate the hub PWA to **Svelte 5** first, before
 building parity on it. No CDN and no runtime filesystem dependency: the built
 static shell is embedded and served by the hub like `HUB_PWA_HTML`,
 `HUB_WEBMANIFEST_JSON`, `HUB_SW_JS` and the icons are today.
 
-- Move PWA source and its toolchain into a dedicated directory inside
-  `crates/hrdr-agent` (for example `web/hub/`), with the built static output
-  checked in and embedded with `include_str!`/`include_bytes!` (stable asset
-  names, or a generated embedded asset manifest, so the server never reads the
-  build directory at runtime). Keep `manifest.webmanifest` and icons served at
-  their existing paths.
-- Use Svelte 5 (runes/keyed components) with a pinned build toolchain and
-  lockfile. Add a `package.json`, build script and test script owned by the
-  crate; do not add a root-level JS project. The Svelte 5 framework direction is
-  approved (2026-12-20); the exact build toolchain dependency set (for example
-  Vite plus `@sveltejs/vite-plugin-svelte` and its transitive JS packages) is a
-  new-dependency decision for the owner (Open decision 12).
-- Update CSP so the compiled app runs from `'self'` assets: remove the need for
-  inline script/style (or allow only what the build actually needs), keep zero
-  external origins, and add routes for the built JS/CSS assets. Ensure assets
-  are cacheable/immutable where named by hash and HTML/`sw.js` are revalidated.
+- Move PWA source, tests and toolchain into `crates/hrdr-agent/web/hub/`: `src/`
+  Svelte 5 runes/keyed components, `public/` manifest and icons, `tests/`
+  Vitest/Playwright suites, and checked-in deterministic `dist/` build output.
+  `scripts/build.mjs` runs Vite and generates `dist/sw.js`; `build.rs` emits an
+  embedded asset table (`HUB_PWA_ASSETS`) and the server includes every built
+  file with `include_str!`/`include_bytes!`, so nothing is read from the build
+  directory at runtime. `manifest.webmanifest`, `icon-192.png`, `icon-512.png`,
+  `/`, `/index.html`, `/sw.js` and built `/assets/*` keep their served paths.
+- Use Svelte 5 (runes/keyed components) with pinned dependencies and lockfile:
+  `svelte` 5.62.0, `vite` 8.4.4, `@sveltejs/vite-plugin-svelte` 7.3.3, npm with
+  `package-lock.json`; test tooling is `vitest` 5.1.2, `@testing-library/svelte`
+  5.4.2, `@testing-library/jest-dom` 8.0.0, `jsdom` 28.0.0 and
+  `@playwright/test` 1.66.1. The crate owns the JS project; there is no
+  root-level JS project.
+- Update CSP so the compiled app runs from `'self'` assets: no inline
+  script/style and zero external origins (`script-src 'self'`,
+  `style-src 'self'`, etc.). Built hashed JS/CSS under `/assets/*` are served
+  with `Cache-Control: public, max-age=31536000, immutable`; HTML/`sw.js`
+  revalidate with `no-cache`; manifest/icons stay `no-cache`.
 - Port the full current PWA behaviour unchanged: auth mode detection and
   bearer/Tailscale UX, session list/grouping, offline selection/cursor
   preservation, SSE fetch parser and reconnect/gap/reset handling, transcript
   clearing/reset, ask cards/replies, prompt/cancel, toasts, static-shell service
-  worker registration. No feature regression is part of this slice.
-- Update `sw.js` to precache the versioned built shell, bump the cache name,
-  keep API/SSE/auth/POST/cross-origin traffic unhandled, and clean old caches.
-- Migrate the Node test harness: extract pure logic (auth/offline/stream-core
-  parser and event reducer) into ES modules imported by `node:test` tests;
-  keep/expand fake-DOM or `vm` runtime tests for the built app and service
-  worker (`node --test` under the PWA directory or a Rust test invoking it).
-  Preserve the existing auth, offline, stream-halt, service-worker and
-  main-script coverage; tests must exercise the Svelte build, not the deleted
-  hand-written script.
-- Add a CI gate that fails when built assets are stale or missing: install with
-  the lockfile, build, and check the committed output is unchanged
-  (deterministic build; `git diff --exit-code` or a checksum check), and run the
-  Node tests. Wire the job/group into CI and the change classifier.
-- Tests: all existing PWA Node/Rust assertions migrated and green; exercise the
-  freshness script against a temporary copy/fixture (mutate the copy, not the
-  checked-in assets) so tests prove stale/missing/mutated built assets are
-  rejected without changing tracked files or leaving the worktree dirty; HTTP
-  route tests for HTML/assets/`sw.js` headers and CSP; service-worker cache-list
-  test.
+  worker registration. Pure auth/offline/selection/SSE parser and event reducer
+  logic lives in importable ES modules (`src/lib/stream-core.js`,
+  `src/lib/presentation.js`); no feature regression is part of this slice.
+- Update `sw.js` to precache the versioned built shell (including hashed built
+  JS/CSS), bump the cache name to `hrdr-hub-shell-v2`, keep
+  API/SSE/auth/POST/cross-origin traffic and `/sw.js` unhandled, and clean old
+  `hrdr-hub-shell-*` caches.
+- Migrate the test harness from Node `vm`/fake-DOM scripts and Rust marker
+  checks: Vitest covers the pure stream core, generated service worker and
+  Svelte component runtime; Playwright drives the real built app in headless
+  Chromium; Rust tests cover HTTP routes, headers, CSP, embedded assets and the
+  service-worker precache list.
+- Add a CI gate that fails when built assets are stale or missing:
+  `scripts/check-build.mjs` builds deterministically into a temporary directory,
+  compares it with checked-in `dist/` (mutation/missing/extra rejection covered
+  in `tests/freshness.test.js` against temporary copies) and runs in the `pwa`
+  CI job after `npm ci`. `scripts/ci-changes.sh` selects the `pwa` group for
+  `crates/hrdr-agent/web/hub/*` and shared workflow/toolchain changes.
 
-**Done when** the embedded PWA is a Svelte 5 build with no CDN, the existing PWA
-features behave the same, built assets are embedded and checked in, the CI
-freshness + Node test gate runs and can fail, and no `pwa.html` monolith script
-remains.
+**Done (2026-12-20):** the embedded PWA is a Svelte 5/Vite build with no CDN,
+the existing PWA features behave the same, built assets are embedded and checked
+in, the CI freshness + Vitest + Playwright E2E gate runs and can fail, Rust
+route/header/CSP/SW tests pass, and no `pwa.html` monolith script remains.
 
-**Open decision:** build toolchain JS dependency set (Open decision 12) and the
-browser E2E dependency (Open decision 9); the framework direction itself is
-decided.
+**Decisions resolved:** Open decision 9 (Playwright headless Chromium for
+real-browser E2E) and Open decision 12 (Vite + Svelte 5 + npm lockfile) are
+recorded below; the framework direction itself was already decided.
 
 ### Slice 2 — Markdown rendering parity and streaming performance baseline
 
@@ -129,9 +140,9 @@ inline and fenced code, tables and blockquotes, with HTML sanitization.
 - Use an ecosystem Markdown parser plus sanitizer bundled into the PWA (for
   example `markdown-it` or `marked` with `DOMPurify`); do **not** hand-roll a
   parser. The owner requires an ecosystem parser + sanitizer, but the exact
-  package choice and versions remain an owner decision (Open decision 10), and
-  the build toolchain JS dependency set is Open decision 12; neither is settled
-  by the approved Svelte 5 direction and both need approval per AGENTS.md before
+  package choice and versions remain an owner decision (Open decision 10). The
+  Svelte 5/Vite/npm toolchain was settled in Slice 1 (Open decision 12); the
+  Markdown parser/sanitizer package still needs approval per AGENTS.md before
   landing. Enable the GFM tables/strikethrough subset the TUI renders, handle
   links safely (scheme filtering through the sanitizer, no raw HTML/script
   execution, safe external-link attributes), and keep fenced code blocks
@@ -635,13 +646,15 @@ decisions).
 - Tests: Node/fake-DOM tests for send/queue/cancel/ask/rejection/confirmation,
   live state transitions from pushed events, multiline/keyboard handling,
   offline/unauthorized states, and composer not duplicating/retrying a command.
-  Manual or browser-test coverage follows the browser E2E decision.
+  Real-browser Playwright E2E coverage uses the headless Chromium gate chosen in
+  Open decision 9 (`tests/e2e/` and the `pwa` CI job).
 
 **Done when** the PWA composer/actions match the remote TUI surface, reflect
 live state without polling lag, and have covering tests.
 
-**Open decision:** browser E2E dependency (Open decision 9) determines whether
-real-browser coverage is required for this slice.
+**Resolved:** browser E2E dependency (Open decision 9, 2026-12-20) —
+real-browser Playwright headless-Chromium coverage is required for this slice
+via the existing `pwa` CI job.
 
 ### Slice 15 — Attachments/images decision and implementation
 
@@ -696,10 +709,10 @@ closed either by shipped implementation or by documented, tested scope.
   documentation and versioning notes in README/docs, hub deployment docs for
   `--state-dir`/TUI/remote commands, error/usage messages, metrics, bounded
   memory/disk cleanup, and any skip/deferred findings).
-- Enforce the browser E2E decision: either add the approved headless-browser
-  gate covering real DOM/service-worker/offline flows against a running hub, or
-  document the Node/fake-DOM + Rust integration coverage and its gaps honestly
-  in the backlog.
+- Extend the approved Playwright headless-browser E2E gate (Open decision 9,
+  wired in Slice 1) to cover real DOM/service-worker/offline flows against a
+  running hub; keep the Node/fake-DOM + Rust integration coverage and state any
+  remaining gap honestly in the backlog.
 - Verify the full gate on every slice, perform the final review, update the plan
   index (close this plan when done, delete shipped phase detail from
   `docs/plan/` per convention, keep only binding constraints/decisions in the
@@ -791,12 +804,14 @@ trade-off so the owner can answer without re-deriving the research.
    whether session-list/state updates ride a hub-wide SSE stream or separate
    lists stream, and how online/offline transitions are signalled to open
    streams. Trade-off: consistency and bandwidth vs protocol/reducer simplicity.
-9. **Browser E2E testing dependency (Slice 1/17).** Options: add Playwright (or
-   another headless browser automation stack) with pinned browser install and CI
-   time/size, to drive real DOM/service-worker/offline flows; or keep Node
-   `vm`/fake-DOM tests plus Rust hub/TUI integration/SSE tests and state the
-   DOM/service-worker coverage gap in the backlog. Adding a browser stack is an
-   explicit new-dependency decision; if declined, do not claim real browser E2E.
+9. **Browser E2E testing dependency (Slice 1/17) — resolved 2026-12-20.** Owner
+   approved Playwright: `@playwright/test` 1.66.1 headless Chromium is installed
+   in the `pwa` CI job and drives the real built Svelte app in
+   `crates/hrdr-agent/web/hub/tests/e2e/` (auth, stream rendering, offline
+   cursor/resume, service-worker precache and basic UI), alongside Vitest
+   5.1.2 + `@testing-library/svelte`/`jsdom` for unit/component tests. No Node
+   `vm`/fake-DOM-only coverage remains (service-worker tests use `node:vm`
+   inside Vitest), and CI pays one Chromium download per PWA job run.
 10. **Markdown parser/sanitizer choice and streaming policy (Slice 2).**
     Options: `markdown-it` (plugin/extensible, GFM tables, larger) or `marked`
     (small/fast, GFM) with `DOMPurify` for sanitization; choose the exact
@@ -808,13 +823,16 @@ trade-off so the owner can answer without re-deriving the research.
     no remote control); or full headless hub client with non-interactive prompt/
     cancel/ask/slash/`!` semantics. Trade-off: parity/visibility vs headless
     UX/security and lifecycle complexity.
-12. **Svelte build toolchain and JS dependency set (Slice 1).** The Svelte 5
-    framework direction is approved, but the exact toolchain and lockfile
-    packages (for example Vite plus `@sveltejs/vite-plugin-svelte` and their
-    transitive dependencies, npm vs another Node package manager) are a new
-    dependency set requiring owner approval per AGENTS.md. Trade-off: build
-    speed/ecosystem fit vs dependency footprint and supply-chain review;
-    Markdown parser/sanitizer packages are separately Open decision 10.
+12. **Svelte build toolchain and JS dependency set (Slice 1) — resolved
+    2026-12-20.** Owner approved **Vite + Svelte 5 + npm** with a committed
+    `package-lock.json`: `svelte` 5.62.0, `vite` 8.4.4,
+    `@sveltejs/vite-plugin-svelte` 7.3.3, `vitest` 5.1.2,
+    `@testing-library/svelte` 5.4.2, `@testing-library/jest-dom` 8.0.0, `jsdom`
+    28.0.0 and `@playwright/test` 1.66.1, owned by `crates/hrdr-agent/web/hub/`.
+    The build emits checked-in deterministic `dist/` assets embedded at compile
+    time; the `pwa` CI job runs `npm ci`, `npm run check:build`, Vitest and
+    Playwright. Markdown parser/sanitizer packages remain separately Open
+    decision 10.
 
 ## Considered and deferred
 

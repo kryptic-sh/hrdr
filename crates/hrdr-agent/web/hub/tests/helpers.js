@@ -1,0 +1,125 @@
+import { vi } from "vitest";
+
+export const E1 = "0123456789abcdef0123456789abcdef";
+export const E2 = "fedcba9876543210fedcba9876543210";
+
+export function makeSession(overrides = {}) {
+  return {
+    hub_session_id: "hs_a",
+    session_id: "sess-a",
+    session_name: "session a",
+    machine: "machine-a",
+    node_fingerprint: "sha256:" + "a".repeat(64),
+    connected: true,
+    run_state: "idle",
+    provider: "provider",
+    model: "model",
+    cwd: "/tmp",
+    ...overrides,
+  };
+}
+
+export function jsonResponse(data, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => data,
+    text: async () => JSON.stringify(data),
+    body: null,
+  };
+}
+
+export function authResponse(mode) {
+  return {
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ mode }),
+    json: async () => ({ mode }),
+    body: null,
+  };
+}
+
+export function errorResponse(status) {
+  return {
+    ok: false,
+    status,
+    json: async () => ({ error: "error " + status }),
+    text: async () => "error " + status,
+    body: null,
+  };
+}
+
+export function hangingStreamResponse() {
+  return {
+    ok: true,
+    status: 200,
+    headers: {},
+    body: {
+      getReader() {
+        return {
+          read: () => new Promise(() => {}),
+          cancel: async () => {},
+          releaseLock() {},
+        };
+      },
+      cancel: async () => {},
+    },
+  };
+}
+
+export function sseFrame(seq, kind, fields = {}, epoch = E1) {
+  return (
+    "data: " +
+    JSON.stringify({
+      seq,
+      stream_epoch: epoch,
+      ts: 1,
+      session_id: "sess-a",
+      event: { kind, ...fields },
+      truncated: false,
+    }) +
+    "\n\n"
+  );
+}
+
+export function controlFrame(payload) {
+  const event = typeof payload === "string" ? payload : JSON.stringify(payload);
+  return "event: hrdr-control\ndata: " + event + "\n\n";
+}
+
+export function sseResponse(chunks) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return {
+    ok: true,
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+    body: stream,
+  };
+}
+
+export function installFetch(handler) {
+  const fetchMock = vi.fn(async (input, init = {}) => handler(String(input), init));
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+export function capturePollTimer() {
+  let pollFn = null;
+  vi.spyOn(window, "setInterval").mockImplementation((fn) => {
+    pollFn = fn;
+    return 1;
+  });
+  return {
+    get pollFn() {
+      return pollFn;
+    },
+  };
+}

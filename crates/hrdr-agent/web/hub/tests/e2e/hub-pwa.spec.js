@@ -1,0 +1,399 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+
+const HUB_DIR = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
+const DIST_DIR = path.join(HUB_DIR, "dist");
+const E1 = "0123456789abcdef0123456789abcdef";
+
+function makeSession(overrides = {}) {
+  return {
+    hub_session_id: "hs_a",
+    session_id: "sess-a",
+    session_name: "alpha",
+    machine: "box",
+    node_fingerprint: "sha256:" + "a".repeat(64),
+    connected: true,
+    run_state: "idle",
+    provider: "provider",
+    model: "model",
+    cwd: "/tmp",
+    ...overrides,
+  };
+}
+
+function sseFrame(seq, kind, fields = {}, epoch = E1) {
+  return (
+    "data: " +
+    JSON.stringify({
+      seq,
+      stream_epoch: epoch,
+      ts: 1,
+      session_id: "sess-a",
+      event: { kind, ...fields },
+      truncated: false,
+    }) +
+    "\n\n"
+  );
+}
+
+function controlFrame(payload) {
+  return "event: hrdr-control\ndata: " + JSON.stringify(payload) + "\n\n";
+}
+
+function builtShellPaths() {
+  const entries = fs.readdirSync(DIST_DIR, { recursive: true });
+  const assets = entries
+    .map((entry) => String(entry).split(path.sep).join("/"))
+    .filter((entry) => entry.startsWith("assets/"))
+    .map((entry) => "/" + entry)
+    .sort();
+  return ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", ...assets];
+}
+
+async function respondJson(route, data, status = 200) {
+  await route.fulfill({
+    status,
+    contentType: "application/json",
+    headers: { "Cache-Control": "no-store" },
+    body: JSON.stringify(data),
+  });
+}
+
+test("renders live transcript, tool cards, ask replies, prompts and cancel", async ({ page }) => {
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") pageErrors.push(msg.text());
+  });
+
+  let askReplied = false;
+  let streamCalls = 0;
+  const posts = { ask: [], prompt: [], cancel: [] };
+  const frames = [
+    controlFrame({
+      type: "gap",
+      stream_epoch: E1,
+      from_seq: 5,
+      to_seq: 9,
+      oldest_seq: 10,
+      latest_seq: 12,
+    }),
+    sseFrame(1, "turn_start"),
+    sseFrame(2, "reasoning_delta", { text: "think it through" }),
+    sseFrame(3, "text_delta", { text: "Hello " }),
+    sseFrame(4, "text_delta", { text: "E2E" }),
+    sseFrame(5, "tool_start", { id: "t1", name: "read", args: '{"path":"README.md"}' }),
+    sseFrame(6, "tool_output", { id: "t1", chunk: "line one\n" }),
+    sseFrame(7, "tool_output", { id: "t1", chunk: "line two" }),
+    sseFrame(8, "tool_end", { id: "t1", name: "read", ok: true, result: "file body" }),
+    sseFrame(9, "notice", { message: "heads up" }),
+    sseFrame(10, "ask_prompt", {
+      request_id: "req1",
+      question: "Pick one",
+      options: ["A", "B"],
+    }),
+    sseFrame(11, "usage", {
+      prompt_tokens: 10,
+      completion_tokens: 5,
+      cost_usd: 0.01234,
+      session_cost_usd: 0.5,
+    }),
+  ];
+  const streamRequestHeaders = [];
+
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") {
+      return respondJson(route, { mode: "bearer" });
+    }
+    if (pathname === "/api/sessions") {
+      return respondJson(route, [
+        makeSession({ run_state: askReplied ? "running" : "idle" }),
+      ]);
+    }
+    if (pathname === "/api/sessions/hs_a/stream") {
+      streamCalls += 1;
+      streamRequestHeaders.push(request.headers());
+      if (streamCalls === 1) {
+        return route.fulfill({
+          status: 200,
+          headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+          body: frames.join(""),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: "",
+      });
+    }
+    if (pathname === "/api/sessions/hs_a/ask/req1") {
+      posts.ask.push(request.postDataJSON());
+      askReplied = true;
+      return respondJson(route, { ok: true });
+    }
+    if (pathname === "/api/sessions/hs_a/prompt") {
+      posts.prompt.push(request.postDataJSON());
+      return respondJson(route, { ok: true });
+    }
+    if (pathname === "/api/sessions/hs_a/cancel") {
+      posts.cancel.push({ method: request.method() });
+      return respondJson(route, { ok: true });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.getByText("Hello E2E")).toBeVisible();
+  await expect(page.locator(".reasoning-body")).toHaveText("think it through");
+  await expect(page.getByText("missed 5 events")).toBeVisible();
+  await expect(page.locator(".tool-card")).toContainText("read");
+  await expect(page.locator(".tool-card")).toContainText('{"path":"README.md"}');
+  await expect(page.locator(".tool-card")).toContainText("line one");
+  await expect(page.locator(".tool-card")).toContainText("line two");
+  await expect(page.locator(".tool-card")).toContainText("file body");
+  await expect(page.locator(".tool-badge")).toHaveText("ok");
+  await expect(page.getByText("heads up")).toBeVisible();
+  await expect(page.getByText("in: 10 · out: 5 · turn: $0.0123 · session: $0.5000")).toBeVisible();
+  await expect(page.locator("#active-title")).toContainText("alpha · box");
+
+  await page.getByRole("button", { name: "1. A" }).click();
+  await expect(page.locator(".interactive-status")).toHaveText("Selected option #1");
+  expect(posts.ask).toEqual([{ option: 0, chat_about_it: false }]);
+  await expect(page.locator("#cancel-btn")).toBeVisible();
+  await expect(page.locator("#steer-toggle")).toBeChecked();
+
+  await page.locator("#prompt-input").fill("follow up");
+  await page.getByRole("button", { name: "Steer" }).click();
+  await expect(page.getByText("[steer] follow up")).toBeVisible();
+  expect(posts.prompt).toEqual([{ text: "follow up", steer: true }]);
+  await expect(page.locator("#prompt-input")).toHaveValue("");
+
+  await page.locator("#cancel-btn").click();
+  await expect.poll(() => posts.cancel.length).toBe(1);
+  expect(posts.cancel).toEqual([{ method: "POST" }]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("preserves the transcript across offline and resumes the stream with Last-Event-ID", async ({
+  page,
+}) => {
+  let streamCalls = 0;
+  const streamHeaders = [];
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") return respondJson(route, [makeSession()]);
+    if (pathname === "/api/sessions/hs_a/stream") {
+      streamCalls += 1;
+      streamHeaders.push(request.headers());
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body:
+          streamCalls === 1
+            ? sseFrame(1, "text_delta", { text: "kept while offline" })
+            : "",
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.getByText("kept while offline")).toBeVisible();
+  expect(streamHeaders[0]["last-event-id"]).toBeUndefined();
+
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await expect(page.locator("#stream-badge")).toHaveText("Offline");
+  await expect(page.locator('[data-kind="offline"]')).toHaveText(
+    "This browser is offline. The transcript is preserved and the stream will resume when the connection returns.",
+  );
+  await expect(page.getByText("kept while offline")).toBeVisible();
+
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(() => streamCalls).toBeGreaterThanOrEqual(2);
+  expect(streamHeaders[1]["last-event-id"]).toBe(E1 + ":1");
+  await expect(page.getByText("kept while offline")).toBeVisible();
+  await expect(page.locator('[data-kind="offline"]')).toHaveCount(0);
+});
+
+test("shows Tailscale retry UX and clears a stored bearer token", async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem("hrdr_hub_token", "stale-token");
+  });
+  let authCalls = 0;
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") {
+      authCalls += 1;
+      return respondJson(route, { mode: "tailscale" });
+    }
+    if (pathname === "/api/sessions") return respondJson(route, { error: "unauthorized" }, 401);
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.locator("#auth-overlay")).toHaveClass(/visible/);
+  await expect(page.locator("#auth-title")).toHaveText("Tailscale authentication required");
+  const description = await page.locator("#auth-description").textContent();
+  for (const copy of [
+    "tailscale serve or a trusted local proxy",
+    "allowed Tailscale account",
+    "bearer tokens are not used",
+    "sign out through Tailscale",
+  ]) {
+    expect(description).toContain(copy);
+  }
+  await expect(page.locator("#auth-token-fields")).toBeHidden();
+  await expect(page.locator("#auth-connect-btn")).toBeHidden();
+  await expect(page.locator("#auth-retry-btn")).toBeVisible();
+  await expect(page.locator("#signout-btn")).toBeHidden();
+  await expect(page.locator("#auth-error")).toHaveText(
+    "Tailscale authentication failed. Sign in with the allowed account and retry.",
+  );
+  expect(await page.evaluate(() => sessionStorage.getItem("hrdr_hub_token"))).toBeNull();
+
+  const before = authCalls;
+  await page.locator("#auth-retry-btn").click();
+  await expect.poll(() => authCalls).toBeGreaterThan(before);
+  await expect(page.locator("#auth-overlay")).toHaveClass(/visible/);
+});
+
+test("bearer token sign-in unlocks sessions and sign-out clears local state", async ({ page }) => {
+  const sessionRequests = [];
+  let streamAuthHeader = null;
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") {
+      sessionRequests.push(request.headers());
+      if (request.headers().authorization !== "Bearer good-token") {
+        return respondJson(route, { error: "unauthorized" }, 401);
+      }
+      return respondJson(route, [makeSession()]);
+    }
+    if (pathname === "/api/sessions/hs_a/stream") {
+      streamAuthHeader = request.headers().authorization;
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: "",
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.locator("#auth-overlay")).toHaveClass(/visible/);
+  await expect(page.locator("#auth-title")).toHaveText("Sign in to hrdr hub");
+  await expect(page.locator("#auth-error")).toHaveText("");
+  await expect(page.locator("#auth-token-fields")).toBeVisible();
+  await expect(page.locator("#auth-connect-btn")).toBeVisible();
+  await expect(page.locator("#auth-retry-btn")).toBeHidden();
+  expect(sessionRequests[0].authorization).toBeUndefined();
+
+  await page.locator("#auth-token-input").fill("good-token");
+  await page.locator("#auth-connect-btn").click();
+  await expect(page.locator(".session-name", { hasText: "alpha" })).toBeVisible();
+  await expect(page.locator("#auth-overlay")).not.toHaveClass(/visible/);
+  await expect(page.locator("#signout-btn")).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem("hrdr_hub_token"))).toBe("good-token");
+  await expect.poll(() => streamAuthHeader).toBe("Bearer good-token");
+
+  await page.locator("#signout-btn").click();
+  await expect(page.locator("#auth-overlay")).toHaveClass(/visible/);
+  await expect(page.locator("#auth-error")).toHaveText("");
+  await expect(page.locator("#auth-token-fields")).toBeVisible();
+  await expect(page.locator("#signout-btn")).toBeHidden();
+  await expect(page.getByText("No sessions connected yet. Run /remote-control on in any hrdr session.")).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem("hrdr_hub_token"))).toBeNull();
+});
+
+test("registers the versioned service worker, precaches the built shell and serves offline", async ({
+  page,
+  context,
+}) => {
+  await page.addInitScript(() => {
+    window.__swRegisterCalls = [];
+    const proto = ServiceWorkerContainer.prototype;
+    const original = proto.register;
+    proto.register = function register(url, options) {
+      window.__swRegisterCalls.push([url, options]);
+      return original.call(this, url, options);
+    };
+  });
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") return respondJson(route, []);
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect
+    .poll(() => page.evaluate(() => window.__swRegisterCalls.length))
+    .toBeGreaterThanOrEqual(1);
+  expect(await page.evaluate(() => window.__swRegisterCalls)).toEqual([
+    ["/sw.js", { scope: "/", updateViaCache: "none" }],
+  ]);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    for (let i = 0; i < 100 && !navigator.serviceWorker.controller; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
+  expect(await page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true);
+
+  const cacheState = await page.evaluate(async () => {
+    const keys = await caches.keys();
+    const cache = await caches.open("hrdr-hub-shell-v2");
+    const requests = await cache.keys();
+    return {
+      keys,
+      urls: requests.map((request) => new URL(request.url).pathname).sort(),
+    };
+  });
+  const expectedPaths = builtShellPaths();
+  expect(expectedPaths.some((entry) => entry.startsWith("/assets/"))).toBe(true);
+  expect(cacheState.keys).toContain("hrdr-hub-shell-v2");
+  expect(cacheState.keys).not.toContain("hrdr-hub-shell-v1");
+  expect(cacheState.urls).toEqual([...expectedPaths].sort());
+  expect(cacheState.urls).not.toContain("/sw.js");
+  expect(cacheState.urls.some((entry) => entry.startsWith("/api/"))).toBe(false);
+
+  await page.unroute("**/api/**");
+  await context.setOffline(true);
+  const offlineResults = await page.evaluate(async () => {
+    const manifest = await fetch("/manifest.webmanifest");
+    const cssPath = performance
+      .getEntriesByType("resource")
+      .map((entry) => new URL(entry.name).pathname)
+      .find((entry) => entry.startsWith("/assets/") && entry.endsWith(".css"));
+    const css = await fetch(cssPath);
+    let apiResult;
+    try {
+      await fetch("/api/auth");
+      apiResult = "ok";
+    } catch {
+      apiResult = "failed";
+    }
+    return {
+      manifestOk: manifest.ok,
+      manifestBody: await manifest.text(),
+      cssOk: css.ok,
+      cssBody: await css.text(),
+      apiResult,
+    };
+  });
+  expect(offlineResults.manifestOk).toBe(true);
+  expect(offlineResults.manifestBody).toContain("hrdr hub");
+  expect(offlineResults.cssOk).toBe(true);
+  expect(offlineResults.cssBody).toContain(".sidebar");
+  expect(offlineResults.apiResult).toBe("failed");
+  await context.setOffline(false);
+});

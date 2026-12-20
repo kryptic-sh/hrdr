@@ -1,0 +1,24 @@
+{
+  "name": "hrdr-hub-pwa",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Svelte 5 PWA embedded in hrdr hub",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check:build": "node scripts/check-build.mjs",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "verify": "npm run check:build && npm test && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/svelte": "5.4.2",
+    "jsdom": "28.0.0",
+    "svelte": "5.62.0",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}
