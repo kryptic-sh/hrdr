@@ -75,6 +75,12 @@ Conventions:
   sessions; the hub protocol remains only sync/network transport, not a second
   durable format. Start after plan 21 Slice 6a-1; see
   [plan 24](plan/24-transcript-core.md).
+- **Add a small-slices / small-commits rule to the hrdr system prompt.**
+  `crates/hrdr-agent/src/templates/base.md` has no guidance on keeping work
+  increments narrow; add a Slicing section so hrdr sessions split broad plans
+  into small, coherent slices and commits limited in scope and easy to review,
+  and land each verified slice promptly instead of accumulating a large
+  uncommitted diff. Add or update prompt tests as needed.
 - **Remove the steer variant from queued-message handling.** The mailbox queue
   already delivers an envelope as a steer when the turn allows it (drained
   before the next model request) and starts a turn when idle, so the separate
