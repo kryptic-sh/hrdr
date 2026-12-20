@@ -496,10 +496,10 @@ code is reviewed, the full gate is waiting to run, then commit and push.
 2. **Cut a BCTP release** once tier-1 item 1 is on `main`, then update the local
    install with `paru` (`hrdr-bin`, already the only install) without restarting
    the running session or hub (the owner restarts it).
-3. The todo list is lost when the model replaces it after a compaction — the
-   `todo_list` / `todo_create` / `todo_update` rework with one session id space
-   (approved 2026-12-20) plus carrying todos and goals into the compaction
-   continuation message.
+3. [Plan 25](plan/25-session-ids-and-todo-tools.md): the todo list is lost when
+   the model replaces it after a compaction — the `todo_list` / `todo_create` /
+   `todo_update` rework with one session id space (approved 2026-12-20) plus
+   carrying todos and goals into the compaction continuation message.
 4. The turn-end goal nudge ignores running background shell tasks.
 5. Hub live defects
    ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
@@ -528,14 +528,16 @@ code is reviewed, the full gate is waiting to run, then commit and push.
    to land immediately after the tier-1 release.
 2. Review every seam against today's architecture, and rank the stale ones found
    into this tier as their own small slices.
-3. The agent seam is transport-agnostic: one agent interface over an in-memory
-   transport locally and the hub protocol remotely (sized by the seam review;
-   goes with the typed input queue).
-4. The messaging seam is transport-agnostic in fact: one address router,
-   in-session routes on `InProcess`, attachments on every transport.
-5. Slash commands that interact with the model or transcript go through one
-   typed input queue with regular messages (entry: "Slash commands that interact
-   with the model or transcript bypass the message queue…").
+3. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
+   transport-agnostic in fact: one address router, in-session routes on
+   `InProcess`, attachments on every transport.
+4. [Plan 27](plan/27-input-queue.md) — slash commands that interact with the
+   model or transcript go through one typed input queue with regular messages
+   (entry: "Slash commands that interact with the model or transcript bypass the
+   message queue…").
+5. [Plan 28](plan/28-agent-seam.md) — the agent seam is transport-agnostic: one
+   agent interface over an in-memory transport locally and the hub protocol
+   remotely (sized by the seam review; goes with the typed input queue).
 6. Shared transcript core across TUI, hub PWA and future hub renderers —
    [plan 24](plan/24-transcript-core.md), including the hub writing durable
    transcripts in the TUI's session format. This is what fixes the missing hub

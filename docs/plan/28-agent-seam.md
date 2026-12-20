@@ -1,0 +1,78 @@
+# 28 — A transport-agnostic agent seam
+
+Status: **planned** — tier 2 in the [backlog priority order](../backlog.md); the
+largest of the seam refactors, sized after the seam review. Direction recorded
+2026-12-20.
+
+**Direction (owner, 2026-12-20):** everything a frontend does with an agent —
+commands in (prompts, slash commands, cancel, model switch, `ask` answers,
+approvals) and events out (the `AgentEvent` stream, state, usage) — goes through
+one agent interface carried by a transport. A local session uses an in-memory
+transport; the hub uses the hub protocol (TCP over the network with Noise IK and
+Ed25519 auth). The TUI and the hub PWA are two clients of the same interface:
+the agent does not know which is attached, and neither client reimplements agent
+logic. The hub is only a network stack (plan 24). This makes later transports
+cheap — a local socket for detach/reattach, SSH, WebSocket, ACP as a server, a
+record/replay test transport — each one more adapter.
+
+## Current-tree findings (verified 2026-12-20)
+
+- **The TUI drives the agent directly:** it holds the session agent as
+  `Arc<Mutex<Agent>>` (`App::agent`, `crates/hrdr-tui/src/app.rs`), receives
+  work results as `TurnMsg`, and runs commands through `CommandHost`
+  (`hrdr-app`; impls in `crates/hrdr-tui/src/app/commands.rs` and
+  `crates/hrdr-app/src/commands/host.rs`).
+- **The hub reaches the agent only through the TUI:**
+  `App::forward_agent_event_to_hub` maps a subset of `AgentEvent` kinds and
+  drops `Steered`, `PeerDelivered`, `PeerRelayed`, `TodoUpdated` and `TurnDone`;
+  only the main pane forwards, so sub-agent events never reach the hub; hub
+  prompts and commands are routed through the TUI's slash handling. Each hub
+  parity gap so far has needed per-event forwarding work in the TUI.
+- **Agent logic in frontends:** the input queue and its ordering
+  ([plan 27](27-input-queue.md)) and parts of startup (auto-resume, probes,
+  hooks; backlog: "Context-window/auto-compaction mismatch") live in the TUI
+  `App`.
+- The messaging seam already has the transport shape (`Transport`, `InProcess`,
+  `NetworkTransport` in `seam.rs` / `messaging/`); plan 26 makes it real for
+  messages, and this plan reuses it.
+
+## Design
+
+- **`AgentHandle`** (name provisional) in `hrdr-agent`: a command enum in and an
+  event stream out, plus snapshots (state, usage, todos, goals, sub-agent list)
+  for a client that attaches late. Commands are the [plan 27](27-input-queue.md)
+  queue items; events are `AgentEvent` (with the plan 24 canonical transcript
+  records), covering sub-agents through the same handle.
+- **Transports:** in-memory (a channel pair) for the local TUI; the hub protocol
+  for remote clients, carrying the same command and event types (versioned on
+  the wire, nothing hub-specific in the types).
+- **Session host:** a component in `hrdr-agent` that owns the session's agents,
+  input queue, storage backend and startup sequence (auto-resume decision before
+  any fresh session, probe or hook), and serves `AgentHandle`s over any
+  transport.
+- **Clients:** the TUI renders and sends commands; the hub routes network
+  clients to session hosts. TUI-only commands (theme, verbose, panels) stay in
+  the TUI.
+
+## Slice order (provisional, to be sized with the seam review)
+
+1. **Define `AgentHandle` and the in-memory transport**, wrapping today's agent
+   with no behaviour change; one TUI path (prompt submission) moves onto it.
+2. **Event stream through the handle:** the TUI consumes events from the handle
+   rather than locking the agent; sub-agent events included.
+3. **Session host owns startup:** auto-resume decision, probes and hooks move
+   out of the TUI (also closes the startup-ordering invariant).
+4. **Commands through the handle**, following plan 27's command classification;
+   `CommandHost` shrinks to TUI-only commands.
+5. **The hub serves `AgentHandle` over the hub protocol**: hub clients attach to
+   the session host directly, `forward_agent_event_to_hub` and the TUI's routing
+   of hub commands go; plan 21's remaining forwarding slices (6a-2 and the
+   event-kind gaps) are re-planned on this rather than built as TUI forwarding.
+
+## Open decisions
+
+- Where a session host runs when no TUI is attached (inside the hub process, a
+  headless `hrdr` daemon, or only while a TUI runs) — ties to plan 20's headless
+  hub client decision.
+- Whether `ask`/approval prompts route to every attached client or the one that
+  sent the command.

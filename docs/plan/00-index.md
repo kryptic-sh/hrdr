@@ -131,3 +131,19 @@ phase file says what is intended, in what order, and what is still open; the
   durable TUI/hub session directory, JSON state and JSONL transcript format (hub
   protocol stays sync/network transport only), plus unified thinking/tool-call
   activity sections and timing/counting view model
+- [25 — One session id space and the todo tools](25-session-ids-and-todo-tools.md)
+  — planned (tier 1) — one persisted session counter for every id the model or
+  user refers to, a shared id parser, and `todo_list` / `todo_create` /
+  `todo_update` replacing the replace-only `todo`, with todos and goals carried
+  through compaction
+- [26 — Messaging through one transport router](26-messaging-router.md) —
+  planned (tier 2) — one address-to-transport router over `InProcess`, local IPC
+  and the network transport, policy checks applied once, attachments on every
+  route
+- [27 — One typed input queue for messages and commands](27-input-queue.md) —
+  planned (tier 2) — steer variant removed, then one `hrdr-agent` queue for
+  messages and model/transcript slash commands in submission order
+- [28 — A transport-agnostic agent seam](28-agent-seam.md) — planned (tier 2) —
+  one agent interface (commands in, events out) over an in-memory transport
+  locally and the hub protocol remotely; the TUI and hub become two clients and
+  the session host owns startup
