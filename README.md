@@ -1234,11 +1234,12 @@ reusing an old epoch/seq cannot reset the stream.
 
 Protocol v4 adds minimal view-only child (sub-agent) sessions. Nodes send
 `HubFrame::ChildRegister(HubChildRegistration)` (`child_id`, `label`,
-`provider`, `model`, `run_state`, `done`), `HubFrame::ChildRetire { child_id }`,
-and `HubFrame::ChildSyncComplete` after a connection's first child
-retire/register sync pass (even when empty); child ids are bounded ASCII tokens
-(`1..=128` bytes, alphanumeric/`-`/`_`, never a path), labels up to `1 KiB`,
-provider/model up to `256` bytes each, and at most `32` children per parent
+`provider`, `model`, `run_state`; a child whose run has finished reports
+`run_state: "finished"`), `HubFrame::ChildRetire { child_id }`, and
+`HubFrame::ChildSyncComplete` after a connection's first child retire/register
+sync pass (even when empty); child ids are bounded ASCII tokens (`1..=128`
+bytes, alphanumeric/`-`/`_`, never a path), labels up to `1 KiB`, provider/model
+up to `256` bytes each, and at most `32` children per parent
 (`HUB_MAX_CHILDREN_PER_SESSION`). Invalid or over-cap registrations are ignored
 with a warning, re-registering an existing child id under the same parent
 updates it idempotently, and child IDs are derived
@@ -1247,9 +1248,11 @@ fingerprint, parent local session id and child id. Child records inherit the
 parent's `session_name`, `machine` and `cwd` (never exposing a child path) and
 advertise `capabilities: { live_stream: true, interrupt: false, ask: false }`
 with no command channel. Child summaries in `/api/sessions` add optional
-`parent_hub_session_id`, `child_label` and `child_done` fields (parent summaries
-omit them). Each child record has its own random `stream_epoch`, contiguous
-`seq`, replay ring (capped at `HUB_CHILD_REPLAY_CAPACITY = 200` events and
+`parent_hub_session_id` and `child_label` fields (parent summaries omit them); a
+child detached from its parent connection reports `run_state: "offline"`,
+finished or not, until the parent re-registers it. Each child record has its own
+random `stream_epoch`, contiguous `seq`, replay ring (capped at
+`HUB_CHILD_REPLAY_CAPACITY = 200` events and
 `HUB_CHILD_REPLAY_MAX_BYTES = 1 MiB`, or the hub config if smaller) and SSE
 stream at `/api/sessions/:hub_session_id/stream`; child and parent/sibling
 transcripts and streams stay isolated.

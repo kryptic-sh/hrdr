@@ -101,7 +101,7 @@ const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v4";
 /// Domain separation prefix for [`SignedHubCommand`] Ed25519 signatures.
 const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v4\0";
 
-/// Live execution state of a connected `hrdr` session.
+/// Execution state of a hub session or child session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HubRunState {
@@ -110,6 +110,8 @@ pub enum HubRunState {
     Running,
     WaitingAsk,
     Offline,
+    /// A child session whose run has finished.
+    Finished,
 }
 
 impl HubRunState {
@@ -119,6 +121,7 @@ impl HubRunState {
             Self::Running => "running",
             Self::WaitingAsk => "waiting_ask",
             Self::Offline => "offline",
+            Self::Finished => "finished",
         }
     }
 }
@@ -173,7 +176,6 @@ pub struct HubChildRegistration {
     pub provider: String,
     pub model: String,
     pub run_state: HubRunState,
-    pub done: bool,
 }
 
 /// Normalized live event streamed from a `hrdr` session to the hub.
@@ -1776,7 +1778,6 @@ mod tests {
             provider: "openai".to_string(),
             model: "gpt-5".to_string(),
             run_state: HubRunState::Running,
-            done: false,
         }
     }
 
@@ -1787,8 +1788,7 @@ mod tests {
             label: "l".repeat(HUB_CHILD_LABEL_MAX_BYTES),
             provider: "p".repeat(HUB_REGISTRATION_PROVIDER_MAX_BYTES),
             model: "m".repeat(HUB_REGISTRATION_MODEL_MAX_BYTES),
-            run_state: HubRunState::Idle,
-            done: true,
+            run_state: HubRunState::Finished,
         };
         assert!(validate_hub_child_registration(&valid).is_ok());
         assert!(is_valid_child_id("agent-1_A"));
@@ -1833,7 +1833,7 @@ mod tests {
         assert_eq!(value["child_id"], "subagent-1");
         assert_eq!(value["label"], "Explore");
         assert_eq!(value["run_state"], "running");
-        assert_eq!(value["done"], false);
+        assert!(value.get("done").is_none());
         assert_eq!(
             serde_json::from_value::<HubFrame>(value.clone()).expect("parse child register"),
             frame

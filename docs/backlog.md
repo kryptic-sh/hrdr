@@ -460,15 +460,10 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   `unwrap_or_default()`. `HubSessionRegistration` / `HubChildRegistration` carry
   separate `provider`/`model` strings. Fix: `AgentEntry.model: ModelRef` and one
   `model` string on the wire.
-- **Run state split across overlapping fields.** New in plan 21 Slice 6a-1
-  (protocol v4, unreleased): `HubChildRegistration` carries `run_state` _and_
-  `done` (mirrored as `HubSessionRecord.child_done`), with `done: true` paired
-  with `run_state: Idle` — two fields for one fact; give `HubRunState` a
-  finished state or drop `done`, before v4 is released. Also `BackgroundTask`'s
+- **Run state split across overlapping fields.** `BackgroundTask`'s
   `done`/`cancelled`/`delivered` booleans (status derived), and
   `PersistedBackgroundTask.kind`/`command_type` as strings hand-mirroring
-  `BackgroundKind`/`ShellCommandType`. Fix: the v4 field first (next slice),
-  then enum-typed persisted kinds.
+  `BackgroundKind`/`ShellCommandType`. Fix: enum-typed persisted kinds.
 - **ACP tool calls carry backend shapes into the transcript.** `turn_loop` puts
   ACP `ToolCall.title` (free prose) into `ToolStart.name` and drops `kind`, so
   everything keyed on tool name (`tool_display`, `is_always_full_tool`, TUI
@@ -496,8 +491,8 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   control frame; the replay ring doubles as history (`push_event`,
   `catch_up_from_state`, `summary`'s `event_count`); child metadata
   (`HubChildRegistration` label/provider/model/state, `HubSessionRecord`
-  `child_label`/`child_done`/`children`, `derive_child_hub_session_id`)
-  duplicates the session store. Plan 24 Slice 5 and plan 28 Slice 5.
+  `child_label`/`children`, `derive_child_hub_session_id`) duplicates the
+  session store. Plan 24 Slice 5 and plan 28 Slice 5.
 - **Storage leaks for a future database backend:** `AgentRegistry` holds a
   concrete `TranscriptWriter = Arc<Mutex<TranscriptLog>>` attached by path;
   `BackfillSpec { path, end_offset }` / `read_transcript_prefix` /
@@ -518,9 +513,6 @@ small.
 
 **Tier 1 — bugs, in this order:**
 
-0. Before anything else, a small follow-up to 6a-1: one run-state field on the
-   protocol v4 child registration (drop `done` or add a finished state), while
-   v4 is unreleased.
 1. Context-window/auto-compaction mismatch on a 1M model — slice A: drop a
    context probe answer for a model the agent has since left; slice B: the
    startup ordering invariant (no fresh session, probes or hooks before the

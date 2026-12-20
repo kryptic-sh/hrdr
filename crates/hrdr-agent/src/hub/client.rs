@@ -3785,7 +3785,6 @@ mod tests {
             provider: "anthropic".to_string(),
             model: "claude-sonnet".to_string(),
             run_state: HubRunState::Running,
-            done: false,
         }
     }
 
@@ -4258,7 +4257,7 @@ mod tests {
 
         let mut updated = sample_child("child-0");
         updated.label = "updated".to_string();
-        updated.done = true;
+        updated.run_state = HubRunState::Finished;
         register_child_state(&shared, updated.clone());
         assert_eq!(
             shared.children.lock().unwrap().len(),

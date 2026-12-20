@@ -11,21 +11,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Hub protocol v4 with view-only child sessions.** `HUB_PROTOCOL_VERSION` is
   now `4`, the Noise IK prologue is `hrdr-hub-v4`, and the Ed25519 command
   signing domain is `hrdr-hub-command-v4`; v3 and older nodes and hubs are
-  incompatible. `HubFrame` adds `ChildRegister(HubChildRegistration)`,
-  `ChildRetire { child_id }` and `ChildSyncComplete`, `HubEvent` adds bounded
-  `UserMessage { text }`, and `HubEventUpload` adds optional `child_id` for
-  child uploads sharing the parent producer epoch/sequence stream. Hub server
-  child records derive `hc_<64 hex>` ids, inherit parent session metadata,
-  advertise view-only capabilities, stream/replay with child caps and isolate
-  transcripts; parent takeover/reconnect preserves child records detached until
-  reattached (keeping epoch/replay/cursor across reconnect), protects them from
-  reclaim until the client's `ChildSyncComplete` marker after its first child
-  sync pass (even when empty) cleans up unattached children, reclaims remaining
-  detached children at the child cap or parent offline, propagates inherited
-  metadata, consumes sequences for missing/retired child uploads without false
-  gap notices, and returns `403 Forbidden` ("child sessions are view-only") on
-  child command routes. `HubClient::start_with_children` atomically preloads
-  initial children before the client task spawns; `HubClientHandle` adds
+  incompatible. `HubFrame` adds `ChildRegister(HubChildRegistration)`
+  (`child_id`, `label`, `provider`, `model`, `run_state`),
+  `ChildRetire { child_id }` and `ChildSyncComplete`; `HubRunState` adds
+  `Finished` (`"finished"`), which a child reports once its run has finished.
+  `HubEvent` adds bounded `UserMessage { text }`, and `HubEventUpload` adds
+  optional `child_id` for child uploads sharing the parent producer
+  epoch/sequence stream. Hub server child records derive `hc_<64 hex>` ids,
+  inherit parent session metadata, advertise view-only capabilities,
+  stream/replay with child caps and isolate transcripts; parent
+  takeover/reconnect preserves child records detached until reattached (keeping
+  epoch/replay/cursor across reconnect), protects them from reclaim until the
+  client's `ChildSyncComplete` marker after its first child sync pass (even when
+  empty) cleans up unattached children, reclaims remaining detached children at
+  the child cap or parent offline, propagates inherited metadata, consumes
+  sequences for missing/retired child uploads without false gap notices, and
+  returns `403 Forbidden` ("child sessions are view-only") on child command
+  routes. Child summaries in `/api/sessions` add `parent_hub_session_id` and
+  `child_label`. `HubClient::start_with_children` atomically preloads initial
+  children before the client task spawns; `HubClientHandle` adds
   `register_child` (live updates), `retire_child` and `send_child_event`.
   Wire/server/client only; TUI forwarding and PWA child UI follow in plan 21
   Slice 6 and durable child history in Slices 7/8/9. (`crates/hrdr-agent`).

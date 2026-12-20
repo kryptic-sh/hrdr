@@ -351,8 +351,6 @@ pub struct HubSessionSummary {
     pub parent_hub_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub child_done: Option<bool>,
 }
 
 /// Response returned by command dispatch endpoints (`POST /api/sessions/:hub_session_id/...`).
@@ -454,7 +452,6 @@ struct HubSessionRecord {
     command_tx: Option<mpsc::Sender<SignedHubCommand>>,
     parent_hub_session_id: Option<String>,
     child_label: Option<String>,
-    child_done: bool,
     children: HashSet<String>,
     /// A parent takeover/reconnect detached prior children; protects them from
     /// reclaim until the client sends `ChildSyncComplete` for this connection.
@@ -479,7 +476,6 @@ impl HubSessionRecord {
             event_count: self.replay.len(),
             parent_hub_session_id: self.parent_hub_session_id.clone(),
             child_label: self.child_label.clone(),
-            child_done: self.parent_hub_session_id.as_ref().map(|_| self.child_done),
         }
     }
 
@@ -766,7 +762,6 @@ impl HubServerState {
                         command_tx: Some(command_tx),
                         parent_hub_session_id: None,
                         child_label: None,
-                        child_done: false,
                         children: HashSet::new(),
                         children_sync_pending: false,
                     },
@@ -1079,7 +1074,6 @@ impl HubServerState {
         if let Some(existing) = sessions.get_mut(&child_hub_id) {
             existing.registration = child_registration;
             existing.child_label = Some(reg.label);
-            existing.child_done = reg.done;
             existing.connected = parent_connected;
             existing.connection_id = connection_id;
             existing.last_seen_ts = now;
@@ -1105,7 +1099,6 @@ impl HubServerState {
                     command_tx: None,
                     parent_hub_session_id: Some(hub_session_id.to_string()),
                     child_label: Some(reg.label),
-                    child_done: reg.done,
                     children: HashSet::new(),
                     children_sync_pending: false,
                 },
@@ -8764,7 +8757,6 @@ mod tests {
             provider: "anthropic".to_string(),
             model: "claude-sonnet".to_string(),
             run_state: HubRunState::Running,
-            done: false,
         }
     }
 
@@ -8845,7 +8837,6 @@ mod tests {
             provider: "anthropic".to_string(),
             model: "claude-x".to_string(),
             run_state: HubRunState::WaitingAsk,
-            done: true,
         };
         state.register_child(&parent_id, 1, child_reg);
         let child_id = derive_child_hub_session_id(&fp, "parent", "child-1");
@@ -8856,7 +8847,6 @@ mod tests {
             let parent_summary = parent.summary();
             assert_eq!(parent_summary.parent_hub_session_id, None);
             assert_eq!(parent_summary.child_label, None);
-            assert_eq!(parent_summary.child_done, None);
             let child = sessions.get(&child_id).expect("child record");
             assert_eq!(child.registration.session_id, "child-1");
             assert_eq!(child.registration.session_name, "parent-name");
@@ -8881,7 +8871,6 @@ mod tests {
                 Some(parent_id.as_str())
             );
             assert_eq!(child.child_label.as_deref(), Some("Explore"));
-            assert!(child.child_done);
             assert!(child.children.is_empty());
             assert_eq!(child.replay_capacity, HUB_CHILD_REPLAY_CAPACITY);
             assert_eq!(child.replay_max_bytes, HUB_CHILD_REPLAY_MAX_BYTES);
@@ -8900,7 +8889,7 @@ mod tests {
             Some(parent_id.as_str())
         );
         assert_eq!(child_summary.child_label.as_deref(), Some("Explore"));
-        assert_eq!(child_summary.child_done, Some(true));
+        assert_eq!(child_summary.run_state, HubRunState::WaitingAsk);
         assert_eq!(child_summary.session_id, "child-1");
         assert_eq!(child_summary.session_name, "parent-name");
         assert_eq!(child_summary.machine, "host-a");
@@ -8918,7 +8907,6 @@ mod tests {
         let parent_json = serde_json::to_value(&parent_summary).expect("parent summary json");
         assert!(parent_json.get("parent_hub_session_id").is_none());
         assert!(parent_json.get("child_label").is_none());
-        assert!(parent_json.get("child_done").is_none());
         let old_parent_json = serde_json::json!({
             "hub_session_id": "hs_legacy",
             "session_id": "legacy",
@@ -8938,11 +8926,10 @@ mod tests {
             serde_json::from_value(old_parent_json).expect("legacy summary parses");
         assert_eq!(old_parent.parent_hub_session_id, None);
         assert_eq!(old_parent.child_label, None);
-        assert_eq!(old_parent.child_done, None);
         let child_json = serde_json::to_value(&child_summary).expect("child summary json");
         assert_eq!(child_json["parent_hub_session_id"], parent_id);
         assert_eq!(child_json["child_label"], "Explore");
-        assert_eq!(child_json["child_done"], true);
+        assert_eq!(child_json["run_state"], "waiting_ask");
         assert_eq!(
             serde_json::from_value::<HubSessionSummary>(child_json).expect("child summary parses"),
             child_summary
@@ -8968,6 +8955,30 @@ mod tests {
         let small_child = sessions.get(&small_child_id).expect("small child record");
         assert_eq!(small_child.replay_capacity, 50);
         assert_eq!(small_child.replay_max_bytes, HUB_EVENT_MAX_BYTES);
+    }
+
+    #[test]
+    fn a_finished_child_reports_the_finished_run_state_in_its_summary() {
+        let state = test_hub_state();
+        let fp = node_fingerprint(&state.install_key);
+        let (tx, _rx) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+        let parent_id = state
+            .register_session(sample_registration("parent-finish"), &fp, 1, tx)
+            .expect("register parent");
+        state.register_child(&parent_id, 1, sample_child_registration("child-finish"));
+        let mut finished = sample_child_registration("child-finish");
+        finished.run_state = HubRunState::Finished;
+        state.register_child(&parent_id, 1, finished);
+
+        let child_hub_id = derive_child_hub_session_id(&fp, "parent-finish", "child-finish");
+        let child_summary = state
+            .list_sessions()
+            .into_iter()
+            .find(|summary| summary.hub_session_id == child_hub_id)
+            .expect("child summary listed");
+        assert_eq!(child_summary.run_state, HubRunState::Finished);
+        let child_json = serde_json::to_value(&child_summary).expect("child summary json");
+        assert_eq!(child_json["run_state"], "finished");
     }
 
     #[test]
@@ -9346,8 +9357,7 @@ mod tests {
             label: "Updated label".to_string(),
             provider: "google".to_string(),
             model: "gemini-3".to_string(),
-            run_state: HubRunState::Idle,
-            done: true,
+            run_state: HubRunState::Finished,
         };
         state.register_child(&parent_id, 1, updated.clone());
         {
@@ -9356,12 +9366,11 @@ mod tests {
             assert_eq!(parent.children.len(), 1);
             let child = sessions.get(&child_hub_id).unwrap();
             assert_eq!(child.child_label.as_deref(), Some("Updated label"));
-            assert!(child.child_done);
             assert!(child.connected);
             assert_eq!(child.connection_id, 1);
             assert_eq!(child.registration.provider, "google");
             assert_eq!(child.registration.model, "gemini-3");
-            assert_eq!(child.registration.run_state, HubRunState::Idle);
+            assert_eq!(child.registration.run_state, HubRunState::Finished);
             assert_eq!(
                 child.registration.session_name,
                 sample_registration("parent").session_name
@@ -9407,13 +9416,13 @@ mod tests {
         // Updating an existing child is still allowed at the cap.
         let mut cap_update = sample_child_registration("cap-child-0");
         cap_update.label = "cap-updated".to_string();
-        cap_update.done = true;
+        cap_update.run_state = HubRunState::Finished;
         state.register_child(&parent_id, 1, cap_update);
         let cap_child_id = derive_child_hub_session_id(&fp, "parent", "cap-child-0");
         let sessions = state.sessions.lock().unwrap();
         let child = sessions.get(&cap_child_id).unwrap();
         assert_eq!(child.child_label.as_deref(), Some("cap-updated"));
-        assert!(child.child_done);
+        assert_eq!(child.registration.run_state, HubRunState::Finished);
     }
 
     #[test]
@@ -9538,8 +9547,7 @@ mod tests {
             label: "Reattached".to_string(),
             provider: "google".to_string(),
             model: "gemini".to_string(),
-            run_state: HubRunState::Idle,
-            done: true,
+            run_state: HubRunState::Finished,
         };
         state.register_child(&parent_id, 2, reattached);
         {
@@ -9553,7 +9561,7 @@ mod tests {
             assert!(child.connected);
             assert_eq!(child.connection_id, 2);
             assert_eq!(child.child_label.as_deref(), Some("Reattached"));
-            assert!(child.child_done);
+            assert_eq!(child.registration.run_state, HubRunState::Finished);
             assert_eq!(child.registration.provider, "google");
             assert_eq!(child.registration.model, "gemini");
             assert_eq!(child.stream_epoch, old_child_epoch);
@@ -9929,7 +9937,6 @@ mod tests {
             provider: "anthropic".to_string(),
             model: "claude-x".to_string(),
             run_state: HubRunState::Idle,
-            done: false,
         };
         state.register_child(&parent_id, 1, child_reg);
         let child_hub_id = derive_child_hub_session_id(&fp, "parent-meta", "child-meta");
@@ -10095,7 +10102,7 @@ mod tests {
                     session.hub_session_id == child_hub_id
                         && session.parent_hub_session_id.as_deref() == Some(hub.hub_id.as_str())
                         && session.child_label.as_deref() == Some("label-child-http")
-                        && session.child_done == Some(false)
+                        && session.run_state == HubRunState::Running
                         && session.capabilities
                             == HubCapabilities {
                                 live_stream: true,
