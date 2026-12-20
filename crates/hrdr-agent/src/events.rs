@@ -95,7 +95,8 @@ pub enum AgentEvent {
         to: String,
         text: String,
     },
-    /// The agent's TODO list was updated by the `todo` tool. Carries the full
+    /// The agent's TODO list was changed by `todo_create` or `todo_update`, or
+    /// replaced by an ACP plan update. Carries the full
     /// new list so a frontend or event log reader can see the state without
     /// reaching into the shared Arc.
     TodoUpdated(Vec<hrdr_tools::TodoItem>),

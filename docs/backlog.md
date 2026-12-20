@@ -97,8 +97,11 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   retire, 6a-3 PWA child transcript/selector UI showing sub-agent transcripts
   and status, restored/finished durable child history and backfill (plan 21
   Slices 7/8/9), and deferred sub-agent prompt/steer/cancel control (currently
-  view-only). The minimal child wire is v4 ahead of the full Slice 3
-  transcript-entry wire, which must extend v4 or bump the protocol again.
+  view-only). Key each forwarded child by its session id, so the pane key and
+  `task#N` are one number: `HubChildRegistration::child_id` is an opaque string
+  the caller picks, and nothing outside `hub/` registers a child yet. The
+  minimal child wire is v4 ahead of the full Slice 3 transcript-entry wire,
+  which must extend v4 or bump the protocol again.
 - **Session cost is not in durable transcript metadata.** `AgentUsage.cost_usd`
   and `SessionUsage` are held in the session snapshot/statusline, but the
   durable transcript (`transcript_log::Record` and the session `.jsonl`) has no
@@ -218,50 +221,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   `local://test-model`). Fix: when an adoption switch completes refused, put the
   pane chrome back on the agent's actual identity (model, endpoint, window)
   before the held startup checks run, then assert the window in that test.
-- **The replace-only `todo` tool can wipe open items (2026-12-20).** In
-  `session-36` a `todo` call made right after a compaction rebuilt the list from
-  the summary and dropped every open item the list held; the stored list was
-  intact, but `TodoTool` is replace-only ("The full task list, replacing
-  whatever was there before") and has no read form, so one replacing call can
-  still drop items, and the turn-end nudge's "do not replace, collapse, or drop
-  items" text cannot catch it, since it only lists items still in the list.
-  Owner decision (2026-12-20): make a wipe impossible by the tools' shape.
-  Replace `todo` (pre-1.0, no compatibility with the replace form) with three
-  tools:
-  - `todo_list` — no arguments; returns the current list (`#id`, status,
-    content, `waits_on`). Read-only.
-  - `todo_create` — `items: [{content, status?, waits_on?}]`, always a list (one
-    todo is a one-item list); appends, returns the new ids and the full current
-    list; cannot touch existing items.
-  - `todo_update` — `updates: [{id, status?, content?, evidence?, waits_on?}]`,
-    always a list (one change is a one-item list); changes only the items it
-    names and leaves the rest as they were; applied as a whole or not at all;
-    refuses an unknown id, a `completed` without `evidence`, a second
-    `in_progress` item and a waiting loop between todos; returns the full
-    current list.
-
-  There is no delete and no replace: an item leaves by being marked `cancelled`
-  or `completed`. Every id the model or the user refers to already comes from
-  one session-scoped counter (`SessionIds`) and every id argument reads `N`,
-  `"N"`, `"#N"` and `"task#N"` (`hrdr_tools::parse_id`), so `waits_on` can take
-  any id without ambiguity and `waits_on_todo` goes. Also: the turn-end nudge
-  text in `turn_loop.rs` ("send the full list back") is rewritten around
-  `todo_update`, and so is `CARRIED_TODO_UPDATE_RULE` (`compaction.rs`), which
-  tells a compacted model the `todo` tool replaces the whole list; `TodoUpdated`
-  events and the TUI/hub todo views keep receiving the whole list. Regression
-  tests: a `todo_update` leaves every item it does not name as it was; an update
-  that leaves out `content` keeps the stored text.
-
-  Open loss until this lands: after a compaction, `render_carried_lists`
-  (`compaction.rs`) shows open todos only within `CARRIED_LIST_MAX_ITEMS` and
-  `CARRIED_LIST_MAX_CHARS` and only counts the rest, and counts `completed` /
-  `cancelled` todos without showing them. `CARRIED_TODO_UPDATE_RULE` tells the
-  model so, but its next replacing `todo` call still drops every todo the
-  section only counts: open items past either bound, and finished items with
-  their `evidence`. An item it does resend stores the newlines and tabs in its
-  content back as spaces, since `carried_content` shows control characters as
-  spaces.
-
 - **Models keep sending `timeout_secs` below the default (2026-12-20).**
   `session-36.jsonl` has 138 `timeout_floor_note` notes ("timeout_secs=N was
   raised to the 300s default") and 9 calls that used the made-up key
@@ -299,12 +258,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   in that window is reported "modified by" the foreground command. Fix: record
   `ChangeCulprit::RanDuring` instead of `Ran` when any background command ran
   during the foreground window.
-- **Stale `waits_on` links reject the whole `todo` call.** 9 rejected calls: 5
-  used a list position as `waits_on_todo` (real ids were #135+), 4 pointed
-  `waits_on` at a task that had already finished; `invalid_watch_links` refuses
-  the call over one stale link. Fold into the todo rework: a link to a finished
-  task is dropped with a note rather than refusing, and `todo_create` returns
-  ids so later links can name them.
 - **Prompt: docs-only backlog/plan edits sat uncommitted beside slice code.**
   The owner asked three times in a row why they were not pushed.
   `templates/committing_main.md` says to record requests in the backlog at once
@@ -394,9 +347,10 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   ACP `ToolCall.title` (free prose) into `ToolStart.name` and drops `kind`, so
   everything keyed on tool name (`tool_display`, `is_always_full_tool`, TUI
   group summaries) misreads ACP calls; ACP `SessionUpdate::Plan` replaces the
-  whole todo list (`acp_plan_entries_to_todos`), crossing plan 25. Fix: map ACP
-  `kind` to a canonical tool category at the ACP boundary; `title` is the
-  display label only.
+  whole todo list with positional ids outside the session counter
+  (`acp_plan_entries_to_todos`; see [tools.md](tools.md), "Todo tools"). Fix:
+  map ACP `kind` to a canonical tool category at the ACP boundary; `title` is
+  the display label only.
 - **`HubEvent::UserMessage` is dead.** Emitted only in `client.rs` tests; the
   PWA's `switch (ev.kind)` has no case and the TUI drops `Steered`. Goes with
   the canonical event above.
@@ -439,19 +393,16 @@ small.
 
 **Tier 1 — bugs, in this order:**
 
-1. [Plan 25](plan/25-session-ids-and-todo-tools.md): the replace-only `todo`
-   tool can wipe open items — the `todo_list` / `todo_create` / `todo_update`
-   rework with one session id space (approved 2026-12-20).
-2. Hub live defects
+1. Hub live defects
    ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
    tool calls do not render in the hub PWA; duplicate historical events after a
    hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
    missing backfill on connect is fixed by the durable store in tier 2.)
-3. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
+2. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
    notifying the agent on exit.
-4. Session cost is not in durable transcript metadata.
-5. A run lingering at process exit is never stamped `finished_at`.
-6. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+3. Session cost is not in durable transcript metadata.
+4. A run lingering at process exit is never stamped `finished_at`.
+5. Smaller defects: a multi-line ANSI string sequence leaks its continuation
    lines; the status-line timeout kills the shell it started but not what that
    shell started; models keep sending `timeout_secs` below the default (reject
    unknown argument keys).
@@ -1170,6 +1121,13 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   it only if large-but-under-cap files show up in profiles.
 
 ## Behaviour decisions waiting on the owner
+
+- **Do goals and crons keep their own tools as they are? — raised 2026-12-20.**
+  The todo tools were split into `todo_list` / `todo_create` / `todo_update`;
+  `goal` and `cron` kept their single `op`-enum tools, and only their ids moved
+  onto the session counter. Proposed: keep them as they are — `goal` holds one
+  current goal and `cron` has no replace form that can drop open work. The
+  alternative is the same list/create/update split for symmetry.
 
 - **How `/usage` and `/status` report cost and tokens per agent — raised
   2026-12-21.** Two questions left by the per-agent cost change

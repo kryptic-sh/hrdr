@@ -358,8 +358,8 @@ pub struct AgentEntry {
     /// shows as the sandbox badge on the status bar. Set once from the agent's
     /// policy at registration; it is fixed for the agent's lifetime.
     pub sandbox: hrdr_tools::SandboxMode,
-    /// This agent's TODO list — the live one its `todo` tool writes. Every agent has
-    /// its own; a frontend showing this agent shows *its* list.
+    /// This agent's TODO list — the live one its todo tools write. Every agent
+    /// has its own; a frontend showing this agent shows *its* list.
     pub todos: Arc<Mutex<Vec<hrdr_tools::TodoItem>>>,
     /// This agent's goal list — the live one its `goal` tool writes.
     pub goals: Arc<Mutex<Vec<hrdr_tools::GoalItem>>>,
@@ -2898,7 +2898,6 @@ mod tests {
             status: status.to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         };
         let mut todos = vec![
             todo("done thing", "completed"),

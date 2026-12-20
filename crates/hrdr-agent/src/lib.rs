@@ -5836,14 +5836,14 @@ mod tests {
         // read-only ones. `command` is here as well: it returns instructions and
         // writes nothing —
         // what a loaded command can then *do* is bounded by this very tool set.
-        // `todo` likewise: it replaces a list held in this agent's own
-        // `ToolContext` and touches nothing on disk. It is in the set because the
+        // The todo tools likewise: they change a list held in this agent's own
+        // `ToolContext` and touch nothing on disk. They are in the set because the
         // unconditional prompt block tells *every* agent to plan multi-step work
-        // with it, `plan` above all — naming a tool the agent does not have is
+        // with them, `plan` above all — naming a tool the agent does not have is
         // how a prompt sends a model after something it cannot call, and
         // `the_unconditional_prompt_names_only_tools_a_read_only_agent_has`
         // (in `prompt.rs`) now fails if the two ever drift apart again.
-        // `goal` is in on the same terms as `todo`: it mutates a list held in
+        // `goal` is in on the same terms as the todo tools: it mutates a list held in
         // this agent's own `ToolContext` and touches nothing on disk, and the
         // turn-end goal nudge (which reads that same list) applies to a
         // read-only agent as much as a write-capable one.
@@ -5856,7 +5856,13 @@ mod tests {
         // (available and ignored: 2 calls in 9,350).
         // Sorted, because `tools` sorts.
         let readers = [
-            "command", "cron", "fetch", "goal", "models", "read", "search",
+            "command",
+            "cron",
+            "fetch",
+            "goal",
+            "models",
+            "read",
+            "search",
             // A shell, sandbox-confined to reads — `git log`/`diff`/`blame`, a
             // linter, a test all run here.
             "shell",
@@ -5864,7 +5870,10 @@ mod tests {
             // bundle's instructions and writes nothing. A bundled `scripts/` has
             // no privilege of its own — running one is a `shell` call, bounded by
             // this same set and the sandbox.
-            "skill", "todo",
+            "skill",
+            "todo_create",
+            "todo_list",
+            "todo_update",
         ];
         assert_eq!(tools("explore"), readers);
         assert_eq!(tools("review"), readers);
@@ -5873,7 +5882,7 @@ mod tests {
 
         // A general sub-agent has the full set, shell included…
         let general = tools("general");
-        for t in ["shell", "edit", "write", "replace", "read", "todo"] {
+        for t in ["shell", "edit", "write", "replace", "read", "todo_update"] {
             assert!(general.contains(&t.to_string()), "general should have {t}");
         }
         // …and not the tools that were cut: `shell` is how you copy, move, delete,
@@ -5894,7 +5903,7 @@ mod tests {
 
         // `coder` is write-capable like `general` — same full set, shell included.
         let coder = tools("coder");
-        for t in ["shell", "edit", "write", "replace", "read", "todo"] {
+        for t in ["shell", "edit", "write", "replace", "read", "todo_update"] {
             assert!(coder.contains(&t.to_string()), "coder should have {t}");
         }
         assert!(
@@ -6917,7 +6926,6 @@ mod tests {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: Some(81),
-            waits_on_todo: None,
         }];
         let tool = TaskCancelTool {
             bg_handles: bg_handles(),

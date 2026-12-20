@@ -501,19 +501,18 @@ const CARRIED_LIST_MAX_ITEMS: usize = 50;
 /// The most characters of rows one list (the open todos, or the live goals) adds
 /// to the continuation message. Rows are shown whole until this or
 /// [`CARRIED_LIST_MAX_ITEMS`] would be passed, and the rest are counted. An item
-/// is never cut to fit: the model resends what it is shown under the item's id,
-/// so a cut row would replace the stored text with the cut one.
+/// is never cut to fit: a model that rewords an item from what it is shown
+/// would store the cut text in place of the whole one.
 const CARRIED_LIST_MAX_CHARS: usize = 8_000;
 
 /// How the carried todo list is changed — the one part of the carried section
-/// that depends on the todo tool's shape. The `todo` tool replaces the whole
-/// list on every call, so a model that resends only the item it changed wipes
-/// the rest, and whatever the section does not show is dropped by the next
-/// update.
-const CARRIED_TODO_UPDATE_RULE: &str = "The `todo` tool replaces the whole list: every \
-     update must send back every open todo shown here, with its id and status. Todos \
-     counted below but not shown (completed, cancelled, or past the list's limit) are \
-     dropped by the next update.";
+/// that depends on the todo tools' shape. `todo_update` changes only the items
+/// it names, so a todo the section only counts stays as it is; the model is
+/// pointed at `todo_list` to see those.
+const CARRIED_TODO_UPDATE_RULE: &str = "Change a todo with `todo_update`, naming it by its id: \
+     it changes only the items it names and leaves every other todo as it is, including those \
+     counted below but not shown. Add new work with `todo_create`, and read the whole list, \
+     finished items included, with `todo_list`.";
 
 /// The live todo list and goals, rendered for the continuation message that
 /// replaces the history — `None` when there are no open todos and no live goals.
@@ -527,8 +526,8 @@ const CARRIED_TODO_UPDATE_RULE: &str = "The `todo` tool replaces the whole list:
 ///
 /// Open todos (`pending`, `in_progress`) are listed with their status and wait
 /// links; finished ones (`completed`, `cancelled`) are only counted, since
-/// nothing is left to do on them, and [`CARRIED_TODO_UPDATE_RULE`] says what
-/// becomes of them. Goals that are still live (`pending` or `paused`) are listed
+/// nothing is left to do on them, and [`CARRIED_TODO_UPDATE_RULE`] says how to
+/// read them. Goals that are still live (`pending` or `paused`) are listed
 /// with their status. Each list shows whole rows within
 /// [`CARRIED_LIST_MAX_ITEMS`] and [`CARRIED_LIST_MAX_CHARS`] and counts the rest.
 fn render_carried_lists(todos: &[TodoItem], goals: &[GoalItem]) -> Option<String> {
@@ -551,11 +550,8 @@ fn render_carried_lists(todos: &[TodoItem], goals: &[GoalItem]) -> Option<String
         out.push_str("\nTodos (open):\n");
         let rows = open.iter().map(|t| {
             let mut row = format!("- #{} [{}] {}", t.id, t.status, carried_content(&t.content));
-            if let Some(task) = t.waits_on {
-                row.push_str(&format!(" (waits on task #{task})"));
-            }
-            if let Some(todo) = t.waits_on_todo {
-                row.push_str(&format!(" (waits on todo #{todo})"));
+            if let Some(target) = t.waits_on {
+                row.push_str(&format!(" (waits on #{target})"));
             }
             row.push('\n');
             row
@@ -2552,7 +2548,6 @@ pub(crate) mod tests {
             status: status.to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         }
     }
 
@@ -2570,8 +2565,7 @@ pub(crate) mod tests {
     #[test]
     fn the_carried_lists_show_open_todos_and_live_goals_and_count_the_finished() {
         let waiting = TodoItem {
-            waits_on: Some(12),
-            waits_on_todo: Some(3),
+            waits_on: Some(3),
             ..todo(7, "pending", "ship the release")
         };
         let todos = [
@@ -2590,22 +2584,17 @@ pub(crate) mod tests {
         assert!(text.ends_with("</session_lists>"), "{text}");
         assert!(text.contains("authoritative"), "{text}");
         assert!(text.contains("never rebuild the list"), "{text}");
-        // The replace-only `todo` tool wipes whatever an update leaves out, so
-        // the section says every update resends every open item — not that
-        // items change one by one.
+        // `todo_update` changes only what it names, so the section says the
+        // todos it only counts are kept, and where to read them.
         assert!(text.contains(CARRIED_TODO_UPDATE_RULE), "{text}");
-        assert!(
-            text.contains("every update must send back every open todo shown here"),
-            "{text}"
-        );
+        assert!(text.contains("leaves every other todo as it is"), "{text}");
+        assert!(text.contains("`todo_list`"), "{text}");
         assert!(
             text.contains("- #3 [in_progress] fix the parser\n"),
             "{text}"
         );
         assert!(
-            text.contains(
-                "- #7 [pending] ship the release (waits on task #12) (waits on todo #3)\n"
-            ),
+            text.contains("- #7 [pending] ship the release (waits on #3)\n"),
             "{text}"
         );
         assert!(!text.contains("FINISHED_ITEM"), "{text}");
@@ -2712,9 +2701,9 @@ pub(crate) mod tests {
         assert!(!text.contains(&format!("open item {total}\n")), "{text}");
     }
 
-    /// An item is shown whole or not at all — never cut, since the model
-    /// resends what it is shown under the item's id and a cut row would
-    /// replace the stored text — and a list of long items stops at
+    /// An item is shown whole or not at all — never cut, since a model that
+    /// rewords an item from what it is shown would store the cut text — and a
+    /// list of long items stops at
     /// [`CARRIED_LIST_MAX_CHARS`] and counts the rest.
     #[test]
     fn a_carried_item_is_shown_whole_or_not_at_all_within_the_size_budget() {

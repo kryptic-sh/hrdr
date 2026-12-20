@@ -12,8 +12,8 @@ use crate::{GoalItem, Tool, ToolContext};
 /// **only the current goal**: `add` replaces whatever was set before, `pause`
 /// sets the goal aside so it stops driving the goal reminders, `resume` returns
 /// a paused goal to pending, `cancel` removes the goal, and `list` shows what is
-/// left. Where `todo` is the replace-whole-list task tracker, a goal is the one
-/// standing intention the harness nags about.
+/// left. Where the todo tools track the task list, a goal is the one standing
+/// intention the harness nags about.
 pub struct GoalTool;
 
 #[async_trait]
@@ -22,9 +22,9 @@ impl Tool for GoalTool {
         "goal"
     }
     fn description(&self) -> &'static str {
-        "Track the one long-horizon goal the model set for itself. Unlike `todo` (the current \
-         task list), a goal is a standing intention the harness reminds you of when you try to \
-         end a turn without having resolved it. `op: add` sets the current goal and replaces any \
+        "Track the one long-horizon goal the model set for itself. Unlike the todo list \
+         (`todo_create`/`todo_update`), a goal is a standing intention the harness reminds you \
+         of when you try to end a turn without having resolved it. `op: add` sets the current goal and replaces any \
          earlier one, `op: pause` sets the goal with `id` aside without losing it (stops the \
          goal reminders until resumed), `op: resume` returns a paused goal with `id` to active \
          pending, `op: cancel` removes the goal with `id` (say why), and `op: list` shows the \
@@ -63,7 +63,7 @@ impl Tool for GoalTool {
     /// `read_only` here means what it means everywhere else in the registry:
     /// *does not mutate the working tree*. `goal` mutates a `Vec<GoalItem>`
     /// behind a mutex in the agent's own [`ToolContext`] — no file, no process,
-    /// nothing outside this agent's memory, exactly like `todo`.
+    /// nothing outside this agent's memory, exactly like the todo tools.
     fn read_only(&self) -> bool {
         true
     }
@@ -205,7 +205,7 @@ struct GoalArgs {
     id: Option<u64>,
 }
 
-/// Render the goal list the way `todo` renders its list — `#N` + status mark +
+/// Render the goal list the way the todo tools render theirs — `#N` + status mark +
 /// content — so the model reads ids back for pause, resume, or cancel.
 fn render_goals(goals: &[GoalItem]) -> String {
     if goals.is_empty() {

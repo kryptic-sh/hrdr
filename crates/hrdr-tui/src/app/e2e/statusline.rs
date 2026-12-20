@@ -148,7 +148,6 @@ async fn a_status_line_command_replaces_the_native_bar_and_receives_the_payload(
             status: "pending".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         });
     h.render();
     h.wait_for("the second run", |msg| {
@@ -308,7 +307,6 @@ async fn a_failing_command_keeps_the_previous_line_and_says_so() {
             status: "pending".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         });
     h.render();
     h.wait_for("the failed run", |msg| {

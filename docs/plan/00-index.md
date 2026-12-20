@@ -131,11 +131,11 @@ phase file says what is intended, in what order, and what is still open; the
   durable TUI/hub session directory, JSON state and JSONL transcript format (hub
   protocol stays sync/network transport only), plus unified thinking/tool-call
   activity sections and timing/counting view model
-- [25 — One session id space and the todo tools](25-session-ids-and-todo-tools.md)
-  — in progress (tier 1; Slices 1, 2 and 4 shipped; slice 3 next) — one
-  persisted session counter for every id the model or user refers to, a shared
-  id parser, and `todo_list` / `todo_create` / `todo_update` replacing the
-  replace-only `todo`, with todos and goals carried through compaction
+- 25 — One session id space and the todo tools — shipped 2026-12-21 — one
+  persisted `SessionIds` counter for every id the model or user refers to,
+  seeded on resume; one id parser (`parse_id` / `id_arg`); `todo_list` /
+  `todo_create` / `todo_update` replacing the replace-only `todo`, with
+  `waits_on` taking any id; todos and goals carried through compaction
 - [26 — Messaging through one transport router](26-messaging-router.md) —
   planned (tier 2) — one address-to-transport router over `InProcess`, local IPC
   and the network transport, policy checks applied once, attachments on every

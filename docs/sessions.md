@@ -34,6 +34,28 @@ notices (`SessionState::restored`) — never persisted.
   `deny_unknown_fields`, so an old file still loads. Relevant every time a
   record type loses a variant — as `Record::EscalationDecided` just did.
 
+## Session ids
+
+- **One counter names everything the model or the user refers to** (owner
+  decision 2026-12-20). Todos, goals, crons, background `shell` commands,
+  detached tool calls, cron deliveries and every agent's `task#N` / pane key
+  mint from one `SessionIds` counter, owned by the session's `AgentRegistry` and
+  shared by its sub-agents, so an id argument names exactly one thing. The
+  session file stores the counter's high-water mark (`last_id`), and a resume
+  seeds it above every persisted id of every kind. A bare `ToolContext::new`
+  gets a counter of its own: the fallback for tests and tools driven outside a
+  session, unique within that context only.
+- **Why:** three process-global counters plus per-list numbering let ids collide
+  across kinds and across a resume. In one session an `agent_cancel` aimed at a
+  new process's background shell stamped `finished_at` on a persisted sub-agent
+  run from the previous process that carried the same number.
+- **One parser for every id argument:** `N`, `"N"`, `"#N"` and `"task#N"`
+  through `hrdr_tools::parse_id` / `id_arg` (see [tools.md](tools.md), "Argument
+  tolerance").
+- **Out of scope:** identities nothing outside the code refers to — transcript
+  `EntryId` (deliberately not persisted), render-cache ids, temp and spool
+  sequences, nonces.
+
 ## Locks
 
 **From the 2026-08-04 correctness pass:** PID-reuse vs stale session/store locks

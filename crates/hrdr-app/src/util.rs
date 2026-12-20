@@ -1070,7 +1070,6 @@ mod tests {
                 status: "pending".to_string(),
                 evidence: None,
                 waits_on: None,
-                waits_on_todo: None,
             },
             hrdr_tools::TodoItem {
                 content: "add a test".to_string(),
@@ -1078,7 +1077,6 @@ mod tests {
                 status: "in_progress".to_string(),
                 evidence: None,
                 waits_on: None,
-                waits_on_todo: None,
             },
         ];
 
@@ -1123,7 +1121,6 @@ mod tests {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         }];
 
         let sent = prepare_outgoing_tracked(

@@ -99,7 +99,7 @@ impl Tool for RenameSessionTool {
     }
 
     /// It changes session metadata, not the working tree — the same reading of
-    /// `read_only` the `todo` tool uses. It is still serialized (`concurrent`
+    /// `read_only` the todo tools use. It is still serialized (`concurrent`
     /// false): the last rename of a batch is the one that should survive.
     fn read_only(&self) -> bool {
         true

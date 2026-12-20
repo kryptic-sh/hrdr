@@ -70,9 +70,10 @@ pub use tools::{
     AskQueue, AskReply, AskRequest, AskTool, BackgroundCommand, CommandRun,
     CommandRun as ShellCommandRun, DEFAULT_MAX_ASK_OPTIONS, DEFAULT_TOOL_TIMEOUT_SECS, EditTool,
     FindTool, GoalTool, GrepTool, LsTool, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS, ReadTool, ReplaceTool,
-    Shell, ShellTool, StartedBackgroundCommand, TodoTool, TreeTool, WriteTool,
-    available_shell_tools, redact_secret_diffs, start_background_command, start_user_command,
-    todo_is_blocked, unified_diff, waits_on_running_watch, watch_dependents_note,
+    Shell, ShellTool, StartedBackgroundCommand, TodoCreateTool, TodoListTool, TodoUpdateTool,
+    TreeTool, WriteTool, available_shell_tools, redact_secret_diffs, start_background_command,
+    start_user_command, todo_is_blocked, unified_diff, waits_on_running_watch,
+    watch_dependents_note,
 };
 pub use verification::{CheckKind, Scope, VerificationLedger};
 pub use web::{WebFetchTool, WebSearchTool};
@@ -125,13 +126,12 @@ pub const DEFAULT_MAX_OUTPUT_LINES: usize = 50;
 /// on, and one path per entry keeps the whole history a few hundred bytes.
 pub const SPOOL_MEMORY: usize = 8;
 
-/// A single TODO item tracked by `todo`.
+/// A single TODO item, kept by `todo_create` and `todo_update`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TodoItem {
     pub content: String,
-    /// Stable per-item reference id, minted by the `todo` tool and shown in the
-    /// panel as `#N`. `0` = unassigned (legacy items saved before this field
-    /// existed); the tool assigns real ids on its next call.
+    /// Stable per-item reference id, minted by `todo_create` from the session's
+    /// counter and shown in the panel as `#N`.
     #[serde(default)]
     pub id: u64,
     /// `pending` | `in_progress` | `completed` | `cancelled`.
@@ -146,21 +146,14 @@ pub struct TodoItem {
     /// items restored from a session saved before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
-    /// The id of the background command or sub-agent this item is waiting on.
-    /// While that task is running the item is blocked, not neglected, so the
-    /// turn-end nudge leaves it alone; once it finishes, its delivery names the
-    /// item for reassessment. A link to a task that is no longer running is
-    /// inert.
+    /// The id of what this item is waiting on: another todo, a background
+    /// command or a sub-agent (every id names one thing, so one field holds
+    /// all three). While that todo is `pending` or `in_progress`, or that task
+    /// is running, the item is blocked, not neglected, so the turn-end nudge
+    /// leaves it alone; once a task finishes, its delivery names the item for
+    /// reassessment. A link to a finished todo or task is inert.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on: Option<u64>,
-    /// The id of another TODO item this one is waiting on. While that item is
-    /// still `pending` or `in_progress`, this one is blocked rather than
-    /// neglected, so the turn-end nudge leaves it alone; once the prerequisite
-    /// completes or is cancelled, this item is nudged like any other. Links are
-    /// validated (the target must be in the list, no self-link, no cycle) and
-    /// are inert while the target is still listed but already done.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waits_on_todo: Option<u64>,
 }
 
 fn default_status() -> String {
@@ -676,7 +669,7 @@ pub struct ToolContext {
     pub cwd: PathBuf,
     /// Windows path-label separators; ignored on Unix. Defaults to `true`.
     pub unix_style_paths: bool,
-    /// Shared TODO list, mutated by `todo`, surfaced to the UI.
+    /// Shared TODO list, mutated by `todo_create` / `todo_update`, surfaced to the UI.
     pub todos: Arc<Mutex<Vec<TodoItem>>>,
     /// Shared goal list, mutated by `goal`, read by the goal reminders (a turn
     /// that would end with pending goals, or keeps running past the nudge
@@ -2198,8 +2191,8 @@ pub trait Tool: Send + Sync {
     ///
     /// The inverse override is legal too: a tool that leaves the working tree
     /// alone (`read_only`) but whose calls are order-sensitive in the agent's own
-    /// state can opt back out — `todo` does, since each call replaces the whole
-    /// list.
+    /// state can opt back out — `todo_create` and `todo_update` do, since two
+    /// calls in one batch change the same list.
     fn concurrent(&self) -> bool {
         self.read_only()
     }
@@ -2540,7 +2533,9 @@ impl ToolRegistry {
         r.register(Arc::new(FindTool));
         r.register(Arc::new(LsTool));
         r.register(Arc::new(TreeTool));
-        r.register(Arc::new(TodoTool));
+        r.register(Arc::new(TodoListTool));
+        r.register(Arc::new(TodoCreateTool));
+        r.register(Arc::new(TodoUpdateTool));
         r.register(Arc::new(GoalTool));
         r.register(Arc::new(CronTool));
         r.register(Arc::new(WebFetchTool));
@@ -2818,15 +2813,22 @@ pub fn id_arg(field: &str, value: &serde_json::Value) -> Result<u64> {
 /// The complaint about a value [`parse_id`] refused, naming its JSON type and
 /// echoing it.
 fn expected_id(value: &serde_json::Value) -> String {
-    let kind = match value {
+    format!(
+        "expected an id such as 26, \"26\" or \"#26\", got {}: {value}",
+        json_type(value)
+    )
+}
+
+/// A JSON value's type, as a refusal names it ("a number", "an object").
+pub(crate) fn json_type(value: &serde_json::Value) -> &'static str {
+    match value {
         serde_json::Value::Null => "null",
         serde_json::Value::Bool(_) => "a boolean",
         serde_json::Value::Number(_) => "a number",
         serde_json::Value::String(_) => "a string",
         serde_json::Value::Array(_) => "an array",
         serde_json::Value::Object(_) => "an object",
-    };
-    format!("expected an id such as 26, \"26\" or \"#26\", got {kind}: {value}")
+    }
 }
 
 /// `deserialize_with` for an optional id field of a tool's argument struct:
@@ -3412,9 +3414,9 @@ mod tests {
         let ctx = ToolContext::new(dir.path());
         // A background command's row, minted as `shell` mints one.
         let command = ctx.ids.next();
-        TodoTool
+        TodoCreateTool
             .execute(
-                serde_json::json!({"todos": [
+                serde_json::json!({"items": [
                     {"content": "first", "status": "in_progress"},
                     {"content": "second", "status": "pending"}
                 ]}),
@@ -4941,11 +4943,16 @@ b:2:y"
 
         // A nested field carries its whole path.
         let err = registry
-            .execute("todo", serde_json::json!({"todos": "not an array"}), &ctx)
+            .execute(
+                "todo_create",
+                serde_json::json!({"items": "not an array"}),
+                &ctx,
+            )
             .await
             .unwrap_err();
         let shown = format!("{err:#}");
-        assert!(shown.contains("todo"), "{shown}");
+        assert!(shown.contains("invalid todo_create args"), "{shown}");
+        assert!(shown.contains("`items`"), "names the field: {shown}");
     }
 
     /// A mistyped or invented tool name tells the model what it can call, and

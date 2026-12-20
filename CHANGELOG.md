@@ -8,6 +8,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **`todo_list`, `todo_create` and `todo_update` replace the `todo` tool.** The
+  old tool replaced the whole list on every call, so one call that left items
+  out (a model rebuilding the list after a compaction, say) dropped them. Now
+  `todo_list` shows the list, `todo_create` takes a list of items, appends them
+  and returns their new ids, and `todo_update` takes a list of changes by `id`
+  and changes only the fields each one gives, leaving every other item as it
+  was; `waits_on: null` clears a link. There is no delete and no replace: an
+  item leaves the open list by being marked `completed` (still with `evidence`)
+  or `cancelled`. A call is applied whole or not at all, and refuses an unknown
+  id, an item named twice, an update that changes no field, a field of the wrong
+  JSON type (named, with the type it got), a new completion without evidence,
+  more than one `in_progress` item, a self-link and a waiting loop. Every result
+  echoes the whole list. `waits_on` now takes any session id — another todo, a
+  running background `shell` command or an `agent` sub-agent — and
+  `waits_on_todo` is refused with an error naming `waits_on`
+  (`TodoItem::waits_on_todo` is gone; a saved link of that kind is dropped on
+  load). A link to an id that is gone — a task that has finished, a todo no
+  longer listed, a run from before a restart — is dropped with a note instead of
+  refusing the call. A link to a live goal, cron schedule, running cron delivery
+  or detached tool call is refused, naming what the id is, and so is an id the
+  session never handed out. The turn-end todo nudge names each unfinished item
+  by id and points at `todo_update`, and the backstop that re-nudged a model for
+  deleting nudged items is gone, since no call can delete one.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
+
 - **Hub protocol v4 with view-only child sessions.** `HUB_PROTOCOL_VERSION` is
   now `4`, the Noise IK prologue is `hrdr-hub-v4`, and the Ed25519 command
   signing domain is `hrdr-hub-command-v4`; v3 and older nodes and hubs are
@@ -152,13 +177,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `NNN-<slug>` transcript file carry the same number. The session file records
   the counter's high-water mark (`last_id`), and a resume seeds the counter
   above every persisted id (todos, goals, crons, sub-agent runs, running
-  background tasks), so an id from before a restart never names something new. A
-  `todo` item sent with an id the list never gave out gets a fresh one from the
-  counter (a `waits_on_todo` naming that made-up id follows it), rather than
-  keeping a number another kind may hold. `BackgroundTask::next_id`,
-  `AgentRegistry::next_key` and `hrdr_tools::next_id` are replaced by
-  `ToolContext::ids` and `AgentRegistry::next_id`. (`crates/hrdr-tools`,
-  `crates/hrdr-agent`, `crates/hrdr-tui`).
+  background tasks), so an id from before a restart never names something new.
+  `BackgroundTask::next_id`, `AgentRegistry::next_key` and `hrdr_tools::next_id`
+  are replaced by `ToolContext::ids` and `AgentRegistry::next_id`.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Removed
 
@@ -197,9 +219,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with its id, status and wait links, a count of completed and cancelled ones,
   and every goal still set (`pending`, or `paused` and on hold until resumed).
   It says the list is authoritative, never to be rebuilt from the summary, and
-  that the `todo` tool replaces the whole list, so every update sends back every
-  open todo shown and drops the ones only counted. Each list shows whole items,
-  on one line each and never cut, until `CARRIED_LIST_MAX_ITEMS` items or
+  that `todo_update` changes only the items it names, so the todos only counted
+  stay as they are, and `todo_list` shows them. Each list shows whole items, on
+  one line each and never cut, until `CARRIED_LIST_MAX_ITEMS` items or
   `CARRIED_LIST_MAX_CHARS` characters, and counts the rest; with nothing open
   and no goal set there is no section. Every shrink stage and every agent,
   sub-agents included, compacts through the same path. (`crates/hrdr-agent`).
@@ -207,11 +229,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `agent_release` and `agent_peer_access` refused `"26"` with "needs an integer
   `id`", so a model copying `#26` or `task#26` out of tool output got stuck, and
   a finished run it failed to release stayed retained. Every argument that names
-  an id — those three, `goal` and `cron`'s `id`, a `todo` item's `id`,
-  `waits_on` and `waits_on_todo`, and a sub-agent's `session_message` `target` —
-  now reads `26`, `"26"`, `"#26"` and `"task#26"` through one parser
+  an id — those three, `goal` and `cron`'s `id`, `todo_update`'s `id`, the todo
+  tools' `waits_on`, and a sub-agent's `session_message` `target` — now reads
+  `26`, `"26"`, `"#26"` and `"task#26"` through one parser
   (`hrdr_tools::parse_id`), and refuses anything else with the JSON type and
-  value it received. A `todo` `waits_on` that is not an id is refused instead of
+  value it received. A todo `waits_on` that is not an id is refused instead of
   silently dropped. (`crates/hrdr-tools`, `crates/hrdr-agent`).
 
 - **The session cost includes sub-agents as their calls land.** Every agent in a

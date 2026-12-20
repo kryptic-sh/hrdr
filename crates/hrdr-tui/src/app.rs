@@ -1070,7 +1070,7 @@ pub(crate) struct App {
     /// Max scroll offset (rows from bottom to the very top) from the last draw;
     /// lets `Home` jump to the top and bound scrolling.
     pub(crate) max_scroll: usize,
-    /// Shared TODO list updated live by the `todo` tool.
+    /// Shared TODO list updated live by the todo tools.
     pub(crate) todos: Arc<Mutex<Vec<Todo>>>,
     /// Shared goal list updated live by the `goal` tool (persisted with the
     /// session so a resume keeps the standing intentions).
@@ -7249,7 +7249,6 @@ mod tests {
                 status: "pending".to_string(),
                 evidence: None,
                 waits_on: None,
-                waits_on_todo: None,
             }],
             subagent_runs: vec![hrdr_agent::PersistedSubagentRun {
                 spawn_bg_id: 8,
@@ -7289,9 +7288,9 @@ mod tests {
             ..hrdr_tools::ToolContext::new(tmp.path())
         };
         use hrdr_tools::Tool;
-        hrdr_tools::TodoTool
+        hrdr_tools::TodoCreateTool
             .execute(
-                serde_json::json!({"todos": [
+                serde_json::json!({"items": [
                     {"content": "carry on", "status": "in_progress"},
                     {"content": "a new step", "status": "pending"}
                 ]}),

@@ -293,7 +293,6 @@ pub(crate) fn acp_plan_entries_to_todos(entries: &[Value]) -> Vec<hrdr_tools::To
             status: status.to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         });
     }
     todos

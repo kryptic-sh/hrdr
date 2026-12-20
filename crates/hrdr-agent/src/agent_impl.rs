@@ -1649,7 +1649,7 @@ impl Agent {
         }
     }
 
-    /// Shared TODO list, mutated by the `todo` tool.
+    /// Shared TODO list, mutated by `todo_create` and `todo_update`.
     pub fn todos(&self) -> Arc<Mutex<Vec<TodoItem>>> {
         self.ctx.todos.clone()
     }

@@ -10,7 +10,7 @@ authors.workspace = true
 [package.metadata.deb]
 maintainer = "mxaddict <mxaddict@kryptic.sh>"
 copyright = "2026, mxaddict <mxaddict@kryptic.sh>"
-extended-description = "herder: a fast, agentic coding harness for OpenAI-compatible models — a terminal coding agent with tools (read/write/edit/bash/grep/glob/todo), sessions, and provider presets."
+extended-description = "herder: a fast, agentic coding harness for OpenAI-compatible models — a terminal coding agent with tools (read/write/edit/replace, a shell, todo lists, fetch/search), sessions, and provider presets."
 section = "utils"
 priority = "optional"
 assets = [

@@ -61,29 +61,29 @@ sudo rpm -i hrdr-*.rpm
   The server owns chat-template application; hrdr only ever sends structured
   `messages[]` + `tools[]`.
 - **A deliberately small tool set.** `read`, `write`, `edit`, `replace`
-  (project-wide substitution with a diff and a `dry_run`), `todo`, `verify`,
-  `fetch`, `search`, `command` (load one of the user's / project's reusable
-  procedures — see "Commands"), `ask` (put a question with options in front of
-  the user when their decision blocks you), a shell, and any MCP-server tools.
-  More tools is not more capability, it is more to choose between on every turn:
-  a dedicated tool earns its place only when it carries a guarantee the shell
-  cannot — atomicity, a harness invariant, or something with no shell
-  equivalent. So `move`/`copy`/ `delete` are `mv`/`cp`/`rm` (guardrail-checked),
-  `grep`/`find`/`ls`/`tree` are `rg`/`ls` in one call, `watch` is ending your
-  turn, and the LSP `definition`/ `references`/`rename` lookups are gone (2
-  calls in 9,350 — available and ignored). The four search tools survive
-  **only** in `jail` mode, which has no shell at all. `shell` output keeps
-  **credential/secret files** out of the transcript, so a broad `rg -n token .`
-  cannot spill `.env` into the model's context. Writes are confined by a
-  **sandbox that is on by default** — a path guard on the file tools plus kernel
-  confinement for shell children (Landlock on Linux, Seatbelt on macOS) — while
-  reads stay broad by design (see "Sandbox"). Token-bounded outputs and
-  line-numbered reads for precise edits — and when `shell` output overflows, the
-  **full** result is saved to a per-session temp file and the model is pointed
-  at it instead of losing the overflow. The `shell` tool is presence-aware: it
-  offers only shells that run here — `bash` (Git Bash on Windows) by default,
-  plus PowerShell on Windows and POSIX `sh` elsewhere — and the prompt names
-  each one with its syntax rules.
+  (project-wide substitution with a diff and a `dry_run`), `todo_list` /
+  `todo_create` / `todo_update`, `verify`, `fetch`, `search`, `command` (load
+  one of the user's / project's reusable procedures — see "Commands"), `ask`
+  (put a question with options in front of the user when their decision blocks
+  you), a shell, and any MCP-server tools. More tools is not more capability, it
+  is more to choose between on every turn: a dedicated tool earns its place only
+  when it carries a guarantee the shell cannot — atomicity, a harness invariant,
+  or something with no shell equivalent. So `move`/`copy`/ `delete` are
+  `mv`/`cp`/`rm` (guardrail-checked), `grep`/`find`/`ls`/`tree` are `rg`/`ls` in
+  one call, `watch` is ending your turn, and the LSP `definition`/
+  `references`/`rename` lookups are gone (2 calls in 9,350 — available and
+  ignored). The four search tools survive **only** in `jail` mode, which has no
+  shell at all. `shell` output keeps **credential/secret files** out of the
+  transcript, so a broad `rg -n token .` cannot spill `.env` into the model's
+  context. Writes are confined by a **sandbox that is on by default** — a path
+  guard on the file tools plus kernel confinement for shell children (Landlock
+  on Linux, Seatbelt on macOS) — while reads stay broad by design (see
+  "Sandbox"). Token-bounded outputs and line-numbered reads for precise edits —
+  and when `shell` output overflows, the **full** result is saved to a
+  per-session temp file and the model is pointed at it instead of losing the
+  overflow. The `shell` tool is presence-aware: it offers only shells that run
+  here — `bash` (Git Bash on Windows) by default, plus PowerShell on Windows and
+  POSIX `sh` elsewhere — and the prompt names each one with its syntax rules.
 - **Pluggable input discipline.** Default is a plain, claude-style input (always
   typing; `Enter` sends, `Shift+Enter` / `\`+`Enter` insert a newline, `Ctrl+G`
   opens `$EDITOR`, readline-ish `Ctrl+A`/`Ctrl+E`/`Ctrl+W`). `--vim` swaps in a
@@ -849,9 +849,9 @@ window so its own report is not lost.
 Six **built-in agents** ship out of the box, selected with the `agent` tool's
 `agent` argument:
 
-- **`explore`** — a read-only code investigator (the read/search tools plus
-  `todo`, which mutates nothing outside the agent; no write/edit/shell). Traces
-  files, types, and call paths and reports back.
+- **`explore`** — a read-only code investigator (the read/search tools plus the
+  todo tools, which mutate nothing outside the agent; no write/edit/shell).
+  Traces files, types, and call paths and reports back.
 - **`review`** — a read-only code reviewer. Audits code or a change for bugs,
   edge cases, and security issues, with `path:line` findings.
 - **`plan`** — a read-only planner. Investigates with the read/search tools,

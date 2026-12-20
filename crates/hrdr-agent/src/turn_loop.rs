@@ -441,11 +441,11 @@ pub(crate) fn repair_dangling_tool_calls_with_reason(
     repaired
 }
 
-/// Render the not-yet-`completed`/`cancelled` TODO items as `[ ] content` / `[~] content`
-/// lines, one per item — mirrors the checkbox rendering `todo`'s own tool
-/// produces (see `render_todos` in `hrdr-tools::tools::todo`), minus the
-/// completed/cancelled items, since those are exactly what a turn-end nudge needs to
-/// call out.
+/// Render the not-yet-`completed`/`cancelled` TODO items as `#id [ ] content` /
+/// `#id [~] content` lines, one per item — the id the todo tools render
+/// (`render_todos` in `hrdr-tools::tools::todo`) so `todo_update` can name each
+/// one, minus the completed/cancelled items, since those are exactly what a
+/// turn-end nudge needs to call out.
 pub(crate) fn render_unfinished_todos(todos: &[TodoItem]) -> String {
     todos
         .iter()
@@ -456,7 +456,7 @@ pub(crate) fn render_unfinished_todos(todos: &[TodoItem]) -> String {
             } else {
                 " "
             };
-            format!("[{mark}] {}", t.content)
+            format!("#{} [{mark}] {}", t.id, t.content)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -525,22 +525,6 @@ pub(crate) fn format_duration(d: std::time::Duration) -> String {
     } else {
         format!("{ms}ms")
     }
-}
-
-/// State the turn-end TODO nudge arms so the rounds after it can tell
-/// *reconciliation* from *deletion*.
-///
-/// Transcripts show the failure this catches: nudged about four unfinished
-/// items, the model called `todo` once with a single `completed` item — "all
-/// done" — and the bookkeeping was square by erasure. The todo tool replaces the
-/// whole list, so content strings are the only identity items have; a shrinking
-/// list plus a named item gone missing is the honest signal, and it is checked
-/// only while a nudge is outstanding.
-struct TodoShrinkWatch {
-    /// Contents of the items the nudge named as unfinished or waiting.
-    unfinished: Vec<String>,
-    /// Length of the whole list when the nudge was sent.
-    len: usize,
 }
 
 /// One tool call's measured outcome: its wall-clock duration and result.
@@ -803,19 +787,6 @@ impl Agent {
             .store(hrdr_tools::ParkIntent::Kill.as_u8(), Ordering::Release);
     }
 
-    /// The current TODO list's item contents and length, for [`TodoShrinkWatch`].
-    fn todo_snapshot(&self) -> (Vec<String>, usize) {
-        let items = self
-            .ctx
-            .todos
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (
-            items.iter().map(|t| t.content.clone()).collect(),
-            items.len(),
-        )
-    }
-
     /// Run one user turn to completion, emitting events as it goes. `mailbox` is
     /// the agent's incoming queue; a sender can push to it mid-turn (see
     /// [`Mailbox`]). Pass a fresh [`Mailbox::new`] when there's no interactive
@@ -881,10 +852,6 @@ impl Agent {
         let mut last_goal_nudge = std::time::Instant::now();
         // One soft checkpoint warning per turn at 80% of the round budget.
         let mut checkpoint_warned = false;
-        // Armed by the turn-end nudge: the unfinished items it named, plus the
-        // list length at that moment. The rounds that follow the nudge are
-        // watched for the list *shrinking* — see `TodoShrinkWatch`.
-        let mut todo_watch: Option<TodoShrinkWatch> = None;
 
         let mut step = 0usize;
         while step < self.max_steps {
@@ -1081,18 +1048,6 @@ impl Agent {
                         .collect();
                     if !unfinished.is_empty() {
                         nudged_this_turn = true;
-                        // Watch the rounds that follow for the list being
-                        // *emptied* instead of reconciled (see below). Waiting
-                        // items count too: the nudge named them, so dropping one
-                        // is the same evasion as dropping an unfinished one.
-                        todo_watch = Some(TodoShrinkWatch {
-                            unfinished: unfinished
-                                .iter()
-                                .map(|t| t.content.clone())
-                                .chain(waiting.iter().map(|t| t.content.clone()))
-                                .collect(),
-                            len: self.todo_snapshot().1,
-                        });
                         on_event(AgentEvent::Notice(format!(
                             "turn ended with {} unfinished TODOs — nudging the model to \
                              finish or defer explicitly",
@@ -1104,18 +1059,10 @@ impl Agent {
                             let lines = waiting
                                 .iter()
                                 .map(|t| {
-                                    let link = match (t.waits_on, t.waits_on_todo) {
-                                        (Some(watch), _)
-                                            if hrdr_tools::waits_on_running_watch(t, &watches) =>
-                                        {
-                                            format!("watch #{watch}")
-                                        }
-                                        (_, Some(todo)) => format!("#{todo}"),
-                                        // The filter above admits only blocked
-                                        // items, so one arm above always applies.
-                                        _ => String::new(),
-                                    };
-                                    format!("#{} {} (waits on {link})", t.id, t.content)
+                                    // The filter above admits only blocked
+                                    // items, and a blocked item has a link.
+                                    let link = t.waits_on.unwrap_or_default();
+                                    format!("#{} {} (waits on #{link})", t.id, t.content)
                                 })
                                 .collect::<Vec<_>>()
                                 .join("\n");
@@ -1128,12 +1075,10 @@ impl Agent {
                             format!(
                                 "[Your turn was about to end, but these TODO items are not \
                                  finished:\n{}\nEither continue now and complete them, or \
-                                 reconcile the list item by item with the todo tool: send the \
-                                 full list back with every one of these items still in it, \
-                                 each marked `completed` or `cancelled` — and say plainly, to \
-                                 the user, why you cancelled what you cancelled. Do not \
-                                 replace, collapse, or drop items to make the list look \
-                                 finished; a shorter list is not a resolved list.{}]",
+                                 reconcile them item by item with `todo_update`, naming each \
+                                 by its id: mark it `completed` (with the `evidence` you \
+                                 checked) or `cancelled` — and say plainly, to the user, why \
+                                 you cancelled what you cancelled.{}]",
                                 render_unfinished_todos(&unfinished),
                                 waiting_block
                             ),
@@ -1235,46 +1180,6 @@ impl Agent {
                      never ran. Re-issue what is missing rather than assuming it happened, and \
                      keep the next reply shorter.]",
                 );
-            }
-
-            // Backstop for the turn-end TODO nudge: the model can "satisfy" it by
-            // replacing the list with one collapsed "all done" item instead of
-            // resolving the items it was shown. Fires at most once per turn (the
-            // watch is disarmed either way), and only on the unambiguous shape —
-            // the list got *shorter* and an item the nudge named is gone
-            // altogether, not merely reworded or re-statused.
-            if let Some(watch) = todo_watch.take() {
-                let (current, len) = self.todo_snapshot();
-                let removed: Vec<&String> = watch
-                    .unfinished
-                    .iter()
-                    .filter(|c| !current.contains(c))
-                    .collect();
-                if len < watch.len && !removed.is_empty() {
-                    on_event(AgentEvent::Notice(format!(
-                        "{} nudged TODO items were removed rather than resolved — asking \
-                         the model to restore them",
-                        removed.len()
-                    )));
-                    let list = removed
-                        .iter()
-                        .map(|c| format!("- {c}"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    self.push_user_message(
-                        format!(
-                            "[These TODO items were removed from the list rather than \
-                             resolved:\n{list}\nDeleting an item is not finishing it. Send the \
-                             list back through the todo tool with each of them restored and \
-                             marked `completed` or `cancelled`, and tell the user which ones \
-                             you did not actually do.]"
-                        ),
-                        MessageOrigin::Nudge,
-                    );
-                } else {
-                    // Not a shrink (yet) — keep watching the rest of the turn.
-                    todo_watch = Some(watch);
-                }
             }
 
             // Mid-turn durability: every result of this round is committed, so
@@ -2148,9 +2053,9 @@ impl Agent {
             result: body, // moved, not cloned
             ok,
         });
-        // The `todo` tool replaces the shared list; emit the new state so every
+        // A todo tool changed the shared list; emit the whole new list so every
         // listener — including this agent's own event log — records the update.
-        if call.function.name == "todo" {
+        if matches!(call.function.name.as_str(), "todo_create" | "todo_update") {
             let todos = self
                 .ctx
                 .todos

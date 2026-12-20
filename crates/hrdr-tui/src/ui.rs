@@ -1711,7 +1711,7 @@ fn draw_scrollbar(f: &mut Frame, app: &App, area: Rect, max_scroll: usize, offse
 }
 
 /// One TODO panel row: `mark #id content`. The `#N` is the same stable
-/// reference the `todo` tool's render shows, so a row the user sees here can be
+/// reference the todo tools' render shows, so a row the user sees here can be
 /// pointed at from the input box (`todo#N` / `task#N`). The status mark leads —
 /// the spinner that shows the item being worked on comes before the number.
 fn todo_row(t: &hrdr_tools::TodoItem, mark: &str) -> String {
@@ -1754,7 +1754,7 @@ type PanelBody = (Vec<Line<'static>>, Vec<(usize, RowHit)>);
 /// the list entirely (`todo_ttl`).
 ///
 /// The list belongs to the agent on screen — every agent has its own, and the
-/// `todo` tool a sub-agent calls writes to *its* list, not the main one's.
+/// todo tools a sub-agent calls write to *its* list, not the main one's.
 ///
 /// Rows are truncated to the panel's inner width, never wrapped: one row is one
 /// click target, and a wrapped row would put every hit below it one line off.
@@ -1882,7 +1882,7 @@ mod todo_panel_tests {
     use super::{goal_row, todo_row};
 
     /// The panel row leads with the status mark — the spinner sits before the
-    /// `#N` reference, which is the same shape the `todo` tool's render shows,
+    /// `#N` reference, which is the same shape the todo tools' render shows,
     /// so what the user sees and what the input box can point at (`todo#N`)
     /// agree.
     #[test]
@@ -1893,7 +1893,6 @@ mod todo_panel_tests {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         };
         assert_eq!(todo_row(&t, "⠋"), "⠋ #7 fix it");
         // An id-less (legacy) item renders as `#0` — unassigned, but the shape
@@ -1904,7 +1903,6 @@ mod todo_panel_tests {
             status: "completed".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         };
         assert_eq!(todo_row(&t, "✓"), "✓ #0 legacy");
     }
@@ -5150,7 +5148,7 @@ fn tool_lines(
         }
     }
 
-    // Everything else with structured args (`task`, `todo`, MCP tools): one
+    // Everything else with structured args (`task`, MCP tools): one
     // `key  value` row per argument, below the name — never raw JSON beside it.
     // Keys are padded to a common width so the values line up.
     if let hrdr_app::ToolBody::Details(rows) = &disp.body {

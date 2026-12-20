@@ -1601,7 +1601,7 @@ mod tests {
         // Tool names present, one line, but not their long descriptions
         // (those ship natively as function defs — no double token spend).
         assert!(says(&p, "read"));
-        assert!(says(&p, "todo"));
+        assert!(says(&p, "todo_create"));
         assert!(!says(&p, "Replace an exact substring"));
         // The `patch` tool was removed — the editing guidance must not point the
         // model at it (a removed tool the model can't call).
@@ -1939,7 +1939,7 @@ mod tests {
         }
         // Not vacuous: these are the mentions the defect was about. If a rewording
         // removes them, this fails and whoever reworded reads the paragraph above.
-        for expected in ["read", "todo"] {
+        for expected in ["read", "todo_create", "todo_update", "todo_list"] {
             assert!(
                 found.iter().any(|f| f.contains(expected)),
                 "expected the unconditional block to still name `{expected}`; \

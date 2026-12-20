@@ -1144,19 +1144,17 @@ async fn agent_run_nudges_once_then_ends_on_pending_todos() {
     *agent.todos().lock().unwrap() = vec![
         TodoItem {
             content: "write the fix".to_string(),
-            id: 0,
+            id: 1,
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         },
         TodoItem {
             content: "add a test".to_string(),
-            id: 0,
+            id: 2,
             status: "pending".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         },
     ];
 
@@ -1181,24 +1179,19 @@ async fn agent_run_nudges_once_then_ends_on_pending_todos() {
         body.contains("not finished"),
         "states the turn was about to end early: {body}"
     );
-    // Per-item reconciliation, not a collapsed rewrite: the transcript
-    // failure was the model replacing the whole list with one "all done"
-    // item, which satisfied the old wording ("remove them") exactly.
+    // Per-item reconciliation through `todo_update`, each item named by the
+    // id the nudge shows.
     assert!(
-        body.contains("reconcile the list item by item"),
+        body.contains("reconcile them item by item with `todo_update`"),
         "carries the per-item reconcile instruction: {body}"
     );
     assert!(
-        body.contains("every one of these items still in it"),
-        "the list must come back whole: {body}"
+        body.contains("#1 [~] write the fix") && body.contains("#2 [ ] add a test"),
+        "each item carries the id `todo_update` names it by: {body}"
     );
     assert!(
-        body.contains("`completed` or `cancelled`"),
-        "names the states the todo tool actually has: {body}"
-    );
-    assert!(
-        body.contains("Do not replace, collapse, or drop items"),
-        "forbids reconciling by deletion: {body}"
+        body.contains("`completed`") && body.contains("`cancelled`"),
+        "names the states the todo tools actually have: {body}"
     );
     assert_eq!(nudges[0].role, Role::User);
     // Not a genuine user turn.
@@ -2022,8 +2015,61 @@ fn todo_item(content: &str, status: &str, waits_on: Option<u64>) -> TodoItem {
         status: status.to_string(),
         evidence: None,
         waits_on,
-        waits_on_todo: None,
     }
+}
+
+/// A `todo_update` call reaches every listener as a `TodoUpdated` event
+/// carrying the whole list, the item it changed and the ones it did not.
+#[tokio::test]
+async fn a_todo_update_call_emits_the_whole_list() {
+    let change = serde_json::to_string(&json!({"updates": [
+        {"id": 1, "status": "in_progress"}
+    ]}))
+    .unwrap();
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_1", "todo_update"),
+            tool_args_chunk("c1", &change),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Started."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+        // The turn-end nudge about the still-open items gets one more round.
+        MockResp::Sse(vec![
+            text_chunk("c3", "Deferring."),
+            stop_chunk("c3"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    let mut first = todo_item("write the fix", "pending", None);
+    first.id = 1;
+    let mut second = todo_item("add a test", "pending", None);
+    second.id = 2;
+    *agent.todos().lock().unwrap() = vec![first, second];
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("start", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    let lists: Vec<&Vec<TodoItem>> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TodoUpdated(list) => Some(list),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lists.len(), 1, "one event for one call: {events:?}");
+    let statuses: Vec<(u64, &str)> = lists[0].iter().map(|t| (t.id, t.status.as_str())).collect();
+    assert_eq!(statuses, [(1, "in_progress"), (2, "pending")]);
 }
 
 /// A TODO item linked to a running watch is waiting, not neglected: the
@@ -2177,7 +2223,7 @@ async fn agent_run_nudges_the_open_prerequisite_of_a_chain_but_not_the_dependent
     prerequisite.id = 1;
     let mut dependent = todo_item("add a test", "pending", None);
     dependent.id = 2;
-    dependent.waits_on_todo = Some(1);
+    dependent.waits_on = Some(1);
     *agent.todos().lock().unwrap() = vec![prerequisite, dependent];
 
     agent.run_input("fix it", |_| {}).await.unwrap();
@@ -2226,7 +2272,7 @@ async fn agent_run_nudges_an_item_whose_prerequisite_completed() {
     prerequisite.evidence = Some("cargo test: 155 passed".into());
     let mut dependent = todo_item("add a test", "pending", None);
     dependent.id = 2;
-    dependent.waits_on_todo = Some(1);
+    dependent.waits_on = Some(1);
     *agent.todos().lock().unwrap() = vec![prerequisite, dependent];
 
     agent.run_input("fix it", |_| {}).await.unwrap();
@@ -2263,7 +2309,7 @@ async fn a_delivered_watch_names_the_items_waiting_on_it() {
         .unwrap_or_default()
         .to_string();
     assert!(delivered.contains("timed out"), "{delivered}");
-    assert!(delivered.contains("waiting on watch #73"), "{delivered}");
+    assert!(delivered.contains("waiting on #73"), "{delivered}");
     assert!(
         delivered.contains("confirm the release published"),
         "{delivered}"
@@ -2293,7 +2339,6 @@ async fn agent_run_no_nudge_when_todos_all_completed() {
         status: "completed".to_string(),
         evidence: None,
         waits_on: None,
-        waits_on_todo: None,
     }];
 
     let mut events: Vec<AgentEvent> = Vec::new();
@@ -2337,7 +2382,6 @@ async fn agent_run_no_nudge_when_todos_completed_or_cancelled() {
             status: "completed".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         },
         TodoItem {
             content: "skip the other".to_string(),
@@ -2345,7 +2389,6 @@ async fn agent_run_no_nudge_when_todos_completed_or_cancelled() {
             status: "cancelled".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         },
     ];
 
@@ -2432,7 +2475,6 @@ async fn agent_run_no_nudge_while_a_background_subagent_is_running() {
         status: "in_progress".to_string(),
         evidence: None,
         waits_on: None,
-        waits_on_todo: None,
     }];
     let handle = tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -2658,7 +2700,6 @@ async fn agent_run_nudges_unfinished_todo_when_subagent_is_settled_and_retained(
         status: "in_progress".to_string(),
         evidence: None,
         waits_on: None,
-        waits_on_todo: None,
     }];
     let handle = tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -2899,7 +2940,6 @@ async fn agent_run_wrap_up_round_never_nudges() {
         status: "pending".to_string(),
         evidence: None,
         waits_on: None,
-        waits_on_todo: None,
     }];
 
     let mut events: Vec<AgentEvent> = Vec::new();
@@ -3235,236 +3275,6 @@ async fn agent_run_tells_the_model_its_reply_was_truncated() {
         )),
         "{events:?}"
     );
-}
-
-/// The nudge's mechanical backstop: reconciling the TODO list by *deleting*
-/// the items it named gets one more nudge, naming them.
-///
-/// The transcript failure: nudged about unfinished items, the model called
-/// `todo` once with a single collapsed "all done" item — the list was square
-/// and the work was not. Detection is deliberately narrow (the list got
-/// shorter *and* a named item vanished outright) and fires at most once.
-#[tokio::test]
-async fn agent_run_re_nudges_when_nudged_todos_are_deleted_not_resolved() {
-    // Carries `evidence` because the `todo` tool now refuses a bare
-    // completion outright — which is a different guard from the one
-    // under test here. Supplying it keeps this test about what its name
-    // says: deleting unfinished items rather than resolving them.
-    let collapse = serde_json::to_string(&json!({"todos": [
-        {"content": "all done", "status": "completed", "evidence": "cargo test: 3 passed"}
-    ]}))
-    .unwrap();
-    let server = MockServer::start(vec![
-        // Round 1: promise-then-stop with two unfinished items → nudge.
-        MockResp::Sse(vec![
-            text_chunk("c1", "I'll wrap this up."),
-            stop_chunk("c1"),
-            "[DONE]".to_string(),
-        ]),
-        // Round 2: "reconciles" by replacing the list with one done item.
-        MockResp::Sse(vec![
-            tool_start_chunk("c2", "call_1", "todo"),
-            tool_args_chunk("c2", &collapse),
-            tool_calls_stop_chunk("c2"),
-            "[DONE]".to_string(),
-        ]),
-        // Round 3 (post re-nudge): text-only, so the turn ends. Only three
-        // responses are queued — a second re-nudge would hang here.
-        MockResp::Sse(vec![
-            text_chunk("c3", "Restored and marked."),
-            stop_chunk("c3"),
-            "[DONE]".to_string(),
-        ]),
-    ])
-    .await;
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    *agent.todos().lock().unwrap() = vec![
-        TodoItem {
-            content: "write the fix".to_string(),
-            id: 0,
-            status: "in_progress".to_string(),
-            evidence: None,
-            waits_on: None,
-            waits_on_todo: None,
-        },
-        TodoItem {
-            content: "add a test".to_string(),
-            id: 0,
-            status: "pending".to_string(),
-            evidence: None,
-            waits_on: None,
-            waits_on_todo: None,
-        },
-    ];
-
-    let mut events: Vec<AgentEvent> = Vec::new();
-    agent
-        .run_input("do the thing", |ev| events.push(ev))
-        .await
-        .unwrap();
-
-    let nudges: Vec<&str> = agent
-        .messages()
-        .iter()
-        .filter(|m| m.origin == MessageOrigin::Nudge)
-        .filter_map(|m| m.content.as_deref())
-        .collect();
-    assert_eq!(
-        nudges.len(),
-        2,
-        "the turn-end nudge, then one backstop: {nudges:?}"
-    );
-    let back = nudges[1];
-    assert!(
-        back.contains("removed from the list rather than resolved"),
-        "{back}"
-    );
-    // Both deleted items are named — the model has to restore *these*, not
-    // guess what it dropped.
-    assert!(back.contains("- write the fix"), "{back}");
-    assert!(back.contains("- add a test"), "{back}");
-    assert!(
-        back.contains("Deleting an item is not finishing it"),
-        "{back}"
-    );
-    assert!(
-        events.iter().any(|e| matches!(
-            e,
-            AgentEvent::Notice(n) if n.contains("removed rather than resolved")
-        )),
-        "a Notice explains the backstop: {events:?}"
-    );
-    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
-}
-
-/// A waiting item the nudge named is part of the shrink watch too: completing
-/// the prerequisite and dropping the dependent still triggers the backstop.
-#[tokio::test]
-async fn agent_run_re_nudges_when_a_waiting_item_is_dropped_after_the_nudge() {
-    let reconcile = serde_json::to_string(&json!({"todos": [
-        {"content": "write the fix", "id": 1, "status": "completed", "evidence": "cargo test: 3 passed"}
-    ]}))
-    .unwrap();
-    let server = MockServer::start(vec![
-        // Round 1: the prerequisite is open and the dependent waits on it.
-        MockResp::Sse(vec![
-            text_chunk("c1", "Working on the prerequisite."),
-            stop_chunk("c1"),
-            "[DONE]".to_string(),
-        ]),
-        // Round 2: completes the prerequisite and silently drops the dependent.
-        MockResp::Sse(vec![
-            tool_start_chunk("c2", "call_1", "todo"),
-            tool_args_chunk("c2", &reconcile),
-            tool_calls_stop_chunk("c2"),
-            "[DONE]".to_string(),
-        ]),
-        MockResp::Sse(vec![
-            text_chunk("c3", "Restored."),
-            stop_chunk("c3"),
-            "[DONE]".to_string(),
-        ]),
-    ])
-    .await;
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    let mut prerequisite = todo_item("write the fix", "in_progress", None);
-    prerequisite.id = 1;
-    let mut dependent = todo_item("add a test", "pending", None);
-    dependent.id = 2;
-    dependent.waits_on_todo = Some(1);
-    *agent.todos().lock().unwrap() = vec![prerequisite, dependent];
-
-    agent.run_input("do the thing", |_| {}).await.unwrap();
-
-    let back = agent
-        .messages()
-        .iter()
-        .filter(|m| m.origin == MessageOrigin::Nudge)
-        .filter_map(|m| m.content.as_deref())
-        .find(|body| body.contains("removed from the list rather than resolved"))
-        .expect("dropping a waiting item must trigger the shrink backstop");
-    assert!(back.contains("- add a test"), "{back}");
-}
-
-/// The backstop is not a tripwire on any `todo` call after a nudge: a model
-/// that reconciles honestly — every item still there, statuses moved on —
-/// gets no second nudge, even though it rewrote the whole list (the tool has
-/// no other mode).
-#[tokio::test]
-async fn agent_run_does_not_re_nudge_when_todos_are_resolved_in_place() {
-    let resolved = serde_json::to_string(&json!({"todos": [
-        {"content": "write the fix", "status": "completed"},
-        {"content": "add a test", "status": "cancelled"},
-    ]}))
-    .unwrap();
-    let server = MockServer::start(vec![
-        MockResp::Sse(vec![
-            text_chunk("c1", "I'll wrap this up."),
-            stop_chunk("c1"),
-            "[DONE]".to_string(),
-        ]),
-        MockResp::Sse(vec![
-            tool_start_chunk("c2", "call_1", "todo"),
-            tool_args_chunk("c2", &resolved),
-            tool_calls_stop_chunk("c2"),
-            "[DONE]".to_string(),
-        ]),
-        MockResp::Sse(vec![
-            text_chunk("c3", "Fix done; the test is cancelled because …"),
-            stop_chunk("c3"),
-            "[DONE]".to_string(),
-        ]),
-    ])
-    .await;
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    *agent.todos().lock().unwrap() = vec![
-        TodoItem {
-            content: "write the fix".to_string(),
-            id: 0,
-            status: "in_progress".to_string(),
-            evidence: None,
-            waits_on: None,
-            waits_on_todo: None,
-        },
-        TodoItem {
-            content: "add a test".to_string(),
-            id: 0,
-            status: "pending".to_string(),
-            evidence: None,
-            waits_on: None,
-            waits_on_todo: None,
-        },
-    ];
-
-    let mut events: Vec<AgentEvent> = Vec::new();
-    agent
-        .run_input("do the thing", |ev| events.push(ev))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        agent
-            .messages()
-            .iter()
-            .filter(|m| m.origin == MessageOrigin::Nudge)
-            .count(),
-        1,
-        "an honest in-place reconcile earns no backstop nudge"
-    );
-    assert!(
-        !events.iter().any(|e| matches!(
-            e,
-            AgentEvent::Notice(n) if n.contains("removed rather than resolved")
-        )),
-        "{events:?}"
-    );
-    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
 
 /// Whether the hook tests below must skip for want of a shell to run hooks
@@ -4774,7 +4584,6 @@ async fn a_compaction_carries_the_open_todos_and_goals_into_the_continuation() {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: Some(40),
-            waits_on_todo: None,
         },
         TodoItem {
             content: "DONE_TODO".to_string(),
@@ -4782,7 +4591,6 @@ async fn a_compaction_carries_the_open_todos_and_goals_into_the_continuation() {
             status: "completed".to_string(),
             evidence: Some("cargo test: ok".to_string()),
             waits_on: None,
-            waits_on_todo: None,
         },
     ];
     *agent.goals().lock().unwrap() = vec![GoalItem {
@@ -4812,7 +4620,7 @@ async fn a_compaction_carries_the_open_todos_and_goals_into_the_continuation() {
         "the lists follow the summary: {text}"
     );
     assert!(
-        text.contains("- #41 [in_progress] OPEN_TODO_IN_PROGRESS (waits on task #40)\n"),
+        text.contains("- #41 [in_progress] OPEN_TODO_IN_PROGRESS (waits on #40)\n"),
         "{text}"
     );
     assert!(!text.contains("DONE_TODO"), "{text}");
@@ -4875,7 +4683,6 @@ async fn the_proactive_projection_is_charged_for_the_carried_lists() {
             status: "pending".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         })
         .collect();
     let with_lists =

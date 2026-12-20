@@ -281,7 +281,7 @@ pub use crate::AgentUsage as SessionUsage;
 /// that it was the one the frontend happened to store.
 ///
 /// `messages` and `todos` mirror state whose runtime owners are the `Agent` and
-/// the `todo` tool respectively; [`SessionState::sync_from`] refreshes them
+/// the todo tools respectively; [`SessionState::sync_from`] refreshes them
 /// before a save.
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionState {
@@ -332,7 +332,7 @@ pub struct SessionState {
     /// that one is the OpenAI wire format and drops the model's thinking.
     #[serde(default, with = "persisted_messages")]
     pub messages: Vec<Message>,
-    /// TODO items from the `todo` tool (the shared list is its runtime owner).
+    /// TODO items from the todo tools (the shared list is their runtime owner).
     #[serde(default)]
     pub todos: Vec<TodoItem>,
     /// Goals from the `goal` tool (the shared list is its runtime owner) —
@@ -6547,7 +6547,6 @@ mod roundtrip_audit {
                 status: "completed".into(),
                 evidence: None,
                 waits_on: None,
-                waits_on_todo: None,
             }],
             goals: vec![hrdr_tools::GoalItem {
                 content: "a goal".into(),
@@ -6681,7 +6680,6 @@ mod roundtrip_audit {
             status: "pending".into(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         };
         let base = || SessionState {
             last_id: 2,
@@ -7477,7 +7475,6 @@ mod migration_tests {
                 status: "pending".to_string(),
                 evidence: None,
                 waits_on: Some(11),
-                waits_on_todo: None,
             }],
             active_background_tasks: vec![PersistedBackgroundTask {
                 id: 11,

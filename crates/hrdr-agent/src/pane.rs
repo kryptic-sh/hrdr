@@ -110,7 +110,7 @@ pub struct Pane {
     /// bar shows next to the context gauge. Per agent: a jailed delegation has
     /// its own.
     pub sandbox: hrdr_tools::SandboxMode,
-    /// This agent's live TODO list — the one its own `todo` tool writes.
+    /// This agent's live TODO list — the one its own todo tools write.
     pub todos: std::sync::Arc<std::sync::Mutex<Vec<hrdr_tools::TodoItem>>>,
     /// This agent's live goal list — the one its own `goal` tool writes.
     pub goals: std::sync::Arc<std::sync::Mutex<Vec<hrdr_tools::GoalItem>>>,
@@ -689,7 +689,7 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
         && pane.compaction_reserved == entry.compaction_reserved
         && pane.auto_compact_at == entry.auto_compact_at
         && pane.sandbox == entry.sandbox
-        // Same Arc means an in-place `todo` mutation is visible without a rebuild.
+        // Same Arc means an in-place todo-tool mutation is visible without a rebuild.
         && std::sync::Arc::ptr_eq(&pane.todos, &entry.todos)
         // Same for goals: each displayed agent owns its own goal list.
         && std::sync::Arc::ptr_eq(&pane.goals, &entry.goals)
@@ -1098,7 +1098,6 @@ mod tests {
             status: "in_progress".to_string(),
             evidence: None,
             waits_on: None,
-            waits_on_todo: None,
         }]));
         live.update(1, |e| {
             e.effort = Some("high".into());

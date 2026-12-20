@@ -356,7 +356,7 @@ pub enum ToolBody {
     /// `read`: the result's *tail* is the interesting part (the file content,
     /// not the preamble).
     Read,
-    /// Any other call (`task`, `todo`, an MCP tool): its arguments as
+    /// Any other call (`task`, `todo_create`, an MCP tool): its arguments as
     /// `key: value` rows below the tool's name, rather than raw JSON beside it.
     /// Values are single-line; the caller decides how far to truncate them.
     Details(Vec<(String, String)>),
@@ -451,10 +451,10 @@ pub fn tool_display(name: &str, args: &str, unix_style_paths: bool) -> ToolDispl
             plain(s)
         }
         "ls" | "tree" => plain(path_label(".")),
-        // The tool result already contains the normalized replacement list.
+        // The tool result already contains the whole normalized list.
         // Rendering the input too duplicates every item and can disagree with
         // normalization performed by the tool.
-        "todo" => plain(String::new()),
+        "todo_list" | "todo_create" | "todo_update" => plain(String::new()),
         // Git: show the subcommand and its args inline, like `git status --short`,
         // rather than rendering each field as a separate details row. The first
         // element of `args` is the subcommand; the rest are its flags.
@@ -1079,16 +1079,21 @@ mod tool_display_tests {
         assert_eq!(tool_display("write", "not json", true).headline, "?");
     }
 
-    /// `todo` renders only its normalized replacement list from the result.
+    /// The todo tools render only the whole list from the result.
     #[test]
-    fn todo_does_not_duplicate_its_input_items() {
-        let d = tool_display(
-            "todo",
-            r#"{"todos":[{"content":"first","status":"completed"}]}"#,
-            true,
-        );
-        assert_eq!(d.headline, "");
-        assert_eq!(d.body, ToolBody::Text);
+    fn todo_tools_do_not_duplicate_their_input_items() {
+        for (name, args) in [
+            ("todo_create", r#"{"items":[{"content":"first"}]}"#),
+            (
+                "todo_update",
+                r#"{"updates":[{"id":1,"status":"in_progress"}]}"#,
+            ),
+            ("todo_list", "{}"),
+        ] {
+            let d = tool_display(name, args, true);
+            assert_eq!(d.headline, "", "{name}");
+            assert_eq!(d.body, ToolBody::Text, "{name}");
+        }
     }
 
     #[test]

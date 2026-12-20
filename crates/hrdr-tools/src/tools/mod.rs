@@ -143,7 +143,10 @@ pub use shell::{
     BackgroundCommand, CommandRun, Shell, ShellTool, StartedBackgroundCommand,
     available_shell_tools, start_background_command, start_user_command,
 };
-pub use todo::{TodoTool, todo_is_blocked, waits_on_running_watch, watch_dependents_note};
+pub use todo::{
+    TodoCreateTool, TodoListTool, TodoUpdateTool, todo_is_blocked, waits_on_running_watch,
+    watch_dependents_note,
+};
 pub use tree::TreeTool;
 pub use write::{WriteTool, unified_diff};
 
@@ -153,10 +156,9 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::{TodoItem, Tool, ToolContext};
+    use crate::{Tool, ToolContext};
 
     use super::grep::{GrepArgs, grep_builtin};
-    use super::todo::parse_todos;
     use super::*;
 
     fn ctx(cwd: PathBuf) -> ToolContext {
@@ -1172,76 +1174,6 @@ mod tests {
         );
     }
 
-    // ---- todo ----
-
-    #[tokio::test]
-    async fn todo_write_render_marks() {
-        let c = ctx(std::path::PathBuf::from("."));
-        let out = TodoTool
-            .execute(
-                serde_json::json!({
-                    "todos": [
-                        {"content": "pending task",  "status": "pending"},
-                        {"content": "active task",   "status": "in_progress"},
-                        // `evidence` because a completion without it is refused
-                        // — a separate guard from the mark rendering under test.
-                        {"content": "done task",     "status": "completed", "evidence": "ran it"},
-                        {"content": "stopped task",  "status": "cancelled"}
-                    ]
-                }),
-                &c,
-            )
-            .await
-            .unwrap();
-        assert!(out.contains("  pending task"), "pending: {out}");
-        assert!(out.contains("⠋ active task"), "in_progress: {out}");
-        assert!(out.contains("✓ done task"), "completed: {out}");
-        assert!(out.contains("✗ stopped task"), "cancelled: {out}");
-    }
-
-    /// The gate has to hold through the tool, not just in the helper: a refused
-    /// call must also leave the previous list untouched, or a rejected tick
-    /// still loses the state the model was tracking.
-    #[tokio::test]
-    async fn the_todo_tool_refuses_a_bare_completion_and_keeps_the_old_list() {
-        let dir = tempfile::tempdir().unwrap();
-        let c = ctx(dir.path().to_path_buf());
-        let list = |status: &str, evidence: Option<&str>| {
-            let mut item = serde_json::Map::new();
-            item.insert("content".into(), json!("fix it"));
-            item.insert("status".into(), json!(status));
-            if let Some(e) = evidence {
-                item.insert("evidence".into(), json!(e));
-            }
-            json!({ "todos": [serde_json::Value::Object(item)] })
-        };
-
-        TodoTool
-            .execute(list("in_progress", None), &c)
-            .await
-            .unwrap();
-        let err = TodoTool
-            .execute(list("completed", None), &c)
-            .await
-            .expect_err("a completion with no evidence must be refused");
-        assert!(err.to_string().contains("`fix it`"), "{err}");
-        // The refusal did not eat the list it was sent to replace.
-        assert_eq!(c.todos.lock().unwrap()[0].status, "in_progress");
-
-        let out = TodoTool
-            .execute(
-                list("completed", Some("cargo test -p hrdr-tools: 155 passed")),
-                &c,
-            )
-            .await
-            .unwrap();
-        assert!(
-            out.contains("↳ cargo test -p hrdr-tools: 155 passed"),
-            "{out}"
-        );
-        assert_eq!(c.todos.lock().unwrap()[0].status, "completed");
-    }
-
     /// The nudge has to reach the model through the same result the edit does.
     #[tokio::test]
     async fn a_source_edit_with_no_test_carries_the_nudge_and_a_test_edit_stops_it() {
@@ -1271,70 +1203,6 @@ mod tests {
             .await
             .unwrap();
         assert!(fc.notes.is_empty(), "{:?}", fc.notes);
-    }
-
-    #[test]
-    fn parse_todos_accepts_schema_echo_and_variants() {
-        let want = |items: &[TodoItem]| {
-            assert_eq!(items.len(), 2);
-            assert_eq!(items[0].content, "a");
-            assert_eq!(items[0].status, "in_progress");
-            assert_eq!(items[1].content, "b");
-            assert_eq!(items[1].status, "completed");
-        };
-        let items = [
-            json!({"content": "a", "status": "in_progress"}),
-            json!({"content": "b", "status": "completed"}),
-        ];
-        // Correct shape.
-        want(&parse_todos(json!({ "todos": items })).unwrap());
-        // The schema-echo mistake: `{"todos": {"items": [...]}}`.
-        want(&parse_todos(json!({ "todos": { "items": items } })).unwrap());
-        // Dropped/renamed wrapper key, and a bare top-level array.
-        want(&parse_todos(json!({ "items": items })).unwrap());
-        want(&parse_todos(json!({ "tasks": items })).unwrap());
-        want(&parse_todos(json!(items)).unwrap());
-    }
-
-    #[test]
-    fn parse_todos_tolerates_status_synonyms_and_content_aliases() {
-        let items = parse_todos(json!({
-            "todos": [
-                {"content": "x", "status": "DONE"},
-                {"task": "y", "state": "doing"},   // `task` alias, `state` alias
-                {"text": "z"},                       // no status → pending
-                {"title": "w", "status": "wat"},    // unknown status → pending
-                {"content": "v", "status": "canceled"}, // US spelling → cancelled
-            ]
-        }))
-        .unwrap();
-        assert_eq!(items.len(), 5);
-        assert_eq!(
-            (items[0].content.as_str(), items[0].status.as_str()),
-            ("x", "completed")
-        );
-        assert_eq!(
-            (items[1].content.as_str(), items[1].status.as_str()),
-            ("y", "in_progress")
-        );
-        assert_eq!(
-            (items[2].content.as_str(), items[2].status.as_str()),
-            ("z", "pending")
-        );
-        assert_eq!(
-            (items[3].content.as_str(), items[3].status.as_str()),
-            ("w", "pending")
-        );
-        assert_eq!(
-            (items[4].content.as_str(), items[4].status.as_str()),
-            ("v", "cancelled")
-        );
-    }
-
-    #[test]
-    fn parse_todos_rejects_itemless_content() {
-        // An item with no usable content string is an error (not silently kept).
-        assert!(parse_todos(json!({ "todos": [{"status": "pending"}] })).is_err());
     }
 
     // ---- bash ---- (these spawn the real detected shell)

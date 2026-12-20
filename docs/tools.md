@@ -52,12 +52,12 @@ decisions, and tool designs already declined.
   only** (`read.rs`, `edit.rs`); the payload fields that cost most when they
   fail — `old_string`/`new_string`/`content`/`pattern` — have none. The
   JSON-string case pi repairs is now handled for hrdr's one array argument that
-  a string cannot also mean: `todo`'s `todos` (2026-10-15). `task`'s
-  `attachments` is left refusing a string with the exact form to send, since a
-  bare string there could just as well be one path.
+  a string cannot also mean: the todo tools' `items` / `updates` (2026-10-15).
+  `task`'s `attachments` is left refusing a string with the exact form to send,
+  since a bare string there could just as well be one path.
 - **Id arguments take a number or a string holding one.** Every argument that
   names a session id (`agent_cancel`/`agent_release`/`agent_peer_access` `id`,
-  `goal` and `cron` `id`, a `todo` item's `id`/`waits_on`/`waits_on_todo`, a
+  `goal` and `cron` `id`, `todo_update`'s `id`, the todo tools' `waits_on`, a
   sub-agent's `session_message` `target`) reads `26`, `"26"`, `"#26"` and
   `"task#26"` through `hrdr_tools::parse_id`, because models copy `#26` and
   `task#26` straight out of tool output. The integer schemas stay
@@ -103,6 +103,43 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **Not covered:** exact `recall_score` ordering among several equally-matching
   memories. The search-ranking test discriminates the shared `Lowered::score`
   path; a separate ordering test was judged redundant.
+
+## Todo tools
+
+- **Three tools, and no call can drop an item it does not name** (owner decision
+  2026-12-20). The replace-only `todo` tool lost every open item a model left
+  out of one call — after a compaction it rebuilt the list from the summary and
+  the replacing call wiped the rest. `todo_list` shows the list; `todo_create`
+  takes a list of items, appends them and returns their ids; `todo_update` takes
+  a list of changes by `id` and sets only the fields each gives. Both writers
+  take lists (one item is a one-item list). There is no delete and no replace:
+  an item leaves the open list by being marked `completed` (with `evidence`) or
+  `cancelled`, and finished items age out (`age_completed_todos`). Every result
+  echoes the whole list.
+- **Whole or nothing.** A call refuses, changing nothing, on an unknown id, an
+  item named twice, an update that changes no field, a field of the wrong JSON
+  type (the refusal names the field, the type it needs and the type it got), a
+  new completion without `evidence`, more than one `in_progress` item in the
+  list it would leave, a link on a finished item, a self-link, a waiting loop
+  (counted after finished items drop their links), a link to a live goal, cron
+  schedule, running cron delivery or detached tool call (the refusal names what
+  the id is), and a link to an id the session never handed out. `todo_create`'s
+  refusal of a second `in_progress` item says to add it as pending or move the
+  current one with `todo_update` first.
+- **`waits_on` takes any session id** (another todo, a running background
+  command or sub-agent): ids are unique across kinds, so `TodoItem` has one link
+  field, and the removed `waits_on_todo` is refused with an error naming
+  `waits_on`. A link to an id that is gone — a finished task, a todo aged out or
+  cleared, a run from before a restart — is dropped with a note rather than
+  refusing the call — refusals over stale links were 4 of 9 rejected `todo`
+  calls in one transcript. A finished item keeps no link.
+- **The turn-end nudge's deletion backstop went with the replace form.** It
+  re-nudged a model whose reconciling call shrank the list; with no delete the
+  shape it watched for cannot happen.
+- **ACP plans still replace the list.** An ACP agent's `SessionUpdate::Plan` is
+  a full plan by the protocol, so `acp_plan_entries_to_todos` replaces the list
+  with positional ids (`1..N`) outside the session counter; the hrdr model never
+  edits an ACP agent's list.
 
 ## Cron
 
