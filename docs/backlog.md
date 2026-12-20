@@ -62,6 +62,17 @@ Conventions:
   and history rendering, storage cleanup and tests), not a text-only hub. Keep
   arbitrary hub-machine paths private; update plan 21 Slice 15 with this parity
   requirement.
+- **System prompt must specify the mid-task user-message acknowledgment.** When
+  the user sends a message while work is in progress, the agent must reply with
+  a short, sweet acknowledgment that says briefly what it is finishing and that
+  the new request will be handled once the current work is done. Requested by
+  the owner 2026-12-20; add the rule to the base prompt
+  (`crates/hrdr-agent/src/templates/base.md`) and cover it in prompt tests.
+- **Hub PWA must show sub-agents (transcripts and status).** Owner wants
+  sub-agent identities, statuses and transcripts readable in the hub PWA;
+  planned in plan 21 Slice 6 (open decision 4 covers view-only vs prompt/steer/
+  cancel). Add the requirement to the backlog/plan-named slice and include
+  coverage once Slice 6 lands.
 - **Session cost is not in durable transcript metadata.** `AgentUsage.cost_usd`
   and `SessionUsage` are held in the session snapshot/statusline, but the
   durable transcript (`transcript_log::Record` and the session `.jsonl`) has no
