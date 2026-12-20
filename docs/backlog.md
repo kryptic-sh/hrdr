@@ -251,7 +251,65 @@ Conventions:
   `auto_resume_in_flight`. Hub connect deferral (`2f0d3dd`, on `main` but not in
   installed `0.32.0`) already prevents the provisional session registration, but
   the fresh in-memory session/probes still start before resume settles. Reported
-  by owner 2026-12-20; queued next after hub Markdown Slice 2.
+  by owner 2026-12-20; queued next after hub Markdown Slice 2. Still live at the
+  end of `session-36`: 20 compactions, every full-stage one at a
+  184.6k–192.7k-token summary prompt on a 1M window; it was then displaced by
+  Slice 6a-1 when the todo list was lost (entry below).
+- **The todo list is lost when the model replaces it after a compaction
+  (2026-12-20).** In `session-36` the stored list survived every compaction
+  (`session-36.json` `todos` is intact), but the model's _view_ of it did not:
+  the compaction at `session-36.jsonl` line 48703 (elided-history stage) was
+  followed at line 48871 by a `todo` call rebuilt from the summary, which
+  dropped every open item the list held before it — Slice 6a-2 TUI child
+  forwarding, Slice 6a-3 PWA child views, and the follow-ups queued for the next
+  cut (context-window/startup-ordering fix, BCTP release, steer-variant removal,
+  `paru` update of the local install). Later the owner asked for "the fixes
+  planned for the next cut" and the model could not find them; it eventually
+  recovered them by grepping its own transcript. Mechanism: `TodoTool` is
+  replace-only ("The full task list, replacing whatever was there before") and
+  has no read form, and neither `continuation_framing` nor `Agent::compact` puts
+  the live `todos()` (or `active_goals()`) into the post-compaction context, so
+  the model only has whatever the summary happened to carry. The turn-end
+  nudge's "do not replace, collapse, or drop items" text never fires here: it
+  only lists items still in the list, and replaced items are gone. Owner
+  direction (2026-12-20): before a replacing call the model must read the
+  current list so nothing is lost. To do: give `todo` a read form (or have every
+  `todo` result echo the full current list with ids), state in its description
+  that the current list is read before it is replaced, re-inject the current
+  todos and goals into the compaction continuation message, and refuse or flag a
+  `todo` call that drops a `pending`/`in_progress` item instead of marking it
+  `completed`/`cancelled`. Regression test: compact with open todos, then check
+  the continuation message carries them and that a replacing call that drops one
+  is refused.
+- **The turn-end goal nudge ignores running background shell tasks
+  (2026-12-20).** In the same session the full gate ran as background task #36
+  under `gatr job`, queued for hours behind another session's perf lock. The
+  todo nudge respects `waits_on`, but the goal nudge in `turn_loop.rs` is
+  skipped only by `has_running_subagent()`, so each turn that ended while #36
+  was queued drew a "turn ended with 1 pending goals" nudge (9 in the session)
+  and a filler "still blocked on #36" reply. Suppress the goal nudge while a
+  background task is running, or while an active todo `waits_on` a running task,
+  the same way the todo nudge treats waiting items. Needs a test that pins it.
+- **Models keep sending `timeout_secs` below the default (2026-12-20).**
+  `session-36.jsonl` has 138 `timeout_floor_note` notes ("timeout_secs=N was
+  raised to the 300s default") and 9 calls that used the made-up key
+  `timeout_seconds`, which is silently ignored. The note is meant to stop the
+  next call from repeating the value; with deepseek-v4.1-flash it did not (calls
+  kept passing `timeout_secs: 60`/`120`, and even `300` on `todo` and `read`).
+  Options: reject unknown argument keys such as `timeout_seconds` with an error
+  that names the real key (see the poison-removed-params rule), and word the
+  `timed_parameters` description so it says outright that only values above the
+  default have any effect. Low priority; costs tokens only.
+- **Order owed around the next cut (owner, 2026-12-20; recovered from the
+  dropped todo list).** After Slice 6a-1 lands: (1) fix the context-window /
+  auto-compaction mismatch and startup ordering invariant (entry above); (2) cut
+  a BCTP release once that fix is on `main`; (3) right after the release, remove
+  the steer variant (entry "Remove the steer variant from queued-message
+  handling"); (4) update the local install with `paru` (`hrdr-bin`, already the
+  only install: 0.32.0-1 on 2026-12-20) without restarting the running session
+  or hub, since the owner restarts it. Not settled: where Slices 6a-2/6a-3 and
+  plan 24 go relative to these. The last full list (`session-36.jsonl`
+  line 47453) put 6a-2/6a-3 first; plan 24 says it starts after 6a-1.
 
 ## Next-session priority queue — decided 2026-12-18
 
