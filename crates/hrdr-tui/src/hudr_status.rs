@@ -79,9 +79,7 @@ pub(crate) fn input(payload: &StatusLinePayload<'_>, extras: &UsageExtras) -> Hu
                     RawQuotaEntry {
                         remaining_fraction: Some(entry.remaining_fraction),
                         reset_in_seconds: entry.reset_in_seconds,
-                        // A bucket is here only because the provider reported it;
-                        // nothing hrdr reads says a reported window is inactive.
-                        disabled: Some(false),
+                        disabled: Some(entry.disabled),
                     },
                 )
             })
@@ -391,6 +389,37 @@ mod tests {
         assert_eq!(state.background_running, 2);
         assert!(state.subagents_reported);
         assert_eq!((state.subagents_running, state.subagents_total), (0, 0));
+    }
+
+    /// A disabled bucket — a meter of a quota pool reported as unavailable —
+    /// reaches hudr marked disabled, so hudr leaves it off the bar.
+    #[test]
+    fn a_disabled_quota_bucket_is_left_off_hudrs_bar() {
+        let mut quota = std::collections::BTreeMap::new();
+        for (name, disabled) in [("five_hour", false), ("beta", true)] {
+            quota.insert(
+                name.to_string(),
+                hrdr_app::QuotaBucket {
+                    remaining_fraction: 0.5,
+                    reset_in_seconds: None,
+                    disabled,
+                },
+            );
+        }
+        let extras = UsageExtras {
+            quota: Some(quota),
+            ..extras()
+        };
+        let input = typed_from(&inputs(), &extras);
+        let state = HudState::from_input(
+            &input,
+            &IngestOptions {
+                harness_override: Some(HarnessKind::Hrdr),
+                ..IngestOptions::default()
+            },
+        );
+        let buckets: Vec<&str> = state.quotas.iter().map(|q| q.bucket.as_str()).collect();
+        assert_eq!(buckets, ["five_hour"]);
     }
 
     /// Nothing known means nothing set: hudr shows no cost or quota segment

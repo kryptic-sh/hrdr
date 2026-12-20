@@ -262,9 +262,12 @@ impl super::App {
     /// The quota buckets for the **currently focused pane's provider**, used by
     /// the hudr status bar and custom `statusline_command` JSON payload.
     ///
-    /// Prefers the focused pane's own live `rate_limits`, falling back to any
-    /// cached `ProviderBilling::Subscription` snapshot for that same provider.
-    /// Never leaks another provider's quota onto a focused sub-agent.
+    /// Prefers the focused pane's own live `rate_limits`, falling back to the
+    /// meters of any cached quota pools for that same provider, keyed by meter
+    /// id (the first pool to name an id keeps it). A meter with no share used
+    /// to report is left out, and a meter of an unavailable pool is marked
+    /// `disabled`. Never leaks another provider's quota onto a focused
+    /// sub-agent.
     pub(crate) fn focused_provider_quota(
         &self,
     ) -> Option<std::collections::BTreeMap<String, hrdr_app::QuotaBucket>> {
@@ -279,31 +282,22 @@ impl super::App {
             return Some(live);
         }
         let snap = self.provider_usage_for(pane.provider())?;
-        let hrdr_app::ProviderBilling::Subscription { windows, .. } = &snap.billing else {
-            return None;
-        };
-        if windows.is_empty() {
-            return None;
-        }
         let now = now_unix_secs();
-        let map: std::collections::BTreeMap<String, hrdr_app::QuotaBucket> = windows
-            .iter()
-            .map(|w| {
-                let remaining_fraction = if w.used_pct.is_finite() {
-                    (1.0 - (w.used_pct / 100.0)).clamp(0.0, 1.0)
-                } else {
-                    1.0
+        let mut map = std::collections::BTreeMap::new();
+        for pool in quota_pools(&snap.billing) {
+            let disabled = pool.state == hrdr_app::QuotaPoolState::Unavailable;
+            for meter in &pool.meters {
+                let Some(pct) = meter.percent_used() else {
+                    continue;
                 };
-                (
-                    w.label.clone(),
-                    hrdr_app::QuotaBucket {
-                        remaining_fraction,
-                        reset_in_seconds: w.resets_at.map(|r| r.saturating_sub(now)),
-                        disabled: false,
-                    },
-                )
-            })
-            .collect();
+                map.entry(meter.id.clone())
+                    .or_insert(hrdr_app::QuotaBucket {
+                        remaining_fraction: (1.0 - pct / 100.0).clamp(0.0, 1.0),
+                        reset_in_seconds: meter.resets_at.map(|r| r.saturating_sub(now)),
+                        disabled,
+                    });
+            }
+        }
         (!map.is_empty()).then_some(map)
     }
 
@@ -313,28 +307,34 @@ impl super::App {
         let pane = self.panes.active_pane();
         if let Some(snap) = self.provider_usage_for(pane.provider()) {
             match &snap.billing {
-                hrdr_app::ProviderBilling::Subscription { tier, windows } => {
-                    if !windows.is_empty() {
-                        let summary = windows
-                            .iter()
-                            .take(2)
-                            .map(|w| {
-                                let pct = if w.used_pct.is_finite() {
-                                    w.used_pct.clamp(0.0, 100.0)
-                                } else {
-                                    0.0
-                                };
-                                format!("{} {:.0}%", w.label, pct)
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        return Some(match tier.as_deref().filter(|t| !t.trim().is_empty()) {
-                            Some(t) => format!("{t} · {summary}"),
-                            None => summary,
-                        });
-                    }
-                    if let Some(t) = tier.as_deref().filter(|t| !t.trim().is_empty()) {
-                        return Some(t.to_string());
+                hrdr_app::ProviderBilling::Subscription { tier, pools }
+                | hrdr_app::ProviderBilling::Acp { tier, pools } => {
+                    // An unavailable pool's meters are left off, as hudr leaves
+                    // off the buckets they become (`focused_provider_quota`).
+                    let pools: Vec<&hrdr_app::QuotaPool> = pools
+                        .iter()
+                        .filter(|p| p.state != hrdr_app::QuotaPoolState::Unavailable)
+                        .collect();
+                    let summary = pools
+                        .iter()
+                        .flat_map(|pool| &pool.meters)
+                        .filter_map(|m| {
+                            m.percent_used()
+                                .map(|pct| format!("{} {pct:.0}%", m.display_label()))
+                        })
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let parts: Vec<&str> = [
+                        tier.as_deref().filter(|t| !t.trim().is_empty()),
+                        Some(summary.as_str()).filter(|s| !s.is_empty()),
+                        worst_quota_status(&pools),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    if !parts.is_empty() {
+                        return Some(parts.join(" · "));
                     }
                 }
                 hrdr_app::ProviderBilling::Prepaid { balances } => {
@@ -348,11 +348,6 @@ impl super::App {
                         } else {
                             format!("bal {:.2} {}", b.total, b.currency)
                         });
-                    }
-                }
-                hrdr_app::ProviderBilling::Acp { tier } => {
-                    if let Some(t) = tier.as_deref().filter(|t| !t.trim().is_empty()) {
-                        return Some(t.to_string());
                     }
                 }
                 hrdr_app::ProviderBilling::Metered => {}
@@ -451,7 +446,7 @@ impl super::App {
                 };
                 let tier_badge = match &snap.billing {
                     hrdr_app::ProviderBilling::Subscription { tier, .. }
-                    | hrdr_app::ProviderBilling::Acp { tier } => {
+                    | hrdr_app::ProviderBilling::Acp { tier, .. } => {
                         tier.as_deref().filter(|t| !t.trim().is_empty())
                     }
                     _ => None,
@@ -463,26 +458,11 @@ impl super::App {
                 lines.push(header);
 
                 match &snap.billing {
-                    hrdr_app::ProviderBilling::Subscription { windows, .. } => {
-                        if windows.is_empty() && snap.error.is_none() {
-                            lines.push("    no active quota windows reported".to_string());
+                    hrdr_app::ProviderBilling::Subscription { pools, .. } => {
+                        if pools.is_empty() && snap.error.is_none() {
+                            lines.push("    no quota pools reported".to_string());
                         }
-                        for w in windows {
-                            let pct = if w.used_pct.is_finite() {
-                                w.used_pct.clamp(0.0, 100.0)
-                            } else {
-                                0.0
-                            };
-                            let bar = format_progress_bar(pct, ascii);
-                            let mut row = format!("    {:<14} {bar} {:>3.0}%", w.label, pct);
-                            if let Some(resets_at) = w.resets_at {
-                                row.push_str(&format!(
-                                    "  (resets in {})",
-                                    format_reset_countdown(resets_at, now)
-                                ));
-                            }
-                            lines.push(row);
-                        }
+                        push_quota_pools(&mut lines, pools, ascii, now);
                         if has_period_activity(&snap.weekly) || has_period_activity(&snap.monthly) {
                             lines.push(format!("    {}", format_period_totals("7d", &snap.weekly)));
                             lines.push(format!(
@@ -504,7 +484,15 @@ impl super::App {
                             format_period_totals("30d", &snap.monthly)
                         ));
                     }
-                    hrdr_app::ProviderBilling::Metered | hrdr_app::ProviderBilling::Acp { .. } => {
+                    hrdr_app::ProviderBilling::Acp { pools, .. } => {
+                        push_quota_pools(&mut lines, pools, ascii, now);
+                        lines.push(format!("    {}", format_period_totals("7d", &snap.weekly)));
+                        lines.push(format!(
+                            "    {}",
+                            format_period_totals("30d", &snap.monthly)
+                        ));
+                    }
+                    hrdr_app::ProviderBilling::Metered => {
                         lines.push(format!("    {}", format_period_totals("7d", &snap.weekly)));
                         lines.push(format!(
                             "    {}",
@@ -1223,6 +1211,109 @@ fn format_context_line(u: &hrdr_app::SessionUsage) -> String {
             )
         }
         _ => format!("context: {}", hrdr_app::fmt_count(u.ctx_used())),
+    }
+}
+
+/// The quota pools a snapshot's billing carries: none for prepaid and metered.
+fn quota_pools(billing: &hrdr_app::ProviderBilling) -> &[hrdr_app::QuotaPool] {
+    match billing {
+        hrdr_app::ProviderBilling::Subscription { pools, .. }
+        | hrdr_app::ProviderBilling::Acp { pools, .. } => pools,
+        hrdr_app::ProviderBilling::Prepaid { .. } | hrdr_app::ProviderBilling::Metered => &[],
+    }
+}
+
+/// The worst trouble any pool reports, as the word the status bar shows: an
+/// exhausted pool, else the worst meter status past `ok`. `None` when nothing
+/// is wrong; an unknown status is neutral and never counts.
+fn worst_quota_status(pools: &[&hrdr_app::QuotaPool]) -> Option<&'static str> {
+    if pools
+        .iter()
+        .any(|p| p.state == hrdr_app::QuotaPoolState::Exhausted)
+    {
+        return Some("exhausted");
+    }
+    let statuses = || {
+        pools
+            .iter()
+            .flat_map(|p| &p.meters)
+            .filter_map(|m| m.status)
+    };
+    if statuses().any(|s| s == hrdr_app::QuotaMeterStatus::Exceeded) {
+        Some("exceeded")
+    } else if statuses().any(|s| s == hrdr_app::QuotaMeterStatus::Warning) {
+        Some("warning")
+    } else {
+        None
+    }
+}
+
+/// Append every pool and its meters to the `/usage` page: a heading per pool
+/// (its state when not available, its description and URL when given), then
+/// one row per meter with a bar when a share used is known.
+fn push_quota_pools(lines: &mut Vec<String>, pools: &[hrdr_app::QuotaPool], ascii: bool, now: u64) {
+    for pool in pools {
+        let mut heading = format!("    {}", pool.display_label());
+        match pool.state {
+            hrdr_app::QuotaPoolState::Available => {}
+            hrdr_app::QuotaPoolState::Exhausted => heading.push_str(" · exhausted"),
+            hrdr_app::QuotaPoolState::Unavailable => heading.push_str(" · unavailable"),
+        }
+        if let Some(desc) = pool.description.as_deref().filter(|d| !d.trim().is_empty()) {
+            heading.push_str(&format!(" — {desc}"));
+        }
+        lines.push(heading);
+        if let Some(url) = pool.url.as_deref().filter(|u| !u.trim().is_empty()) {
+            lines.push(format!("      {url}"));
+        }
+        for meter in &pool.meters {
+            lines.push(format_quota_meter(meter, ascii, now));
+        }
+    }
+}
+
+fn format_quota_meter(meter: &hrdr_app::QuotaMeter, ascii: bool, now: u64) -> String {
+    let mut row = format!("      {:<14}", meter.display_label());
+    if let Some(pct) = meter.percent_used() {
+        row.push_str(&format!(" {} {pct:>3.0}%", format_progress_bar(pct, ascii)));
+    }
+    let unit = meter.unit.as_deref().unwrap_or("");
+    let amount = |v: f64| format_quota_amount(v, unit);
+    let figures = match (meter.used, meter.limit, meter.remaining) {
+        (Some(used), Some(limit), _) => Some(format!("{}/{}", amount(used), amount(limit))),
+        (_, _, Some(remaining)) => Some(format!("{} left", amount(remaining))),
+        (Some(used), None, None) => Some(format!("{} used", amount(used))),
+        (None, _, None) => None,
+    };
+    if let Some(figures) = figures {
+        row.push_str(&format!(" · {figures}"));
+        if !unit.is_empty() {
+            row.push_str(&format!(" {unit}"));
+        }
+    }
+    match meter.status {
+        Some(hrdr_app::QuotaMeterStatus::Warning) => row.push_str(" · warning"),
+        Some(hrdr_app::QuotaMeterStatus::Exceeded) => row.push_str(" · exceeded"),
+        Some(hrdr_app::QuotaMeterStatus::Ok | hrdr_app::QuotaMeterStatus::Unknown) | None => {}
+    }
+    if let Some(resets_at) = meter.resets_at {
+        row.push_str(&format!(
+            "  (resets in {})",
+            format_reset_countdown(resets_at, now)
+        ));
+    }
+    row.trim_end().to_string()
+}
+
+/// A meter figure: two decimals for a currency (an ISO 4217 code, three
+/// uppercase letters), else a whole count abbreviated like token counts, else
+/// two decimals.
+fn format_quota_amount(value: f64, unit: &str) -> String {
+    let is_currency = unit.len() == 3 && unit.bytes().all(|b| b.is_ascii_uppercase());
+    if !is_currency && value >= 0.0 && value.fract() == 0.0 && value <= usize::MAX as f64 {
+        hrdr_app::fmt_count(value as usize)
+    } else {
+        format!("{value:.2}")
     }
 }
 
@@ -2779,6 +2870,52 @@ impl super::App {
             Some(v) => format!("effort → {} ({v})", c.label),
             None => "effort → default (the model/provider default)".to_string(),
         });
+    }
+}
+
+#[cfg(test)]
+mod quota_status_tests {
+    use super::*;
+
+    fn pool(
+        state: hrdr_app::QuotaPoolState,
+        statuses: &[hrdr_app::QuotaMeterStatus],
+    ) -> hrdr_app::QuotaPool {
+        hrdr_app::QuotaPool {
+            id: "plan".to_string(),
+            label: None,
+            description: None,
+            url: None,
+            state,
+            meters: statuses
+                .iter()
+                .map(|&status| hrdr_app::QuotaMeter {
+                    id: "m".to_string(),
+                    status: Some(status),
+                    ..Default::default()
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_worst_quota_status_ranks_exhausted_over_exceeded_over_warning_and_ignores_unknown() {
+        use hrdr_app::QuotaMeterStatus::{Exceeded, Ok, Unknown, Warning};
+        use hrdr_app::QuotaPoolState::{Available, Exhausted};
+        assert_eq!(
+            worst_quota_status(&[&pool(Available, &[Warning, Exceeded, Ok])]),
+            Some("exceeded")
+        );
+        assert_eq!(
+            worst_quota_status(&[&pool(Available, &[Warning]), &pool(Exhausted, &[Ok])]),
+            Some("exhausted")
+        );
+        assert_eq!(
+            worst_quota_status(&[&pool(Available, &[Ok, Warning])]),
+            Some("warning")
+        );
+        assert_eq!(worst_quota_status(&[&pool(Available, &[Unknown])]), None);
+        assert_eq!(worst_quota_status(&[&pool(Available, &[Ok])]), None);
     }
 }
 

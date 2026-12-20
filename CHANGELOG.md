@@ -108,6 +108,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Provider usage is modelled as quota pools and meters.** `QuotaWindow` is
+  gone: `ProviderBilling::Subscription` and `ProviderBilling::Acp` carry
+  `QuotaPool`s of `QuotaMeter`s, shaped like ACP's quota RFD (pool state
+  `available` / `exhausted` / `unavailable`, an unknown state read as
+  `unavailable`; meter status `ok` / `warning` / `exceeded`, an unknown status
+  shown as neutral), and `ProviderUsageSnapshot` names its `source`.
+  `quota_windows_from_rate_limits` is now `quota_pool_from_rate_limits`. The
+  model is in place, but no provider fills a pool yet: the ChatGPT OAuth windows
+  and ACP quota that will are still to come. When pools arrive, `/usage` lists
+  every pool and meter (state, description, URL, bar, used/limit and a `warning`
+  or `exceeded` status), the status bar's badge adds the worst trouble to its
+  first two meters, and the meters of an unavailable pool are hidden from the
+  bar. Today the only visible change is the wording of a subscription card with
+  no quota: "no quota pools reported". (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`).
 - **Base prompt requires a short mid-task acknowledgment for new user
   messages.** The Workflow rule in `crates/hrdr-agent/src/templates/base.md` now
   requires an agent to acknowledge a mid-task instruction in one short, sweet

@@ -76,9 +76,10 @@ pub struct QuotaBucket {
     pub remaining_fraction: f64,
     /// Seconds until the window resets, when the provider sent a usable reset.
     pub reset_in_seconds: Option<u64>,
-    /// Whether hudr should ignore the bucket. Always `false`: a bucket is only
-    /// here because the provider just reported it, and nothing hrdr reads says
-    /// a reported window is inactive.
+    /// Whether hudr should ignore the bucket: `true` only for a meter of a quota
+    /// pool its source reported as unavailable (or in a state hrdr does not
+    /// know). Live rate-limit buckets are never disabled, since nothing in them
+    /// says a reported window is inactive.
     pub disabled: bool,
 }
 

@@ -49,8 +49,12 @@ per-agent counter.
 
 Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
 
-- `ProviderBilling::Subscription` carries flat `QuotaWindow`s (`label`,
-  `used_pct`, `resets_at`); `ProviderBilling::Acp` carries only a tier.
+- The internal model is pools and meters (decision 1):
+  `ProviderBilling::Subscription` and `ProviderBilling::Acp` carry `QuotaPool`s,
+  and every snapshot names its `UsageSource`. No real session fills a pool yet:
+  `quota_pool_from_rate_limits` is called only with a ChatGPT-OAuth pane's
+  `rate_limits`, which `codex.rs` never fills (below), and nothing fills an ACP
+  card's pools; S2 and S4 are the first producers.
 - The ChatGPT OAuth card never has windows: `codex.rs` fills no `rate_limits`
   and drops unknown SSE events. The 0.29.0 changelog's "OAuth rate-limit
   windows" is therefore not delivered.
@@ -67,9 +71,9 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
 
 ## Slices
 
-Each slice is one coder/reviewer slice, testable offline. Order: S0, S1, S2, S4,
-S5, S7, S6, S8, S9. (S3, the `wham/usage` poll, is declined — decision 2; S10,
-hub carriage, lives in [plan 21](21-hub-tui-parity.md).)
+Each slice is one coder/reviewer slice, testable offline. Order: S0, S2, S4, S5,
+S7, S6, S8, S9. (S3, the `wham/usage` poll, is declined — decision 2; S10, hub
+carriage, lives in [plan 21](21-hub-tui-parity.md).)
 
 ### S0 — Docs own the usage topic
 
@@ -80,28 +84,6 @@ hub carriage, lives in [plan 21](21-hub-tui-parity.md).)
 - Test: none (docs); `prettier --check` on the touched files.
 - Done when: the above lands and every usage-related backlog entry is either a
   pointer to a slice here or listed as out of scope in the coverage table below.
-
-### S1 — Pools and meters as the internal model
-
-- Replace `QuotaWindow` and the windows inside `ProviderBilling::Subscription` /
-  `ProviderBilling::Acp` with ACP-shaped
-  `QuotaPool { id, label, description, url, state, meters }` and
-  `QuotaMeter { id, label, used_pct, used, limit, remaining, unit, window_secs, resets_at, status }`
-  (`state` and `status` as enums with an unknown arm treated as the spec says:
-  unknown state is `unavailable`, unknown status is neutral).
-- Add the snapshot's `source` (response headers, stream event, ACP, 429, HTTP
-  fetch, none) and keep `fetched_at` so every consumer can show staleness.
-- Update `quota_windows_from_rate_limits` (Anthropic API buckets become one pool
-  of meters), `render_usage_page`, `focused_provider_usage_badge` (the first two
-  meters, as its `take(2)` does today, plus the worst status; `/usage` shows
-  all) and `focused_provider_quota`.
-- Clean break: the snapshot is not persisted and the ledger format does not
-  change.
-- Test: serde round-trip of a snapshot with several pools; TUI e2e render (the
-  existing `app/e2e.rs` `TurnMsg::ProviderUsageRefreshed` pattern) with ASCII
-  and Unicode bars, several pools, an `exhausted` pool and an unknown status.
-- Done when: no `QuotaWindow` remains, `/usage` and the bar render pools and
-  meters, and the existing `/usage` tests pass on the new type.
 
 ### S2 — ChatGPT OAuth live windows
 
@@ -125,6 +107,15 @@ hub carriage, lives in [plan 21](21-hub-tui-parity.md).)
 ### S4 — ACP quota client
 
 - Parse `quota` from the agent's `initialize` capabilities.
+- The wire uses ACP's names: `poolId`, `meterId`, `usedPercent`, `window` (an
+  ISO 8601 duration) and `resetsAt` (RFC 3339). Parse into a wire struct that
+  maps them onto `QuotaPool` / `QuotaMeter` (`window` to `window_secs`,
+  `resetsAt` to Unix seconds) and reuses `QuotaPoolState` and `QuotaMeterStatus`
+  for their `#[serde(other)]` handling of unknown values.
+- From S4 until S8 the status-line `quota` map keys meters by meter id alone,
+  the first pool to use an id keeping it, so `claude-agent-acp`'s per-model
+  weekly pools may collide there and only the first shows on the bar; `/usage`
+  lists them all.
 - `AcpClient::quota_status()` (only when advertised), called after `initialize`
   and on a `/usage` refresh, bounded by a timeout.
 - Route the `quota/status_update` notification in the reader loop to a
@@ -292,7 +283,7 @@ Every usage-related backlog entry and plan item, re-verified 2026-12-21.
 | Tier-3 lines "`agent_usage` tool; OpenCode Go usage limits and Command Code … usage in `/usage`" and "hudr 0.5 quota gauge integration" | S9, S6, S7, S8; moved into the "Between tiers 1 and 2" block                                                    |
 | "OpenAI OAuth usage-dashboard parity" (Older open items, and its Questions-for-the-owner index line)                                    | Out of scope: how hrdr's traffic appears in OpenAI's dashboard, not usage hrdr shows; blocked on a subscription |
 | "hudr status-line leftovers": flat keys, `wrap` layout, hudr config refresh                                                             | Out of scope: status-row rendering, not usage data                                                              |
-| "TUI hub forwarding drops event kinds and sub-agent events" (`Usage` drops cache, reasoning, `cost_partial`, `rate_limits`)             | [Plan 21](21-hub-tui-parity.md) Slice 3 (tier 2), carrying S1's snapshot type rather than `RateLimits`          |
+| "TUI hub forwarding drops event kinds and sub-agent events" (`Usage` drops cache, reasoning, `cost_partial`, `rate_limits`)             | [Plan 21](21-hub-tui-parity.md) Slice 3 (tier 2), carrying the quota-pool snapshot rather than `RateLimits`     |
 | Plan 21 remote `/usage`                                                                                                                 | Plan 21 Slice 12, reusing S9's report                                                                           |
 | Plan 05's false Codex-headers claim                                                                                                     | S0 (corrected in place; the plan's deletion is tier 2 item 13)                                                  |
 | Plan 05 order-of-work item 5, "provider quota/rate-limit fields, per provider"                                                          | S2 (Codex), S4 (ACP agents)                                                                                     |

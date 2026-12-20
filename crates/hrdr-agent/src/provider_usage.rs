@@ -50,15 +50,122 @@ pub enum ProviderAuthKind {
     Local,
 }
 
-/// One rolling quota window reported by a subscription or rate-limited provider
-/// (for example a 5-hour or 7-day window).
+/// Where a snapshot's remote usage figures came from, so a consumer can say
+/// how they were obtained and how fresh they can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSource {
+    /// The headers of a model response (Anthropic's `anthropic-ratelimit-*`).
+    ResponseHeaders,
+    /// A usage event inside a model response stream.
+    StreamEvent,
+    /// An ACP agent's `quota/status` reply or `quota/status_update` push.
+    Acp,
+    /// A 429 response that named the limit it hit.
+    TooManyRequests,
+    /// A request to the provider's own usage or balance endpoint.
+    HttpFetch,
+    /// No remote source: the snapshot carries the local ledger only.
+    None,
+}
+
+/// Whether a [`QuotaPool`] can be drawn on, as ACP's quota RFD defines it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaPoolState {
+    Available,
+    Exhausted,
+    /// Also every state this build does not know: the RFD has a client treat an
+    /// unknown state as `unavailable`, so it reads as this arm.
+    #[serde(other)]
+    Unavailable,
+}
+
+/// How close a [`QuotaMeter`] is to its limit, as ACP's quota RFD defines it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaMeterStatus {
+    Ok,
+    Warning,
+    Exceeded,
+    /// A status this build does not know. Neutral: shown as neither healthy nor
+    /// in trouble.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One quota pool: a named allowance with one or more meters (for example a
+/// plan's 5-hour and 7-day windows), shaped like a pool in ACP's quota RFD.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct QuotaWindow {
-    pub label: String,
-    pub used_pct: f64,
-    /// Unix epoch seconds when this window resets, if reported.
+pub struct QuotaPool {
+    /// The source's own id for the pool, not interpreted.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Where the user can see or manage this pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub state: QuotaPoolState,
+    #[serde(default)]
+    pub meters: Vec<QuotaMeter>,
+}
+
+impl QuotaPool {
+    /// The label to show: the pool's own, else its id.
+    pub fn display_label(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.id)
+    }
+}
+
+/// One meter of a [`QuotaPool`], shaped like a meter in ACP's quota RFD. Every
+/// figure is optional because a source reports only what it knows, and none is
+/// filled in by guessing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuotaMeter {
+    /// The source's own id for the meter, not interpreted.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Share of the limit used, `0.0..=100.0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<f64>,
+    /// An ISO 4217 currency code or a lowercase unit (`requests`, `tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Length of the rolling window the meter counts over, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_secs: Option<u64>,
+    /// Unix epoch seconds when the meter resets, if reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<QuotaMeterStatus>,
+}
+
+impl QuotaMeter {
+    /// The label to show: the meter's own, else its id.
+    pub fn display_label(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Share of the limit used, `0.0..=100.0`: the reported percentage, else
+    /// `used / limit` when both were reported and the limit is positive. `None`
+    /// when neither gives a finite figure.
+    pub fn percent_used(&self) -> Option<f64> {
+        let pct = self.used_pct.filter(|p| p.is_finite()).or_else(|| {
+            let (used, limit) = (self.used?, self.limit?);
+            (limit > 0.0).then(|| used / limit * 100.0)
+        })?;
+        pct.is_finite().then(|| pct.clamp(0.0, 100.0))
+    }
 }
 
 /// One currency balance reported by a prepaid / credit-balance provider
@@ -137,7 +244,7 @@ pub enum ProviderBilling {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tier: Option<String>,
         #[serde(default)]
-        windows: Vec<QuotaWindow>,
+        pools: Vec<QuotaPool>,
     },
     Prepaid {
         #[serde(default)]
@@ -147,6 +254,8 @@ pub enum ProviderBilling {
     Acp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tier: Option<String>,
+        #[serde(default)]
+        pools: Vec<QuotaPool>,
     },
 }
 
@@ -161,6 +270,9 @@ pub struct ProviderUsageSnapshot {
     pub weekly: PeriodTotals,
     #[serde(default)]
     pub monthly: PeriodTotals,
+    /// The remote source consulted for quota/balance figures. Set even when
+    /// consulting it failed; [`Self::error`] says so.
+    pub source: UsageSource,
     /// Unix epoch seconds when remote quota/balance data was last fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<u64>,
@@ -547,20 +659,23 @@ pub async fn fetch_openrouter_key_usage(
     })
 }
 
-/// Convert live [`hrdr_llm::RateLimits`] buckets into [`QuotaWindow`] entries
-/// relative to `now_unix_secs`.
-pub fn quota_windows_from_rate_limits(
+/// Convert live [`hrdr_llm::RateLimits`] buckets into one [`QuotaPool`], one
+/// meter per bucket, with reset times relative to `now_unix_secs`.
+///
+/// `None` when no bucket has a positive limit, so a snapshot never carries an
+/// empty pool.
+pub fn quota_pool_from_rate_limits(
     limits: &hrdr_llm::RateLimits,
     now_unix_secs: u64,
-) -> Vec<QuotaWindow> {
+) -> Option<QuotaPool> {
     let buckets = [
-        ("requests", limits.requests),
-        ("tokens", limits.tokens),
-        ("input-tokens", limits.input_tokens),
-        ("output-tokens", limits.output_tokens),
+        ("requests", "requests", limits.requests),
+        ("tokens", "tokens", limits.tokens),
+        ("input-tokens", "tokens", limits.input_tokens),
+        ("output-tokens", "tokens", limits.output_tokens),
     ];
-    let mut windows = Vec::new();
-    for (label, bucket) in buckets {
+    let mut meters = Vec::new();
+    for (id, unit, bucket) in buckets {
         let Some(b) = bucket else {
             continue;
         };
@@ -569,16 +684,27 @@ pub fn quota_windows_from_rate_limits(
         }
         let used = b.limit.saturating_sub(b.remaining);
         let used_pct = ((used as f64 / b.limit as f64) * 100.0).clamp(0.0, 100.0);
-        let resets_at = b
-            .reset_in_seconds
-            .map(|secs| now_unix_secs.saturating_add(secs));
-        windows.push(QuotaWindow {
-            label: label.to_string(),
-            used_pct,
-            resets_at,
+        meters.push(QuotaMeter {
+            id: id.to_string(),
+            used_pct: Some(used_pct),
+            used: Some(used as f64),
+            limit: Some(b.limit as f64),
+            remaining: Some(b.remaining as f64),
+            unit: Some(unit.to_string()),
+            resets_at: b
+                .reset_in_seconds
+                .map(|secs| now_unix_secs.saturating_add(secs)),
+            ..QuotaMeter::default()
         });
     }
-    windows
+    (!meters.is_empty()).then(|| QuotaPool {
+        id: "rate_limits".to_string(),
+        label: Some("rate limits".to_string()),
+        description: None,
+        url: None,
+        state: QuotaPoolState::Available,
+        meters,
+    })
 }
 
 /// Collect unified usage, balance, and quota snapshots across every connected
@@ -732,26 +858,33 @@ async fn collect_connected_provider_usage_with(
                 ProviderAuthKind::Acp => ProviderUsageSnapshot {
                     provider,
                     auth_kind,
-                    billing: ProviderBilling::Acp { tier: acp_tier },
+                    billing: ProviderBilling::Acp {
+                        tier: acp_tier,
+                        pools: Vec::new(),
+                    },
                     weekly,
                     monthly,
+                    source: UsageSource::None,
                     fetched_at: None,
                     error: None,
                 },
                 ProviderAuthKind::OAuth => {
-                    let windows = live_oauth_rate_limits
-                        .map(|rl| quota_windows_from_rate_limits(rl, now_unix_secs))
-                        .unwrap_or_default();
-                    let fetched_at = (!windows.is_empty()).then_some(now_unix_secs);
+                    let pools: Vec<QuotaPool> = live_oauth_rate_limits
+                        .and_then(|rl| quota_pool_from_rate_limits(rl, now_unix_secs))
+                        .into_iter()
+                        .collect();
+                    let (source, fetched_at) = if pools.is_empty() {
+                        (UsageSource::None, None)
+                    } else {
+                        (UsageSource::ResponseHeaders, Some(now_unix_secs))
+                    };
                     ProviderUsageSnapshot {
                         provider,
                         auth_kind,
-                        billing: ProviderBilling::Subscription {
-                            tier: None,
-                            windows,
-                        },
+                        billing: ProviderBilling::Subscription { tier: None, pools },
                         weekly,
                         monthly,
+                        source,
                         fetched_at,
                         error: None,
                     }
@@ -765,6 +898,7 @@ async fn collect_connected_provider_usage_with(
                                 billing: ProviderBilling::Prepaid { balances },
                                 weekly,
                                 monthly,
+                                source: UsageSource::HttpFetch,
                                 fetched_at: Some(now_unix_secs),
                                 error: None,
                             },
@@ -776,6 +910,7 @@ async fn collect_connected_provider_usage_with(
                                 },
                                 weekly,
                                 monthly,
+                                source: UsageSource::HttpFetch,
                                 fetched_at: None,
                                 error: Some(err),
                             },
@@ -789,6 +924,7 @@ async fn collect_connected_provider_usage_with(
                             },
                             weekly,
                             monthly,
+                            source: UsageSource::None,
                             fetched_at: None,
                             error: None,
                         }
@@ -831,6 +967,7 @@ async fn collect_connected_provider_usage_with(
                                     billing,
                                     weekly,
                                     monthly,
+                                    source: UsageSource::HttpFetch,
                                     fetched_at: Some(now_unix_secs),
                                     error: None,
                                 }
@@ -841,6 +978,7 @@ async fn collect_connected_provider_usage_with(
                                 billing: ProviderBilling::Metered,
                                 weekly,
                                 monthly,
+                                source: UsageSource::HttpFetch,
                                 fetched_at: None,
                                 error: Some(err),
                             },
@@ -852,6 +990,7 @@ async fn collect_connected_provider_usage_with(
                             billing: ProviderBilling::Metered,
                             weekly,
                             monthly,
+                            source: UsageSource::None,
                             fetched_at: None,
                             error: None,
                         }
@@ -863,6 +1002,7 @@ async fn collect_connected_provider_usage_with(
                     billing: ProviderBilling::Metered,
                     weekly,
                     monthly,
+                    source: UsageSource::None,
                     fetched_at: None,
                     error: None,
                 },
@@ -1036,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_usage_snapshot_round_trips_all_billing_variants() {
+    fn a_snapshot_with_several_pools_and_every_billing_variant_round_trips_through_serde() {
         let mut totals = PeriodTotals::default();
         totals += PeriodTotals {
             cost_usd: 2.75,
@@ -1054,21 +1194,66 @@ mod tests {
                 auth_kind: ProviderAuthKind::OAuth,
                 billing: ProviderBilling::Subscription {
                     tier: Some("Pro".into()),
-                    windows: vec![
-                        QuotaWindow {
-                            label: "5h".into(),
-                            used_pct: 42.5,
-                            resets_at: Some(1_800_010_000),
+                    pools: vec![
+                        QuotaPool {
+                            id: "codex".into(),
+                            label: Some("Codex".into()),
+                            description: Some("ChatGPT plan limits".into()),
+                            url: Some("https://chatgpt.com/codex/settings/usage".into()),
+                            state: QuotaPoolState::Available,
+                            meters: vec![
+                                QuotaMeter {
+                                    id: "primary".into(),
+                                    label: Some("5h".into()),
+                                    used_pct: Some(42.5),
+                                    window_secs: Some(18_000),
+                                    resets_at: Some(1_800_010_000),
+                                    status: Some(QuotaMeterStatus::Ok),
+                                    ..QuotaMeter::default()
+                                },
+                                QuotaMeter {
+                                    id: "secondary".into(),
+                                    label: Some("weekly".into()),
+                                    used_pct: Some(88.0),
+                                    window_secs: Some(604_800),
+                                    status: Some(QuotaMeterStatus::Warning),
+                                    ..QuotaMeter::default()
+                                },
+                            ],
                         },
-                        QuotaWindow {
-                            label: "weekly".into(),
-                            used_pct: 18.0,
-                            resets_at: None,
+                        QuotaPool {
+                            id: "credits".into(),
+                            label: None,
+                            description: None,
+                            url: None,
+                            state: QuotaPoolState::Exhausted,
+                            meters: vec![QuotaMeter {
+                                id: "balance".into(),
+                                used: Some(5.0),
+                                limit: Some(5.0),
+                                remaining: Some(0.0),
+                                unit: Some("USD".into()),
+                                status: Some(QuotaMeterStatus::Exceeded),
+                                ..QuotaMeter::default()
+                            }],
+                        },
+                        QuotaPool {
+                            id: "beta".into(),
+                            label: None,
+                            description: None,
+                            url: None,
+                            state: QuotaPoolState::Unavailable,
+                            meters: vec![QuotaMeter {
+                                id: "requests".into(),
+                                status: Some(QuotaMeterStatus::Unknown),
+                                ..QuotaMeter::default()
+                            }],
                         },
                     ],
                 },
                 weekly: totals,
                 monthly: totals,
+                source: UsageSource::StreamEvent,
                 fetched_at: Some(1_800_000_000),
                 error: None,
             },
@@ -1086,6 +1271,7 @@ mod tests {
                 },
                 weekly: totals,
                 monthly: totals,
+                source: UsageSource::HttpFetch,
                 fetched_at: Some(1_800_000_000),
                 error: None,
             },
@@ -1095,6 +1281,7 @@ mod tests {
                 billing: ProviderBilling::Metered,
                 weekly: totals,
                 monthly: totals,
+                source: UsageSource::None,
                 fetched_at: None,
                 error: Some("temporary network error".into()),
             },
@@ -1103,9 +1290,23 @@ mod tests {
                 auth_kind: ProviderAuthKind::Acp,
                 billing: ProviderBilling::Acp {
                     tier: Some("Ultra".into()),
+                    pools: vec![QuotaPool {
+                        id: "plan".into(),
+                        label: Some("Plan".into()),
+                        description: None,
+                        url: None,
+                        state: QuotaPoolState::Available,
+                        meters: vec![QuotaMeter {
+                            id: "five_hour".into(),
+                            used_pct: Some(10.0),
+                            window_secs: Some(18_000),
+                            ..QuotaMeter::default()
+                        }],
+                    }],
                 },
                 weekly: PeriodTotals::default(),
                 monthly: PeriodTotals::default(),
+                source: UsageSource::Acp,
                 fetched_at: Some(1_800_000_100),
                 error: None,
             },
@@ -1115,6 +1316,7 @@ mod tests {
                 billing: ProviderBilling::Metered,
                 weekly: PeriodTotals::default(),
                 monthly: PeriodTotals::default(),
+                source: UsageSource::None,
                 fetched_at: None,
                 error: None,
             },
@@ -1126,6 +1328,98 @@ mod tests {
                 serde_json::from_str(&json).expect("deserialize snapshot");
             assert_eq!(decoded, snap);
         }
+    }
+
+    #[test]
+    fn an_unknown_pool_state_reads_as_unavailable_and_an_unknown_meter_status_as_unknown() {
+        let pool: QuotaPool = serde_json::from_value(serde_json::json!({
+            "id": "plan",
+            "state": "paused",
+            "meters": [
+                {"id": "five_hour", "status": "throttled"},
+                {"id": "seven_day", "status": "warning"},
+                {"id": "extra"}
+            ]
+        }))
+        .expect("a pool with values this build does not know still decodes");
+        assert_eq!(pool.state, QuotaPoolState::Unavailable);
+        assert_eq!(pool.meters[0].status, Some(QuotaMeterStatus::Unknown));
+        assert_eq!(pool.meters[1].status, Some(QuotaMeterStatus::Warning));
+        assert_eq!(pool.meters[2].status, None);
+    }
+
+    #[test]
+    fn every_quota_and_source_value_decodes_from_its_wire_spelling() {
+        let decode = |value: &str| serde_json::Value::String(value.to_string());
+        for (wire, state) in [
+            ("available", QuotaPoolState::Available),
+            ("exhausted", QuotaPoolState::Exhausted),
+            ("unavailable", QuotaPoolState::Unavailable),
+        ] {
+            let decoded: QuotaPoolState = serde_json::from_value(decode(wire)).expect(wire);
+            assert_eq!(decoded, state, "{wire}");
+        }
+        for (wire, status) in [
+            ("ok", QuotaMeterStatus::Ok),
+            ("warning", QuotaMeterStatus::Warning),
+            ("exceeded", QuotaMeterStatus::Exceeded),
+            ("unknown", QuotaMeterStatus::Unknown),
+        ] {
+            let decoded: QuotaMeterStatus = serde_json::from_value(decode(wire)).expect(wire);
+            assert_eq!(decoded, status, "{wire}");
+        }
+        for (wire, source) in [
+            ("response_headers", UsageSource::ResponseHeaders),
+            ("stream_event", UsageSource::StreamEvent),
+            ("acp", UsageSource::Acp),
+            ("too_many_requests", UsageSource::TooManyRequests),
+            ("http_fetch", UsageSource::HttpFetch),
+            ("none", UsageSource::None),
+        ] {
+            let decoded: UsageSource = serde_json::from_value(decode(wire)).expect(wire);
+            assert_eq!(decoded, source, "{wire}");
+        }
+    }
+
+    #[test]
+    fn a_meters_percent_used_falls_back_to_used_over_limit_and_never_leaves_its_range() {
+        let reported = QuotaMeter {
+            used_pct: Some(140.0),
+            used: Some(1.0),
+            limit: Some(10.0),
+            ..QuotaMeter::default()
+        };
+        assert_eq!(reported.percent_used(), Some(100.0));
+        let derived = QuotaMeter {
+            used: Some(3.0),
+            limit: Some(12.0),
+            ..QuotaMeter::default()
+        };
+        assert_eq!(derived.percent_used(), Some(25.0));
+        let no_limit = QuotaMeter {
+            used: Some(3.0),
+            limit: Some(0.0),
+            ..QuotaMeter::default()
+        };
+        assert_eq!(no_limit.percent_used(), None);
+        let over_limit = QuotaMeter {
+            used: Some(15.0),
+            limit: Some(10.0),
+            ..QuotaMeter::default()
+        };
+        assert_eq!(over_limit.percent_used(), Some(100.0));
+        let nan_reported = QuotaMeter {
+            used_pct: Some(f64::NAN),
+            used: Some(1.0),
+            limit: Some(4.0),
+            ..QuotaMeter::default()
+        };
+        assert_eq!(nan_reported.percent_used(), Some(25.0));
+        let not_finite = QuotaMeter {
+            used_pct: Some(f64::NAN),
+            ..QuotaMeter::default()
+        };
+        assert_eq!(not_finite.percent_used(), None);
     }
 
     #[test]
@@ -1703,18 +1997,27 @@ mod tests {
         // 1. OAuth provider (`openai`) maps live RateLimits into Subscription windows.
         let oauth = by_name.get("openai").expect("openai oauth snapshot");
         assert_eq!(oauth.auth_kind, ProviderAuthKind::OAuth);
+        assert_eq!(oauth.source, UsageSource::ResponseHeaders);
         assert_eq!(oauth.fetched_at, Some(now));
         assert_eq!(oauth.error, None);
         match &oauth.billing {
-            ProviderBilling::Subscription { tier, windows } => {
+            ProviderBilling::Subscription { tier, pools } => {
                 assert_eq!(*tier, None);
-                assert_eq!(windows.len(), 2);
-                assert_eq!(windows[0].label, "requests");
-                assert!((windows[0].used_pct - 40.0).abs() < 1e-9);
-                assert_eq!(windows[0].resets_at, Some(now + 1_800));
-                assert_eq!(windows[1].label, "tokens");
-                assert!((windows[1].used_pct - 25.0).abs() < 1e-9);
-                assert_eq!(windows[1].resets_at, None);
+                assert_eq!(pools.len(), 1, "the API buckets form one pool");
+                assert_eq!(pools[0].state, QuotaPoolState::Available);
+                let meters = &pools[0].meters;
+                assert_eq!(meters.len(), 2);
+                assert_eq!(meters[0].id, "requests");
+                assert_eq!(meters[0].used_pct, Some(40.0));
+                assert_eq!(meters[0].used, Some(40.0));
+                assert_eq!(meters[0].limit, Some(100.0));
+                assert_eq!(meters[0].remaining, Some(60.0));
+                assert_eq!(meters[0].unit.as_deref(), Some("requests"));
+                assert_eq!(meters[0].resets_at, Some(now + 1_800));
+                assert_eq!(meters[1].id, "tokens");
+                assert_eq!(meters[1].used_pct, Some(25.0));
+                assert_eq!(meters[1].unit.as_deref(), Some("tokens"));
+                assert_eq!(meters[1].resets_at, None);
             }
             other => panic!("expected Subscription billing, got {other:?}"),
         }
@@ -1722,6 +2025,7 @@ mod tests {
         // 2. DeepSeek fetches live prepaid balance.
         let deepseek = by_name.get("deepseek").expect("deepseek snapshot");
         assert_eq!(deepseek.auth_kind, ProviderAuthKind::ApiKey);
+        assert_eq!(deepseek.source, UsageSource::HttpFetch);
         assert_eq!(deepseek.fetched_at, Some(now));
         assert_eq!(deepseek.error, None);
         assert_eq!(
@@ -1753,7 +2057,8 @@ mod tests {
         assert_eq!(
             acp.billing,
             ProviderBilling::Acp {
-                tier: Some("Ultra".into())
+                tier: Some("Ultra".into()),
+                pools: Vec::new(),
             }
         );
         assert_eq!(acp.weekly.input_tokens, 8_000);

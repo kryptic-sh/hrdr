@@ -20776,14 +20776,23 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             auth_kind: hrdr_app::ProviderAuthKind::OAuth,
             billing: hrdr_app::ProviderBilling::Subscription {
                 tier: Some("Plus".to_string()),
-                windows: vec![hrdr_app::QuotaWindow {
-                    label: "5h".to_string(),
-                    used_pct: 40.0,
-                    resets_at: Some(future_reset),
+                pools: vec![hrdr_app::QuotaPool {
+                    id: "codex".to_string(),
+                    label: None,
+                    description: None,
+                    url: None,
+                    state: hrdr_app::QuotaPoolState::Available,
+                    meters: vec![hrdr_app::QuotaMeter {
+                        id: "5h".to_string(),
+                        used_pct: Some(40.0),
+                        resets_at: Some(future_reset),
+                        ..Default::default()
+                    }],
                 }],
             },
             weekly: hrdr_app::PeriodTotals::default(),
             monthly: hrdr_app::PeriodTotals::default(),
+            source: hrdr_app::UsageSource::ResponseHeaders,
             fetched_at: Some(future_reset.saturating_sub(7_500)),
             error: None,
         },
@@ -20813,6 +20822,7 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
                 requests: 12,
                 ..Default::default()
             },
+            source: hrdr_app::UsageSource::HttpFetch,
             fetched_at: Some(future_reset.saturating_sub(7_500)),
             error: None,
         },
@@ -20834,6 +20844,7 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
                 requests: 28,
                 ..Default::default()
             },
+            source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
         },
@@ -20842,6 +20853,7 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             auth_kind: hrdr_app::ProviderAuthKind::Acp,
             billing: hrdr_app::ProviderBilling::Acp {
                 tier: Some("Ultra".to_string()),
+                pools: Vec::new(),
             },
             weekly: hrdr_app::PeriodTotals {
                 cost_usd: 0.0,
@@ -20857,6 +20869,7 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
                 requests: 6,
                 ..Default::default()
             },
+            source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
         },
@@ -20868,6 +20881,7 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             },
             weekly: hrdr_app::PeriodTotals::default(),
             monthly: hrdr_app::PeriodTotals::default(),
+            source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: Some("OpenRouter key request failed with HTTP 503".to_string()),
         },
@@ -21096,14 +21110,23 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
             auth_kind: hrdr_app::ProviderAuthKind::OAuth,
             billing: hrdr_app::ProviderBilling::Subscription {
                 tier: Some("Plus".to_string()),
-                windows: vec![hrdr_app::QuotaWindow {
-                    label: "5h".to_string(),
-                    used_pct: 40.0,
-                    resets_at: None,
+                pools: vec![hrdr_app::QuotaPool {
+                    id: "codex".to_string(),
+                    label: None,
+                    description: None,
+                    url: None,
+                    state: hrdr_app::QuotaPoolState::Available,
+                    meters: vec![hrdr_app::QuotaMeter {
+                        id: "5h".to_string(),
+                        used_pct: Some(40.0),
+                        resets_at: None,
+                        ..Default::default()
+                    }],
                 }],
             },
             weekly: hrdr_app::PeriodTotals::default(),
             monthly: hrdr_app::PeriodTotals::default(),
+            source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
         },
@@ -21121,6 +21144,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
             },
             weekly: hrdr_app::PeriodTotals::default(),
             monthly: hrdr_app::PeriodTotals::default(),
+            source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
         },
@@ -21129,9 +21153,11 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
             auth_kind: hrdr_app::ProviderAuthKind::Acp,
             billing: hrdr_app::ProviderBilling::Acp {
                 tier: Some("Ultra".to_string()),
+                pools: Vec::new(),
             },
             weekly: hrdr_app::PeriodTotals::default(),
             monthly: hrdr_app::PeriodTotals::default(),
+            source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
         },
@@ -21200,6 +21226,229 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
     assert!(
         !agy_screen.contains("5h 40%") && !agy_screen.contains("bal $12.34"),
         "unrelated provider quota/balance must not appear on agy bar:\n{agy_screen}"
+    );
+}
+
+/// `/usage` lists every pool and meter a provider reports, in Unicode and ASCII
+/// bars; an exhausted pool and a warning or exceeded meter are named, a status
+/// this build does not know stays neutral, and the status bar shows the first
+/// two meters with the worst trouble.
+#[tokio::test]
+async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| {
+            ui.statusbar_renderer = Some("native".to_string());
+        },
+    )
+    .await;
+    h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+        entry.provider = Some("claude-acp".to_string());
+        entry.model = "opus".to_string();
+    });
+    h.app.sync_panes();
+
+    let future_reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        + 7_500;
+    let unknown_status: hrdr_app::QuotaMeterStatus =
+        serde_json::from_value(serde_json::json!("throttled")).expect("an unknown status decodes");
+    assert_eq!(unknown_status, hrdr_app::QuotaMeterStatus::Unknown);
+    let pools = vec![
+        hrdr_app::QuotaPool {
+            id: "beta".to_string(),
+            label: None,
+            description: None,
+            url: None,
+            state: hrdr_app::QuotaPoolState::Unavailable,
+            meters: vec![hrdr_app::QuotaMeter {
+                id: "beta_requests".to_string(),
+                used_pct: Some(10.0),
+                ..Default::default()
+            }],
+        },
+        hrdr_app::QuotaPool {
+            id: "plan".to_string(),
+            label: Some("Plan".to_string()),
+            description: Some("Claude Max plan".to_string()),
+            url: Some("https://claude.ai/settings/usage".to_string()),
+            state: hrdr_app::QuotaPoolState::Available,
+            meters: vec![
+                hrdr_app::QuotaMeter {
+                    id: "five_hour".to_string(),
+                    label: Some("5h".to_string()),
+                    used_pct: Some(40.0),
+                    window_secs: Some(18_000),
+                    resets_at: Some(future_reset),
+                    status: Some(hrdr_app::QuotaMeterStatus::Ok),
+                    ..Default::default()
+                },
+                hrdr_app::QuotaMeter {
+                    id: "seven_day".to_string(),
+                    label: Some("7d".to_string()),
+                    used_pct: Some(85.0),
+                    window_secs: Some(604_800),
+                    status: Some(hrdr_app::QuotaMeterStatus::Warning),
+                    ..Default::default()
+                },
+            ],
+        },
+        hrdr_app::QuotaPool {
+            id: "opus_weekly".to_string(),
+            label: None,
+            description: None,
+            url: None,
+            state: hrdr_app::QuotaPoolState::Exhausted,
+            meters: vec![hrdr_app::QuotaMeter {
+                id: "weekly".to_string(),
+                used: Some(100.0),
+                limit: Some(100.0),
+                unit: Some("requests".to_string()),
+                status: Some(hrdr_app::QuotaMeterStatus::Exceeded),
+                ..Default::default()
+            }],
+        },
+        hrdr_app::QuotaPool {
+            id: "extra_usage".to_string(),
+            label: Some("Extra usage".to_string()),
+            description: None,
+            url: None,
+            state: hrdr_app::QuotaPoolState::Available,
+            meters: vec![hrdr_app::QuotaMeter {
+                id: "credits".to_string(),
+                used: Some(12.5),
+                limit: Some(50.0),
+                unit: Some("USD".to_string()),
+                status: Some(unknown_status),
+                ..Default::default()
+            }],
+        },
+        hrdr_app::QuotaPool {
+            id: "opus_plan".to_string(),
+            label: None,
+            description: None,
+            url: None,
+            state: hrdr_app::QuotaPoolState::Available,
+            meters: vec![hrdr_app::QuotaMeter {
+                id: "five_hour".to_string(),
+                label: Some("5h opus".to_string()),
+                used_pct: Some(90.0),
+                ..Default::default()
+            }],
+        },
+    ];
+
+    h.type_str("/usage");
+    h.press(KeyCode::Enter);
+    h.app.on_turn_msg(TurnMsg::ProviderUsageRefreshed(vec![
+        hrdr_app::ProviderUsageSnapshot {
+            provider: "claude-acp".to_string(),
+            auth_kind: hrdr_app::ProviderAuthKind::Acp,
+            billing: hrdr_app::ProviderBilling::Acp {
+                tier: Some("Max".to_string()),
+                pools,
+            },
+            weekly: hrdr_app::PeriodTotals::default(),
+            monthly: hrdr_app::PeriodTotals::default(),
+            source: hrdr_app::UsageSource::Acp,
+            fetched_at: Some(future_reset.saturating_sub(7_500)),
+            error: None,
+        },
+    ]));
+    let page = h.app.popup.as_ref().expect("usage popup").text.clone();
+    let row = |start: &str| {
+        page.lines()
+            .find(|l| l.trim_start().starts_with(start))
+            .unwrap_or_else(|| panic!("a row starting {start:?}:\n{page}"))
+            .to_string()
+    };
+    assert!(page.contains("claude-acp (acp) · Max"), "{page}");
+    assert_eq!(row("Plan"), "    Plan — Claude Max plan", "{page}");
+    assert_eq!(row("https://"), "      https://claude.ai/settings/usage");
+    let five_hour = row("5h");
+    assert!(five_hour.contains("[████░░░░░░]  40%"), "{five_hour}");
+    assert!(five_hour.contains("(resets in"), "{five_hour}");
+    assert!(
+        !five_hour.contains("· ok"),
+        "ok is not called out: {five_hour}"
+    );
+    assert!(row("7d").ends_with("[█████████░]  85% · warning"), "{page}");
+    assert_eq!(row("opus_weekly"), "    opus_weekly · exhausted", "{page}");
+    assert!(
+        row("weekly").ends_with("[██████████] 100% · 100/100 requests · exceeded"),
+        "{page}"
+    );
+    let credits = row("credits");
+    assert!(
+        credits.ends_with("[███░░░░░░░]  25% · 12.50/50.00 USD"),
+        "an unknown status is neutral: {credits}"
+    );
+    assert!(
+        row("5h opus").ends_with("[█████████░]  90%"),
+        "a meter whose id another pool already used is still listed:\n{page}"
+    );
+    assert_eq!(row("beta"), "    beta · unavailable", "{page}");
+    assert!(page.contains("7d: $0.00"), "the ledger totals stay: {page}");
+
+    let unicode_screen = h.render();
+    assert!(
+        unicode_screen.contains("[████░░░░░░]"),
+        "unicode bars render:\n{unicode_screen}"
+    );
+
+    h.app.glyphs = hrdr_app::Glyphs::Ascii;
+    h.press(KeyCode::Char('r'));
+    let ascii_page = h.app.popup.as_ref().expect("usage popup").text.clone();
+    assert!(ascii_page.contains("[####......]  40%"), "{ascii_page}");
+    assert!(ascii_page.contains("[##########] 100%"), "{ascii_page}");
+    assert!(
+        !ascii_page.contains('█') && !ascii_page.contains('░'),
+        "no Unicode bar blocks in ASCII mode:\n{ascii_page}"
+    );
+    let ascii_screen = h.render();
+    assert!(
+        ascii_screen.contains("[####......]"),
+        "ASCII bars render:\n{ascii_screen}"
+    );
+
+    // The status bar shows the first two meters and the worst trouble of all,
+    // leaving off the unavailable pool as hudr does.
+    assert_eq!(
+        h.app.focused_provider_usage_badge().as_deref(),
+        Some("Max · 5h 40% 7d 85% · exhausted")
+    );
+
+    // The status-line `quota` map carries every meter with a share used, keyed
+    // by meter id.
+    let payload: serde_json::Value =
+        serde_json::from_str(&super::statusline::payload_for(&h.app)).expect("valid JSON");
+    let quota = payload["quota"].as_object().expect("a quota map");
+    let keys: Vec<&str> = quota.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "beta_requests",
+            "credits",
+            "five_hour",
+            "seven_day",
+            "weekly"
+        ]
+    );
+    assert_eq!(
+        quota["five_hour"]["remaining_fraction"], 0.6,
+        "the first pool to use a meter id keeps it"
+    );
+    assert_eq!(quota["weekly"]["remaining_fraction"], 0.0);
+    assert_eq!(quota["credits"]["disabled"], false);
+    assert_eq!(
+        quota["beta_requests"]["disabled"], true,
+        "a meter of an unavailable pool is disabled"
     );
 }
 
