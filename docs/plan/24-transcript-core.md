@@ -144,9 +144,16 @@ cost, timestamps), sub-agent run records and retention (compression, purge) go
 through the backend too, since a database does them differently; and the
 interface stays synchronous-or-async-neutral enough that a network database
 connection fits. A test backend in memory proves the seam has no file
-assumptions left. Slice 1's audit lists every current leak on both axes (symbol
-and file) and the change that moves it behind the interface; the plan 21/24 seam
-review feeds it.
+assumptions left. **The hub is only a network stack** (owner, 2026-12-20):
+authentication, connection and session routing, sync, delivery, backpressure and
+reconnect. It holds no transcript semantics of its own — no entry model,
+folding, grouping or history format; what it stores goes through the same
+storage backend as a local session, and what it sends are the core's canonical
+records. Any transcript logic now in `crates/hrdr-agent/src/hub/` (replay-ring
+dedupe, history shaping, child-session transcript metadata) is an audit finding
+to move into the core or the storage backend. Slice 1's audit lists every
+current leak on both axes (symbol and file) and the change that moves it behind
+the interface; the plan 21/24 seam review feeds it.
 
 ### Proposed seam contents (names provisional, settle in Slice 1)
 
