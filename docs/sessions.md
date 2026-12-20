@@ -5,22 +5,20 @@ How sessions are persisted, locked, accounted for and named.
 ## What a session persists
 
 The transcript is uneven, not toast-only. Typed `AgentEvent::Notice` records
-persist: a client warning and sandbox degradation each emit one
-(`crates/hrdr-agent/src/turn_loop.rs:621-625`, `:633`), `apply_event` folds it
-into `Entry::system` (`crates/hrdr-agent/src/transcript.rs:702-706`),
-`AgentRegistry::record` writes every transcript-bearing event, `Notice`
-included, to the agent's jsonl (`crates/hrdr-agent/src/registry.rs:421-487`),
-and `Session::load_path` replays that jsonl through the same reducer
-(`crates/hrdr-agent/src/session.rs:1393-1410`) — so a replay renders it as
-`System`: `AgentEvent::Notice` carries only its text
-(`crates/hrdr-agent/src/events.rs:73-74`), so neither a severity nor a source
-survives into the replay. Tool failures persist as
-`EntryKind::Tool { ok: false }` (`crates/hrdr-agent/src/transcript.rs:91-98`).
+persist: a client warning and sandbox degradation each emit one (`Agent::run`,
+after `take_client_warning` and `sandbox_notices.take()`), `apply_event` folds
+it into `Entry::system` (its `AgentEvent::Notice` arm), `AgentRegistry::record`
+writes every transcript-bearing event, `Notice` included, to the agent's jsonl
+(`record_event_on_entry` selects the events, and `record` writes them outside
+the registry lock), and `Session::load_path` replays that jsonl through the same
+reducer (`load_path_inner`, through `transcript_log::read_transcript`) — so a
+replay renders it as `System`: `AgentEvent::Notice` carries only its text
+(`AgentEvent::Notice(String)`), so neither a severity nor a source survives into
+the replay. Tool failures persist as `EntryKind::Tool { ok: false }`.
 Frontend-originated errors do not: the turn error is a frontend
-`push_entry(Entry::system("[error] …"))` (`crates/hrdr-tui/src/app.rs:3600`,
-into the local transcript through `push_entry` at `:2770-2774`), save failures
-are toasts (`crates/hrdr-tui/src/app/session.rs:27-34`). There is no error store
-and no panel.
+`push_entry(Entry::system("[error] …"))` (in `App::on_turn_msg`, into the local
+transcript through `App::push_entry`), save failures are toasts
+(`App::note_save_error`, a warn toast). There is no error store and no panel.
 
 Pre-existing turn errors are unrecoverable: `SessionState.transcript` is not
 serialized (`#[serde(default, skip_serializing)]`) and the turn error is pushed
@@ -28,7 +26,7 @@ frontend-only, never recorded as an event. `EntryKind::Notice` is UI and message
 chrome — the startup notices (`App::new_with_options`), the attachment note
 (`App::note_attachments`), `/clear`'s reloaded notice (`clear_all_with`) and the
 refused-default notice (`recover_refused_default`), and the resume-repair
-notices (`Session::restored`) — never persisted.
+notices (`SessionState::restored`) — never persisted.
 
 ## Persistence format
 

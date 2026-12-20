@@ -221,10 +221,10 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
   it means giving the shared `ChatChunk` an `error` field for a gain nobody has
   measured. Revisit only with a profile showing it.
 
-- **`replace`'s literal path counts matches before replacing — declined
-  2026-10-14** (performance review 2026-08-30, finding #12, settled in the
-  2026-09-04 pass): the count is what bounds the output size before the
-  replacement allocates.
+- **`replace`'s literal path counts matches before replacing** (performance
+  review 2026-08-30, finding #12, carried by the 2026-09-04 pass; declined
+  2026-10-14): the count is what bounds the output size before the replacement
+  allocates.
 
 ## Attach reads on the UI thread
 

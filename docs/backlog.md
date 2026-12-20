@@ -803,10 +803,12 @@ only the list. Delete a line when its question is answered.
   (_Tooling / agent capability_); a live image smoke per dialect (_Media
   attachments_).
 - **Declined by judgment 2026-10-20, yours to overrule — each tagged where it
-  lives:** a second wrap-up compaction and a clippy ban on `dirs::home_dir`
-  (_Open questions from reviews and audits_); and, from earlier sessions, a
-  batch's siblings outliving a panicking tool and the labelled partial reply
-  left by a mid-stream retry (_Behaviour decisions waiting on the owner_).
+  lives:** a real `fork` test and unlock-failure injection for the IPC lock
+  ([messaging.md](messaging.md#declined-tests)); a second wrap-up compaction and
+  a clippy ban on `dirs::home_dir` (_Open questions from reviews and audits_);
+  and, from earlier sessions, a batch's siblings outliving a panicking tool and
+  the labelled partial reply left by a mid-stream retry (_Behaviour decisions
+  waiting on the owner_).
 - **Added 2026-10-20, third pass:** the declined running token counter, macOS
   end-to-end tests for the strict Seatbelt profile and network, and CI as the
   only runner of the unix-only guard tests (_Open questions from reviews and
