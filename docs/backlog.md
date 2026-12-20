@@ -505,11 +505,10 @@ small.
    notifying the agent on exit.
 7. Sub-agent cost is not aggregated into main session costing; session cost is
    not in durable transcript metadata.
-8. Running shell-tail preview jiggles on narrow terminals when lines wrap.
-9. Sub-agent run records get a wrong or missing `finished_at`; id arguments
+8. Sub-agent run records get a wrong or missing `finished_at`; id arguments
    given as strings are refused (shared id parser, with the session id space).
-10. "Changed on disk, modified by X" names the wrong command.
-11. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+9. "Changed on disk, modified by X" names the wrong command.
+10. Smaller defects: a multi-line ANSI string sequence leaks its continuation
     lines; the status-line timeout kills the shell it started but not what that
     shell started; models keep sending `timeout_secs` below the default (reject
     unknown argument keys).
@@ -1135,20 +1134,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   backend rather than the host. `provider_usage.rs` has no Command Code fetcher,
   and Command Code exposes no usage route
   ([providers.md](providers.md#usage-sources)). Not fixed.
-
-- **Running shell-tail preview jiggles on narrow terminals when lines wrap.**
-  Reported 2026-12-18: while a shell command runs, the live tail block changes
-  height by 1–2 rows on a smaller terminal. `preview_tail` in
-  `crates/hrdr-tui/src/ui.rs` takes the last `TOOL_RESULT_PREVIEW_LINES` logical
-  lines without knowing the render width; the transcript wraps long lines, so
-  output changes alter the wrapped row count and shift/jiggle the layout below.
-  Desired design (user, 2026-12-18): split it in two parts — the lower-level
-  `preview_tail` returns the exact logical lines, and the transcript renderer
-  wraps them at the available width then prunes surplus lines from the top of
-  the wrapped render so the block always occupies exactly the same number of
-  display rows. On a wider terminal, fewer lines wrap so more logical lines are
-  visible in that same row budget. Tests at narrow/wide widths for stable row
-  count and more lines on resize. Not fixed.
 
 - **Config + slash command to show generation performance stats without verbose
   mode.** Requested 2026-12-18: the live generation stats (tok/s, output tokens,

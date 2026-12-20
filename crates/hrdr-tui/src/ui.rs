@@ -21,7 +21,9 @@ use crate::theme::Theme;
 use hrdr_agent::EntryId;
 use hrdr_app::relative_time;
 
-const TOOL_RESULT_PREVIEW_LINES: usize = 8;
+/// Display rows a running tool's live tail occupies once its output fills them,
+/// after wrapping at the block's width (the `⋮ (live · …)` marker row aside).
+const TOOL_RESULT_PREVIEW_MAX_ROWS: usize = 8;
 /// Max rows (one per agent) the sub-agent panel lists; beyond this the panel
 /// scrolls its rows off the top (newest at the bottom).
 const SUBAGENT_PANEL_MAX_ROWS: u16 = 18;
@@ -4321,6 +4323,7 @@ fn assemble_transcript(
                             done: *done,
                             frame: SPINNER[0],
                         },
+                        inner as usize,
                     )
                 });
                 let body = if *done {
@@ -5001,6 +5004,7 @@ fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBl
                 done: *done,
                 frame: SPINNER[0],
             },
+            inner_width(w) as usize,
         )
     });
     PendingBlock {
@@ -5018,23 +5022,47 @@ fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBl
     }
 }
 
-/// The live tail of a running tool's output: the last
-/// [`TOOL_RESULT_PREVIEW_LINES`] lines, behind a dim `⋮ (live · N earlier)`
-/// marker when any were cut, so the tail reads as one that is still moving.
-fn preview_tail(lines: &[&str], dim_bg: Style) -> Vec<Line<'static>> {
-    let start = lines.len().saturating_sub(TOOL_RESULT_PREVIEW_LINES);
-    let mut out = Vec::with_capacity(lines.len() - start + 1);
-    if start > 0 {
-        out.push(Line::from(Span::styled(
-            format!("⋮ (live · {start} earlier line(s))"),
-            dim_bg,
+/// The logical lines a running tool's live tail can show: the last
+/// [`TOOL_RESULT_PREVIEW_MAX_ROWS`] of `lines` (each takes at least one row, so no
+/// more can fit) and how many earlier ones were cut. Width-agnostic; the caller
+/// wraps them ([`live_tail_rows`]).
+fn preview_tail<'a>(lines: &'a [&'a str]) -> (usize, &'a [&'a str]) {
+    let start = lines.len().saturating_sub(TOOL_RESULT_PREVIEW_MAX_ROWS);
+    (start, &lines[start..])
+}
+
+/// The live tail of a running tool's output as display rows at `width`: the
+/// [`preview_tail`] lines wrapped, then the oldest rows pruned so the tail
+/// never exceeds [`TOOL_RESULT_PREVIEW_MAX_ROWS`] whatever the lines' lengths — a
+/// wrapping line must not change the block's height while output streams. When
+/// anything was cut, a dim `⋮ (live · N earlier)` marker row (cut to one row)
+/// leads, counting every line whose start is hidden, so the tail reads as one
+/// that is still moving. A wider terminal wraps less and so shows more lines.
+fn live_tail_rows(lines: &[&str], dim_bg: Style, width: usize) -> Vec<Line<'static>> {
+    let (earlier, tail) = preview_tail(lines);
+    // Each wrapped row, tagged with the index of the tail line it came from.
+    let mut rows: Vec<(usize, Vec<Span<'static>>)> = tail
+        .iter()
+        .enumerate()
+        .flat_map(|(i, line)| {
+            wrap_spans(vec![Span::styled(expand_tabs(line), dim_bg)], width)
+                .into_iter()
+                .map(move |row| (i, row))
+        })
+        .collect();
+    let cut = rows.len().saturating_sub(TOOL_RESULT_PREVIEW_MAX_ROWS);
+    let hidden = earlier + cut.checked_sub(1).map_or(0, |last| rows[last].0 + 1);
+    let mut out = Vec::with_capacity(rows.len() - cut + 1);
+    if hidden > 0 {
+        out.push(Line::from(truncate_spans(
+            vec![Span::styled(
+                format!("⋮ (live · {hidden} earlier line(s))"),
+                dim_bg,
+            )],
+            width,
         )));
     }
-    out.extend(
-        lines[start..]
-            .iter()
-            .map(|line| Line::from(Span::styled(expand_tabs(line), dim_bg))),
-    );
+    out.extend(rows.drain(cut..).map(|(_, row)| Line::from(row)));
     out
 }
 
@@ -5058,7 +5086,8 @@ struct ToolState {
 /// group is expanded or `/verbose` is on) — or rendered in full once the group
 /// is expanded. `edit`/`replace` never group and always render in full. A
 /// finished call shows all of its result; a running one shows its live tail
-/// (capped at [`TOOL_RESULT_PREVIEW_LINES`]) so the newest output stays visible.
+/// ([`live_tail_rows`], wrapped at `width`, the block's content width) so the
+/// newest output stays visible.
 fn tool_lines(
     theme: &Theme,
     unix_style_paths: bool,
@@ -5066,6 +5095,7 @@ fn tool_lines(
     args: &str,
     result: &str,
     st: ToolState,
+    width: usize,
 ) -> Vec<Line<'static>> {
     #[cfg(test)]
     TOOL_LINES_RENDERS.with(|renders| renders.set(renders.get() + 1));
@@ -5168,7 +5198,7 @@ fn tool_lines(
         }
     } else {
         // Still running: show the live tail so the newest output is visible.
-        out.extend(preview_tail(&lines, dim_bg));
+        out.extend(live_tail_rows(&lines, dim_bg, width));
     }
     out
 }
@@ -6299,11 +6329,13 @@ mod cache_tests {
             ok: true,
             done: false,
         });
+        // The live tail shows only its newest rows, so at a narrow width the
+        // appended line must end differently from the first for them to change.
         let append = Entry::now(EntryKind::Tool {
             id: "tool-1".into(),
             name: name.into(),
             args: "echo static".into(),
-            result: "first streamed row\nsecond streamed row".into(),
+            result: "first streamed row\nsecond row".into(),
             ok: true,
             done: false,
         });
@@ -6311,7 +6343,7 @@ mod cache_tests {
             id: "tool-1".into(),
             name: name.into(),
             args: "echo static".into(),
-            result: "first streamed row\nsecond streamed row".into(),
+            result: "first streamed row\nsecond row".into(),
             ok: true,
             done: true,
         });
@@ -7005,6 +7037,7 @@ mod block_tests {
                     done,
                     frame: "⠋",
                 },
+                80,
             );
             text(&lines[0])
         };
@@ -7033,6 +7066,7 @@ mod block_tests {
                     done: true,
                     frame: "",
                 },
+                80,
             );
             let expected = if cfg!(windows) && !style {
                 r"✓ edit docs\backlog.md"
@@ -7067,6 +7101,7 @@ mod block_tests {
                 done: true,
                 frame: "⠋",
             },
+            80,
         );
         let body = result.iter().map(text).collect::<Vec<_>>().join("\n");
         assert!(body.contains("    let x = 1;"), "result lines: {body}");
@@ -7084,6 +7119,7 @@ mod block_tests {
                 done: true,
                 frame: "⠋",
             },
+            80,
         );
         let body = shell.iter().map(text).collect::<Vec<_>>().join("\n");
         assert!(body.contains("    echo hi"), "shell command rows: {body}");
@@ -7100,6 +7136,7 @@ mod block_tests {
                 done: false,
                 frame: "⠋",
             },
+            80,
         );
         let body = live.iter().map(text).collect::<Vec<_>>().join("\n");
         assert!(body.contains("    let x = 1;"), "live tail: {body}");
@@ -7128,6 +7165,7 @@ mod block_tests {
                 done: true,
                 frame: "",
             },
+            80,
         );
         let rows: Vec<String> = lines.iter().map(text).collect();
         assert_eq!(rows[0].trim(), "✓ shell", "no args preview on the header");
@@ -7155,6 +7193,7 @@ mod block_tests {
                 done: true,
                 frame: "",
             },
+            80,
         )
         .iter()
         .map(text)
@@ -7190,6 +7229,7 @@ mod block_tests {
                 done: true,
                 frame: "",
             },
+            80,
         )
         .iter()
         .map(text)
@@ -7218,6 +7258,7 @@ mod block_tests {
                 done: true,
                 frame: "",
             },
+            80,
         )
         .iter()
         .map(text)
@@ -7496,6 +7537,7 @@ mod block_tests {
                 done: true,
                 frame: "",
             },
+            80,
         )
         .iter()
         .map(text)
@@ -7522,6 +7564,7 @@ mod block_tests {
                 done: true,
                 frame: "",
             },
+            80,
         )
         .iter()
         .map(text)
@@ -7546,6 +7589,7 @@ mod block_tests {
                 done: true,
                 frame: "",
             },
+            80,
         );
         assert!(text(&lines[0]).contains("edit a.rs"));
         let color = |i: usize| lines[i].spans[0].style.fg;
@@ -7569,6 +7613,7 @@ mod block_tests {
                 done: true,
                 frame: "",
             },
+            80,
         );
         let rows: Vec<String> = lines.iter().map(text).collect();
         assert!(rows.len() > 1, "not collapsed to one line: {rows:?}");
@@ -7649,7 +7694,7 @@ mod block_tests {
     #[test]
     fn running_tool_shows_the_live_tail() {
         let t = Theme::default();
-        let result: String = (0..TOOL_RESULT_PREVIEW_LINES + 2)
+        let result: String = (0..TOOL_RESULT_PREVIEW_MAX_ROWS + 2)
             .map(|i| format!("line {i}\n"))
             .collect();
         let rows: Vec<String> = tool_lines(
@@ -7663,6 +7708,7 @@ mod block_tests {
                 done: false,
                 frame: "⠋",
             },
+            80,
         )
         .iter()
         .map(text)
@@ -7671,6 +7717,99 @@ mod block_tests {
         assert!(rows[2].contains("live · 2 earlier line(s)"), "{rows:?}");
         assert_eq!(rows[3], "line 2", "{rows:?}");
         assert_eq!(rows.last().unwrap(), "line 9", "newest is last: {rows:?}");
+    }
+
+    /// The display rows a running `bash` call's block occupies at a terminal
+    /// `width` columns wide, laid out the way the transcript lays it out.
+    fn running_block_rows(result: &str, width: usize) -> Vec<String> {
+        let t = Theme::default();
+        let body = tool_lines(
+            &t,
+            true,
+            "bash",
+            r#"{"command":"x"}"#,
+            result,
+            ToolState {
+                ok: false,
+                done: false,
+                frame: "⠋",
+            },
+            inner_width(width) as usize,
+        );
+        render_block(body, width, Color::Reset, None)
+            .iter()
+            .map(text)
+            .collect()
+    }
+
+    /// Output lines of varying length, some of which wrap at a narrow width.
+    fn ragged_output(lines: usize) -> Vec<String> {
+        (0..lines)
+            .map(|i| format!("line {i} {}", "word ".repeat(i * 7 % 13)))
+            .collect()
+    }
+
+    /// While output streams, the live tail never changes the block's height on
+    /// a narrow terminal, however the newest lines happen to wrap.
+    ///
+    /// Regression: the tail kept a fixed count of *logical* lines, so a long
+    /// line arriving or leaving the tail grew or shrank the wrapped block by a
+    /// row or two and jiggled everything below it.
+    #[test]
+    fn a_running_tail_keeps_its_height_as_wrapping_lines_arrive() {
+        let output = ragged_output(40);
+        let heights: Vec<usize> = (TOOL_RESULT_PREVIEW_MAX_ROWS * 2..output.len())
+            .map(|n| running_block_rows(&output[..n].join("\n"), 30).len())
+            .collect();
+        assert!(
+            heights.windows(2).all(|pair| pair[0] == pair[1]),
+            "the block height is constant: {heights:?}"
+        );
+    }
+
+    /// The row budget is in display rows, so a wider terminal — where fewer
+    /// lines wrap — shows more of the tail's lines in the same height.
+    #[test]
+    fn a_wider_terminal_shows_more_tail_lines_in_the_same_rows() {
+        let output: Vec<String> = (0..20)
+            .map(|i| format!("line {i:02} {}", "x".repeat(40)))
+            .collect();
+        let output = output.join("\n");
+        let shown = |rows: &[String]| {
+            (0..20)
+                .filter(|i| rows.iter().any(|row| row.contains(&format!("line {i:02}"))))
+                .count()
+        };
+        let (narrow, wide) = (
+            running_block_rows(&output, 30),
+            running_block_rows(&output, 120),
+        );
+        assert_eq!(narrow.len(), wide.len(), "same height: {narrow:?} {wide:?}");
+        assert!(
+            shown(&wide) > shown(&narrow),
+            "more lines fit when wide: {narrow:?} {wide:?}"
+        );
+        assert_eq!(shown(&wide), TOOL_RESULT_PREVIEW_MAX_ROWS, "{wide:?}");
+    }
+
+    /// One line far longer than the budget is cut from the top: the tail shows
+    /// its newest rows, ending with the line's end, under the live marker.
+    #[test]
+    fn a_single_long_running_line_is_clipped_to_the_budget_from_the_top() {
+        let output = format!("{}END", "y".repeat(1000));
+        let rows = running_block_rows(&output, 30);
+        // Pad row, header, command row, marker, the tail rows, pad row.
+        assert_eq!(rows.len(), 4 + TOOL_RESULT_PREVIEW_MAX_ROWS + 1, "{rows:?}");
+        // The marker is cut to its one row at this width.
+        assert!(rows[3].contains("live · 1 earlier"), "{rows:?}");
+        let tail: String = rows[4..rows.len() - 1]
+            .iter()
+            .map(|row| row.trim())
+            .collect();
+        assert!(
+            tail.ends_with("END") && output.ends_with(&tail),
+            "the newest rows of the line, in order: {rows:?}"
+        );
     }
 
     /// Reasoning uses the same markdown roles as assistant output, only dimmer —

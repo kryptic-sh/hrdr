@@ -180,6 +180,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `<cwd>/~/.cargo/x`, and a `write` would create a literal `./~` directory); it
   now names the home directory, gated by the sandbox like any absolute path.
   `~user/x` and `a/~/b` are unchanged. (`crates/hrdr-tools`).
+- **A running command's live tail no longer jiggles on narrow terminals.** The
+  tail kept the last few logical output lines whatever the terminal width, so a
+  long line wrapping into or out of it grew or shrank the block by a row or two
+  and shifted everything below. It now wraps the newest lines at the block's
+  width and prunes the oldest rows, so it always occupies a fixed number of
+  rows; a wider terminal shows more lines in that height, and one over-long line
+  shows its newest rows under the `⋮ (live · N earlier line(s))` marker, which
+  is cut to one row. (`crates/hrdr-tui`).
 
 ## [0.32.0] - 2026-12-20
 
