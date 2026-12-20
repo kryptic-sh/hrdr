@@ -287,23 +287,36 @@ Conventions:
     current list.
 
   There is no delete and no replace: an item leaves by being marked `cancelled`
-  or `completed`. **One id space per session:** todos, sub-agents, background
-  shells, detached tool calls and cron deliveries all draw ids from one
-  session-scoped counter, so `waits_on` takes any id and `waits_on_todo` goes.
-  Today `BackgroundTask::next_id` (`BG_SEQ`, `crates/hrdr-tools/src/lib.rs`)
-  already shares one counter across the background kinds, but it is
-  process-global and restarts at 1 on every launch, while todo ids are minted
-  per list by `assign_ids` (`todo.rs`) and persisted. The counter has to be
-  persisted in session state and seeded above every persisted id on resume
-  (check while there whether resume already lets a new background id collide
-  with a persisted `PersistedSubagentRun` `spawn_bg_id`). Also: the compaction
+  or `completed`. **One id space per session (owner, 2026-12-20): every id the
+  model or the user refers to comes from one session-scoped counter**, so
+  `waits_on` and every other id argument take any id without ambiguity, and
+  `waits_on_todo` goes. Today there are six counters: `BG_SEQ`
+  (`BackgroundTask::next_id`, `crates/hrdr-tools/src/lib.rs`: background shells,
+  sub-agent `task#N`, detached tool calls, cron deliveries; process-global,
+  restarts at 1 each launch), `LIVE_SEQ` (`registry.rs`: the agent key panes and
+  frontends use, separate from `task#N`; process-global), `SUBAGENT_SEQ`
+  (`delegation.rs`: the `NNN-slug` sub-agent transcript file number;
+  process-global), and per-list highest-plus-one minting for todos
+  (`assign_ids`, `todo.rs`), goals and crons (`next_id`, `goal.rs` / `cron.rs`),
+  which are persisted. Fold them into one counter persisted in session state and
+  seeded above every persisted id on resume, so an agent's `task#N`, pane key
+  and transcript number are one id and no todo, goal, cron, command or agent
+  ever shares an id with another. Every id argument accepts `N`, `"N"`, `"#N"`
+  and `"task#N"` through one shared parser (see "Id arguments given as strings
+  are refused" below). Out of scope: identities nothing outside the code refers
+  to (transcript `EntryId`, deliberately not persisted; render-cache ids;
+  temp/spool sequences; nonces). Check while there which id the hub
+  child-session wire (plan 21 Slice 6a-1) keys children by, since it moves with
+  this; and see "Sub-agent run records get a wrong or missing `finished_at`"
+  below for the resume collision this also closes. Also: the compaction
   continuation message carries the current todos and goals (a model cannot ask
   for a list it does not know exists); the turn-end nudge text in `turn_loop.rs`
   ("send the full list back") is rewritten around `todo_update`; `TodoUpdated`
   events and the TUI/hub todo views keep receiving the whole list. Regression
   tests: a `todo_update` leaves every item it does not name as it was; a resumed
-  session mints ids above every persisted one; compacting with open todos
-  carries them into the continuation message.
+  session mints ids above every persisted id of every kind, and no two kinds
+  ever share an id; compacting with open todos carries them into the
+  continuation message.
 
 - **The turn-end goal nudge ignores running background shell tasks
   (2026-12-20).** In the same session the full gate ran as background task #36
@@ -324,6 +337,99 @@ Conventions:
   that names the real key (see the poison-removed-params rule), and word the
   `timed_parameters` description so it says outright that only values above the
   default have any effect. Low priority; costs tokens only.
+- **Transcript-mining findings, 2026-12-20** (a read-only pass over all of
+  `session-36.jsonl` and its 64 sub-agent transcripts; each cause read in the
+  source, items 1, 2 and 7 re-checked on the tree):
+- **`fetch` truncates pages at the output cap with no spooled copy.**
+  `WebFetchTool::execute` (`crates/hrdr-tools/src/web.rs`) uses plain
+  `truncate(text, cap)` with `cap` defaulting to `ctx.max_output`
+  (`DEFAULT_MAX_OUTPUT`), where `shell` uses `truncate_saved` (full output
+  spooled, path given). Main session: 20 of 33 fetches cut, 464,719 bytes
+  dropped; a plan-review sub-agent: 26 of 33 cut, 701,707 bytes; a research
+  sub-agent fell back to 38 `curl | grep | sed` shell calls. Fix: route `fetch`
+  through `truncate_saved` (and/or an `offset` argument); consider a larger
+  default for pages.
+- **Id arguments given as strings are refused, with a misleading error.**
+  `agent_release`, `agent_cancel` and `agent_peer_access` read
+  `args.get("id").and_then(|v| v.as_u64())` (`delegation.rs`), so `"26"` fails
+  ("needs an integer `id` … Running now: #1, #3" while rejecting `"3"`); the
+  todo tool's `parse_link` already accepts `"3"`/`"#3"`. 8 failed
+  `agent_release` calls, 6 never retried, so those finished runs stayed
+  retained; 2 failed `agent_steer`. Fix: one shared id parser for every id
+  argument (`N`, `"N"`, `"#N"`, `"task#N"`), and an error that echoes the value
+  and type received. Belongs with the session id-space rework above.
+- **Sub-agent run records get a wrong or missing `finished_at`.** Only 13 of 64
+  `subagent_runs` in `session-36.json` carry `finished_at`; run #35 from the
+  previous process was stamped at the moment `agent_cancel {"id":35}` cancelled
+  a background _shell_ with the same id in the new process. Causes (read in
+  code): `release_one_locked` aborts the worker before its settle-time
+  `finish_subagent_run` runs, so a released run is never stamped; the cancel
+  path calls `finish_subagent_run` without checking the task kind, and
+  `AgentRegistry::finish_subagent_run` falls back to an adopted record from an
+  earlier process. Inferred, not observed: `restore_subagent_run` treats a
+  missing `finished_at` as "settled now", so released runs can be re-adopted on
+  resume past their retention window. Fix: stamp on release; only `Task` kinds
+  stamp; an adopted record is never stamped by this process. The session id
+  space removes the cross-process id collision itself.
+- **The parent cannot see what a running sub-agent is doing.** A coder ran
+  `gatr job` in the foreground behind another session's perf lock until its 1200
+  s timeout; the main agent could only guess from file mtimes and the owner had
+  to explain it. `task_output`/`task_list` were removed (605ce63);
+  `running_tasks_hint` and the steer reply carry labels and ids only. Fix: add
+  the current tool, its elapsed time and last output line to
+  `running_tasks_hint` and the steer reply (or a read-only `agent_status`), and
+  tell the prompt that a `gatr job` that may wait on a lock runs with
+  `background: true`.
+- **"Changed on disk, modified by X" often names the wrong command.** The
+  background `shell` path snapshots `tracked_sigs()` at start and calls
+  `note_modifying_command` at exit, blaming itself for every change made during
+  its lifetime (`docs/backlog.md` "modified by `gh run watch …`" after a
+  prettier run; 13 similar cases in sub-agents), and `shorten_command` cuts the
+  `&& prettier --write README.md` stage that actually wrote the file. Fix: no
+  attribution from background commands (or "changed while `X` was running"), and
+  keep the stage naming the file when shortening.
+- **Stale `waits_on` links reject the whole `todo` call.** 9 rejected calls: 5
+  used a list position as `waits_on_todo` (real ids were #135+), 4 pointed
+  `waits_on` at a task that had already finished; `invalid_watch_links` refuses
+  the call over one stale link. Fold into the todo rework: a link to a finished
+  task is dropped with a note rather than refusing, and `todo_create` returns
+  ids so later links can name them.
+- **A leading `~` in a path is not expanded.** `resolve_under`
+  (`crates/hrdr-tools/src/lib.rs`) joins any non-absolute path onto the cwd, so
+  `read ~/.cargo/...` became `<cwd>/~/.cargo/...`, and a `write` would create a
+  literal `./~` directory. One occurrence. Fix: expand a leading `~/` to the
+  home directory there.
+- **Prompt: docs-only backlog/plan edits sat uncommitted beside slice code.**
+  The owner asked three times in a row why they were not pushed.
+  `templates/committing_main.md` says to record requests in the backlog at once
+  but not to commit and push docs-only changes separately while slice code is
+  uncommitted. Fix: add that rule beside the backlog bullet. Goes with the
+  small-slices prompt edit.
+- **Minor:** the goal was re-`add`ed 17 times just to bump a "slice N/10"
+  counter in its text (about 900 characters each) — a goal edit op or a cadence
+  counter would avoid it.
+- **Review every seam against today's architecture (owner, 2026-12-20).** Much
+  has changed since several seams were designed — the agent-logic migration into
+  `hrdr-agent`, the messaging seam (plan 01), cross-machine and cross-harness
+  peers (plans 03/10), ACP providers (plans 13/15), the hub (plans 12/20/21),
+  the sandbox redesign and the session id-space and todo reworks queued above —
+  so seams designed before them may now be out of date. Review each and turn
+  what is stale into refactor slices in this backlog: `CommandHost` and its
+  impls (`hrdr-app` glue), the `AgentEvent` fold and transcript persistence
+  (overlaps plan 24), the messaging seam (`seam.rs`: `Mailbox`, `Envelope`,
+  `Transport`) and the steer leftovers, the background-task registry and
+  delegation (`BackgroundTask`, `AgentRegistry`, `PersistedSubagentRun`),
+  `Tool`/`ToolContext` and the tool registry, the session store and format
+  (`session.rs`, `transcript_log.rs`), the hub protocol (`hub/protocol.rs`)
+  versus the plan 24 durable format, the provider and model seam (`ModelRef`,
+  `ResolvedModel`, catalog, context-window sources), compaction, the
+  guardrail/sandbox/trust permission mechanisms, and config loading
+  (`config.rs`, CLI flags, env). For each: what it was designed for, what now
+  goes through it, where callers work around it, duplicated knowledge across it,
+  and the smallest refactor that fits today's use. A review, not a rewrite:
+  findings land as backlog entries ranked into the priority order, each refactor
+  its own small slice. Run it before starting plan 24 and the typed input queue,
+  since both depend on these seams.
 
 ## Priority order — decided 2026-12-20
 
@@ -361,7 +467,12 @@ code is reviewed, the full gate is waiting to run, then commit and push.
 8. Sub-agent cost is not aggregated into main session costing; session cost is
    not in durable transcript metadata.
 9. Running shell-tail preview jiggles on narrow terminals when lines wrap.
-10. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+10. Sub-agent run records get a wrong or missing `finished_at`; id arguments
+    given as strings are refused (shared id parser, with the session id space).
+11. `fetch` truncates pages with no spooled copy.
+12. "Changed on disk, modified by X" names the wrong command; a leading `~` in a
+    path is not expanded.
+13. Smaller defects: a multi-line ANSI string sequence leaks its continuation
     lines; the status-line timeout kills the shell it started but not what that
     shell started; models keep sending `timeout_secs` below the default (reject
     unknown argument keys).
@@ -370,25 +481,29 @@ code is reviewed, the full gate is waiting to run, then commit and push.
 
 1. Remove the steer variant from queued-message handling — ordered by the owner
    to land immediately after the tier-1 release.
-2. Slash commands that interact with the model or transcript go through one
+2. Review every seam against today's architecture, and rank the stale ones found
+   into this tier as their own small slices.
+3. Slash commands that interact with the model or transcript go through one
    typed input queue with regular messages (entry: "Slash commands that interact
    with the model or transcript bypass the message queue…").
-3. Shared transcript core across TUI, hub PWA and future hub renderers —
+4. Shared transcript core across TUI, hub PWA and future hub renderers —
    [plan 24](plan/24-transcript-core.md), including the hub writing durable
    transcripts in the TUI's session format. This is what fixes the missing hub
    backfill on connect, offline cold selection and the dropped event kinds in
    TUI hub forwarding.
-4. Group thinking and tool calls into transcript sections — built on the plan 24
+5. Group thinking and tool calls into transcript sections — built on the plan 24
    core, not as separate TUI/PWA logic.
-5. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
+6. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
    child views, durable child history), aligned with the plan 24 core and
    storage slices.
-6. Terminal migration to `ttyr 0.3`
+7. Terminal migration to `ttyr 0.3`
    ([details](#terminal-migration-to-ttyr--requested-2026-12-11)); it also fixes
    the Windows cursor flicker.
-7. Add a small-slices / small-commits rule to the hrdr system prompt, and
-   explain the user-message timestamp prefix there (two small prompt edits,
-   could go any time).
+8. Prompt edits, could go any time: a small-slices / small-commits rule; commit
+   and push docs-only backlog/plan edits on their own while slice code is
+   uncommitted; explain the user-message timestamp prefix.
+9. Sub-agent visibility for the parent: current tool, elapsed time and last
+   output in `running_tasks_hint` and the steer reply.
 
 Larger refactors that stay below these until one of them is chosen: parse shell
 commands instead of regex-matching them, and one permission evaluator in place
