@@ -149,5 +149,5 @@ phase file says what is intended, in what order, and what is still open; the
   the session host owns startup
 - [29 — `/usage` for subscriptions and ACP agents](29-usage-subscriptions.md) —
   planned (between tiers 1 and 2) — ACP cost/token usage, honest "no remote
-  source" labels, OpenCode Go 429 capture, hudr 0.5 quota gauge, and the
-  `agent_usage` tool on one shared report
+  source" labels, OpenCode Go 429 capture, and the `agent_usage` tool on one
+  shared report

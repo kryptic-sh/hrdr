@@ -374,10 +374,9 @@ small.
 **Between tiers 1 and 2 — finish `/usage`** (owner, 2026-12-21):
 [plan 29](plan/29-usage-subscriptions.md) — subscription usage windows for every
 provider that exposes them, usage for agents run over ACP, honest labels where
-no source exists, the hudr 0.5 quota gauge and the `agent_usage` tool, covering
-every backlog entry and plan item that touches the usage page (its coverage
-table). It builds on tier 1's session-cost display slice. The release waits for
-it.
+no source exists and the `agent_usage` tool, covering every backlog entry and
+plan item that touches the usage page (its coverage table). It builds on tier
+1's session-cost display slice. The release waits for it.
 
 **Tier 2 — refactors, in this order:**
 
@@ -1011,9 +1010,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   session override metadata round-trip and resume, `/new` resetting to global,
   live admission reflecting the new cap. Not implemented; UX defaults open for
   confirmation.
-
-- **Update hudr dependency and integrate hudr's new status-bar feature after its
-  release.** [Plan 29](plan/29-usage-subscriptions.md) S8.
 
 - **`/memories` slash command to view saved global and per-project memories.**
   Requested 2026-12-18: add a slash command (register in `SLASH_COMMANDS` +

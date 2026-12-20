@@ -21425,7 +21425,7 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
     );
 
     // The status-line `quota` map carries every meter with a share used, keyed
-    // by meter id.
+    // by meter id, or by `pool/meter` where an earlier pool took the id.
     let payload: serde_json::Value =
         serde_json::from_str(&super::statusline::payload_for(&h.app)).expect("valid JSON");
     let quota = payload["quota"].as_object().expect("a quota map");
@@ -21436,13 +21436,21 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
             "beta_requests",
             "credits",
             "five_hour",
+            "opus_plan/five_hour",
             "seven_day",
             "weekly"
         ]
     );
     assert_eq!(
         quota["five_hour"]["remaining_fraction"], 0.6,
-        "the first pool to use a meter id keeps it"
+        "the first pool to use a meter id keeps it bare"
+    );
+    let opus = quota["opus_plan/five_hour"]["remaining_fraction"]
+        .as_f64()
+        .expect("a fraction");
+    assert!(
+        (opus - 0.1).abs() < 1e-9,
+        "the later pool's meter has a bucket of its own: {opus}"
     );
     assert_eq!(quota["weekly"]["remaining_fraction"], 0.0);
     assert_eq!(quota["credits"]["disabled"], false);

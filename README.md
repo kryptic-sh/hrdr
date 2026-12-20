@@ -2016,6 +2016,15 @@ color = "never"
 layout.left = ["dir", "tokens_in", "context", "model", "effort"]
 ```
 
+hudr 0.5's quota gauge is one such key: `remaining` (the default) drains each
+quota window's gauge as the quota is spent, `used` fills it instead, while the
+percentage still shows what is left.
+
+```toml
+[hudr.segments.quota]
+gauge = "used"
+```
+
 A table hudr rejects — an unknown key, a value of the wrong shape — is reported
 once as a notice, and the bar goes on rendering the config that loaded. Leave
 `layout.mode` at its `truncate` default: hrdr paints one row.
@@ -2113,34 +2122,42 @@ could not price. `agent_state` is `working`, `compacting` or `idle`.
 the bar's padding — not the terminal's own width.
 
 The flat keys are canonical. `cost`, `vim`, `subagents` and `quota` are the
-shapes [hudr](https://github.com/kryptic-sh/hudr) 0.4.x reads instead of the
-flat ones, so `statusline_command = "hudr"` shows the real figures today.
-`cost`, `vim` and `quota` are emitted only when their figure is known, because a
-zero would read as free or idle rather than unknown: `cost` is absent while no
-call has been priced (`cost_usd > 0` only), and `vim` is absent when the input
-pane has no vim modes. `subagents` is always present, because its counts are
-always known: it holds one entry per sub-agent — `{"status": "running"}` first,
-then `{"status": "idle"}` — and an empty list at zero, which hudr 0.4.2 draws as
-the robot with a `0` (its default `active_only` label; `0/0` without it), while
-0.4.0/0.4.1 hide the segment. Its `status` is matched case-insensitively against
-`running`; the flat `subagents_*` counts stay the canonical figures.
+shapes [hudr](https://github.com/kryptic-sh/hudr) reads (0.4.x and 0.5 alike)
+instead of the flat ones, so `statusline_command = "hudr"` shows the real
+figures today. `cost`, `vim` and `quota` are emitted only when their figure is
+known, because a zero would read as free or idle rather than unknown: `cost` is
+absent while no call has been priced (`cost_usd > 0` only), and `vim` is absent
+when the input pane has no vim modes. `subagents` is always present, because its
+counts are always known: it holds one entry per sub-agent —
+`{"status": "running"}` first, then `{"status": "idle"}` — and an empty list at
+zero, which hudr 0.4.2 draws as the robot with a `0` (its default `active_only`
+label; `0/0` without it), while 0.4.0/0.4.1 hide the segment. Its `status` is
+matched case-insensitively against `running`; the flat `subagents_*` counts stay
+the canonical figures.
 
 `quota` is the provider's own rate-limit report, and it is absent unless one
-reported it. **Anthropic** is the only backend that does: the native Messages
-API sends
+reported it. **Anthropic**'s native Messages API sends
 `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`
 on every response, hrdr keeps the last successful response's figures, and each
 window becomes one `quota` entry — `remaining_fraction` (`remaining / limit`,
 clamped to `0.0..=1.0`), `reset_in_seconds` (from the header's RFC 3339
 timestamp, or `null` when it does not parse or the window has already reset),
-and `disabled` (always `false`; nothing hrdr reads says a reported window is
-inactive). A bucket the provider omitted is left out, never reported as empty. A
-window whose limit is zero is left out too — there is no fraction to show, and
-`0%` would claim an exhaustion nobody reported. **OpenAI-compatible endpoints
-and Codex** report per-call `usage` only: no account-quota endpoint is called,
-so the key is simply absent rather than guessed at. Quota appears only in the
-status-line document: the `--json` event stream (`hrdr run --json`) does not
-carry it.
+and `disabled` (always `false` for these header windows; nothing in the headers
+says a reported window is inactive). A bucket the provider omitted is left out,
+never reported as empty. A window whose limit is zero is left out too — there is
+no fraction to show, and `0%` would claim an exhaustion nobody reported. **A
+ChatGPT sign-in (Codex) and ACP agents that report quota** fill it from their
+quota pools instead: one entry per meter with a share used, `remaining_fraction`
+being `1 −` that share, `reset_in_seconds` counted from the meter's reset time,
+and `disabled` set for a meter of a pool its source reports as unavailable. Each
+entry is keyed by its meter id (`five_hour`, `primary`), or by `pool/meter` when
+an earlier pool already used that id (`codex_other/primary`), so pools sharing
+meter ids each get their own entry; hudr shows the key as the window's label.
+Sources and mapping are in [docs/usage.md](docs/usage.md). **Other
+OpenAI-compatible endpoints** report per-call `usage` only: no account-quota
+endpoint is called, so the key is simply absent rather than guessed at. Quota
+appears only in the status-line document: the `--json` event stream
+(`hrdr run --json`) does not carry it.
 
 Two costs to know about: the row is not clickable while a custom command renders
 it (the running-command count can no longer open the list), and

@@ -141,9 +141,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   meter (state, description, URL, bar, used/limit and a `warning` or `exceeded`
   status), the status bar's badge adds the worst trouble to its first two
   meters, the meters of an unavailable pool are hidden from the bar, and a
-  subscription card with no quota says "no quota pools reported".
-  (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`,
-  `crates/hrdr-tui`).
+  subscription card with no quota says "no quota pools reported". The
+  status-line `quota` map keys each meter by its meter id, or by `pool/meter`
+  when an earlier pool already used that id (a ChatGPT account's
+  `codex_other/primary`), so pools sharing meter ids, such as
+  `claude-agent-acp`'s per-model weekly pools, each reach the bar
+  (`hrdr_app::quota_from_pools`). (`crates/hrdr-llm`, `crates/hrdr-agent`,
+  `crates/hrdr-app`, `crates/hrdr-tui`).
+- **hudr 0.5, with its quota gauge direction.** The embedded status bar renders
+  with hudr 0.5.0 (was 0.4.3), whose `[segments.quota] gauge` picks how each
+  quota window's gauge fills: `remaining` (the default) drains as quota is
+  spent, `used` fills as it is spent. Set it in hudr's own config or in hrdr's
+  `[hudr]` table (`[hudr.segments.quota] gauge = "used"`); the percentages still
+  show what is left. (`crates/hrdr-tui`).
 - **Base prompt requires a short mid-task acknowledgment for new user
   messages.** The Workflow rule in `crates/hrdr-agent/src/templates/base.md` now
   requires an agent to acknowledge a mid-task instruction in one short, sweet

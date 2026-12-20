@@ -146,8 +146,8 @@ Tool output, aarch64.
 
 ## Status line payload
 
-The status-line payload carries the shapes hudr 0.4.x reads — `cost.total_usd`
-(only when a call was priced), `vim.mode` (only when set), `subagents[{status}]`
-(always carried, empty at zero) and `quota` (only when the provider reported
-one) — alongside the canonical flat `cost_usd` / `vim_mode` / `subagents_*`, so
-both paths show the real figures.
+The status-line payload carries the shapes hudr reads (0.4.x and 0.5 alike) —
+`cost.total_usd` (only when a call was priced), `vim.mode` (only when set),
+`subagents[{status}]` (always carried, empty at zero) and `quota` (only when the
+provider reported one) — alongside the canonical flat `cost_usd` / `vim_mode` /
+`subagents_*`, so both paths show the real figures.

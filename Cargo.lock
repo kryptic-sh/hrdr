@@ -1854,9 +1854,9 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hudr"
-version = "0.4.3"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69bb7f03d18529137ef67276ef25fb595974f76b462d1a9ffcfda3a4c43ab879"
+checksum = "4298b166a03525eb47c43dea2070d714662c6942542391dd9327eb639c95a626"
 dependencies = [
  "serde",
  "serde_json",

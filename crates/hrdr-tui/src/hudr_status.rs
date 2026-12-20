@@ -721,4 +721,68 @@ mod tests {
         assert_eq!(problem, None, "no config file is not an error");
         assert!(rendered.contains("claude-sonnet-4-6"), "{rendered}");
     }
+
+    /// The typed input with `extras`' quota replaced by `pools`' buckets.
+    fn typed_with_pools(pools: &[hrdr_app::QuotaPool]) -> HudInput {
+        let extras = UsageExtras {
+            quota: hrdr_app::quota_from_pools(pools, 0),
+            ..extras()
+        };
+        typed_from(&inputs(), &extras)
+    }
+
+    fn weekly_pool(id: &str, used_pct: f64) -> hrdr_app::QuotaPool {
+        hrdr_app::QuotaPool {
+            id: id.to_string(),
+            label: None,
+            description: None,
+            url: None,
+            state: Some(hrdr_app::QuotaPoolState::Available),
+            meters: vec![hrdr_app::QuotaMeter {
+                id: "seven_day".to_string(),
+                used_pct: Some(used_pct),
+                ..Default::default()
+            }],
+        }
+    }
+
+    /// Two pools with the same meter id both reach hudr's bar: the first by its
+    /// meter id, the second as `pool/meter`, each labelled by its key.
+    #[test]
+    fn pools_sharing_a_meter_id_each_draw_a_quota_window() {
+        let input = typed_with_pools(&[weekly_pool("plan", 60.0), weekly_pool("opus", 90.0)]);
+        let overrides = table(
+            "color = \"never\"\nicons = \"none\"\n\
+             [layout]\nleft = [\"quota\"]\nright = []\n",
+        );
+        let (spans, problem) = render(&input, Some(&overrides), 120);
+        let rendered = text(&spans);
+
+        assert_eq!(problem, None, "a good table is not an error");
+        assert!(rendered.contains("opus/seven_day 10%"), "{rendered}");
+        assert!(rendered.contains("seven_day 40%"), "{rendered}");
+    }
+
+    /// hudr 0.5's quota gauge is set through hrdr's `[hudr]` table like any
+    /// other hudr key: `[segments.quota] gauge = "used"` is accepted and changes
+    /// how the gauge fills while the text, which tracks what is left, stays.
+    #[test]
+    fn the_hudr_table_sets_the_quota_gauge() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, "").unwrap();
+        let input = typed_with_pools(&[weekly_pool("plan", 20.0)]);
+        let base = "color = \"always\"\nicons = \"none\"\n\
+                    [layout]\nleft = [\"quota\"]\nright = []\n";
+
+        let (remaining, problem) = render_with(&input, Some(&table(base)), 120, Some(&config));
+        assert_eq!(problem, None, "a good table is not an error");
+        let used_table = table(&format!("{base}[segments.quota]\ngauge = \"used\"\n"));
+        let (used, problem) = render_with(&input, Some(&used_table), 120, Some(&config));
+        assert_eq!(problem, None, "hudr accepts the gauge key");
+
+        assert!(text(&remaining).contains("seven_day 80%"), "{remaining:?}");
+        assert_eq!(text(&remaining), text(&used), "the text is the same");
+        assert_ne!(remaining, used, "the gauge fills the other way");
+    }
 }

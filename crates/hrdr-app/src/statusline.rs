@@ -120,10 +120,21 @@ pub fn quota_from_rate_limits(limits: &RateLimits) -> Option<BTreeMap<String, Qu
     (!quota.is_empty()).then_some(quota)
 }
 
-/// A quota report's pools as hudr's `quota` map, at Unix time `now`: every
-/// meter with a share used, keyed by meter id (the first pool to name an id
-/// keeps it), its reset counted from `now`, and a meter of an unavailable pool
-/// marked `disabled`. `None` when no meter reports a share.
+/// A quota report's pools as hudr's `quota` map, at Unix time `now`: one bucket
+/// per meter with a share used, its reset counted from `now`, and a meter of an
+/// unavailable pool marked `disabled`.
+///
+/// Each meter is keyed by its meter id (`five_hour`, `primary`) unless an
+/// earlier meter already took that id, and then by `pool/meter`
+/// (`codex_other/primary`). hudr labels an unknown bucket with its key, so a
+/// report whose meter ids are distinct — the usual single-pool one among them
+/// — reads as bare windows, while a later pool reusing the same meter ids — a
+/// ChatGPT account's `codex_other` limit, `claude-agent-acp`'s per-model
+/// weekly pools — gets buckets of its own instead of losing them to the first.
+/// Should even the `pool/meter` key be taken, the first meter to claim it
+/// keeps it.
+///
+/// `None` when no meter reports a share, so the payload omits `quota`.
 pub fn quota_from_pools(pools: &[QuotaPool], now: u64) -> Option<BTreeMap<String, QuotaBucket>> {
     let mut quota = BTreeMap::new();
     for pool in pools {
@@ -132,7 +143,12 @@ pub fn quota_from_pools(pools: &[QuotaPool], now: u64) -> Option<BTreeMap<String
             let Some(pct) = meter.percent_used() else {
                 continue;
             };
-            quota.entry(meter.id.clone()).or_insert(QuotaBucket {
+            let key = if quota.contains_key(&meter.id) {
+                format!("{}/{}", pool.id, meter.id)
+            } else {
+                meter.id.clone()
+            };
+            quota.entry(key).or_insert(QuotaBucket {
                 remaining_fraction: (1.0 - pct / 100.0).clamp(0.0, 1.0),
                 reset_in_seconds: meter.resets_at.map(|r| r.saturating_sub(now)),
                 disabled,
@@ -193,9 +209,10 @@ pub struct StatusLinePayload<'a> {
     /// `subagents_*` counts stay canonical.
     pub subagents: Vec<SubagentShape>,
     /// The provider's own quota report as hudr reads it: one entry per window
-    /// (`requests`, `tokens`, `input-tokens`, `output-tokens`), each with its
-    /// `remaining_fraction`. Omitted when no provider reported one — an empty
-    /// map would read as "every window spent".
+    /// (`requests`, `tokens`, `input-tokens`, `output-tokens` from rate-limit
+    /// headers, or a quota pool's meters keyed as [`quota_from_pools`] says),
+    /// each with its `remaining_fraction`. Omitted when no provider reported
+    /// one — an empty map would read as "every window spent".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quota: Option<BTreeMap<String, QuotaBucket>>,
 }
@@ -598,6 +615,113 @@ mod tests {
             }),
             None
         );
+    }
+
+    fn meter(id: &str, used_pct: f64, resets_at: Option<u64>) -> crate::QuotaMeter {
+        crate::QuotaMeter {
+            id: id.to_string(),
+            used_pct: Some(used_pct),
+            resets_at,
+            ..Default::default()
+        }
+    }
+
+    fn pool(id: &str, state: QuotaPoolState, meters: Vec<crate::QuotaMeter>) -> QuotaPool {
+        QuotaPool {
+            id: id.to_string(),
+            label: None,
+            description: None,
+            url: None,
+            state: Some(state),
+            meters,
+        }
+    }
+
+    /// Several pools sharing meter ids, as `claude-agent-acp` reports a plan
+    /// pool and per-model weekly pools: a meter id is bare the first time and
+    /// `pool/meter` after, so none is lost to another, a later pool with an id
+    /// of its own keeps it bare, and the keys reach the payload's `quota` map as
+    /// they are.
+    #[test]
+    fn a_meter_id_already_taken_is_keyed_by_pool_so_shared_ids_do_not_collide() {
+        const NOW: u64 = 1_000;
+        let pools = [
+            pool(
+                "plan",
+                QuotaPoolState::Available,
+                vec![
+                    meter("five_hour", 30.0, Some(NOW + 120)),
+                    meter("seven_day", 60.0, None),
+                ],
+            ),
+            pool(
+                "opus",
+                QuotaPoolState::Exhausted,
+                vec![
+                    meter("seven_day", 100.0, Some(NOW - 1)),
+                    // Even `opus/seven_day` is taken now: the first keeps it.
+                    meter("seven_day", 5.0, None),
+                ],
+            ),
+            pool(
+                "extra_usage",
+                QuotaPoolState::Unavailable,
+                vec![meter("monthly", 50.0, None)],
+            ),
+            pool(
+                "credits",
+                QuotaPoolState::Available,
+                // No share used to report: left out.
+                vec![crate::QuotaMeter {
+                    id: "balance".to_string(),
+                    remaining: Some(5.0),
+                    ..Default::default()
+                }],
+            ),
+        ];
+        let quota = quota_from_pools(&pools, NOW).expect("meters with a share were reported");
+
+        assert_eq!(
+            quota.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["five_hour", "monthly", "opus/seven_day", "seven_day"]
+        );
+        assert_eq!(quota["five_hour"].remaining_fraction, 0.7);
+        assert_eq!(quota["five_hour"].reset_in_seconds, Some(120));
+        assert_eq!(
+            quota["seven_day"].remaining_fraction, 0.4,
+            "the first pool to use an id keeps it bare"
+        );
+        assert_eq!(
+            quota["opus/seven_day"].remaining_fraction, 0.0,
+            "the first meter to claim a key keeps it"
+        );
+        assert_eq!(
+            quota["opus/seven_day"].reset_in_seconds,
+            Some(0),
+            "a reset already past counts as now"
+        );
+        assert!(quota["monthly"].disabled, "unavailable pool");
+        assert!(
+            !quota["opus/seven_day"].disabled,
+            "exhausted is not disabled"
+        );
+
+        let e = UsageExtras {
+            quota: Some(quota),
+            ..extras()
+        };
+        let v = json(&inputs(), &e);
+        assert_eq!(v["quota"]["opus/seven_day"]["remaining_fraction"], 0.0);
+        assert_eq!(v["quota"]["seven_day"]["remaining_fraction"], 0.4);
+    }
+
+    /// Pools whose meters report no share have nothing for hudr to draw, so
+    /// the map is `None` and the payload omits `quota`.
+    #[test]
+    fn pools_without_a_share_used_emit_no_quota() {
+        assert_eq!(quota_from_pools(&[], 0), None);
+        let empty = pool("plan", QuotaPoolState::Available, Vec::new());
+        assert_eq!(quota_from_pools(&[empty], 0), None);
     }
 
     /// A zero cost is not "free": unpriced calls leave it at zero with

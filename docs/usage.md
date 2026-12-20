@@ -83,19 +83,19 @@ Verified against the tree on 2026-12-21.
   status-line `quota` map (the focused pane's live `rate_limits`, else the pools
   of its live `quota`, else those of its idle agent's live ACP snapshot
   (`focused_quota_billing`), else its cached pools; pools become buckets through
-  `quota_buckets`, every meter keyed by meter id, the first pool to use an id
-  keeping it, and a meter of an unavailable pool marked `disabled`), and
-  `focused_provider_usage_badge` the native bar's badge (from the focused pane's
-  live `quota`, else its live ACP snapshot, else its cached snapshot, else its
-  live `rate_limits`: the tier, the first two meters with a share used, and the
-  worst of an exhausted pool, an `exceeded` or a `warning` meter, leaving out
-  unavailable pools as hudr hides their buckets). Keying buckets by meter id
-  alone means two pools' meters with the same id collide: a ChatGPT account's
-  `codex` and `codex_other` limits both have `primary` and `secondary`, so only
-  the first pool's (`codex`, the default) reach the bar while `/usage` lists
-  both. The key shape for several pools is
-  [plan 29](plan/29-usage-subscriptions.md) S8's to settle, against hudr 0.5's
-  payload. `render_usage_page` lists every pool and meter.
+  `hrdr_app::quota_from_pools`, a meter keyed by its meter id unless an earlier
+  meter took the id, and then by `pool/meter`, and a meter of an unavailable
+  pool marked `disabled`), and `focused_provider_usage_badge` the native bar's
+  badge (from the focused pane's live `quota`, else its live ACP snapshot, else
+  its cached snapshot, else its live `rate_limits`: the tier, the first two
+  meters with a share used, and the worst of an exhausted pool, an `exceeded` or
+  a `warning` meter, leaving out unavailable pools as hudr hides their buckets).
+  hudr labels a bucket it does not know by its key, so a ChatGPT account's
+  `codex` and `codex_other` limits, which both have `primary` and `secondary`,
+  show as `primary`, `secondary`, `codex_other/primary` and
+  `codex_other/secondary`; a report whose meter ids are distinct keeps bare ids.
+  hudr orders such buckets by key, not by pool. `render_usage_page` lists every
+  pool and meter.
 
 ### Gaps in today's behaviour
 

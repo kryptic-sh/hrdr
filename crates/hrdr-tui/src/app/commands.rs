@@ -291,9 +291,8 @@ impl super::App {
     /// its own live quota report (a ChatGPT/Codex response's), then its quota
     /// pools from [`Self::focused_quota_billing`] (the idle agent's live ACP
     /// snapshot, else the cached pools for that same provider). Pools become
-    /// buckets through [`hrdr_app::quota_from_pools`], keyed by meter id (the
-    /// first pool to name an id keeps it); a meter with no share used to report
-    /// is left out, and a meter of an unavailable pool is marked `disabled`.
+    /// buckets through [`hrdr_app::quota_from_pools`]: each meter keyed by its
+    /// meter id unless an earlier meter took the id, and then by `pool/meter`.
     /// Never leaks another provider's quota onto a focused sub-agent.
     pub(crate) fn focused_provider_quota(
         &self,

@@ -62,14 +62,15 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
 - `go`, `zen` and `command-code` render as `Metered` with ledger totals and no
   word that no remote source exists. OpenRouter's `usage_daily` is fetched and
   not shown.
-- hudr is `0.4.2` in `crates/hrdr-tui/Cargo.toml` (`0.4.3` resolved in
-  `Cargo.lock`); 0.5.0 is listed on crates.io (`cargo search`), but its contents
-  and API are not verified.
+- The status bar renders with hudr 0.5, whose `[segments.quota] gauge` is set
+  through hrdr's `[hudr]` table, and the status-line `quota` map keys a meter by
+  its id, or by `pool/meter` when an earlier pool took the id
+  (`hrdr_app::quota_from_pools`).
 
 ## Slices
 
 Each slice is one coder/reviewer slice, testable offline. Order: S0, S5, S7, S6,
-S8, S9. (S3, the `wham/usage` poll, is declined — decision 2; S10, hub carriage,
+S9. (S3, the `wham/usage` poll, is declined — decision 2; S10, hub carriage,
 lives in [plan 21](21-hub-tui-parity.md).)
 
 ### S0 — Docs own the usage topic
@@ -188,26 +189,6 @@ lives in [plan 21](21-hub-tui-parity.md).)
 - Done when: a `GoUsageLimitError` 429 shows the named limit as exhausted with
   its reset on `/usage` and in the bar, and clears after the reset time.
 
-### S8 — hudr 0.5 quota gauge
-
-- Update `hudr` to 0.5 with `cargo update` / `cargo add`, expose its quota gauge
-  through hrdr's `[hudr]` table, and feed pools and meters into the status-line
-  `quota` payload.
-- hudr 0.5's API (`hudr::config::QuotaGauge::{Remaining, Used}`,
-  `[segments.quota] gauge = "used"`, settable through `Config::apply_value`) is
-  as the backlog recorded it and not yet read against the published crate; read
-  the installed 0.5 source before coding. The payload key shape for several
-  pools (for example `pool/meter`) waits on that read.
-- Until this slice lands, the status-line `quota` map keys meters by meter id
-  alone, the first pool to use an id keeping it (`focused_provider_quota`), so
-  `claude-agent-acp`'s per-model weekly pools may collide there and only the
-  first shows on the bar; `/usage` lists them all. The payload key shape above
-  settles it.
-- Test: `hudr_status.rs` and `hrdr-app/src/statusline.rs` payload tests with
-  several pools and a gauge override.
-- Done when: hudr 0.5 resolves, the bar shows the focused provider's meters with
-  the configured gauge, and the payload tests pin the key shape.
-
 ### S9 — `agent_usage` tool and one shared report
 
 - Move the `/usage` formatting out of the TUI into `hrdr-app` or `hrdr-agent`
@@ -232,8 +213,7 @@ Every usage-related backlog entry and plan item, re-verified 2026-12-21.
 | "`agent_usage` tool: expose `/usage` data to the orchestrator/main agent"                                                               | S9                                                                                                                             |
 | "Command Code cache-auto and usage gaps", usage half                                                                                    | S7                                                                                                                             |
 | Same entry, cache-auto half                                                                                                             | Out of scope: prompt-cache detection, not usage; stays in the backlog                                                          |
-| "Update hudr dependency and integrate hudr's new status-bar feature after its release"                                                  | S8                                                                                                                             |
-| Tier-3 lines "`agent_usage` tool; OpenCode Go usage limits and Command Code … usage in `/usage`" and "hudr 0.5 quota gauge integration" | S9, S6, S7, S8; moved into the "Between tiers 1 and 2" block                                                                   |
+| Tier-3 lines "`agent_usage` tool; OpenCode Go usage limits and Command Code … usage in `/usage`" and "hudr 0.5 quota gauge integration" | S9, S6, S7; moved into the "Between tiers 1 and 2" block                                                                       |
 | "OpenAI OAuth usage-dashboard parity" (Older open items, and its Questions-for-the-owner index line)                                    | Out of scope: how hrdr's traffic appears in OpenAI's dashboard, not usage hrdr shows; blocked on a subscription                |
 | "hudr status-line leftovers": flat keys, `wrap` layout, hudr config refresh                                                             | Out of scope: status-row rendering, not usage data                                                                             |
 | "TUI hub forwarding drops event kinds and sub-agent events" (`Usage` drops cache, reasoning, `cost_partial`, `rate_limits`)             | [Plan 21](21-hub-tui-parity.md) Slice 3 (tier 2), carrying the quota-pool snapshot rather than `RateLimits`                    |
