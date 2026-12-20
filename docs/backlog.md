@@ -457,6 +457,24 @@ Conventions:
   decide what a command is and how it queues), the transcript core and
   hub-as-network-stack rules in [plan 24](plan/24-transcript-core.md), and the
   seam review, which should size it into slices.
+- **The messaging seam is transport-agnostic in fact, not only in type (owner,
+  2026-12-20).** Main ↔ sub-agent (and sibling) messages use the in-memory
+  transport; main ↔ main uses local IPC on one machine and the network transport
+  across machines; the caller names an `Address` and one router picks the
+  transport. Today the `Transport` trait (`seam.rs`) has three impls —
+  `InProcess`, local IPC (`impl Transport for Messaging`, `messaging/mod.rs`)
+  and `NetworkTransport` (`messaging/network.rs`) — but `InProcess` is used only
+  in tests: production in-session routes bypass `Transport` through bespoke
+  `AgentRegistry` methods (`relay_subagent_to_main`, `enqueue`) that push onto
+  mailboxes directly; local IPC refuses any non-main recipient and drops
+  attachments (why same-session sub-agent messages are text-only, entry under
+  "Message seam follow-ups"); and no router chooses a transport from the
+  address, so each caller picks its path. Fix: route every message through one
+  address-to-transport router, move the in-session paths onto `InProcess`, and
+  carry attachments on every transport (or refuse them uniformly with one
+  error). Trust tiers, `peer_access` gating and wake behaviour stay where they
+  are, applied by the router rather than per path. Shares its transports with
+  the transport-agnostic agent seam (entry above).
 
 ## Priority order — decided 2026-12-20
 
@@ -513,26 +531,28 @@ code is reviewed, the full gate is waiting to run, then commit and push.
 3. The agent seam is transport-agnostic: one agent interface over an in-memory
    transport locally and the hub protocol remotely (sized by the seam review;
    goes with the typed input queue).
-4. Slash commands that interact with the model or transcript go through one
+4. The messaging seam is transport-agnostic in fact: one address router,
+   in-session routes on `InProcess`, attachments on every transport.
+5. Slash commands that interact with the model or transcript go through one
    typed input queue with regular messages (entry: "Slash commands that interact
    with the model or transcript bypass the message queue…").
-5. Shared transcript core across TUI, hub PWA and future hub renderers —
+6. Shared transcript core across TUI, hub PWA and future hub renderers —
    [plan 24](plan/24-transcript-core.md), including the hub writing durable
    transcripts in the TUI's session format. This is what fixes the missing hub
    backfill on connect, offline cold selection and the dropped event kinds in
    TUI hub forwarding.
-6. Group thinking and tool calls into transcript sections — built on the plan 24
+7. Group thinking and tool calls into transcript sections — built on the plan 24
    core, not as separate TUI/PWA logic.
-7. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
+8. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
    child views, durable child history), aligned with the plan 24 core and
    storage slices.
-8. Terminal migration to `ttyr 0.3`
+9. Terminal migration to `ttyr 0.3`
    ([details](#terminal-migration-to-ttyr--requested-2026-12-11)); it also fixes
    the Windows cursor flicker.
-9. Prompt edits, could go any time: a small-slices / small-commits rule; commit
-   and push docs-only backlog/plan edits on their own while slice code is
-   uncommitted; explain the user-message timestamp prefix.
-10. Sub-agent visibility for the parent: current tool, elapsed time and last
+10. Prompt edits, could go any time: a small-slices / small-commits rule; commit
+    and push docs-only backlog/plan edits on their own while slice code is
+    uncommitted; explain the user-message timestamp prefix.
+11. Sub-agent visibility for the parent: current tool, elapsed time and last
     output in `running_tasks_hint` and the steer reply.
 
 Larger refactors that stay below these until one of them is chosen: parse shell
