@@ -924,17 +924,23 @@ fn without_bar(row: &str) -> &str {
     row.trim_start_matches(crate::ui::BORDER_BAR).trim()
 }
 
-/// A PRIVATE, EMPTY `sessions_dir()` and user config for the duration of one test —
-/// for the tests that assert on exactly what they wrote there, and would otherwise read
-/// a *sibling test's* files as their own.
+/// A PRIVATE `sessions_dir()` and user config, empty when taken, for the duration of
+/// one test — for the tests that assert on exactly what they wrote there, and would
+/// otherwise read a *sibling test's* files as their own.
 ///
 /// This is no longer about the developer's files, and it is not what stands between a
 /// test and `~/.local/share/hrdr`: `hrdr-test-support`'s ctor moved `$HOME` and the XDG
 /// roots to a throwaway directory before `main`, for every test in the binary, with
 /// nothing to call and nothing to remember. But that sandbox is ONE root shared by every
-/// test in the process, and cargo runs them in parallel — a test asserting "the session
-/// store holds exactly one session" needs a root no sibling can write. That is this
-/// guard's only remaining job.
+/// test in the process, and cargo runs them in parallel — a test asserting on what it
+/// wrote needs a root its siblings are not also using. That is this guard's only
+/// remaining job.
+///
+/// The root is private, not sealed: the lock only serializes tests that take it, so a
+/// sibling that does not can still resolve its paths into this root while it is set
+/// (see the drop below). Under `cargo test`, where every test is a thread of one
+/// process, that happens. Assert on this test's own cwd directory, never on a listing
+/// of the whole store (`list_sessions` reads every cwd's directory).
 ///
 /// It hands the root back on drop: `XDG_DATA_HOME` / `XDG_CONFIG_HOME` are process-
 /// global, so a test holding a private root holds the lock while it does, and must not
@@ -944,7 +950,7 @@ pub(super) fn isolated_data_home() -> DataHomeGuard {
     // A previous test's panic must not poison the lock for everyone else.
     let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = hrdr_test_support::tempdir();
-    // SAFETY: the lock above serializes every writer and reader of these vars.
+    // SAFETY: the lock above serializes every writer of these vars.
     unsafe { std::env::set_var("XDG_DATA_HOME", tmp.path()) };
     unsafe { std::env::set_var("XDG_CONFIG_HOME", tmp.path()) };
     DataHomeGuard {
@@ -964,7 +970,7 @@ impl Drop for DataHomeGuard {
     fn drop(&mut self) {
         let (data, config, _cache) = hrdr_test_support::user_state_dirs();
         // SAFETY: the lock is still held (it is dropped after this), so no other test
-        // is reading or writing these vars.
+        // is writing these vars.
         unsafe {
             std::env::set_var("XDG_DATA_HOME", data);
             std::env::set_var("XDG_CONFIG_HOME", config);
@@ -13961,7 +13967,12 @@ async fn session_read_diagnostics_restyle_on_reload_without_rewriting_files() {
         .unwrap_err()
         .to_string();
     let mtime = std::fs::metadata(&broken).unwrap().modified().unwrap();
-    h.app.session_selector = Some(crate::app::session_selector(hrdr_app::list_sessions(true)));
+    // Only this test's cwd directory is ours: see `isolated_data_home`.
+    let sessions = hrdr_app::list_sessions(true)
+        .into_iter()
+        .filter(|meta| meta.path.parent() == broken.parent())
+        .collect();
+    h.app.session_selector = Some(crate::app::session_selector(sessions));
     h.app.session_selector.as_mut().unwrap().push_char('b');
     h.render();
     for style in [false, true] {
