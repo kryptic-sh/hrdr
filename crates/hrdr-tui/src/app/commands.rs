@@ -380,20 +380,25 @@ impl super::App {
 
         // ── Current session summary ──────────────────────────────────────────
         lines.push("Session".to_string());
-        let active = self.panes.active_pane();
-        let active_usage = &active.state().usage;
-        let focus_label = if self.panes.active().is_main() {
-            "main".to_string()
-        } else {
-            active.title().to_string()
-        };
-        lines.push(format!(
-            "  focused ({focus_label}): {}://{}",
-            active.provider(),
-            active.model()
-        ));
-        lines.push(format!("  {}", format_session_tokens_line(active_usage)));
-        lines.push(format!("  {}", format_context_line(active_usage)));
+        // The session's spend is every agent's, whichever pane is focused: the
+        // main entry carries the live total (`AgentRegistry::record`). The rows
+        // below each show one agent's own.
+        let session_usage = &self.panes.main().state().usage;
+        if session_usage.cost_usd > 0.0 {
+            lines.push(format!(
+                "  cost (every agent): est. {}",
+                hrdr_app::fmt_cost_maybe_partial(
+                    session_usage.cost_usd,
+                    session_usage.cost_partial
+                )
+            ));
+        }
+        // The main agent's own figures head the page whichever pane is focused,
+        // and every sub-agent has a row below: each agent appears exactly once.
+        let main = self.panes.main();
+        lines.push(format!("  main: {}://{}", main.provider(), main.model()));
+        lines.push(format!("  {}", format_tokens_line(session_usage)));
+        lines.push(format!("  {}", format_context_line(session_usage)));
 
         let subs = self.panes.subs();
         if !subs.is_empty() {
@@ -417,11 +422,8 @@ impl super::App {
                         pct
                     ));
                 }
-                if u.cost_usd > 0.0 {
-                    row.push_str(&format!(
-                        " · est. {}",
-                        hrdr_app::fmt_cost_maybe_partial(u.cost_usd, u.cost_partial)
-                    ));
+                if let Some(cost) = fmt_own_cost(u) {
+                    row.push_str(&format!(" · {cost}"));
                 }
                 lines.push(row);
             }
@@ -1179,11 +1181,8 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn format_session_tokens_line(u: &hrdr_app::SessionUsage) -> String {
-    let mut line = format!(
-        "session tokens: ↑{} input · ↓{} output",
-        u.tokens_in, u.tokens_out
-    );
+fn format_tokens_line(u: &hrdr_app::SessionUsage) -> String {
+    let mut line = format!("tokens: ↑{} input · ↓{} output", u.tokens_in, u.tokens_out);
     if let Some(rate) = u.cache_hit_rate() {
         line.push_str(&format!(
             " · prompt cache: {:.0}% read ({}), {} written",
@@ -1192,11 +1191,24 @@ fn format_session_tokens_line(u: &hrdr_app::SessionUsage) -> String {
             hrdr_app::fmt_count(u.cache_write_tokens)
         ));
     }
-    if u.cost_usd > 0.0 {
-        let s = hrdr_app::fmt_cost_maybe_partial(u.cost_usd, u.cost_partial);
-        line.push_str(&format!(" · est. {s}"));
+    if let Some(cost) = fmt_own_cost(u) {
+        line.push_str(&format!(" · {cost}"));
     }
     line
+}
+
+/// One agent's own spend for its `/usage` row: nothing before any call,
+/// "cost unknown" when none of its calls was priced (an ACP agent reports no
+/// cost at all), and a floor when only some were.
+fn fmt_own_cost(u: &hrdr_app::SessionUsage) -> Option<String> {
+    if u.own_cost_usd > 0.0 {
+        let s = hrdr_app::fmt_cost_maybe_partial(u.own_cost_usd, u.own_cost_partial);
+        Some(format!("est. {s}"))
+    } else if u.own_cost_partial {
+        Some("cost unknown".to_string())
+    } else {
+        None
+    }
 }
 
 fn format_context_line(u: &hrdr_app::SessionUsage) -> String {
@@ -1713,8 +1725,11 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     fn session_label(&self) -> Option<String> {
         Some(self.app.state().name.clone()).filter(|n| !n.is_empty())
     }
-    // Usage reads the conversation on screen too: `/status` and `/cost` in a
-    // sub-agent's view report what *that* agent has used and cost.
+    // Usage reads the conversation on screen too: `/status` in a sub-agent's
+    // view reports what *that* agent has used. Its tokens, cache and context
+    // are its own; there is no session-wide token total to show instead, since
+    // a delivered run's entry is pruned and a restored run's saved counts
+    // would add twice.
     fn context_usage(&self) -> Option<(u32, u32)> {
         self.app.panes.active_pane().state().usage.last()
     }
@@ -1733,11 +1748,13 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             u.cache_write_tokens,
         ))
     }
+    // The cost is the session's, whichever pane is focused: the main entry
+    // carries the live total every agent adds to (`AgentRegistry::record`).
     fn session_cost(&self) -> f64 {
-        self.app.panes.active_pane().state().usage.cost_usd
+        self.app.panes.main().state().usage.cost_usd
     }
     fn session_cost_partial(&self) -> bool {
-        self.app.panes.active_pane().state().usage.cost_partial
+        self.app.panes.main().state().usage.cost_partial
     }
     fn set_effort(&mut self, label: Option<String>) {
         // Effort is the agent's; it publishes the change back into the chrome. A

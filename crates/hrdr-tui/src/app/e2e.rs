@@ -1818,7 +1818,7 @@ async fn a_data_commands_output_shows_in_an_esc_dismissible_popup() {
     h.press(KeyCode::Enter);
     let popup = h.app.popup.as_ref().expect("the cost popup is open");
     assert!(
-        popup.text.contains("session tokens:"),
+        popup.text.contains("tokens: ↑"),
         "the cost data is in the popup: {:?}",
         popup.text
     );
@@ -1826,17 +1826,14 @@ async fn a_data_commands_output_shows_in_an_esc_dismissible_popup() {
         !h.app
             .transcript()
             .iter()
-            .any(|e| matches!(&e.kind, EntryKind::Notice(s) if s.contains("session tokens:"))),
+            .any(|e| matches!(&e.kind, EntryKind::Notice(s) if s.contains("tokens: ↑"))),
         "the cost output did not enter the transcript:\n{:?}",
         h.app.transcript()
     );
 
     // It renders.
     let screen = h.render();
-    assert!(
-        screen.contains("session tokens:"),
-        "the popup renders:\n{screen}"
-    );
+    assert!(screen.contains("tokens: ↑"), "the popup renders:\n{screen}");
 
     // Esc dismisses it.
     h.press(KeyCode::Esc);
@@ -17789,7 +17786,7 @@ async fn notice_popup_is_a_full_page_over_the_transcript() {
     let rows: Vec<&str> = screen.lines().collect();
 
     assert!(
-        screen.contains("session tokens:"),
+        screen.contains("tokens: ↑"),
         "the popup body renders:\n{screen}"
     );
     assert!(
@@ -17846,7 +17843,7 @@ async fn notice_popup_closes_on_the_close_button_and_ignores_page_clicks() {
         "a click in the page dismisses nothing"
     );
     assert!(
-        h.render().contains("session tokens:"),
+        h.render().contains("tokens: ↑"),
         "the page is still drawn after the click"
     );
 }
@@ -20059,7 +20056,7 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
     let open = h.app.popup.as_ref().expect("usage popup is open");
     assert_eq!(open.kind, crate::app::PopupKind::Usage);
     assert!(open.text.starts_with("Usage\n"), "{}", open.text);
-    assert!(open.text.contains("session tokens:"), "{}", open.text);
+    assert!(open.text.contains("tokens: ↑"), "{}", open.text);
     assert!(
         open.text.contains("refreshing provider usage…"),
         "{}",
@@ -20285,7 +20282,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         entry.usage.context_window = Some(200_000);
         entry.usage.tokens_in = 1_500;
         entry.usage.tokens_out = 250;
-        entry.usage.cost_usd = 0.0;
+        entry.usage.cost_usd = 0.4;
         entry.usage.rate_limits = Some(hrdr_agent::RateLimits {
             requests: Some(hrdr_agent::RateLimitBucket {
                 limit: 100,
@@ -20456,16 +20453,20 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
     assert!(main_screen.contains("openai://gpt-5"), "{main_screen}");
     assert!(main_screen.contains("Plus · 5h 40%"), "{main_screen}");
 
-    // 2. Focus deepseek sub-agent: statusline payload switches to deepseek,
-    //    its own context window & cost, and OMITS chatgpt's OAuth quota;
-    //    native bar shows deepseek's prepaid balance instead of chatgpt's quota.
+    // 2. Focus deepseek sub-agent: statusline payload switches to deepseek and
+    //    its own context window, keeps the session's cost, and OMITS chatgpt's
+    //    OAuth quota; native bar shows deepseek's prepaid balance instead of
+    //    chatgpt's quota.
     h.app.panes.focus(hrdr_app::PaneId(deepseek_key));
     let ds_payload: serde_json::Value =
         serde_json::from_str(&super::statusline::payload_for(&h.app)).expect("valid JSON");
     assert_eq!(ds_payload["provider"], "deepseek");
     assert_eq!(ds_payload["model"], "deepseek-chat");
     assert_eq!(ds_payload["context_window"], 64_000);
-    assert_eq!(ds_payload["cost_usd"], 0.15);
+    assert_eq!(
+        ds_payload["cost_usd"], 0.4,
+        "the session's cost, not the sub-agent's"
+    );
     assert!(
         ds_payload.get("quota").is_none(),
         "deepseek sub-agent must NOT leak chatgpt's OAuth quota: {ds_payload}"

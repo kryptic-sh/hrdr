@@ -50,7 +50,9 @@ pub enum AgentEvent {
         reasoning_tokens: Option<u32>,
         /// Estimated USD for this call, when the models.dev catalog prices the
         /// model (cached prompt tokens get the cache-read discount). `None`
-        /// for an unpriced model (e.g. a local server).
+        /// for an unpriced model (e.g. a local server) and for every ACP turn,
+        /// whose agent reports no cost. An agent's own spend is the sum of
+        /// these (`AgentUsage::own_cost_usd`).
         cost_usd: Option<f64>,
         /// Estimated USD spent this session so far — this agent's calls plus
         /// every delegated sub-agent's (they share the counter). `None` until

@@ -795,3 +795,157 @@ async fn a_chrome_update_keeps_the_session_spend_the_registry_folded_in() {
     assert_eq!(usage.cost_usd, 0.5, "the folded session total survives it");
     assert!(usage.cost_partial, "and so does its partial mark");
 }
+
+/// Register a finished sub-agent at a fresh key, with an agent behind it so a
+/// command run in its pane has a conversation to read.
+fn register_sub(h: &Harness, label: &str, provider: &str) -> u64 {
+    let key = h.app.registry.next_id();
+    let agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).expect("agent");
+    h.app.registry.register(hrdr_agent::AgentEntry {
+        key,
+        bg_id: None,
+        tool_id: None,
+        label: label.to_string(),
+        model: "sub-model".to_string(),
+        provider: Some(provider.to_string()),
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: Default::default(),
+        goals: Default::default(),
+        background_tasks: Default::default(),
+        usage: hrdr_agent::AgentUsage::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
+        mailbox: hrdr_agent::Mailbox::new(),
+        running: false,
+        compacting: false,
+        done: true,
+        delivered: false,
+        pinned: true,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention: Default::default(),
+        peer_access: false,
+    });
+    key
+}
+
+/// One model call by the agent at `key`, accounted as `Agent::account_usage`
+/// does: its price (if any) added to the session's shared counter, then
+/// reported on the `Usage` event that agent emits.
+async fn spend(h: &Harness, key: u64, cost_usd: Option<f64>) {
+    let session = {
+        let agent = h.app.agent.lock().await;
+        let total = agent.session_cost() + cost_usd.unwrap_or(0.0);
+        agent.set_session_cost(total);
+        total
+    };
+    h.app.registry.record(
+        key,
+        &hrdr_agent::AgentEvent::Usage {
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            decode_ms: 0,
+            cached_prompt_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            cost_usd,
+            session_cost_usd: (session > 0.0).then_some(session),
+            cost_partial: false,
+            rate_limits: None,
+        },
+    );
+}
+
+/// The status line's `cost_usd` and `/status` report the session's spend
+/// whichever pane is focused, not the focused sub-agent's copy of it — which
+/// lags the moment any other agent makes a call.
+#[tokio::test]
+async fn a_focused_sub_agents_status_line_and_status_show_the_session_cost() {
+    let mut h = Harness::new(vec![]).await;
+    h.render();
+    let sub = register_sub(&h, "researcher", "deepseek");
+    spend(&h, hrdr_agent::MAIN_KEY, Some(0.25)).await;
+    spend(&h, sub, Some(0.5)).await;
+    // The main agent calls again after the sub-agent's last call.
+    spend(&h, hrdr_agent::MAIN_KEY, Some(0.25)).await;
+    h.app.sync_panes();
+    h.app.panes.focus(hrdr_app::PaneId(sub));
+
+    let payload = crate::app::statusline::payload_for(&h.app);
+    let v: serde_json::Value = serde_json::from_str(&payload).expect("valid JSON");
+    assert_eq!(v["provider"], "deepseek", "the sub-agent is focused");
+    assert_eq!(v["cost_usd"], 1.0, "the session's spend: {payload}");
+
+    h.type_str("/status");
+    h.press(KeyCode::Enter);
+    loop {
+        let msg = h.rx.recv().await.expect("the status line arrives");
+        h.app.on_turn_msg(msg);
+        if h.app.popup.is_some() {
+            break;
+        }
+    }
+    let text = &h.app.popup.as_ref().expect("the status popup").text;
+    assert!(text.contains("cost: $1.00"), "the session's spend:\n{text}");
+}
+
+/// Each agent's `/usage` row shows what that agent spent itself, beside one
+/// session line with every agent's total; an ACP agent, which reports no cost,
+/// shows its own as unknown rather than $0 or the session's figure.
+#[tokio::test]
+async fn each_agents_usage_row_shows_its_own_spend() {
+    let mut h = Harness::new(vec![]).await;
+    h.render();
+    let priced = register_sub(&h, "researcher", "deepseek");
+    let acp = register_sub(&h, "planner", "agy");
+    spend(&h, hrdr_agent::MAIN_KEY, Some(0.25)).await;
+    spend(&h, priced, Some(0.5)).await;
+    spend(&h, acp, None).await;
+    spend(&h, hrdr_agent::MAIN_KEY, Some(0.25)).await;
+    h.app.sync_panes();
+
+    let page = h.app.render_usage_page();
+    let row = |label: &str| {
+        page.lines()
+            .find(|l| l.trim_start().starts_with(label))
+            .unwrap_or_else(|| panic!("a row for {label}:\n{page}"))
+            .to_string()
+    };
+    assert!(
+        page.contains("cost (every agent): est. $1.00"),
+        "the session's total:\n{page}"
+    );
+    assert!(
+        row("researcher").ends_with("· est. $0.50"),
+        "the sub-agent's own spend, not the session's:\n{page}"
+    );
+    assert!(
+        row("planner").ends_with("· cost unknown"),
+        "an ACP agent's own cost is unknown, not $0:\n{page}"
+    );
+    assert!(
+        row("tokens:").ends_with("· est. $0.50"),
+        "the main agent's own spend:\n{page}"
+    );
+
+    // Focusing a sub-agent changes nothing on the page: the main agent's own
+    // spend stays at its head, and the sub-agent keeps its one row.
+    h.app.panes.focus(hrdr_app::PaneId(priced));
+    let focused = h.app.render_usage_page();
+    assert_eq!(focused, page, "the page does not follow the focus");
+    assert_eq!(
+        focused.matches("researcher").count(),
+        1,
+        "the focused sub-agent appears once:\n{focused}"
+    );
+}

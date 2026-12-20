@@ -66,6 +66,13 @@ Deliberate rather than overlooked: reconstructing them would need per-call cache
 history, which nothing stores. Worth revisiting only if the split reads as a bug
 in practice.
 
+**An agent's own cost starts at zero on a resume of an older session.**
+`AgentUsage::own_cost_usd` / `own_cost_partial` (each agent's own spend, beside
+the session-wide `cost_usd`) are `#[serde(default)]` too, so a session saved
+before they existed resumes with every agent's own cost at zero and counts on
+from there, while the session's `cost_usd` carries forward. A session saved
+since carries them forward like the token counts.
+
 ## Naming
 
 - **The initial session name is not model-generated.** It is the working

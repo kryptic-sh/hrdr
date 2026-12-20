@@ -106,25 +106,10 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   restart. Persist the session cost total (including `cost_partial`/floor
   semantics) in transcript metadata and surface it when a restarted session or
   hub history is loaded.
-- **Session cost reads the focused pane, and a sub-agent's own cost is the
-  session's total.** Every agent adds to one shared counter (held on
-  `AgentRegistry`, see `AgentRegistry::session_spend`), and the session's entry
-  is kept at the live total (`AgentRegistry::record`). Two pieces are left, both
-  decided by the owner on 2026-12-21:
-  - The status line, `/session` and `/usage` show the session total (the main
-    entry) whatever pane is focused. Today the TUI's `session_cost()` /
-    `session_tokens()` (`crates/hrdr-tui/src/app/commands.rs`) and
-    `frame_inputs` (`crates/hrdr-tui/src/app/statusline.rs`) read the active
-    pane.
-  - Each agent gets an honest cost of its own: a per-agent counter beside the
-    shared one in `Agent::account_usage`, reported on the `Usage` event. Today
-    `AgentUsage::record_event` copies `session_cost_usd`, so a sub-agent's entry
-    shows the session total as of its last call. `run_acp_turn` reports no
-    per-call cost, so an ACP turn's own cost is shown as unknown, not zero.
 - **`App::update_chrome` writes the pane's whole `SessionUsage` back**, so a
   main-agent `Usage` event landing between a frame's sync and a chrome write
-  loses its token and cache counts. Apply the closure to the entry's usage
-  instead, which would also make the cost special case there unnecessary.
+  loses its token, cache and own-cost counts. Apply the closure to the entry's
+  usage instead, which would also make the cost special case there unnecessary.
 - **Speech-to-text and text-to-speech built into hrdr — parked 2026-12-20.**
   Parked at the user's request pending discussion; no code or dependencies
   added. The feature must live in hrdr's core speech subsystem and the hub
@@ -501,8 +486,7 @@ small.
 4. Sub-agent file-change notices/diffs appear in the parent's main transcript.
 5. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
    notifying the agent on exit.
-6. Session cost is not in durable transcript metadata; session cost reads the
-   focused pane, and a sub-agent's own cost is the session's total.
+6. Session cost is not in durable transcript metadata.
 7. A run lingering at process exit is never stamped `finished_at`; id arguments
    given as strings are refused (shared id parser, with the session id space).
 8. Smaller defects: a multi-line ANSI string sequence leaks its continuation
@@ -1248,6 +1232,26 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   it only if large-but-under-cap files show up in profiles.
 
 ## Behaviour decisions waiting on the owner
+
+- **How `/usage` and `/status` report cost and tokens per agent — raised
+  2026-12-21.** Two questions left by the per-agent cost change
+  (`AgentUsage::own_cost_usd`, `fmt_own_cost` in `app/commands.rs`):
+  1. An agent none of whose calls was priced shows `cost unknown` on its
+     `/usage` row. That covers ACP agents (the owner's 2026-12-21 decision) but
+     also every unpriced model, a local server included, where nothing was shown
+     before — while the session total still shows nothing for a purely local
+     session (`Agent::account_usage`). Options: (a) keep `cost unknown` for
+     unpriced and local agents (current); (b) hide the cost on every row when
+     nothing in the session was priced, so a local-only session shows no cost
+     anywhere.
+  2. The cost on the status line and `/status` is the session's total, but the
+     tokens, prompt-cache figures and context there stay the focused agent's
+     own. Options: (a) tokens and context stay per pane (current); (b) `/status`
+     shows session-wide token totals. Caveat for (b): there is no reliable sum —
+     a delivered run's registry entry is pruned (its tokens would drop out) and
+     a restored run's saved counts would be added again on top of the resumed
+     session's — so it would need a shared session token counter like the cost
+     one (`AgentRegistry::session_spend`), not a sum over entries.
 
 - **Verbose-gating the session-opening banner.** The `App::new` welcome and
   `/reload`'s header repush (`reload_cmd` in `app/commands.rs`) still render

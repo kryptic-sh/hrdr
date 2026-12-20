@@ -169,7 +169,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The session cost includes sub-agents as their calls land.** Every agent in a
   session already added its spend to one shared counter (the one `max_cost` is
   enforced against), but the figure the status line (`cost_usd`,
-  `cost_partial`), `/usage` and `/session` show was only copied from the main
+  `cost_partial`), `/usage` and `/status` show was only copied from the main
   agent's own `Usage` events, so a sub-agent's spend appeared only at the main
   agent's next model call, and a run that finished after the main agent's last
   call reached it only if the main agent made another call. The counter now
@@ -179,6 +179,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   model, endpoint, context window, rate limits or context size) no longer writes
   a stale copy of the cost back over it. (`crates/hrdr-agent`,
   `crates/hrdr-tui`).
+- **The session cost no longer follows the focused pane, and each agent's
+  `/usage` row shows its own spend.** With a sub-agent's pane focused, the
+  status line's `cost_usd` / `cost_partial` and `/status`'s `cost:` showed that
+  sub-agent's copy of the session total as of its last call, which fell behind
+  as soon as any other agent made a call; they now always show the session's
+  live total. Tokens, prompt-cache figures and the context gauge stay the
+  focused agent's own. A sub-agent's `/usage` row showed that same stale session
+  total as its "cost"; each row now shows the agent's own spend, summed from its
+  own calls (`AgentUsage::own_cost_usd`, `own_cost_partial`, kept across a
+  restored, revived or reopened run like its token counts). The page gains a
+  `cost (every agent)` line with the session total, and its head now always
+  shows the main agent (`main: …`) rather than the focused pane, so the main
+  agent's own spend stays on the page and a focused sub-agent is listed once. An
+  agent none of whose calls was priced — any unpriced model, a local server
+  included, and every ACP agent, which reports no cost — shows `cost unknown`
+  where nothing was shown before; one with only some calls priced shows a floor
+  (`≥ $X`). `max_cost` is still enforced against the shared session counter.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **Hub auto-connect waits for startup auto-resume.** Auto-connect and manual
   `/remote-control on` now defer starting the hub client while startup
   `auto_resume` is pending or in flight, so the initial registration carries the

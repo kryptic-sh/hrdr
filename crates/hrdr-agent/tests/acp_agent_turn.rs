@@ -606,6 +606,54 @@ async fn cancelling_an_in_flight_acp_turn_sends_session_cancel() {
     server.await.expect("server observed session/cancel");
 }
 
+/// An ACP agent reports no per-call cost, so its own spend folds to unknown —
+/// never to $0, and never to the session total its `Usage` event still carries
+/// for the session's figure.
+#[tokio::test]
+async fn an_acp_agents_own_cost_is_unknown_not_zero() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+    // Other agents in the session have spent already.
+    agent.set_session_cost(0.5);
+
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-cost", "model-a").await;
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": {
+                    "stopReason": "end_turn",
+                    "usage": { "inputTokens": 900, "outputTokens": 30 }
+                }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("price me")));
+    let mut usage = hrdr_agent::AgentUsage::default();
+    agent
+        .run(Arc::clone(&mailbox), |ev| usage.record_event(&ev))
+        .await
+        .expect("the turn succeeds");
+    server.await.expect("server task clean");
+
+    assert_eq!(usage.tokens_in, 900, "the turn's usage was folded");
+    assert_eq!(usage.cost_usd, 0.5, "the session total is still carried");
+    assert_eq!(usage.own_cost_usd, 0.0, "no price was reported");
+    assert!(
+        usage.own_cost_partial,
+        "the ACP agent's own cost is unknown, not $0"
+    );
+}
+
 #[test]
 fn command_code_api_and_acp_presets_resolve_in_config() {
     assert!(BUILTIN_PROVIDERS.contains(&"command-code"));

@@ -285,8 +285,10 @@ fn frame_inputs<'a>(
         cwd: app.dir_cwd.to_string_lossy().into_owned(),
         // The raw session name, not the bar's truncated display copy.
         session: (!app.state().name.is_empty()).then(|| app.state().name.clone()),
-        cost_usd: pane.state().usage.cost_usd,
-        cost_partial: pane.state().usage.cost_partial,
+        // The session's spend, not the focused agent's: the main entry carries
+        // the live total every agent adds to (`AgentRegistry::record`).
+        cost_usd: app.panes.main().state().usage.cost_usd,
+        cost_partial: app.panes.main().state().usage.cost_partial,
         cache_read_tokens: pane.state().usage.cache_read_tokens,
         cache_write_tokens: pane.state().usage.cache_write_tokens,
         subagents_running: subs

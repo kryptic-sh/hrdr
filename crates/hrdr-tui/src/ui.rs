@@ -2517,10 +2517,10 @@ fn status_section_width(s: &StatusSection) -> usize {
 /// right-aligns; the payload ignores it in favour of the raw one.
 pub(crate) fn status_inputs<'a>(app: &'a App, session: &'a str) -> hrdr_app::StatusInputs<'a> {
     // The bar describes **the agent you are looking at**. Model, provider, context
-    // gauge, tokens and cost all come off the active pane's state: a sub-agent on
-    // a different provider fills a different window at a different price, and a bar
-    // that always reported the main agent's figures was describing a conversation
-    // that wasn't on screen.
+    // gauge and tokens all come off the active pane's state: a sub-agent on a
+    // different provider fills a different window, and a bar that always reported
+    // the main agent's figures was describing a conversation that wasn't on screen.
+    // The cost is the exception: it is the session's (`frame_inputs`).
     let pane = app.panes.active_pane();
     hrdr_app::StatusInputs {
         dir: &app.dir,

@@ -60,6 +60,7 @@ pub struct AgentUsage {
     /// one shared counter — as of this agent's last call; the session's own
     /// entry is kept at the live total as any agent's call lands
     /// (`AgentRegistry::record`), so it includes every delegated sub-agent.
+    /// What this agent spent itself is [`own_cost_usd`](Self::own_cost_usd).
     #[serde(default)]
     pub cost_usd: f64,
     /// `true` when [`cost_usd`](Self::cost_usd) is only a floor: some call ran on
@@ -67,6 +68,20 @@ pub struct AgentUsage {
     /// A cost display must then be flagged (`≥ $X`), never shown bare.
     #[serde(default)]
     pub cost_partial: bool,
+    /// Estimated USD of this agent's **own** calls: the sum of each call's
+    /// priced cost, folded in as its `Usage` event lands, the same way the token
+    /// counters are. Summed per call rather than copied from a counter on the
+    /// agent, so a restored or revived run counts on from its saved figure and
+    /// a retained run reopened for another turn keeps adding to it.
+    #[serde(default)]
+    pub own_cost_usd: f64,
+    /// `true` once one of this agent's calls carried no price — an unpriced
+    /// model, or an ACP turn, whose agent reports no cost at all — so
+    /// [`own_cost_usd`](Self::own_cost_usd) leaves it out. With nothing priced
+    /// the agent's cost is unknown, not zero; with something priced it is a
+    /// floor.
+    #[serde(default)]
+    pub own_cost_partial: bool,
     /// Prompt tokens this agent's calls were served from the provider's cache,
     /// and wrote into it.
     #[serde(default)]
@@ -164,6 +179,7 @@ impl AgentUsage {
             completion_tokens,
             cached_prompt_tokens,
             cache_creation_tokens,
+            cost_usd,
             session_cost_usd,
             cost_partial,
             rate_limits,
@@ -176,6 +192,10 @@ impl AgentUsage {
                 *cached_prompt_tokens,
                 *cache_creation_tokens,
             );
+            match cost_usd {
+                Some(call) => self.own_cost_usd += *call,
+                None => self.own_cost_partial = true,
+            }
             if let Some(total) = session_cost_usd {
                 self.cost_usd = *total;
             }
@@ -320,6 +340,61 @@ mod tests {
             rate_limits: None,
         });
         assert!(u.cost_partial, "partial latches for the whole session");
+    }
+
+    /// One call's `Usage` event: `cost_usd` is the call's own price (`None` when
+    /// unpriced), `session` the shared total after it.
+    fn call(cost_usd: Option<f64>, session: Option<f64>) -> crate::AgentEvent {
+        crate::AgentEvent::Usage {
+            prompt_tokens: 10,
+            completion_tokens: 4,
+            decode_ms: 0,
+            cached_prompt_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            cost_usd,
+            session_cost_usd: session,
+            cost_partial: false,
+            rate_limits: None,
+        }
+    }
+
+    /// An agent's own spend is the sum of its own calls, not the session total
+    /// its events carry: another agent's call between two of this one's moves
+    /// the session figure, never this agent's.
+    #[test]
+    fn an_agents_own_cost_is_the_sum_of_its_own_calls_not_the_session_total() {
+        let mut u = AgentUsage::default();
+        u.record_event(&call(Some(0.5), Some(0.5)));
+        // Another agent spent $1 in between; this agent's next call sees it in
+        // the session total only.
+        u.record_event(&call(Some(0.25), Some(1.75)));
+        assert_eq!(u.own_cost_usd, 0.75, "this agent's two calls");
+        assert!(!u.own_cost_partial, "both calls were priced");
+        assert_eq!(u.cost_usd, 1.75, "the session total is still carried");
+
+        // A restored run counts on from its saved figure.
+        let mut restored: AgentUsage =
+            serde_json::from_str(&serde_json::to_string(&u).unwrap()).unwrap();
+        restored.record_event(&call(Some(0.125), Some(2.0)));
+        assert_eq!(restored.own_cost_usd, 0.875);
+    }
+
+    /// A call with no price — an unpriced model, or any ACP turn, whose agent
+    /// reports no cost — makes the agent's own cost unknown rather than zero
+    /// when nothing else was priced, and a floor when something was.
+    #[test]
+    fn an_unpriced_call_makes_the_agents_own_cost_unknown_not_zero() {
+        let mut acp = AgentUsage::default();
+        acp.record_event(&call(None, Some(0.5)));
+        assert_eq!(acp.own_cost_usd, 0.0);
+        assert!(acp.own_cost_partial, "nothing priced: unknown, not $0");
+
+        let mut mixed = AgentUsage::default();
+        mixed.record_event(&call(Some(0.5), Some(0.5)));
+        mixed.record_event(&call(None, Some(0.5)));
+        assert_eq!(mixed.own_cost_usd, 0.5, "the priced call still counts");
+        assert!(mixed.own_cost_partial, "the unpriced one makes it a floor");
     }
 
     /// A provider's quota report rides the usage event and REPLACES the stored
