@@ -10872,29 +10872,27 @@ mod tests {
         let base_url = format!("http://{}", server.http_addr());
         let parent_local = "sess-e2e-batch";
         let parent_hub = derive_hub_session_id(&fp, parent_local);
-        let retained_child_id = "z-retained";
         let replacement_child_id = "a-replacement";
-        let retained_hub = derive_child_hub_session_id(&fp, parent_local, retained_child_id);
         let replacement_hub = derive_child_hub_session_id(&fp, parent_local, replacement_child_id);
 
-        // Choose filler child ids whose derived hub ids sort after the retained
-        // child so a premature reclaim would deterministically delete the
-        // retained child first.
-        let mut filler_ids = Vec::new();
-        for n in 0..1000 {
-            let child_id = format!("filler-{n}");
-            if derive_child_hub_session_id(&fp, parent_local, &child_id) > retained_hub {
-                filler_ids.push(child_id);
-                if filler_ids.len() == HUB_MAX_CHILDREN_PER_SESSION - 1 {
-                    break;
-                }
-            }
-        }
-        assert_eq!(filler_ids.len(), HUB_MAX_CHILDREN_PER_SESSION - 1);
-        let filler_hubs: Vec<String> = filler_ids
-            .iter()
-            .map(|child_id| derive_child_hub_session_id(&fp, parent_local, child_id))
+        // The node key is random, so the derived hub ids' order is too. Take a
+        // full cap of candidates and retain the one whose derived hub id sorts
+        // first: a premature reclaim would then deterministically delete the
+        // retained child before any filler. Every candidate's child id sorts
+        // after the replacement's, so the batch below sends the replacement
+        // first.
+        let mut candidates: Vec<(String, String)> = (0..HUB_MAX_CHILDREN_PER_SESSION)
+            .map(|n| {
+                let child_id = format!("z-child-{n}");
+                let hub_id = derive_child_hub_session_id(&fp, parent_local, &child_id);
+                (hub_id, child_id)
+            })
             .collect();
+        candidates.sort();
+        let mut candidates = candidates.into_iter();
+        let (retained_hub, retained_child_id) = candidates.next().expect("retained candidate");
+        let retained_child_id = retained_child_id.as_str();
+        let (filler_hubs, filler_ids): (Vec<String>, Vec<String>) = candidates.unzip();
 
         let handle1 = HubClient::start(
             InstallKey::from_bytes(&node_secret),
