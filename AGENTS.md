@@ -6,9 +6,54 @@ working **on** hrdr needs to know and the harness cannot infer.
 
 ## Project bookkeeping
 
-- Unsolved work and decisions: `docs/backlog.md` (delete an entry when it
-  ships).
+- Open work and the decisions it waits on: `docs/backlog.md`.
 - Intended work, in order: `docs/plan/00-index.md` and one file per phase.
+- Every other doc, and how they are laid out: `docs/README.md`. Its "How these
+  docs are organized" section states the rules below in brief; read it before
+  moving or adding a doc.
+
+A topic has one owning doc. Facts, measurements, decisions already made and
+declined ideas live there, not in the backlog or a plan, and other docs link to
+it.
+
+This overrides the global file's Backlog and Coder and reviewer rules for hrdr:
+declined ideas (a declined review finding among them), behaviour that surprised
+us and coverage gaps go to the doc that owns the topic, not to the backlog. When
+no doc owns the topic yet, the change creates `docs/<kebab-topic>.md` and adds
+it to the index in `docs/README.md` in the same commit.
+
+### The backlog is open work only
+
+- **An entry holds only what is still open:** the work, what it would take, the
+  evidence in a line or two (a symbol, a test name, a sha), and the decision it
+  waits on, with the options. A decision waiting on the owner is open work; one
+  already made is not.
+- **No lab notebook.** Measurements, diagnosis narratives, history, decisions
+  already made and declined ideas go to the doc that owns the topic, linked from
+  the entry in one line.
+- **Delete, never annotate.** A slice that ships or closes an item deletes its
+  entry in the same commit. A partly done item is cut down to what is left. No
+  "done", "fixed", "closed" or "landed" text stays behind: `git log` is the
+  history.
+- **Re-verify before carrying an entry forward.** Whoever touches an entry
+  checks its claims against the tree and deletes what no longer holds.
+- **Prune as you go, without being asked.** When the backlog has grown past what
+  one read can take in, the orchestrator runs a pruning pass: a reader proposes
+  delete, move or trim for each entry, a writer applies it, and a reviewer
+  checks that nothing open was lost.
+
+### Plans are deleted when they ship
+
+When a phase ships, its leftovers go to the backlog, what it established goes to
+the doc that owns the topic, the phase file is deleted, and its line in
+`docs/plan/00-index.md` is marked done without a link. A topic doc never cites a
+plan's slice ids ("plan 21 Slice 6a"): the plan file is deleted when it ships,
+and the citation dies with it.
+
+### Moves land apart from wording edits
+
+A move changes no wording and lands in its own commit, with the links and
+indexes that point at it updated in that same commit.
 
 ## Naming
 
@@ -75,7 +120,8 @@ the conventions in use.
   (`a_finished_run_is_kept_for_its_retention_window`), never `test_...` — the
   vendored crossterm VT parser in `vt_input/parse.rs` keeps its upstream names.
 - **Backlog and plans:** a new backlog entry names symbols, not line numbers; a
-  plan is `docs/plan/NN-kebab-name.md`, listed in `docs/plan/00-index.md`.
+  plan is `docs/plan/NN-kebab-name.md`, listed in `docs/plan/00-index.md`; a
+  topic doc is `docs/<kebab-topic>.md`, listed in `docs/README.md`.
 - **Renaming** any name above is a breaking change with no alias kept: hrdr is
   pre-1.0 and carries no back-compat, so an old name is refused as the unknown
   key or flag it now is. Two legacy spellings are exceptions and stay:
