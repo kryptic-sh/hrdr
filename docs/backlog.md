@@ -415,32 +415,6 @@ Conventions:
 - **Minor:** the goal was re-`add`ed 17 times just to bump a "slice N/10"
   counter in its text (about 900 characters each) — a goal edit op or a cadence
   counter would avoid it.
-- **Review every seam against today's architecture (owner, 2026-12-20).** Much
-  has changed since several seams were designed — the agent-logic migration into
-  `hrdr-agent`, the messaging seam (plan 01), cross-machine and cross-harness
-  peers (plans 03/10), ACP providers (plans 13/15), the hub (plans 12/20/21),
-  the sandbox redesign and the session id-space and todo reworks queued above —
-  so seams designed before them may now be out of date. The model case is input:
-  user messages and slash commands grew separate paths (the `Steer` mailbox,
-  `pending_compaction`, `held_startup_input`, ad-hoc busy refusals) and now have
-  to share one typed queue — look for every seam that drifted the same way,
-  where one concept grew parallel paths that should be one. Review each and turn
-  what is stale into refactor slices in this backlog: `CommandHost` and its
-  impls (`hrdr-app` glue), the `AgentEvent` fold and transcript persistence
-  (overlaps plan 24), the messaging seam (`seam.rs`: `Mailbox`, `Envelope`,
-  `Transport`) and the steer leftovers, the background-task registry and
-  delegation (`BackgroundTask`, `AgentRegistry`, `PersistedSubagentRun`),
-  `Tool`/`ToolContext` and the tool registry, the session store and format
-  (`session.rs`, `transcript_log.rs`), the hub protocol (`hub/protocol.rs`)
-  versus the plan 24 durable format, the provider and model seam (`ModelRef`,
-  `ResolvedModel`, catalog, context-window sources), compaction, the
-  guardrail/sandbox/trust permission mechanisms, and config loading
-  (`config.rs`, CLI flags, env). For each: what it was designed for, what now
-  goes through it, where callers work around it, duplicated knowledge across it,
-  and the smallest refactor that fits today's use. A review, not a rewrite:
-  findings land as backlog entries ranked into the priority order, each refactor
-  its own small slice. Run it before starting plan 24 and the typed input queue,
-  since both depend on these seams.
 - **The agent seam is transport-agnostic (owner, 2026-12-20).** Everything a
   frontend does with an agent — commands in (prompts, slash commands, cancel,
   model switch, approvals/`ask` answers) and events out (the `AgentEvent`
@@ -606,39 +580,37 @@ code is reviewed, the full gate is waiting to run, then commit and push.
 1. Remove the steer variant from queued-message handling (first slice of
    [plan 27](plan/27-input-queue.md); it was ordered to follow the release,
    which is now on hold, so it no longer waits for one).
-2. Review every seam against today's architecture, and rank the stale ones found
-   into this tier as their own small slices.
-3. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
+2. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
    transport-agnostic in fact: one address router, in-session routes on
    `InProcess`, attachments on every transport.
-4. [Plan 27](plan/27-input-queue.md) — slash commands that interact with the
+3. [Plan 27](plan/27-input-queue.md) — slash commands that interact with the
    model or transcript go through one typed input queue with regular messages
    (entry: "Slash commands that interact with the model or transcript bypass the
    message queue…").
-5. [Plan 28](plan/28-agent-seam.md) — the agent seam is transport-agnostic: one
+4. [Plan 28](plan/28-agent-seam.md) — the agent seam is transport-agnostic: one
    agent interface over an in-memory transport locally and the hub protocol
    remotely (sized by the seam review; goes with the typed input queue).
-6. Shared transcript core across TUI, hub PWA and future hub renderers —
+5. Shared transcript core across TUI, hub PWA and future hub renderers —
    [plan 24](plan/24-transcript-core.md), including the hub writing durable
    transcripts in the TUI's session format. This is what fixes the missing hub
    backfill on connect, offline cold selection and the dropped event kinds in
    TUI hub forwarding.
-7. Group thinking and tool calls into transcript sections — built on the plan 24
+6. Group thinking and tool calls into transcript sections — built on the plan 24
    core, not as separate TUI/PWA logic.
-8. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
+7. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
    child views, durable child history), aligned with the plan 24 core and
    storage slices.
-9. Terminal migration to `ttyr 0.3`
+8. Terminal migration to `ttyr 0.3`
    ([details](#terminal-migration-to-ttyr--requested-2026-12-11)); it also fixes
    the Windows cursor flicker.
-10. Prompt edits, could go any time: a small-slices / small-commits rule; commit
-    and push docs-only backlog/plan edits on their own while slice code is
-    uncommitted; explain the user-message timestamp prefix.
-11. Sub-agent visibility for the parent: current tool, elapsed time and last
+9. Prompt edits, could go any time: a small-slices / small-commits rule; commit
+   and push docs-only backlog/plan edits on their own while slice code is
+   uncommitted; explain the user-message timestamp prefix.
+10. Sub-agent visibility for the parent: current tool, elapsed time and last
     output in `running_tasks_hint` and the steer reply.
-12. Delete the back-compat paths that break "no migration before 1.0" (one slice
+11. Delete the back-compat paths that break "no migration before 1.0" (one slice
     per path; entry under "Seam review findings").
-13. `AgentEntry.model: ModelRef` and one model string on the hub wire; ACP tool
+12. `AgentEntry.model: ModelRef` and one model string on the hub wire; ACP tool
     calls mapped to canonical tool categories at the ACP boundary.
 
 Larger refactors that stay below these until one of them is chosen: parse shell
