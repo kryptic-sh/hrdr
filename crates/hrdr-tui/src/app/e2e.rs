@@ -539,15 +539,15 @@ impl Harness {
         let mut failed = false;
         while let Some(msg) = self.rx.recv().await {
             let completion = match &msg {
-                TurnMsg::SwitchComplete(_, _, completion) => Some(*completion),
+                TurnMsg::SwitchComplete(_, _, completion) => Some(completion.succeeded),
                 _ => None,
             };
             let error = failed && matches!(msg, TurnMsg::System(_));
             self.app.on_turn_msg(msg);
-            if completion.is_some_and(|completion| completion.succeeded) || error {
+            if completion == Some(true) || error {
                 return;
             }
-            failed |= completion.is_some_and(|completion| !completion.succeeded);
+            failed |= completion == Some(false);
         }
     }
 
@@ -4206,11 +4206,42 @@ async fn startup_checks_run_once_new_cancels_a_pending_auto_resume() {
     assert_eq!(session_start_model(&cwd).as_deref(), Some("test-model"));
 }
 
+/// The window [`save_refused_resume_session`] saves: one the probe never
+/// answers, so a pane still showing it is still on the saved session's chrome.
+const REFUSED_RESUME_SAVED_WINDOW: u32 = 1_000;
+
+/// Save a session on `anthropic://default`, which the agent refuses to adopt (no
+/// unnamed model on the native Anthropic backend) without any network: it is not
+/// a ChatGPT identity, so nothing is fetched to confirm it. Returns its id.
+fn save_refused_resume_session(cwd: &std::path::Path, base_url: &str) -> String {
+    let saved = hrdr_app::SessionState {
+        name: "Unnamed Anthropic".to_string(),
+        cwd: cwd.display().to_string(),
+        model: "anthropic://default".parse().unwrap(),
+        base_url: base_url.to_string(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("earlier prompt"),
+            hrdr_agent::Message::assistant("earlier reply"),
+        ],
+        transcript: vec![Entry::user("earlier prompt")],
+        usage: hrdr_app::SessionUsage {
+            context_window: Some(REFUSED_RESUME_SAVED_WINDOW),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    hrdr_app::save_session(&saved, true)
+        .unwrap()
+        .unwrap()
+        .id
+        .clone()
+}
+
 /// A resume whose identity switch is refused still releases the startup checks
-/// it held. The saved session is on `anthropic://default`, which the agent
-/// refuses to adopt (no unnamed model on the native Anthropic backend) without
-/// any network: it is not a ChatGPT identity, so nothing is fetched to confirm
-/// it. The agent stays on the launch model, and the checks run for that.
+/// it held. The saved session is one the agent refuses
+/// ([`save_refused_resume_session`]); the agent stays on the launch model, the
+/// chrome goes back to it, and the checks run for that.
 #[tokio::test]
 async fn a_refused_resume_switch_still_releases_the_startup_checks() {
     if no_user_shell() {
@@ -4220,24 +4251,7 @@ async fn a_refused_resume_switch_still_releases_the_startup_checks() {
     let mock = MockServer::start(vec![]).await;
     let cwd_dir = tempfile::tempdir().unwrap();
     let cwd = cwd_dir.path().to_path_buf();
-    let saved = hrdr_app::SessionState {
-        name: "Unnamed Anthropic".to_string(),
-        cwd: cwd.display().to_string(),
-        model: "anthropic://default".parse().unwrap(),
-        base_url: mock.base_url.clone(),
-        messages: vec![
-            hrdr_agent::Message::system("sys"),
-            hrdr_agent::Message::user("earlier prompt"),
-            hrdr_agent::Message::assistant("earlier reply"),
-        ],
-        transcript: vec![Entry::user("earlier prompt")],
-        ..Default::default()
-    };
-    let saved_id = hrdr_app::save_session(&saved, true)
-        .unwrap()
-        .unwrap()
-        .id
-        .clone();
+    let saved_id = save_refused_resume_session(&cwd, &mock.base_url);
     let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://test-model");
     let mut rx = app.rx.take().expect("fresh app has its receiver");
     let mut probed = Vec::new();
@@ -4259,8 +4273,8 @@ async fn a_refused_resume_switch_still_releases_the_startup_checks() {
         &mut app,
         &mut rx,
         &mut probed,
-        "the session_start hook",
-        |_, _| session_start_model(&cwd).is_some(),
+        "a context window and the session_start hook",
+        |app, _| app.state().usage.context_window.is_some() && session_start_model(&cwd).is_some(),
     )
     .await;
     assert!(app.adoption_switch.is_none());
@@ -4274,6 +4288,16 @@ async fn a_refused_resume_switch_still_releases_the_startup_checks() {
         "the switch was refused, so the agent stayed on the launch model"
     );
     assert_eq!(session_start_model(&cwd).as_deref(), Some("test-model"));
+    // The chrome is back on the identity the agent stayed on, so the startup
+    // probe's answer for it is taken rather than dropped as another model's.
+    assert_eq!(app.state().model.to_string(), "local://test-model");
+    assert_eq!(app.state().base_url, mock.base_url);
+    assert_eq!(app.state().usage.context_window, Some(MOCK_CONTEXT_WINDOW));
+    // And the session's file records the identity that actually ran.
+    app.autosave();
+    app.await_saves().await.expect("the save lands");
+    let file = hrdr_app::Session::load(&cwd.display().to_string(), &saved_id, true).unwrap();
+    assert_eq!(file.state.model.to_string(), "local://test-model");
     // The health check is spawned first of the checks, and with no credential to
     // look up it answers without touching the network: anything it had to say is
     // queued by the time the hook has run.
@@ -4287,11 +4311,66 @@ async fn a_refused_resume_switch_still_releases_the_startup_checks() {
     );
 }
 
+/// A refused resume switch puts the chrome back on what the agent is actually
+/// on, read when the refusal happens: a switch queued ahead of the adoption that
+/// lands first is what the agent stayed on, not the identity it had when the
+/// resume started.
+#[tokio::test]
+async fn a_refused_resume_switch_restores_the_identity_a_queued_switch_left() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    save_refused_resume_session(&cwd, &mock.base_url);
+    let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://test-model");
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+
+    app.spawn_auto_resume();
+    app.spawn_startup_checks();
+    let loaded = drive_startup(&mut app, &mut rx, &mut probed, "auto-resume", |_, _| false)
+        .await
+        .expect("auto-resume reports what it found");
+    // Queued on the agent's lock ahead of the adoption's own switch: neither
+    // task runs until this test yields.
+    {
+        let mut host = super::commands::TuiHost {
+            app: &mut app,
+            from_hub: false,
+            hub_error: None,
+        };
+        hrdr_app::restore_session_provider(&mut host, "local", "other-model".to_string(), None)
+            .expect("the queued switch starts");
+    }
+    app.on_turn_msg(loaded);
+    assert!(app.adoption_switch.is_some());
+
+    drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the session_start hook",
+        |_, _| session_start_model(&cwd).is_some(),
+    )
+    .await;
+    assert!(app.adoption_switch.is_none());
+    assert_eq!(
+        app.agent.lock().await.model_ref().to_string(),
+        "local://other-model",
+        "the queued switch landed and the resume's was refused"
+    );
+    assert_eq!(app.state().model.to_string(), "local://other-model");
+    assert_eq!(app.state().base_url, mock.base_url);
+    assert_eq!(app.state().usage.context_window, Some(MOCK_CONTEXT_WINDOW));
+}
+
 /// Only the completion carrying the adoption switch's own token releases the
 /// startup checks it held, and it releases them whether the switch succeeded or
-/// failed: the failed one here is `SwitchCompletion::default()`, what
-/// `apply_reference` posts on a refusal. A completion for another switch leaves
-/// them held.
+/// failed: the failed one here is `SwitchCompletion::default()`, a refusal with
+/// no identity to put back. A completion for another switch leaves them held.
 #[tokio::test]
 async fn only_the_adoption_switch_s_own_completion_releases_the_startup_checks() {
     if no_user_shell() {

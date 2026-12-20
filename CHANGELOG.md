@@ -209,7 +209,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runs can have its writes shown in a sub-agent's pane while a shorter call of
   the sub-agent's runs. The notices a sub-agent's pane gets are not part of the
   agent's saved record, so a resumed session does not show them.
-
+- **A refused resume switch no longer leaves the status bar on the refused
+  model.** Resuming a session writes its saved model, and on a provider change
+  its endpoint, into the status bar before the agent is switched to it. When the
+  agent refused the switch (an unnamed model on the native Anthropic backend,
+  `anthropic://default`, say) it stayed on the launch model while the status bar
+  went on naming the saved one, and the startup context probe's answer, which
+  names the agent's model, was dropped as another model's, leaving no context
+  window. A refused resume switch now puts back the model, endpoint and window
+  the agent stayed on, read when the switch is refused so a switch queued ahead
+  of it is not undone, before the held startup checks run; the session's file is
+  then saved with the identity that actually ran. (`crates/hrdr-app`,
+  `crates/hrdr-tui`).
+- **Usage counted between frames survives a status-bar write.** Writing the
+  status bar's model, endpoint or window wrote the pane's whole usage copy back
+  onto the agent's record, so a main-agent call whose usage landed after the
+  last frame lost its token, cache and own-cost counts. The write now starts
+  from the agent's own usage, under the registry's lock. (`crates/hrdr-tui`).
 - **Compaction keeps the todo list and goals in view.** After a compaction the
   model saw its todo list and goals only through the summary, so it could
   rebuild the list from memory and drop every open item the summary left out;

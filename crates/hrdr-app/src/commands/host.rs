@@ -21,12 +21,36 @@ pub type IdentityPoster = Box<
 /// Event sink for model calls made by an out-of-turn switch compaction.
 pub type AgentEventPoster = Box<dyn Fn(hrdr_agent::AgentEvent) + Send + Sync>;
 
+/// What an agent is running on: its identity, the endpoint it talks to and its
+/// context window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentIdentity {
+    pub model: hrdr_agent::ModelRef,
+    pub base_url: String,
+    pub context_window: Option<u32>,
+}
+
+impl AgentIdentity {
+    /// What `agent` is running on now.
+    pub fn of(agent: &Agent) -> Self {
+        Self {
+            model: agent.model_ref().clone(),
+            base_url: agent.client().base_url().to_string(),
+            context_window: agent.context_window(),
+        }
+    }
+}
+
 /// State the UI needs once switch preparation has released the agent lock.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SwitchCompletion {
     pub succeeded: bool,
     pub usage_emitted: bool,
     pub history_changed: bool,
+    /// On a refusal, what the agent stayed on, read under the switch's own lock
+    /// so no switch queued before or after it can make it stale. `None` when the
+    /// switch succeeded: its `Identity` carries what the agent adopted.
+    pub stayed_on: Option<AgentIdentity>,
 }
 
 /// Completion sink for switch preparation, successful or failed.

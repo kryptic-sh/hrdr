@@ -139,16 +139,18 @@ fn apply_reference(
         let verdict = match a.validate_ref(&reference) {
             Ok(v) => v,
             Err(e) => {
+                let completion = refused(&a, false);
                 drop(a);
-                post_completion(super::host::SwitchCompletion::default());
+                post_completion(completion);
                 return format!("{e:#}");
             }
         };
         let mut warnings = match hrdr_agent::confirm_identity(verdict).await {
             Ok(w) => w,
             Err(e) => {
+                let completion = refused(&a, false);
                 drop(a);
-                post_completion(super::host::SwitchCompletion::default());
+                post_completion(completion);
                 return format!("{e:#}");
             }
         };
@@ -168,19 +170,17 @@ fn apply_reference(
             {
                 Ok(report) => report,
                 Err(e) => {
+                    let completion = refused(&a, usage_emitted);
                     drop(a);
-                    post_completion(super::host::SwitchCompletion {
-                        succeeded: false,
-                        usage_emitted,
-                        history_changed: false,
-                    });
+                    post_completion(completion);
                     return format!("{e:#}");
                 }
             }
         } else {
             if let Err(e) = a.set_model_ref(reference.clone()) {
+                let completion = refused(&a, false);
                 drop(a);
-                post_completion(super::host::SwitchCompletion::default());
+                post_completion(completion);
                 return format!("{e:#}");
             }
             let derived = window.or_else(|| a.resolved().context_window());
@@ -221,6 +221,7 @@ fn apply_reference(
             succeeded: true,
             usage_emitted,
             history_changed,
+            stayed_on: None,
         });
         if remember {
             // Remembered per provider, so a later `/login <provider>` (which names no
@@ -231,6 +232,16 @@ fn apply_reference(
         // reach the entitlement catalog to check) is said, not enforced.
         warnings.join("\n")
     }));
+}
+
+/// The completion of a switch `agent` refused, naming what it stayed on.
+fn refused(agent: &Agent, usage_emitted: bool) -> super::host::SwitchCompletion {
+    super::host::SwitchCompletion {
+        succeeded: false,
+        usage_emitted,
+        history_changed: false,
+        stayed_on: Some(super::host::AgentIdentity::of(agent)),
+    }
 }
 
 /// Repoint the agent to the `(provider, model)` a **resumed session** was on.

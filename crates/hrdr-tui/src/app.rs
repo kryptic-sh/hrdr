@@ -3842,33 +3842,28 @@ impl App {
         let Some(pane) = self.panes.pane_mut(id) else {
             return; // released while we were switching it
         };
+        let state = pane.state_mut();
         // Apply to the pane's state, then push the fields the registry owns back
         // onto the entry. The registry is what the pane is rebuilt from every
         // frame, main agent included — a pane-only write would be undone at the
-        // next draw.
-        let (model, provider, base_url, usage) = {
-            let state = pane.state_mut();
-            f(state);
-            (
-                state.model.model().to_string(),
-                Some(state.model.provider().to_string()),
-                state.base_url.clone(),
-                state.usage,
-            )
-        };
+        // next draw. All under the registry's lock, starting from the entry's
+        // usage: the agent counts its own usage onto the entry
+        // (`AgentRegistry::record`), and the pane's copy can be a frame behind it.
+        let mut f = Some(f);
         self.registry.update(key, |entry| {
-            entry.model = model;
-            entry.provider = provider;
-            entry.base_url = base_url;
-            // The spend is the agent's, not the chrome's: the registry keeps the
-            // live session total on the entry (`AgentRegistry::record`), and the
-            // pane's copy can be a frame behind it.
-            entry.usage = hrdr_app::SessionUsage {
-                cost_usd: entry.usage.cost_usd,
-                cost_partial: entry.usage.cost_partial,
-                ..usage
-            };
+            state.usage = entry.usage;
+            if let Some(f) = f.take() {
+                f(state);
+            }
+            entry.model = state.model.model().to_string();
+            entry.provider = Some(state.model.provider().to_string());
+            entry.base_url = state.base_url.clone();
+            entry.usage = state.usage;
         });
+        // No entry: the pane is all there is to write to.
+        if let Some(f) = f {
+            f(state);
+        }
     }
 
     fn update_active_chrome(&mut self, f: impl FnOnce(&mut hrdr_app::SessionState)) {
@@ -5006,9 +5001,23 @@ impl App {
                 self.registry.record(pane.key(), &ev);
                 self.sync_panes();
             }
-            TurnMsg::SwitchComplete(pane, token, completion) => {
+            TurnMsg::SwitchComplete(pane, token, mut completion) => {
                 if self.adoption_switch == Some(token) {
                     self.adoption_switch = None;
+                    // The adoption wrote the saved session's identity into the
+                    // chrome ahead of the switch; refused, the agent never left
+                    // what it was on. Put that back before the held startup
+                    // checks run: the context probe's answer names the agent's
+                    // model, and is dropped while the chrome names another.
+                    if let Some(identity) = completion.stayed_on.take() {
+                        self.update_chrome(pane, |s| {
+                            s.model = identity.model;
+                            s.base_url = identity.base_url;
+                            // `publish_chrome` lands the window on the entry too;
+                            // this is the contract, not the only writer.
+                            s.usage.context_window = identity.context_window;
+                        });
+                    }
                     self.run_deferred_startup_work();
                 }
                 if pane == hrdr_app::PaneId::MAIN {
@@ -6504,6 +6513,44 @@ mod tests {
         );
     }
 
+    /// A main-agent `Usage` event counted onto the registry after the frame's
+    /// sync survives a chrome write: the write starts from the entry's usage, not
+    /// the pane's copy from that sync.
+    #[tokio::test]
+    async fn a_chrome_write_keeps_the_usage_counted_since_the_last_sync() {
+        let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+        app.sync_panes();
+        app.registry.record(
+            MAIN_KEY,
+            &AgentEvent::Usage {
+                prompt_tokens: 30,
+                completion_tokens: 7,
+                decode_ms: 10,
+                cached_prompt_tokens: Some(4),
+                cache_creation_tokens: Some(2),
+                reasoning_tokens: None,
+                cost_usd: Some(0.25),
+                session_cost_usd: Some(1.5),
+                cost_partial: false,
+                rate_limits: None,
+            },
+        );
+        app.set_pane_context_window(PaneId::MAIN, Some(9_999));
+
+        let usage = app.registry.usage(MAIN_KEY).unwrap();
+        assert_eq!((usage.tokens_in, usage.tokens_out), (30, 7));
+        assert_eq!(usage.last(), Some((30, 7)));
+        assert_eq!((usage.cache_read_tokens, usage.cache_write_tokens), (4, 2));
+        assert_eq!(usage.own_cost_usd, 0.25);
+        assert_eq!(usage.cost_usd, 1.5);
+        assert_eq!(usage.context_window, Some(9_999), "the write itself lands");
+        assert_eq!(
+            app.panes.main().state().usage,
+            usage,
+            "the pane shows what the entry holds"
+        );
+    }
+
     // ---- the status-line payload carries the viewed pane's own figures ----
 
     /// The payload's `quota` is the active pane's own provider report, so a
@@ -6637,6 +6684,7 @@ mod tests {
                 succeeded: true,
                 usage_emitted: false,
                 history_changed: true,
+                stayed_on: None,
             },
         ));
         assert_eq!(app.state().messages.len(), compacted.len());

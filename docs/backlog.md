@@ -109,10 +109,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   restart. Persist the session cost total (including `cost_partial`/floor
   semantics) in transcript metadata and surface it when a restarted session or
   hub history is loaded.
-- **`App::update_chrome` writes the pane's whole `SessionUsage` back**, so a
-  main-agent `Usage` event landing between a frame's sync and a chrome write
-  loses its token, cache and own-cost counts. Apply the closure to the entry's
-  usage instead, which would also make the cost special case there unnecessary.
 - **Speech-to-text and text-to-speech built into hrdr — parked 2026-12-20.**
   Parked at the user's request pending discussion; no code or dependencies
   added. The feature must live in hrdr's core speech subsystem and the hub
@@ -207,20 +203,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   model; and implement the xAI API on the Responses API now, generalising hrdr's
   Codex-only Responses backend, rather than shipping on Chat Completions first
   (2026-12-21).
-- **A refused resume switch leaves the chrome on the refused identity
-  (2026-12-21).** `adopt_state_inner` writes the saved session's model into the
-  pane chrome and, on a provider change, `set_active_base_url` with that
-  provider's endpoint before the identity switch runs; when `apply_reference`
-  then refuses it (e.g. `preflight_unnamed_model` on `anthropic://default`) the
-  agent stays on the launch identity but the status bar keeps naming the refused
-  one. The startup context probe's answer names the agent's model, so the
-  model-mismatch filter on `TurnMsg::ContextWindow` drops it and the pane ends
-  with no context window. Seen in
-  `a_refused_resume_switch_still_releases_the_startup_checks` (chrome
-  `claude://default` at `https://api.anthropic.com/v1`, agent on
-  `local://test-model`). Fix: when an adoption switch completes refused, put the
-  pane chrome back on the agent's actual identity (model, endpoint, window)
-  before the held startup checks run, then assert the window in that test.
 - **Models keep sending `timeout_secs` below the default (2026-12-20).**
   `session-36.jsonl` has 138 `timeout_floor_note` notes ("timeout_secs=N was
   raised to the 300s default") and 9 calls that used the made-up key
