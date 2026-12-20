@@ -93,9 +93,12 @@ impl Agent {
         let mut agent_names: Vec<String> = Vec::new();
         let bg_handles: BgHandles = bg_handles();
         let subagent_slots: Arc<SubagentSlots> = Arc::new(SubagentSlots::default());
-        let cost_total: Arc<std::sync::Mutex<f64>> = Arc::new(std::sync::Mutex::new(0.0));
-        let cost_partial: Arc<std::sync::atomic::AtomicBool> =
-            Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The session's spend lives on the registry a frontend reads, so the
+        // figure it shows moves with every sub-agent's call, not only this
+        // agent's. Only the session's agent accounts against its own
+        // registry's pair: a delegated agent is handed its parent's, and the
+        // pair on its own (unread) registry stays unused.
+        let (cost_total, cost_partial) = registry.session_spend();
         // Post-edit diagnostics: the session's language servers. Custom
         // `[[lsp.servers]]` are consulted before the built-ins so they win for
         // their extensions. Built before the `task` tool so sub-agents share

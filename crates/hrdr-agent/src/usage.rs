@@ -55,8 +55,11 @@ pub struct AgentUsage {
     pub tokens_in: usize,
     #[serde(default)]
     pub tokens_out: usize,
-    /// Estimated USD spent by this agent, priced from the models.dev catalog; 0
-    /// when nothing was priceable.
+    /// Estimated USD, priced from the models.dev catalog; 0 when nothing was
+    /// priceable. It is the **session's** running total — every agent adds to
+    /// one shared counter — as of this agent's last call; the session's own
+    /// entry is kept at the live total as any agent's call lands
+    /// (`AgentRegistry::record`), so it includes every delegated sub-agent.
     #[serde(default)]
     pub cost_usd: f64,
     /// `true` when [`cost_usd`](Self::cost_usd) is only a floor: some call ran on

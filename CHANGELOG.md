@@ -166,6 +166,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The session cost includes sub-agents as their calls land.** Every agent in a
+  session already added its spend to one shared counter (the one `max_cost` is
+  enforced against), but the figure the status line (`cost_usd`,
+  `cost_partial`), `/usage` and `/session` show was only copied from the main
+  agent's own `Usage` events, so a sub-agent's spend appeared only at the main
+  agent's next model call, and a run that finished after the main agent's last
+  call reached it only if the main agent made another call. The counter now
+  lives on the `AgentRegistry`, which folds the live total onto the session's
+  entry whenever any agent reports a call; a sub-agent on an unpriced model
+  marks the total a floor (`≥ $X`) at once. A change to a pane's chrome (its
+  model, endpoint, context window, rate limits or context size) no longer writes
+  a stale copy of the cost back over it. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`).
 - **Hub auto-connect waits for startup auto-resume.** Auto-connect and manual
   `/remote-control on` now defer starting the hub client while startup
   `auto_resume` is pending or in flight, so the initial registration carries the

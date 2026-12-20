@@ -585,6 +585,18 @@ pub struct AgentRegistry {
     /// by an adopt: it is what tells a record this process may stamp
     /// ([`Self::finish_subagent_run`]) from one adopted from an earlier process.
     spawned_runs: Arc<Mutex<std::collections::HashSet<(std::path::PathBuf, String)>>>,
+    /// The session's spend: the estimated USD of every model call made by any
+    /// agent in it, and whether any call was left out of that total as
+    /// unpriced. The session's agent takes both from here at construction
+    /// ([`Self::session_spend`]) and hands them to every sub-agent it
+    /// delegates to, so each call is added exactly once, by the agent that
+    /// made it.
+    ///
+    /// Held here so [`Self::record`] folds the live total onto the main entry
+    /// whenever *any* agent reports a call, rather than only when the main
+    /// agent's own `Usage` event copies it there.
+    cost_total: Arc<Mutex<f64>>,
+    cost_partial: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for AgentRegistry {
@@ -603,6 +615,8 @@ impl Default for AgentRegistry {
             main_wake: Arc::new(tokio::sync::Notify::new()),
             ids: hrdr_tools::SessionIds::new(),
             spawned_runs: Default::default(),
+            cost_total: Default::default(),
+            cost_partial: Default::default(),
         }
     }
 }
@@ -1218,13 +1232,45 @@ impl AgentRegistry {
         // Record usage/turn/events under the registry lock; the transcript
         // writer is cloned out so the file I/O below runs outside it.
         let out = self.with(|v| {
-            v.iter_mut()
+            let out = v
+                .iter_mut()
                 .find(|e| e.key == key)
-                .and_then(|e| record_event_on_entry(e, ev))
+                .and_then(|e| record_event_on_entry(e, ev));
+            if matches!(ev, crate::AgentEvent::Usage { .. })
+                && let Some(main) = v.iter_mut().find(|e| e.owns_session())
+            {
+                self.fold_session_spend(&mut main.usage);
+            }
+            out
         });
         if let Some((ts, to_write)) = out {
             flush_transcript_events(&ts, &to_write);
         }
+    }
+
+    /// The session's shared spend counters, for the session's agent to account
+    /// every call against — its own and, through the handles it passes on, each
+    /// sub-agent's. See the `cost_total` field.
+    pub(crate) fn session_spend(&self) -> (Arc<Mutex<f64>>, Arc<std::sync::atomic::AtomicBool>) {
+        (Arc::clone(&self.cost_total), Arc::clone(&self.cost_partial))
+    }
+
+    /// Bring the session's figure up to the live spend: the counter every agent
+    /// adds to, read now rather than copied off whichever event arrived last.
+    ///
+    /// Read, never summed from the entries: a sub-agent's entry is pruned once
+    /// its run is delivered, a restored run's saved usage was already in the
+    /// resumed session's total, and a retained run reopened for another turn
+    /// keeps adding to the same counter — a sum over entries would lose the
+    /// first and count the other two twice. The same rules as the event fold
+    /// (`AgentUsage::record_event`): no figure until something was priced, and
+    /// the partial mark latches.
+    fn fold_session_spend(&self, usage: &mut crate::AgentUsage) {
+        let total = *self.cost_total.lock().unwrap_or_else(|p| p.into_inner());
+        if total > 0.0 {
+            usage.cost_usd = total;
+        }
+        usage.cost_partial |= self.cost_partial.load(std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The failed `ToolEnd` every tool call still open on agent `key` never got,
@@ -3764,6 +3810,113 @@ mod tests {
             "one sub-agent's tokens are not another's"
         );
         assert!(live.usage(99).is_none());
+    }
+
+    /// One priced (or, with `cost_usd: None`, unpriced) model call by the agent
+    /// at `key`, accounted the way `Agent::account_usage` accounts it: added to
+    /// the session's shared counter, then reported as the event that agent
+    /// emits.
+    fn spend(live: &AgentRegistry, key: u64, cost_usd: Option<f64>) {
+        let (total, partial) = live.session_spend();
+        if cost_usd.is_none() {
+            partial.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let session = {
+            let mut t = total.lock().unwrap();
+            *t += cost_usd.unwrap_or(0.0);
+            (*t > 0.0).then_some(*t)
+        };
+        live.record(
+            key,
+            &crate::AgentEvent::Usage {
+                prompt_tokens: 100,
+                completion_tokens: 10,
+                decode_ms: 0,
+                cached_prompt_tokens: None,
+                cache_creation_tokens: None,
+                reasoning_tokens: None,
+                cost_usd,
+                session_cost_usd: session,
+                cost_partial: partial.load(std::sync::atomic::Ordering::Relaxed),
+                rate_limits: None,
+            },
+        );
+    }
+
+    /// The session's figure — the main entry a status bar reads — moves with
+    /// every sub-agent's call, not only at the main agent's next one, and it
+    /// is the shared counter rather than a sum over entries: a delivered run
+    /// pruned from the registry keeps its spend in the total, and a restored
+    /// run's saved usage (already part of the resumed total) is not added again.
+    #[test]
+    fn a_sub_agents_spend_reaches_the_session_total_without_a_main_agent_call() {
+        let live = AgentRegistry::new();
+        live.register(entry(MAIN_KEY));
+        live.register(entry(1));
+        spend(&live, MAIN_KEY, Some(0.25));
+        spend(&live, 1, Some(0.5));
+        assert_eq!(
+            live.usage(MAIN_KEY).unwrap().cost_usd,
+            0.75,
+            "the sub-agent's call is in the session total at once"
+        );
+
+        // The run is delivered and pruned; its spend stays.
+        live.with(|v| v.retain(|e| e.key != 1));
+        live.register(entry(2));
+        spend(&live, 2, Some(0.125));
+        assert_eq!(live.usage(MAIN_KEY).unwrap().cost_usd, 0.875);
+
+        // A restored run carries the spend its saved session already counted.
+        live.register_restored_run(
+            crate::PersistedSubagentRun {
+                transcript_dir: "/data/sessions/x/subagents/s".into(),
+                transcript_stem: "000-explore".to_string(),
+                ..Default::default()
+            },
+            Vec::new(),
+            crate::AgentUsage {
+                cost_usd: 4.0,
+                ..Default::default()
+            },
+        )
+        .expect("the restored row registers");
+        spend(&live, 2, Some(0.125));
+        assert_eq!(
+            live.usage(MAIN_KEY).unwrap().cost_usd,
+            1.0,
+            "every call is counted once, whatever rows the registry holds"
+        );
+    }
+
+    /// A sub-agent on an unpriced model leaves its call out of the total, so
+    /// the session's figure is only a floor from then on, and says so.
+    #[test]
+    fn an_unpriced_sub_agent_call_makes_the_session_total_a_floor() {
+        let live = AgentRegistry::new();
+        live.register(entry(MAIN_KEY));
+        live.register(entry(1));
+        spend(&live, MAIN_KEY, Some(0.25));
+        assert!(!live.usage(MAIN_KEY).unwrap().cost_partial);
+        spend(&live, 1, None);
+        let main = live.usage(MAIN_KEY).unwrap();
+        assert!(main.cost_partial, "the unpriced sub-agent call is admitted");
+        assert_eq!(main.cost_usd, 0.25, "the priced spend still counts");
+    }
+
+    /// The session's agent accounts against the registry's counter, which is
+    /// what lets the registry read the live total: a resumed session's seed
+    /// and a reset land on the same number the main entry is folded from.
+    #[test]
+    fn the_session_agent_accounts_against_the_registrys_counter() {
+        let agent = Agent::new(AgentConfig::default()).unwrap();
+        let (total, partial) = agent.registry().session_spend();
+        agent.set_session_cost(0.5);
+        assert_eq!(*total.lock().unwrap(), 0.5);
+        partial.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(agent.session_cost_partial(), "one partial mark, shared");
+        agent.reset_session_cost();
+        assert_eq!(*total.lock().unwrap(), 0.0);
     }
 
     /// The durable-transcript writer rides on the registry entry, and `record`

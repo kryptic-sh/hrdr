@@ -3770,7 +3770,14 @@ impl App {
             entry.model = model;
             entry.provider = provider;
             entry.base_url = base_url;
-            entry.usage = usage;
+            // The spend is the agent's, not the chrome's: the registry keeps the
+            // live session total on the entry (`AgentRegistry::record`), and the
+            // pane's copy can be a frame behind it.
+            entry.usage = hrdr_app::SessionUsage {
+                cost_usd: entry.usage.cost_usd,
+                cost_partial: entry.usage.cost_partial,
+                ..usage
+            };
         });
     }
 

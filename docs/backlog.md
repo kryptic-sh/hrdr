@@ -106,12 +106,25 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   restart. Persist the session cost total (including `cost_partial`/floor
   semantics) in transcript metadata and surface it when a restarted session or
   hub history is loaded.
-- **Sub-agent cost is not aggregated into main session costing.** `AgentUsage`
-  is per agent (`crates/hrdr-agent/src/usage.rs`), so delegated sub-agents on
-  other models or providers are missing from the main session cost total shown
-  by the statusline/session/hub. Roll sub-agent usage and cost into the main
-  session costing with unpriced/partial handling, for live, persisted, resumed,
-  and hub views.
+- **Session cost reads the focused pane, and a sub-agent's own cost is the
+  session's total.** Every agent adds to one shared counter (held on
+  `AgentRegistry`, see `AgentRegistry::session_spend`), and the session's entry
+  is kept at the live total (`AgentRegistry::record`). Two pieces are left, both
+  decided by the owner on 2026-12-21:
+  - The status line, `/session` and `/usage` show the session total (the main
+    entry) whatever pane is focused. Today the TUI's `session_cost()` /
+    `session_tokens()` (`crates/hrdr-tui/src/app/commands.rs`) and
+    `frame_inputs` (`crates/hrdr-tui/src/app/statusline.rs`) read the active
+    pane.
+  - Each agent gets an honest cost of its own: a per-agent counter beside the
+    shared one in `Agent::account_usage`, reported on the `Usage` event. Today
+    `AgentUsage::record_event` copies `session_cost_usd`, so a sub-agent's entry
+    shows the session total as of its last call. `run_acp_turn` reports no
+    per-call cost, so an ACP turn's own cost is shown as unknown, not zero.
+- **`App::update_chrome` writes the pane's whole `SessionUsage` back**, so a
+  main-agent `Usage` event landing between a frame's sync and a chrome write
+  loses its token and cache counts. Apply the closure to the entry's usage
+  instead, which would also make the cost special case there unnecessary.
 - **Speech-to-text and text-to-speech built into hrdr — parked 2026-12-20.**
   Parked at the user's request pending discussion; no code or dependencies
   added. The feature must live in hrdr's core speech subsystem and the hub
@@ -475,8 +488,8 @@ small.
 4. Sub-agent file-change notices/diffs appear in the parent's main transcript.
 5. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
    notifying the agent on exit.
-6. Sub-agent cost is not aggregated into main session costing; session cost is
-   not in durable transcript metadata.
+6. Session cost is not in durable transcript metadata; session cost reads the
+   focused pane, and a sub-agent's own cost is the session's total.
 7. A run lingering at process exit is never stamped `finished_at`; id arguments
    given as strings are refused (shared id parser, with the session id space).
 8. Smaller defects: a multi-line ANSI string sequence leaks its continuation

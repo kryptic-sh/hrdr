@@ -748,3 +748,50 @@ async fn a_status_line_command_outranks_both_renderers() {
         );
     }
 }
+
+/// A chrome write (here the context window a probe answered) pushes the pane's
+/// copy of the usage back onto the registry entry, and that copy can be a frame
+/// behind the session spend `AgentRegistry::record` just folded in. The spend
+/// on the entry is the agent's, so the write must leave it alone — or the
+/// status line would drop a sub-agent's spend until the next `Usage` event.
+#[tokio::test]
+async fn a_chrome_update_keeps_the_session_spend_the_registry_folded_in() {
+    let mut h = Harness::new(vec![]).await;
+    h.render();
+    h.app.agent.lock().await.set_session_cost(0.5);
+    // A call with no cost of its own: the figure comes from the fold alone.
+    h.app.registry.record(
+        hrdr_agent::MAIN_KEY,
+        &hrdr_agent::AgentEvent::Usage {
+            prompt_tokens: 10,
+            completion_tokens: 1,
+            decode_ms: 0,
+            cached_prompt_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+            session_cost_usd: None,
+            cost_partial: false,
+            rate_limits: None,
+        },
+    );
+    h.app
+        .registry
+        .update(hrdr_agent::MAIN_KEY, |e| e.usage.cost_partial = true);
+    assert_eq!(
+        h.app.state().usage.cost_usd,
+        0.0,
+        "the pane has not been synced since the fold"
+    );
+
+    h.app.set_active_context_window(Some(64_000));
+
+    let usage = h.app.registry.usage(hrdr_agent::MAIN_KEY).expect("main");
+    assert_eq!(
+        usage.context_window,
+        Some(64_000),
+        "the chrome write landed"
+    );
+    assert_eq!(usage.cost_usd, 0.5, "the folded session total survives it");
+    assert!(usage.cost_partial, "and so does its partial mark");
+}
