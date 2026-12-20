@@ -603,9 +603,12 @@ code is reviewed, the full gate is waiting to run, then commit and push.
 8. Terminal migration to `ttyr 0.3`
    ([details](#terminal-migration-to-ttyr--requested-2026-12-11)); it also fixes
    the Windows cursor flicker.
-9. Prompt edits, could go any time: a small-slices / small-commits rule; commit
-   and push docs-only backlog/plan edits on their own while slice code is
-   uncommitted; explain the user-message timestamp prefix.
+9. Prompt edits (`crates/hrdr-agent/src/templates/`, could go any time, each a
+   small slice): a small-slices / small-commits rule; commit and push docs-only
+   backlog/plan edits on their own while slice code is uncommitted; explain the
+   user-message timestamp prefix; and the backlog/docs rules below, replacing
+   `committing_main.md`'s current instruction to keep "something considered and
+   declined" in the backlog (owner, 2026-12-20).
 10. Sub-agent visibility for the parent: current tool, elapsed time and last
     output in `running_tasks_hint` and the steer reply.
 11. Delete the back-compat paths that break "no migration before 1.0" (one slice
@@ -617,12 +620,30 @@ Larger refactors that stay below these until one of them is chosen: parse shell
 commands instead of regex-matching them, and one permission evaluator in place
 of four ([Peer-comparison findings](#peer-comparison-findings-still-open)).
 
-**Then the release** (owner, 2026-12-20). The next BCTP cut waits until tiers 1
-and 2 have all landed, so it carries every bug fix (the context-window fixes,
-the todo rework and the rest of tier 1) and every seam refactor (tier 2, plans
-24–28 and the seam review's slices). After the cut, update the local install
-with `paru` (`hrdr-bin`, already the only install) without restarting the
-running session or hub (the owner restarts it).
+13. **Backlog and docs follow infr's rules** (owner, 2026-12-20; source:
+    `kryptic-sh/infr` `AGENTS.md` "How the docs are organized" and
+    `docs/README.md`): `docs/backlog.md` holds only open work — the work, what
+    it would take, a line or two of evidence and any decision it waits on; a
+    shipped or closed item is deleted, never annotated; facts, measurements,
+    decisions already made and declined ideas move to the doc that owns the
+    topic, linked from an entry in one line; a shipped plan is deleted
+    (leftovers to the backlog, what it established to the owning doc; plans 04
+    and 05 are shipped and still on disk). Slices: (a) the rules into hrdr's
+    `AGENTS.md` plus a `docs/README.md` indexing the docs; (b) a pruning pass —
+    a reader proposes delete/move/trim per entry, a writer applies it, a
+    reviewer checks nothing open was lost, moves landing apart from wording
+    edits. Sections to empty into topic docs or delete: "Standing constraints",
+    "Considered and declined", "Cleared: suspected, traced, safe", "Leads worth
+    not regressing", the measured-performance notes and the dated review logs.
+    (c) The same rules in the hrdr system prompt (item 9). **Then the release**
+    (owner, 2026-12-20). The next BCTP cut waits until tiers 1 and 2 have all
+    landed — the owner confirmed that includes the thinking/tool grouping, the
+    hub child-session follow-ups and the `ttyr` migration, so it carries every
+    bug fix (the context-window fixes, the todo rework and the rest of tier 1)
+    and every seam refactor (tier 2, plans 24–28 and the seam review's slices).
+    After the cut, update the local install with `paru` (`hrdr-bin`, already the
+    only install) without restarting the running session or hub (the owner
+    restarts it).
 
 **Tier 3 — features, after tiers 1 and 2** (order inside the tier is still the
 2026-12-18 one where it set one):
