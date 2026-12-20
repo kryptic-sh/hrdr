@@ -413,6 +413,18 @@ impl PaneSet {
     /// soon as it is finished, delivered, and unpinned, and this is the only
     /// thing that says "someone is still reading this one".
     pub fn sync(&mut self, live: &AgentRegistry) {
+        self.sync_observing(live, |_, _, _| {});
+    }
+
+    /// [`Self::sync`], handing `observe` every event it replays, with the pane
+    /// of the agent that emitted it and when the agent recorded it — before the
+    /// registry is allowed to release it, so this is the one place a frontend
+    /// sees each of an agent's events.
+    pub fn sync_observing(
+        &mut self,
+        live: &AgentRegistry,
+        mut observe: impl FnMut(PaneId, &AgentEvent, std::time::Instant),
+    ) {
         let active = self.active;
         // Diff against the panes: an entry is snapshotted only when its pane no
         // longer holds its data. An unchanged entry costs one `pane_holds` pass
@@ -529,10 +541,11 @@ impl PaneSet {
         for &key in &keys {
             let pane = self.pane_for(key).expect("every live key has a pane");
             let from = pane.consumed;
-            if let Some((events, next)) = live.events_since(key, from) {
-                for ev in &events {
+            if let Some((events, next)) = live.timed_events_since(key, from) {
+                for (ev, recorded_at) in &events {
                     let mutation = apply_replayed(&mut pane.state.transcript, ev, &delegations);
                     pane.record_mutation(mutation);
+                    observe(PaneId(key), ev, *recorded_at);
                 }
                 pane.consumed = next;
                 // Folded in — the agent may release them.

@@ -171,6 +171,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A sub-agent's file changes stay in its own pane.** While the main agent's
+  turn ran, the file watcher put every change on disk down to the main agent,
+  because it only knew the main agent's tool calls: a sub-agent's `edit`,
+  `write` or `replace` was noticed and diffed in the main transcript as well as
+  shown in the sub-agent's pane, and a change its `shell` made appeared only in
+  the main transcript. The watcher now sees every agent's tool calls, so a
+  sub-agent's native edit is not repeated anywhere and its `shell` writes are
+  noticed in its own pane, also when the write's event arrives just after the
+  call ended. A change no agent's call made, such as one saved from your editor,
+  is still noticed in the main pane, unless it lands while a sub-agent's call is
+  running or just after one ended: which call wrote is not observable, so it is
+  credited to that call's pane. When calls of different agents overlap, a change
+  is credited to the one that started last, so a long command the main agent
+  runs can have its writes shown in a sub-agent's pane while a shorter call of
+  the sub-agent's runs. The notices a sub-agent's pane gets are not part of the
+  agent's saved record, so a resumed session does not show them.
+
 - **Compaction keeps the todo list and goals in view.** After a compaction the
   model saw its todo list and goals only through the summary, so it could
   rebuild the list from memory and drop every open item the summary left out;

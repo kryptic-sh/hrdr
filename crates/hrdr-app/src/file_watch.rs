@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::WALK_SKIP_DIRS;
+use crate::{PaneId, WALK_SKIP_DIRS};
 
 /// Maximum bytes of a single file snapshotted and diffed by the watcher.
 /// Files larger than this emit a notice-only entry with no diff.
@@ -72,6 +72,10 @@ impl Default for FileWatchLimits {
 /// One emitted watched-file change ready to be rendered in the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedFileChange {
+    /// The pane whose agent made the change: the agent whose tool call it is
+    /// attributed to, or the session's own when no call is (an edit from the
+    /// user's editor). Its transcript is where the change is shown.
+    pub pane: PaneId,
     /// Concise notice line, e.g. `[shell] changed src/lib.rs (+12 −3)`.
     pub notice: String,
     /// Unified diff against the prior baseline, or `None` for notice-only
@@ -353,6 +357,20 @@ fn extract_diff_result_paths(result: &str) -> Vec<String> {
     out
 }
 
+/// One agent's tool call, as the tracker saw it start.
+#[derive(Debug, Clone)]
+struct ToolCall {
+    /// The pane of the agent that made it. Call ids are only unique within one
+    /// agent, so a call is identified by both.
+    pane: PaneId,
+    id: String,
+    name: String,
+    /// Order the tracker saw the call in: breaks a tie between calls stamped
+    /// with the same start instant.
+    seq: u64,
+    started_at: Instant,
+}
+
 /// Tracks watched filesystem changes during an active agent turn and turns them
 /// into bounded, debounced, deduped transcript notices and unified diffs.
 pub struct FileWatchTracker {
@@ -361,6 +379,10 @@ pub struct FileWatchTracker {
     unix_style_paths: bool,
     limits: FileWatchLimits,
     turn_active: bool,
+    /// The session agent's turn has ended while a sub-agent's multi-file
+    /// `replace` was still running: the turn stays open, holding its pending
+    /// changes, until the `replace` ends and they can be told apart from it.
+    closing: bool,
     /// True if the turn-start baseline walk hit `baseline_max_files` or
     /// `baseline_max_bytes`, so a path absent from `baselines` might have
     /// pre-existed rather than been newly created.
@@ -370,11 +392,17 @@ pub struct FileWatchTracker {
     /// Dirty relative paths awaiting debounce expiry, mapped to the most recent
     /// event timestamp (so bursts reset the debounce timer).
     pending: BTreeMap<PathBuf, Instant>,
-    /// Tool calls currently in flight (`(tool_call_id, tool_name)`).
-    in_flight_tools: Vec<(String, String)>,
-    /// In-flight native edit tools (`edit`/`write`/`replace`): `(id, Some(rel))`
-    /// for single-file tools, `(id, None)` for multi-file `replace`.
-    in_flight_native_edits: Vec<(String, Option<PathBuf>)>,
+    /// Tool calls currently in flight, any agent's, in start order.
+    in_flight_tools: Vec<ToolCall>,
+    /// Calls other than native edits that ended lately, with when they ended:
+    /// a write they made can reach the watcher after their end does.
+    ended_tools: Vec<(ToolCall, Instant)>,
+    /// The next [`ToolCall::seq`].
+    next_tool_seq: u64,
+    /// In-flight native edit tools (`edit`/`write`/`replace`): `(pane, id,
+    /// Some(rel))` for single-file tools, `(pane, id, None)` for multi-file
+    /// `replace`.
+    in_flight_native_edits: Vec<(PaneId, String, Option<PathBuf>)>,
     /// Total unified-diff bytes emitted so far in the current turn.
     turn_diff_bytes: usize,
 }
@@ -392,10 +420,13 @@ impl FileWatchTracker {
             unix_style_paths,
             limits,
             turn_active: false,
+            closing: false,
             baseline_truncated: false,
             baselines: HashMap::new(),
             pending: BTreeMap::new(),
             in_flight_tools: Vec::new(),
+            ended_tools: Vec::new(),
+            next_tool_seq: 0,
             in_flight_native_edits: Vec::new(),
             turn_diff_bytes: 0,
         }
@@ -409,7 +440,14 @@ impl FileWatchTracker {
         self.baselines.clear();
         self.pending.clear();
         self.in_flight_tools.clear();
+        self.ended_tools.clear();
         self.in_flight_native_edits.clear();
+        // Nothing held under the old root is left to flush, so a closing turn
+        // is over.
+        if self.closing {
+            self.closing = false;
+            self.turn_active = false;
+        }
         self.turn_diff_bytes = 0;
         self.baseline_truncated = false;
     }
@@ -427,49 +465,116 @@ impl FileWatchTracker {
     /// [`FileWatchLimits::baseline_max_bytes`]) so subsequent external edits
     /// have a baseline to diff against. Reuses unchanged snapshots from the
     /// previous turn when `(len, modified)` still matches.
+    ///
+    /// The turn is the session agent's: its own calls cannot outlive it, so any
+    /// still recorded are dropped, while a sub-agent's calls run across its
+    /// parent's turns and are kept. Changes a closing turn still holds carry
+    /// over, diffed against the baselines they were seen against.
     pub fn begin_turn(&mut self) {
+        let carried = if self.closing {
+            std::mem::take(&mut self.pending)
+        } else {
+            BTreeMap::new()
+        };
         self.turn_active = true;
+        self.closing = false;
         self.turn_diff_bytes = 0;
         self.baseline_truncated = false;
         let previous = std::mem::take(&mut self.baselines);
         self.pending.clear();
-        self.in_flight_tools.clear();
-        self.in_flight_native_edits.clear();
+        self.forget_calls(|pane| !pane.is_main());
         self.snapshot_workspace_baseline(&previous);
+        for rel in carried.keys() {
+            match previous.get(rel) {
+                Some(old) => self.baselines.insert(rel.clone(), old.clone()),
+                None => self.baselines.remove(rel),
+            };
+        }
+        self.pending = carried;
     }
 
     /// End the active turn, flushing any remaining pending watched changes
-    /// attributed to the turn.
+    /// attributed to the turn — or to a sub-agent call still running.
+    ///
+    /// While a sub-agent's multi-file `replace` runs, which pending change is
+    /// its own cannot be told yet, so the turn is left closing instead: its
+    /// changes are flushed by the call that ends the `replace` (see
+    /// [`Self::on_tool_end`]).
     pub fn end_turn(&mut self) -> Vec<WatchedFileChange> {
         if !self.turn_active {
             return Vec::new();
         }
-        self.in_flight_tools.clear();
-        self.in_flight_native_edits.clear();
-        let changes = self.flush_all(Some("turn"));
+        self.forget_calls(|pane| !pane.is_main());
+        self.closing = true;
+        self.finish_closing_turn()
+    }
+
+    /// Close a closing turn once no multi-file `replace` holds its pending
+    /// changes back, flushing them.
+    fn finish_closing_turn(&mut self) -> Vec<WatchedFileChange> {
+        if !self.closing || self.has_broad_native_edit_in_flight() {
+            return Vec::new();
+        }
+        let changes = self.flush_all();
+        self.closing = false;
         self.turn_active = false;
         self.pending.clear();
         changes
     }
 
-    /// Record a tool call starting during the active turn.
-    pub fn on_tool_start(&mut self, id: &str, name: &str, args: &str) {
-        if !self.turn_active {
-            return;
-        }
-        self.in_flight_tools
-            .push((id.to_string(), name.to_string()));
+    /// Record a tool call by the agent shown in `pane` starting at
+    /// `started_at` — when the agent did it, which can be well before this is
+    /// called for a sub-agent whose events are read in batches.
+    ///
+    /// Recorded even between turns: a sub-agent runs on while its parent is
+    /// idle, and a call that started then may still be writing once the
+    /// parent's next turn is watching.
+    pub fn on_tool_start(
+        &mut self,
+        pane: PaneId,
+        id: &str,
+        name: &str,
+        args: &str,
+        started_at: Instant,
+    ) {
+        self.in_flight_tools.push(ToolCall {
+            pane,
+            id: id.to_string(),
+            name: name.to_string(),
+            seq: self.next_tool_seq,
+            started_at,
+        });
+        self.next_tool_seq += 1;
         if is_native_edit_tool(name) {
             let rel = if name == "replace" {
                 None
             } else {
                 extract_native_tool_path(args).and_then(|p| self.normalize_rel_path(Path::new(&p)))
             };
-            self.in_flight_native_edits.push((id.to_string(), rel));
+            self.in_flight_native_edits
+                .push((pane, id.to_string(), rel));
         }
     }
 
-    /// Record a tool call finishing.
+    /// Drop every in-flight call whose pane `keep` refuses — the calls of an
+    /// agent that stopped without ending them, which would otherwise suppress
+    /// or claim changes forever. Returns what a closing turn flushes once
+    /// nothing holds it open any more.
+    pub fn forget_tool_calls_unless(
+        &mut self,
+        keep: impl Fn(PaneId) -> bool,
+    ) -> Vec<WatchedFileChange> {
+        self.forget_calls(keep);
+        self.finish_closing_turn()
+    }
+
+    fn forget_calls(&mut self, keep: impl Fn(PaneId) -> bool) {
+        self.in_flight_tools.retain(|call| keep(call.pane));
+        self.in_flight_native_edits
+            .retain(|(pane, _, _)| keep(*pane));
+    }
+
+    /// Record a tool call by the agent shown in `pane` finishing at `ended_at`.
     ///
     /// For successful `edit`/`write`/`replace` calls, refreshes the baseline on
     /// disk for every modified file and drops their pending watcher events so
@@ -478,26 +583,31 @@ impl FileWatchTracker {
     /// new post-tool baseline.
     ///
     /// For other tools (e.g. `shell`), flushes any pending non-suppressed
-    /// changes immediately attributed to that tool.
+    /// changes immediately, each put down to whichever call could have made it
+    /// (see `attribution_for`) — the ending call only for changes seen after
+    /// it started — and keeps the call for the debounce window after it ends:
+    /// a write it made whose event arrives only after its end is still put
+    /// down to it.
+    ///
+    /// Ending the last multi-file `replace` also finishes a closing turn.
     pub fn on_tool_end(
         &mut self,
+        pane: PaneId,
         id: &str,
         name: &str,
         result: &str,
         ok: bool,
+        ended_at: Instant,
     ) -> Vec<WatchedFileChange> {
-        if !self.turn_active {
-            return Vec::new();
-        }
         if is_native_edit_tool(name) {
             let recorded_rel = self
                 .in_flight_native_edits
                 .iter()
-                .position(|(tid, _)| tid == id)
-                .and_then(|idx| self.in_flight_native_edits.remove(idx).1);
-            self.remove_in_flight_tool(id);
+                .position(|(p, tid, _)| *p == pane && tid == id)
+                .and_then(|idx| self.in_flight_native_edits.remove(idx).2);
+            self.remove_in_flight_tool(pane, id);
 
-            if ok {
+            if ok && self.turn_active {
                 let mut touched: Vec<PathBuf> = Vec::new();
                 if let Some(rel) = recorded_rel {
                     touched.push(rel);
@@ -521,18 +631,32 @@ impl FileWatchTracker {
                     self.pending.remove(&rel);
                 }
             }
-            return Vec::new();
+            return self.finish_closing_turn();
         }
 
-        let changes = self.flush_all(Some(name));
-        self.remove_in_flight_tool(id);
-        changes
+        if let Some(call) = self.remove_in_flight_tool(pane, id) {
+            let now = Instant::now();
+            // An ended call can only claim a change seen within the window
+            // after it ended; one no pending or future change can be seen in
+            // time for is dropped.
+            let oldest_seen = self.pending.values().min().copied().unwrap_or(now).min(now);
+            let window = self.limits.debounce;
+            self.ended_tools
+                .retain(|(_, ended)| *ended + window >= oldest_seen);
+            self.ended_tools.push((call, ended_at));
+        }
+        // Each pending change goes to whichever call `attribution_for` picks —
+        // the ending one only for what it could have written.
+        self.flush_all()
     }
 
     /// Queue raw watched paths observed at `now`. Ignored when no turn is
-    /// active, or when a path is outside the root or under [`WALK_SKIP_DIRS`].
+    /// active or the turn is closing, or when a path is outside the root or
+    /// under [`WALK_SKIP_DIRS`].
     pub fn record_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>, now: Instant) {
-        if !self.turn_active {
+        // A closing turn only holds what it saw before the session agent's
+        // turn ended; anything later happened between turns.
+        if !self.turn_active || self.closing {
             return;
         }
         for path in paths {
@@ -570,12 +694,11 @@ impl FileWatchTracker {
             })
             .map(|(rel, _)| rel.clone())
             .collect();
-        self.evaluate_paths(due, None)
+        self.evaluate_paths(due)
     }
 
-    /// Flush all non-suppressed pending paths immediately, optionally
-    /// overriding the attribution source.
-    pub fn flush_all(&mut self, source_override: Option<&str>) -> Vec<WatchedFileChange> {
+    /// Flush all non-suppressed pending paths immediately.
+    pub fn flush_all(&mut self) -> Vec<WatchedFileChange> {
         if !self.turn_active || self.pending.is_empty() || self.has_broad_native_edit_in_flight() {
             return Vec::new();
         }
@@ -585,37 +708,58 @@ impl FileWatchTracker {
             .filter(|rel| !self.is_path_suppressed(rel))
             .cloned()
             .collect();
-        self.evaluate_paths(ready, source_override)
+        self.evaluate_paths(ready)
     }
 
-    fn remove_in_flight_tool(&mut self, id: &str) {
-        if let Some(idx) = self.in_flight_tools.iter().position(|(tid, _)| tid == id) {
-            self.in_flight_tools.remove(idx);
-        }
+    fn remove_in_flight_tool(&mut self, pane: PaneId, id: &str) -> Option<ToolCall> {
+        let idx = self
+            .in_flight_tools
+            .iter()
+            .position(|call| call.pane == pane && call.id == id)?;
+        Some(self.in_flight_tools.remove(idx))
     }
 
     fn has_broad_native_edit_in_flight(&self) -> bool {
         self.in_flight_native_edits
             .iter()
-            .any(|(_, rel)| rel.is_none())
+            .any(|(_, _, rel)| rel.is_none())
     }
 
     fn is_path_suppressed(&self, rel: &Path) -> bool {
         self.in_flight_native_edits
             .iter()
-            .any(|(_, target)| match target {
+            .any(|(_, _, target)| match target {
                 None => true,
                 Some(p) => p == rel,
             })
     }
 
-    fn active_attribution(&self) -> &str {
+    /// Who a change last seen at `seen_at`, with no call of its own to answer
+    /// for, is put down to. Only a call that had started by then can have made
+    /// it: of those, the one that started last among calls that write without
+    /// saying what (not a native edit) and were either still running or had
+    /// ended no more than the debounce window before the change was seen; else
+    /// the newest such call in flight; else the session agent's turn. Which
+    /// call wrote is not observable, so with several candidates the latest
+    /// start is a guess.
+    fn attribution_for(&self, seen_at: Instant) -> (String, PaneId) {
+        let window = self.limits.debounce;
+        let started = |call: &&ToolCall| call.started_at <= seen_at;
+        let ended = self
+            .ended_tools
+            .iter()
+            .filter(|(_, ended_at)| seen_at <= *ended_at + window)
+            .map(|(call, _)| call);
         self.in_flight_tools
             .iter()
-            .rev()
-            .find(|(_, name)| !is_native_edit_tool(name))
-            .or_else(|| self.in_flight_tools.last())
-            .map_or("turn", |(_, name)| name.as_str())
+            .filter(|call| !is_native_edit_tool(&call.name))
+            .chain(ended)
+            .filter(started)
+            .max_by_key(|call| (call.started_at, call.seq))
+            .or_else(|| self.in_flight_tools.iter().rev().find(started))
+            .map_or(("turn".to_string(), PaneId::MAIN), |call| {
+                (call.name.clone(), call.pane)
+            })
     }
 
     fn normalize_rel_path(&self, path: &Path) -> Option<PathBuf> {
@@ -638,28 +782,27 @@ impl FileWatchTracker {
         }
     }
 
-    fn evaluate_paths(
-        &mut self,
-        paths: Vec<PathBuf>,
-        source_override: Option<&str>,
-    ) -> Vec<WatchedFileChange> {
+    fn evaluate_paths(&mut self, paths: Vec<PathBuf>) -> Vec<WatchedFileChange> {
         if paths.is_empty() {
             return Vec::new();
         }
-        let source = source_override
-            .unwrap_or_else(|| self.active_attribution())
-            .to_string();
         let mut out = Vec::new();
         for rel in paths {
-            self.pending.remove(&rel);
-            if let Some(change) = self.evaluate_one(&rel, &source) {
+            let seen_at = self.pending.remove(&rel).unwrap_or_else(Instant::now);
+            let (source, pane) = self.attribution_for(seen_at);
+            if let Some(change) = self.evaluate_one(&rel, &source, pane) {
                 out.push(change);
             }
         }
         out
     }
 
-    fn evaluate_one(&mut self, rel: &Path, source: &str) -> Option<WatchedFileChange> {
+    fn evaluate_one(
+        &mut self,
+        rel: &Path,
+        source: &str,
+        pane: PaneId,
+    ) -> Option<WatchedFileChange> {
         let abs = self.root.join(rel);
         let display = hrdr_tools::display_path(rel, self.unix_style_paths);
         let current = snapshot_file(&abs, &self.canonical_root, self.limits.diff_file_max_bytes);
@@ -684,6 +827,7 @@ impl FileWatchTracker {
                     FileSnapshot::Opaque { .. } => None,
                 };
                 Some(WatchedFileChange {
+                    pane,
                     notice: format!("[{source}] deleted {display}"),
                     diff,
                 })
@@ -701,6 +845,7 @@ impl FileWatchTracker {
                     };
                     self.baselines.insert(rel.to_path_buf(), new_snap);
                     return Some(WatchedFileChange {
+                        pane,
                         notice: format!("[{source}] changed {display}{suffix}"),
                         diff: None,
                     });
@@ -724,6 +869,7 @@ impl FileWatchTracker {
                             },
                         );
                         Some(WatchedFileChange {
+                            pane,
                             notice: format!("[{source}] created {display} ({line_count} {unit})"),
                             diff,
                         })
@@ -742,6 +888,7 @@ impl FileWatchTracker {
                             },
                         );
                         Some(WatchedFileChange {
+                            pane,
                             notice: format!("[{source}] created {display} ({})", reason.label()),
                             diff: None,
                         })
@@ -775,6 +922,7 @@ impl FileWatchTracker {
                     },
                 );
                 Some(WatchedFileChange {
+                    pane,
                     notice: format!("[{source}] changed {display} (+{added} −{removed})"),
                     diff: emitted_diff,
                 })
@@ -805,6 +953,7 @@ impl FileWatchTracker {
                     },
                 );
                 Some(WatchedFileChange {
+                    pane,
                     notice: format!("[{source}] changed {display} ({})", reason.label()),
                     diff: None,
                 })
@@ -828,6 +977,7 @@ impl FileWatchTracker {
                     },
                 );
                 Some(WatchedFileChange {
+                    pane,
                     notice: format!("[{source}] changed {display} ({})", reason.label()),
                     diff: None,
                 })
@@ -851,6 +1001,7 @@ impl FileWatchTracker {
                     },
                 );
                 Some(WatchedFileChange {
+                    pane,
                     notice: format!("[{source}] changed {display}"),
                     diff: None,
                 })
@@ -1014,13 +1165,20 @@ mod tests {
 
         let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
         tracker.begin_turn();
-        tracker.on_tool_start("call-1", "shell", r#"{"command":"sed -i ..."}"#);
+        tracker.on_tool_start(
+            PaneId::MAIN,
+            "call-1",
+            "shell",
+            r#"{"command":"sed -i ..."}"#,
+            Instant::now(),
+        );
 
         std::fs::write(&file, "line1\nline2_changed\nline3\nline4\n").unwrap();
         let t0 = Instant::now();
         tracker.record_paths([file.clone()], t0);
 
-        let changes = tracker.on_tool_end("call-1", "shell", "ok", true);
+        let changes =
+            tracker.on_tool_end(PaneId::MAIN, "call-1", "shell", "ok", true, Instant::now());
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].notice, "[shell] changed src/lib.rs (+2 −1)");
         let diff = changes[0].diff.as_deref().expect("diff emitted");
@@ -1114,7 +1272,13 @@ mod tests {
         tracker.begin_turn();
 
         // Native `edit` modifies `app.rs`.
-        tracker.on_tool_start("e1", "edit", r#"{"path":"app.rs"}"#);
+        tracker.on_tool_start(
+            PaneId::MAIN,
+            "e1",
+            "edit",
+            r#"{"path":"app.rs"}"#,
+            Instant::now(),
+        );
         std::fs::write(&file, "fn b() {}\n").unwrap();
         let t0 = Instant::now();
         tracker.record_paths([file.clone()], t0);
@@ -1122,7 +1286,14 @@ mod tests {
         assert!(tracker.flush_due(t0 + WATCH_DEBOUNCE).is_empty());
         assert!(
             tracker
-                .on_tool_end("e1", "edit", "Replaced 1 occurrence in app.rs", true)
+                .on_tool_end(
+                    PaneId::MAIN,
+                    "e1",
+                    "edit",
+                    "Replaced 1 occurrence in app.rs",
+                    true,
+                    Instant::now()
+                )
                 .is_empty()
         );
         // A delayed OS watcher event arriving after `ToolEnd` is also deduped.
@@ -1131,13 +1302,26 @@ mod tests {
         assert!(tracker.flush_due(t1 + WATCH_DEBOUNCE).is_empty());
 
         // Native `replace` modifies `app.rs` (reported via `+++ b/app.rs` in result).
-        tracker.on_tool_start("r1", "replace", r#"{"pattern":"b","replace":"c"}"#);
+        tracker.on_tool_start(
+            PaneId::MAIN,
+            "r1",
+            "replace",
+            r#"{"pattern":"b","replace":"c"}"#,
+            Instant::now(),
+        );
         std::fs::write(&file, "fn c() {}\n").unwrap();
         tracker.record_paths([file.clone()], t1);
         let replace_result = "Replaced 1 occurrence across 1 file\n--- a/app.rs\n+++ b/app.rs\n@@ -1 +1 @@\n-fn b() {}\n+fn c() {}\n";
         assert!(
             tracker
-                .on_tool_end("r1", "replace", replace_result, true)
+                .on_tool_end(
+                    PaneId::MAIN,
+                    "r1",
+                    "replace",
+                    replace_result,
+                    true,
+                    Instant::now()
+                )
                 .is_empty()
         );
         let t2 = t1 + Duration::from_millis(50);
@@ -1145,10 +1329,17 @@ mod tests {
         assert!(tracker.flush_due(t2 + WATCH_DEBOUNCE).is_empty());
 
         // Later `shell` edit to the SAME file IS reported against the post-replace baseline.
-        tracker.on_tool_start("s1", "shell", r#"{"command":"sed -i 's/c/d/' app.rs"}"#);
+        tracker.on_tool_start(
+            PaneId::MAIN,
+            "s1",
+            "shell",
+            r#"{"command":"sed -i 's/c/d/' app.rs"}"#,
+            Instant::now(),
+        );
         std::fs::write(&file, "fn d() {}\n").unwrap();
         tracker.record_paths([file], t2);
-        let changes = tracker.on_tool_end("s1", "shell", "exit 0", true);
+        let changes =
+            tracker.on_tool_end(PaneId::MAIN, "s1", "shell", "exit 0", true, Instant::now());
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].notice, "[shell] changed app.rs (+1 −1)");
         let diff = changes[0].diff.as_deref().expect("shell diff");
@@ -1208,6 +1399,36 @@ mod tests {
         assert!(tracker.flush_due(t0 + WATCH_DEBOUNCE).is_empty());
     }
 
+    #[test]
+    fn a_root_change_forgets_calls_that_ended_and_a_closing_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("notes.md");
+        std::fs::write(&file, "v1\n").unwrap();
+        let sub = PaneId(7);
+
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
+        tracker.begin_turn();
+        tracker.on_tool_start(sub, "call-1", "shell", "{}", Instant::now());
+        assert!(
+            tracker
+                .on_tool_end(sub, "call-1", "shell", "", true, Instant::now())
+                .is_empty()
+        );
+        tracker.on_tool_start(sub, "call-2", "replace", "{}", Instant::now());
+        assert!(tracker.end_turn().is_empty(), "held by the running replace");
+
+        tracker.set_root(root.to_path_buf());
+        assert!(!tracker.is_turn_active(), "the closing turn is over");
+        tracker.begin_turn();
+        std::fs::write(&file, "v2\n").unwrap();
+        tracker.record_paths([file], Instant::now());
+        let changes = tracker.flush_all();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].pane, PaneId::MAIN, "the ended call is forgotten");
+        assert_eq!(changes[0].notice, "[turn] changed notes.md (+1 −1)");
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlinks_escaping_cwd_are_never_read_or_diffed() {
@@ -1258,7 +1479,13 @@ mod tests {
         // Simulate `replace` (or `edit`) returning a `unified_diff` header built
         // from the absolute path (which strips the leading `/`, producing
         // `+++ b/<abs_without_leading_slash>`).
-        tracker.on_tool_start("r-abs", "replace", r#"{"pattern":"old","replace":"new"}"#);
+        tracker.on_tool_start(
+            PaneId::MAIN,
+            "r-abs",
+            "replace",
+            r#"{"pattern":"old","replace":"new"}"#,
+            Instant::now(),
+        );
         std::fs::write(&file, "fn new() {}\n").unwrap();
         let abs_str = file.to_string_lossy().to_string();
         let diff_out = hrdr_tools::unified_diff(&abs_str, "fn old() {}\n", "fn new() {}\n");
@@ -1266,7 +1493,14 @@ mod tests {
         tracker.record_paths([file.clone()], t0);
         assert!(
             tracker
-                .on_tool_end("r-abs", "replace", &diff_out, true)
+                .on_tool_end(
+                    PaneId::MAIN,
+                    "r-abs",
+                    "replace",
+                    &diff_out,
+                    true,
+                    Instant::now()
+                )
                 .is_empty()
         );
 

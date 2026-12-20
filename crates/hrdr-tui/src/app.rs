@@ -3519,14 +3519,14 @@ impl App {
             }
         }
 
-        self.panes.sync(&self.registry);
+        self.sync_pane_records();
 
         if let Some((restored_id, view)) = fallback_target {
             self.panes.focus(restored_id);
             self.scroll_offset = view.scroll;
             self.editor.set_content(&view.draft);
             self.panes.active_pane_mut().view = view;
-            self.panes.sync(&self.registry);
+            self.sync_pane_records();
             self.clear_transcript_hits();
             crate::ui::clear_transcript_cache();
         } else if self.panes.active() != prev_active {
@@ -3549,6 +3549,45 @@ impl App {
                     })
             })
         };
+    }
+
+    /// Replay every agent's new events into its pane, and show the sub-agents'
+    /// tool calls to the file watcher, so a change one of them makes is put
+    /// down to it and shown in its pane rather than the session's.
+    ///
+    /// The session agent's own calls reach the watcher in [`Self::apply_event`],
+    /// as its turn streams them; observing them here as well would count each
+    /// twice. A sub-agent that is no longer running has no call in flight, so
+    /// any it left open (a cancelled run) are forgotten.
+    fn sync_pane_records(&mut self) {
+        let mut changes = Vec::new();
+        let file_watch = &mut self.file_watch;
+        self.panes
+            .sync_observing(&self.registry, |pane, ev, recorded_at| {
+                if !pane.is_main() {
+                    changes.extend(track_watched_tool_event(file_watch, pane, ev, recorded_at));
+                }
+            });
+        let panes = &self.panes;
+        changes.extend(self.file_watch.forget_tool_calls_unless(|pane| {
+            pane.is_main()
+                || panes
+                    .subs()
+                    .iter()
+                    .any(|p| p.id == pane && p.status == hrdr_app::PaneStatus::Running)
+        }));
+        self.emit_watched_file_changes(changes);
+    }
+
+    /// Close the file watcher's turn as the session agent's turn ends, flushing
+    /// what it still holds.
+    pub(crate) fn end_watched_turn(&mut self) {
+        // The same catch-up as `flush_due_file_watch`: a sub-agent call that
+        // started since the last sync must be known before the flush puts its
+        // writes down to the turn.
+        self.sync_panes();
+        let watched = self.file_watch.end_turn();
+        self.emit_watched_file_changes(watched);
     }
 
     /// Send `input` to the sub-agent whose pane is on screen.
@@ -4248,8 +4287,7 @@ impl App {
         self.park_intent
             .store(hrdr_tools::ParkIntent::Kill.as_u8(), Ordering::Release);
         self.abort_in_flight_turn();
-        let watched = self.file_watch.end_turn();
-        self.emit_watched_file_changes(watched);
+        self.end_watched_turn();
         // If the user typed while the turn was running, those messages are still
         // in the steering queue. They are neither dropped nor sent: they go back
         // into the composer, where the user can edit, resend or clear them.
@@ -4366,8 +4404,7 @@ impl App {
             .store(hrdr_tools::ParkIntent::Park.as_u8(), Ordering::Release);
         self.flush_in_flight = true;
         self.abort_in_flight_turn();
-        let watched = self.file_watch.end_turn();
-        self.emit_watched_file_changes(watched);
+        self.end_watched_turn();
         // Await the aborted turn before anything else. Its batch guard's `Drop`
         // is what takes the live calls out of the abort, and the next turn's
         // `run` stores `Kill` again at its start — a relaunch that raced the
@@ -5070,8 +5107,7 @@ impl App {
                 }
                 // Flush any remaining debounced watched-file changes before
                 // closing the turn and appending its stats footer.
-                let watched = self.file_watch.end_turn();
-                self.emit_watched_file_changes(watched);
+                self.end_watched_turn();
                 // Append the final stats for the turn (before stats are reset by
                 // any queued turn that spawns next).
                 if let Some(stats) = self.turn_stats() {
@@ -5498,21 +5534,19 @@ impl App {
         // (`AgentRegistry::start_turn`), for every agent alike. Nothing is folded
         // here; this wake-up only brings the panes up to date with that record.
         self.sync_panes();
-        match &ev {
-            AgentEvent::ToolStart { id, name, args } => {
-                self.file_watch.on_tool_start(id, name, args);
-            }
-            AgentEvent::ToolEnd {
-                id,
-                name,
-                result,
-                ok,
-            } => {
-                let changes = self.file_watch.on_tool_end(id, name, result, *ok);
-                self.emit_watched_file_changes(changes);
-            }
-            _ => {}
-        }
+        // The event reaches here on its own, without the stamp its record
+        // holds, so it is stamped now. The turn sends each event as it
+        // happens, so now trails it only by the channel: a `ToolStart` is
+        // queued before its call writes anything and still reaches the watcher
+        // before the events of its own writes. The skew can only make the call
+        // look a little younger beside a sub-agent's.
+        let changes = track_watched_tool_event(
+            &mut self.file_watch,
+            hrdr_app::PaneId::MAIN,
+            &ev,
+            Instant::now(),
+        );
+        self.emit_watched_file_changes(changes);
     }
 
     /// Next instant when a debounced watched-file change is due to flush.
@@ -5523,19 +5557,57 @@ impl App {
     /// Flush any debounced watched-file changes whose quiet window has elapsed
     /// by `now`. Returns `true` if at least one transcript entry was appended.
     pub(crate) fn flush_due_file_watch(&mut self, now: Instant) -> bool {
+        // A sub-agent's calls reach the watcher only when the panes sync, which
+        // may not have happened since it started writing: catch up first, or
+        // its edit is flushed as nobody's and lands in the main pane.
+        if self
+            .file_watch
+            .next_flush_deadline()
+            .is_some_and(|due| due <= now)
+        {
+            self.sync_panes();
+        }
         let changes = self.file_watch.flush_due(now);
         let emitted = !changes.is_empty();
         self.emit_watched_file_changes(changes);
         emitted
     }
 
+    /// Show each change in its agent's pane. A change whose sub-agent has been
+    /// released since is dropped: no pane is left that it belongs to.
     fn emit_watched_file_changes(&mut self, changes: Vec<hrdr_app::WatchedFileChange>) {
         for change in changes {
-            self.push_entry(Entry::system(change.notice));
-            if let Some(diff) = change.diff {
-                self.push_entry(Entry::diff(diff));
+            let entries =
+                std::iter::once(Entry::system(change.notice)).chain(change.diff.map(Entry::diff));
+            if change.pane.is_main() {
+                entries.for_each(|e| self.push_entry(e));
+            } else if let Some(pane) = self.panes.pane_mut(change.pane) {
+                entries.for_each(|e| pane.append_transcript(e));
             }
         }
+    }
+}
+
+/// Show one of `pane`'s agent's tool events, which it emitted at `at`, to the
+/// file watcher, returning the changes the event settles.
+fn track_watched_tool_event(
+    file_watch: &mut hrdr_app::FileWatchTracker,
+    pane: hrdr_app::PaneId,
+    ev: &AgentEvent,
+    at: Instant,
+) -> Vec<hrdr_app::WatchedFileChange> {
+    match ev {
+        AgentEvent::ToolStart { id, name, args } => {
+            file_watch.on_tool_start(pane, id, name, args, at);
+            Vec::new()
+        }
+        AgentEvent::ToolEnd {
+            id,
+            name,
+            result,
+            ok,
+        } => file_watch.on_tool_end(pane, id, name, result, *ok, at),
+        _ => Vec::new(),
     }
 }
 

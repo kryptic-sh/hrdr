@@ -59,6 +59,9 @@ pub(crate) fn pending_display(envelope: &Envelope) -> String {
 #[derive(Default)]
 pub struct Events {
     events: std::collections::VecDeque<crate::AgentEvent>,
+    /// When each of `events` was recorded, index for index: the moment the
+    /// agent did it, which a reader that catches up later cannot know.
+    recorded_at: std::collections::VecDeque<std::time::Instant>,
     /// Absolute index of `events[0]` — cursors are absolute, so compaction is
     /// invisible to a reader.
     base: usize,
@@ -84,6 +87,7 @@ impl Events {
             _ => {}
         }
         self.events.push_back(ev);
+        self.recorded_at.push_back(std::time::Instant::now());
     }
 
     /// The tool calls still running, in start order. A round can put several in
@@ -104,8 +108,23 @@ impl Events {
     /// cursor behind what has been compacted away yields what is still held —
     /// never a panic, and never a replay of something already folded in.
     pub fn since(&self, from: usize) -> (Vec<crate::AgentEvent>, usize) {
+        let (timed, next) = self.since_timed(from);
+        (timed.into_iter().map(|(ev, _)| ev).collect(), next)
+    }
+
+    /// [`Self::since`], each event with when it was recorded.
+    pub fn since_timed(
+        &self,
+        from: usize,
+    ) -> (Vec<(crate::AgentEvent, std::time::Instant)>, usize) {
         let start = from.saturating_sub(self.base).min(self.events.len());
-        let tail = self.events.iter().skip(start).cloned().collect();
+        let tail = self
+            .events
+            .iter()
+            .zip(self.recorded_at.iter())
+            .skip(start)
+            .map(|(ev, at)| (ev.clone(), *at))
+            .collect();
         (tail, self.base + self.events.len())
     }
 
@@ -113,6 +132,7 @@ impl Events {
     pub fn compact(&mut self, upto: usize) {
         let drop = upto.saturating_sub(self.base).min(self.events.len());
         self.events.drain(..drop);
+        self.recorded_at.drain(..drop);
         self.base += drop;
     }
 
@@ -1719,13 +1739,23 @@ impl AgentRegistry {
     /// pane opened long after the agent started still shows the whole run — and one
     /// that was never opened costs nothing to keep up to date.
     pub fn events_since(&self, key: u64, from: usize) -> Option<(Vec<crate::AgentEvent>, usize)> {
+        let (timed, next) = self.timed_events_since(key, from)?;
+        Some((timed.into_iter().map(|(ev, _)| ev).collect(), next))
+    }
+
+    /// [`Self::events_since`], each event with when the agent recorded it.
+    pub fn timed_events_since(
+        &self,
+        key: u64,
+        from: usize,
+    ) -> Option<(Vec<(crate::AgentEvent, std::time::Instant)>, usize)> {
         self.with(|v| {
             let e = v.iter().find(|e| e.key == key)?;
             let log = e
                 .events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Some(log.since(from))
+            Some(log.since_timed(from))
         })
     }
 

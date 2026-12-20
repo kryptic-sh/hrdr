@@ -447,12 +447,11 @@ small.
    tool calls do not render in the hub PWA; duplicate historical events after a
    hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
    missing backfill on connect is fixed by the durable store in tier 2.)
-3. Sub-agent file-change notices/diffs appear in the parent's main transcript.
-4. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
+3. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
    notifying the agent on exit.
-5. Session cost is not in durable transcript metadata.
-6. A run lingering at process exit is never stamped `finished_at`.
-7. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+4. Session cost is not in durable transcript metadata.
+5. A run lingering at process exit is never stamped `finished_at`.
+6. Smaller defects: a multi-line ANSI string sequence leaks its continuation
    lines; the status-line timeout kills the shell it started but not what that
    shell started; models keep sending `timeout_secs` below the default (reject
    unknown argument keys).
@@ -983,19 +982,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   (`busy_generic`). The owner's direction, the current-tree findings, the
   scenarios and the ordering rules are in [plan 27](plan/27-input-queue.md).
 
-- **Sub-agent file-change notices/diffs appear in the parent's main
-  transcript.** Observed 2026-12-18 (not yet fixed or root-caused): while a
-  sub-agent edits files, the change entries show in the parent main pane
-  transcript as well as the sub-agent's; they belong only in the sub-agent's
-  pane transcript. Relevant path to check: main `App::apply_event` drives
-  `FileWatchTracker::on_tool_start`/`on_tool_end` and
-  `emit_watched_file_changes` pushes `Entry::system` / `Entry::diff` into the
-  active (main) transcript, while sub-agent runs record their `AgentEvent`s on
-  their own `live_key` in `delegation.rs`. The file watcher is shared per cwd,
-  so a background sub-agent's edits can also be picked up by the main watcher's
-  flush; attribution/emission needs to be per pane (or restricted to the agent
-  whose tool call made the change).
-
 - **Clickable-target hover should be a background change, only on clickable
   elements, with a clickable scrollbar.** Requested 2026-12-18: `draw_hover` →
   `paint_hover` in `crates/hrdr-tui/src/ui.rs` currently adds
@@ -1489,6 +1475,23 @@ What the redesign taught is in
   with the child suite green. Likely a dropped `TempDir` whose `data/` a
   background writer re-created. Fix: route that test's dir through
   `defer_tempdir`, or stop the writer before the drop.
+- **Overlapping agents' calls: a watched change goes to the call that started
+  last.** `FileWatchTracker::attribution_for` cannot observe which running call
+  wrote a file, so it credits the change to the latest-started candidate (a call
+  still running, or one that ended within the debounce window). A long
+  main-agent `shell` whose writes land while a sub-agent's shorter call runs is
+  therefore shown in the sub-agent's pane, and an editor save during a sub-agent
+  call goes there too. Telling them apart needs per-process write attribution
+  (which process wrote the file), which the file watcher does not provide; the
+  decision is whether that is worth pursuing or the guess stays.
+- **A sub-agent pane's watched-file notices and diffs are lost on resume.**
+  `App::emit_watched_file_changes` appends a sub-agent's `WatchedFileChange`
+  (notice and diff) straight to its pane with `Pane::append_transcript`, but a
+  sub-agent's saved record is its event log (`AgentRegistry::record`, written
+  through `transcript_log.rs`), so those entries are not in it and a resumed
+  session does not show them. Fix: record the notice on the agent's entry as
+  `AgentEvent::Notice`; the diff needs a new `AgentEvent` variant plus a
+  `transcript_log.rs` record type for it.
 - **hrdr sets no Windows ACL on any file it writes.** **[Deferred — question for
   the owner; see the index at the top]** The guarantee left on Windows is the
   containing per-user directory's inherited default, stated once on
