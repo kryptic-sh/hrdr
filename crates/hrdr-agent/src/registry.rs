@@ -75,6 +75,14 @@ pub struct Events {
     /// dropped. This index survives that, which is what lets a crashed turn
     /// close the calls it left open (see [`AgentRegistry::open_tool_ends`]).
     open_tools: Vec<(String, String)>,
+    /// `ToolEnd`s of calls an interrupted turn moved out of itself, held back
+    /// because a later call with the same id is in flight (a server that numbers
+    /// its calls per response reuses `call_0`). The transcript closes the
+    /// newest open block with an id, so written now the end would settle that
+    /// later call's block; it is written right after that call's own `ToolEnd`,
+    /// when the parked block is the open one again. See
+    /// [`AgentRegistry::record_parked_tool_end`].
+    held_parked_ends: Vec<crate::AgentEvent>,
 }
 
 impl Events {
@@ -95,6 +103,49 @@ impl Events {
     /// is a list, not a single call.
     pub fn open_tools(&self) -> &[(String, String)] {
         &self.open_tools
+    }
+
+    /// Append `events` in order, each `ToolEnd` followed by the parked ends held
+    /// for its id ([`Self::held_parked_ends`]): once a call reusing a parked
+    /// call's id has ended, the parked block is the open one with that id again,
+    /// so its end can only reach it. Returns everything appended, in order — what
+    /// the durable transcript has to write.
+    pub(crate) fn push_releasing(
+        &mut self,
+        events: Vec<crate::AgentEvent>,
+    ) -> Vec<crate::AgentEvent> {
+        let mut written = Vec::with_capacity(events.len());
+        for ev in events {
+            let released: Vec<crate::AgentEvent> = match &ev {
+                crate::AgentEvent::ToolEnd { id, .. } if !self.held_parked_ends.is_empty() => {
+                    let (released, held) = std::mem::take(&mut self.held_parked_ends)
+                        .into_iter()
+                        .partition(
+                            |h| matches!(h, crate::AgentEvent::ToolEnd { id: h, .. } if h == id),
+                        );
+                    self.held_parked_ends = held;
+                    released
+                }
+                _ => Vec::new(),
+            };
+            self.push(ev.clone());
+            written.push(ev);
+            for r in released {
+                self.push(r.clone());
+                written.push(r);
+            }
+        }
+        written
+    }
+
+    /// Take the newest in-flight call `id` out of [`Self::open_tools`]: an
+    /// interrupted turn moved it out of itself (parked or waited out), so it is
+    /// no longer this agent's call in flight, and a later call reusing the id
+    /// is told apart from it.
+    pub(crate) fn detach_open_tool(&mut self, id: &str) {
+        if let Some(i) = self.open_tools.iter().rposition(|(i, _)| i == id) {
+            self.open_tools.remove(i);
+        }
     }
 
     /// Forget what was in flight — a fresh turn is starting on this agent, and
@@ -386,11 +437,13 @@ pub struct AgentEntry {
     /// that attaches late still sees the whole run.
     pub events: EventLog,
     /// Whether the model's thinking stream is open — the last recorded event
-    /// was a `Reasoning` delta. A notice arriving while it is open is deferred
-    /// (see [`AgentEntry::pending_notices`]) so the thinking block is never
-    /// split into two running halves.
+    /// was a `Reasoning` delta. A notice (or another aside, such as a parked
+    /// call's `ToolEnd`) arriving while it is open is deferred (see
+    /// [`AgentEntry::pending_notices`]) so the thinking block is never split
+    /// into two running halves.
     pub reasoning_open: bool,
-    /// Notices that arrived while the thinking stream was open, in order.
+    /// Notices and other asides that arrived while the thinking stream was
+    /// open, in order.
     /// Written to the event log and the durable transcript together, just
     /// before whatever event closes the stream, so the record reads
     /// `[reasoning][notice][closing]` and the fold shows one complete thought
@@ -652,6 +705,27 @@ fn record_event_on_entry(
 ) -> Option<(TranscriptWriter, Vec<crate::AgentEvent>)> {
     e.usage.record_event(ev);
     e.turn.record(ev);
+    let aside = matches!(
+        ev,
+        crate::AgentEvent::Notice(_) | crate::AgentEvent::PeerRelayed { .. }
+    );
+    log_event_on_entry(e, ev, aside)
+}
+
+/// Append `ev` to the entry's event log (and hand back what the durable
+/// transcript still has to write), without touching its usage or turn clock.
+///
+/// An `aside` is an event that does not belong to the model's stream — a
+/// notice, or a tool call that finished after its turn was interrupted — so
+/// landing mid-thought must not split the thinking block: it is held and
+/// written when the stream ends, just before whatever closes it, so the record
+/// reads `[reasoning][aside][closing]` and the fold shows one complete thought
+/// with the aside below it.
+fn log_event_on_entry(
+    e: &mut AgentEntry,
+    ev: &crate::AgentEvent,
+    aside: bool,
+) -> Option<(TranscriptWriter, Vec<crate::AgentEvent>)> {
     let mut to_write: Vec<crate::AgentEvent> = Vec::new();
     match ev {
         // A reasoning delta opens — or continues — the model's thinking stream.
@@ -659,13 +733,7 @@ fn record_event_on_entry(
             e.reasoning_open = true;
             to_write.push(ev.clone());
         }
-        // A notice landing mid-thought must not split the thinking block: hold
-        // it and write it when the stream ends, just before whatever closes it,
-        // so the record reads `[reasoning][notice][closing]` and the fold shows
-        // one complete thought with the notice below it.
-        crate::AgentEvent::Notice(_) | crate::AgentEvent::PeerRelayed { .. }
-            if e.reasoning_open =>
-        {
+        _ if aside && e.reasoning_open => {
             e.pending_notices.push(ev.clone());
         }
         _ => {
@@ -678,15 +746,32 @@ fn record_event_on_entry(
             to_write.push(ev.clone());
         }
     }
-    let mut log = e
+    let to_write = e
         .events
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for w in &to_write {
-        log.push(w.clone());
-    }
-    drop(log);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push_releasing(to_write);
     e.transcript.clone().map(|t| (t, to_write))
+}
+
+/// Close the entry's thinking stream where nothing else will — its turn
+/// ended, or its log is being re-pointed — and write the asides held behind it
+/// (a notice, a parked call's end) to the event log and the durable
+/// transcript, so they are neither lost nor left to hold the next aside too.
+fn close_reasoning_stream(e: &mut AgentEntry) {
+    if !e.reasoning_open && e.pending_notices.is_empty() {
+        return;
+    }
+    e.reasoning_open = false;
+    let held = std::mem::take(&mut e.pending_notices);
+    let written = e
+        .events
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push_releasing(held);
+    if let Some(ts) = &e.transcript {
+        flush_transcript_events(ts, &written);
+    }
 }
 
 fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[crate::AgentEvent]) {
@@ -1326,6 +1411,84 @@ impl AgentRegistry {
             .store(cost_partial, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Record the `ToolEnd` of a call an interrupted turn moved out of itself
+    /// (parked in the background, or waited out) against agent `key`, once the
+    /// call finishes.
+    ///
+    /// The turn that started the call is gone, so this is not one of a turn's
+    /// events: it skips the usage counters and the turn clock — a turn running
+    /// now would otherwise count a tool it never started as returned and
+    /// restart its clock while its own tool is still running — and it is held
+    /// like a notice while the model is mid-thought, so it never splits the
+    /// thinking block. It still reaches the event log every frontend replays and
+    /// the durable transcript, so the call's block shows what it returned, live
+    /// and after a resume.
+    ///
+    /// When a later call with the same id is in flight, the end is held until
+    /// that call's own `ToolEnd` is written (see `Events::held_parked_ends`), so
+    /// it cannot settle the wrong block. Every call gets one: a call killed by
+    /// an interrupt is ended by [`Self::end_open_tools`]. Held ends live only in
+    /// memory — `docs/sessions.md` says what a resume shows for them.
+    pub(crate) fn record_parked_tool_end(&self, key: u64, ev: &crate::AgentEvent) {
+        let out = self.with(|v| {
+            let e = v.iter_mut().find(|e| e.key == key)?;
+            if let crate::AgentEvent::ToolEnd { id, .. } = ev {
+                let mut log = e
+                    .events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if log.open_tools().iter().any(|(i, _)| i == id) {
+                    log.held_parked_ends.push(ev.clone());
+                    return None;
+                }
+            }
+            log_event_on_entry(e, ev, true)
+        });
+        if let Some((ts, to_write)) = out {
+            flush_transcript_events(&ts, &to_write);
+        }
+    }
+
+    /// End every call agent `key`'s interrupted turn left in flight, with a
+    /// failed `ToolEnd` saying it never returned (`reason`), and return those
+    /// events so a frontend can pass them on.
+    ///
+    /// A call the interrupt moved out of the turn is not among them: it left
+    /// the open-tools index when it was parked or waited out
+    /// (`AgentRegistry::detach_open_tool`) and is ended by its own result. What
+    /// is left was killed, and recording its end is what settles its block
+    /// durably in the jsonl and releases a parked end held behind its id.
+    ///
+    /// Logged without touching the turn clock, like a parked end: the turn is
+    /// over, and a `ToolEnd` counted against it would start its clock again.
+    pub fn end_open_tools(&self, key: u64, reason: &str) -> Vec<crate::AgentEvent> {
+        let ends = self.open_tool_ends(key, reason);
+        for ev in &ends {
+            let out = self.with(|v| {
+                v.iter_mut()
+                    .find(|e| e.key == key)
+                    .and_then(|e| log_event_on_entry(e, ev, false))
+            });
+            if let Some((ts, to_write)) = out {
+                flush_transcript_events(&ts, &to_write);
+            }
+        }
+        ends
+    }
+
+    /// Mark call `id` of agent `key` as moved out of its turn (parked or waited
+    /// out): it is no longer in flight there, so a later call reusing the id is
+    /// told apart from it when its end is recorded
+    /// ([`Self::record_parked_tool_end`]).
+    pub(crate) fn detach_open_tool(&self, key: u64, id: &str) {
+        self.update(key, |e| {
+            e.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .detach_open_tool(id);
+        });
+    }
+
     /// The session's shared spend counters, for the session's agent to account
     /// every call against — its own and, through the handles it passes on, each
     /// sub-agent's. See the `cost_total` field.
@@ -1428,8 +1591,21 @@ impl AgentRegistry {
     /// [`Self::attach_transcript`] opens a different session's file. A session
     /// switch (`/new`, `/resume`) uses this: without it, the new session's events
     /// would append onto the one we just left.
+    ///
+    /// The log is being re-pointed at another conversation, so nothing held
+    /// for the old one may be released into the next: asides waiting on an
+    /// open thought are written to the old one now, as the end of that thought,
+    /// and parked ends waiting on a reused id are dropped.
     pub fn detach_transcript(&self, key: u64) {
-        self.update(key, |e| e.transcript = None);
+        self.update(key, |e| {
+            close_reasoning_stream(e);
+            e.transcript = None;
+            e.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .held_parked_ends
+                .clear();
+        });
     }
 
     /// A turn is starting on agent `key`: start its clock.
@@ -1464,6 +1640,9 @@ impl AgentRegistry {
         self.update(key, |e| {
             e.running = false;
             e.turn.end();
+            // An interrupted turn can stop mid-thought, with nothing left to
+            // close the stream.
+            close_reasoning_stream(e);
             // The turn's last delta may still be buffered in the transcript
             // writer, and the next event on this agent could be minutes away (or
             // never). An idle agent's on-disk record must be its whole record:
@@ -4160,6 +4339,325 @@ mod tests {
         assert!(
             matches!(&from_jsonl[1].kind, crate::EntryKind::System(s) if s == "mid-thought warning"),
             "the notice's record lands after the thought in the jsonl: {from_jsonl:?}"
+        );
+    }
+
+    /// A parked call's `ToolEnd` lands while another turn may be running: it is
+    /// not that turn's event, so it must not count as that turn's tool
+    /// returning (which would restart the turn clock while its own tool still
+    /// runs), and, landing mid-thought, it waits for the stream to close like a
+    /// notice instead of splitting the thinking block.
+    #[test]
+    fn a_parked_call_s_tool_end_leaves_the_running_turn_alone() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.record(
+            1,
+            &crate::AgentEvent::ToolStart {
+                id: "call_now".into(),
+                name: "shell".into(),
+                args: "{}".into(),
+            },
+        );
+        live.record(1, &crate::AgentEvent::Reasoning("thinking".into()));
+        let tools_running = || live.with(|v| v[0].turn.tools_running);
+        assert_eq!(tools_running(), 1, "this turn's own tool is running");
+
+        live.record_parked_tool_end(
+            1,
+            &crate::AgentEvent::ToolEnd {
+                id: "call_parked".into(),
+                name: "shell".into(),
+                result: "parked-output".into(),
+                ok: true,
+            },
+        );
+        assert_eq!(
+            tools_running(),
+            1,
+            "the parked call's end is not this turn's tool returning"
+        );
+        live.record(1, &crate::AgentEvent::Reasoning(" harder".into()));
+        live.record(1, &crate::AgentEvent::Text("reply".into()));
+
+        let (events, _) = live.events_since(1, 0).expect("recorded");
+        let kinds: Vec<&str> = events
+            .iter()
+            .map(|e| match e {
+                crate::AgentEvent::ToolStart { .. } => "S",
+                crate::AgentEvent::Reasoning(_) => "R",
+                crate::AgentEvent::ToolEnd { id, .. } if id == "call_parked" => "E",
+                crate::AgentEvent::Text(_) => "T",
+                _ => "?",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["S", "R", "R", "E", "T"],
+            "the end is logged after the whole thought, ahead of the closing event"
+        );
+    }
+
+    /// A turn interrupted mid-thought has nothing left to close its stream, so
+    /// `end_turn` closes it: a parked call's end recorded afterwards is logged
+    /// and reaches the jsonl at once, rather than held behind a thought that
+    /// will never end.
+    #[test]
+    fn ending_a_turn_mid_thought_lets_a_parked_end_through() {
+        use crate::transcript_log;
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Arc::new(Mutex::new(
+            transcript_log::TranscriptLog::create(dir.path(), "000-x").unwrap(),
+        ));
+        let path = writer.lock().unwrap().path().to_path_buf();
+        live.update(1, |e| e.transcript = Some(writer.clone()));
+
+        live.record(1, &crate::AgentEvent::Reasoning("thinking".into()));
+        live.end_turn(1);
+        live.record_parked_tool_end(
+            1,
+            &crate::AgentEvent::ToolEnd {
+                id: "call_parked".into(),
+                name: "shell".into(),
+                result: "parked-output".into(),
+                ok: true,
+            },
+        );
+
+        let (events, _) = live.events_since(1, 0).expect("recorded");
+        assert!(
+            matches!(events.last(), Some(crate::AgentEvent::ToolEnd { id, .. }) if id == "call_parked"),
+            "the parked end is logged: {events:?}"
+        );
+        let jsonl = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            jsonl.contains("parked-output"),
+            "and written to the jsonl: {jsonl}"
+        );
+    }
+
+    /// A server that numbers its calls per response reuses `call_0`. A parked
+    /// call's end that lands while a later `call_0` runs is held until that
+    /// call ends, so each block settles with its own result.
+    #[test]
+    fn a_parked_end_waits_for_a_later_call_reusing_its_id() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        let start = || crate::AgentEvent::ToolStart {
+            id: "call_0".into(),
+            name: "shell".into(),
+            args: "{}".into(),
+        };
+        let end = |result: &str| crate::AgentEvent::ToolEnd {
+            id: "call_0".into(),
+            name: "shell".into(),
+            result: result.into(),
+            ok: true,
+        };
+        // The interrupted turn's call, moved out of it.
+        live.record(1, &start());
+        live.detach_open_tool(1, "call_0");
+        // The next turn's call reuses the id, and is running when the parked
+        // one finishes.
+        live.record(1, &start());
+        live.record_parked_tool_end(1, &end("parked"));
+        live.record(1, &end("later"));
+
+        let (events, _) = live.events_since(1, 0).expect("recorded");
+        let mut t: Vec<crate::Entry> = Vec::new();
+        for ev in &events {
+            crate::apply_event(&mut t, ev);
+        }
+        let results: Vec<&str> = t
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Tool {
+                    result, done: true, ..
+                } => Some(result.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            results,
+            ["parked", "later"],
+            "each block settled with its own call's result"
+        );
+    }
+
+    /// The call reusing a parked call's id can itself be parked, so its end is
+    /// an aside too. The held end follows it wherever it is written, and each
+    /// block still settles with its own call's result.
+    #[test]
+    fn a_held_parked_end_follows_a_parked_call_reusing_its_id() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        let start = || crate::AgentEvent::ToolStart {
+            id: "call_0".into(),
+            name: "shell".into(),
+            args: "{}".into(),
+        };
+        let end = |result: &str| crate::AgentEvent::ToolEnd {
+            id: "call_0".into(),
+            name: "shell".into(),
+            result: result.into(),
+            ok: true,
+        };
+        live.record(1, &start());
+        live.detach_open_tool(1, "call_0");
+        live.record(1, &start());
+        live.record_parked_tool_end(1, &end("parked-1"));
+        live.detach_open_tool(1, "call_0");
+        // Mid-thought, so the second end is itself held behind the stream and
+        // the release happens where that flush writes it.
+        live.record(1, &crate::AgentEvent::Reasoning("thinking".into()));
+        live.record_parked_tool_end(1, &end("parked-2"));
+        live.record(1, &crate::AgentEvent::Text("reply".into()));
+
+        let (events, _) = live.events_since(1, 0).expect("recorded");
+        let mut t: Vec<crate::Entry> = Vec::new();
+        for ev in &events {
+            crate::apply_event(&mut t, ev);
+        }
+        let results: Vec<&str> = t
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Tool {
+                    result, done: true, ..
+                } => Some(result.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            results,
+            ["parked-1", "parked-2"],
+            "each block settled with its own call's result"
+        );
+    }
+
+    /// The calls an interrupt killed are ended for good: logged as failed, so
+    /// their blocks settle and a parked end held behind a reused id is let
+    /// through — and the ended turn's clock is not started again.
+    #[test]
+    fn ending_the_open_tools_settles_the_killed_calls_and_releases_held_ends() {
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        let start = || crate::AgentEvent::ToolStart {
+            id: "call_0".into(),
+            name: "shell".into(),
+            args: "{}".into(),
+        };
+        live.record(1, &start());
+        live.detach_open_tool(1, "call_0");
+        live.begin_turn(1);
+        live.record(1, &start());
+        live.record_parked_tool_end(
+            1,
+            &crate::AgentEvent::ToolEnd {
+                id: "call_0".into(),
+                name: "shell".into(),
+                result: "parked".into(),
+                ok: true,
+            },
+        );
+        live.end_turn(1);
+
+        let ends = live.end_open_tools(1, "interrupted");
+        assert_eq!(ends.len(), 1, "the killed call is ended: {ends:?}");
+        assert!(
+            !live.with(|v| v[0].turn.inferring()),
+            "the ended turn's clock stays stopped"
+        );
+        let (events, _) = live.events_since(1, 0).expect("recorded");
+        let mut t: Vec<crate::Entry> = Vec::new();
+        for ev in &events {
+            crate::apply_event(&mut t, ev);
+        }
+        let blocks: Vec<(bool, &str)> = t
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Tool {
+                    result,
+                    ok,
+                    done: true,
+                    ..
+                } => Some((*ok, result.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blocks.len(), 2, "both blocks settled: {t:?}");
+        assert_eq!(blocks[0], (true, "parked"), "the parked call's own result");
+        assert!(
+            !blocks[1].0 && blocks[1].1.contains("interrupted"),
+            "the killed call failed: {:?}",
+            blocks[1]
+        );
+    }
+
+    /// Re-pointing the log at another conversation releases nothing held for
+    /// the old one into the next: a notice behind an open thought is written to
+    /// the old one (log and jsonl) before the switch, and a parked end held on
+    /// a reused id is dropped.
+    #[test]
+    fn detaching_the_transcript_settles_what_was_held_for_the_old_session() {
+        use crate::transcript_log;
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Arc::new(Mutex::new(
+            transcript_log::TranscriptLog::create(dir.path(), "000-x").unwrap(),
+        ));
+        let path = writer.lock().unwrap().path().to_path_buf();
+        live.update(1, |e| e.transcript = Some(writer.clone()));
+        live.record(
+            1,
+            &crate::AgentEvent::ToolStart {
+                id: "call_0".into(),
+                name: "shell".into(),
+                args: "{}".into(),
+            },
+        );
+        live.record_parked_tool_end(
+            1,
+            &crate::AgentEvent::ToolEnd {
+                id: "call_0".into(),
+                name: "shell".into(),
+                result: "held".into(),
+                ok: true,
+            },
+        );
+        live.record(1, &crate::AgentEvent::Reasoning("thinking".into()));
+        live.record(1, &crate::AgentEvent::Notice("held notice".into()));
+
+        live.detach_transcript(1);
+        let (before_switch, _) = live.events_since(1, 0).expect("recorded");
+        live.record(
+            1,
+            &crate::AgentEvent::ToolEnd {
+                id: "call_0".into(),
+                name: "shell".into(),
+                result: "next".into(),
+                ok: true,
+            },
+        );
+
+        let (events, _) = live.events_since(1, 0).expect("recorded");
+        assert!(
+            !events.iter().any(|e| matches!(e,
+                crate::AgentEvent::ToolEnd { result, .. } if result == "held")),
+            "the held parked end was dropped: {events:?}"
+        );
+        assert!(
+            before_switch
+                .iter()
+                .any(|e| matches!(e, crate::AgentEvent::Notice(n) if n == "held notice")),
+            "the held notice was logged before the switch: {before_switch:?}"
+        );
+        let jsonl = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            jsonl.contains("held notice"),
+            "and written to the old session's jsonl: {jsonl}"
         );
     }
 

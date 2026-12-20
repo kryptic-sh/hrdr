@@ -12711,6 +12711,291 @@ async fn ctrl_enter_flushes_every_queued_message_into_a_turn_started_at_once() {
     );
 }
 
+/// The block of the call a flush's turn left running, read off the main
+/// transcript: `(done, ok, result)`.
+fn tool_block(h: &Harness, call_id: &str) -> (bool, bool, String) {
+    h.app
+        .transcript()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntryKind::Tool {
+                id,
+                done,
+                ok,
+                result,
+                ..
+            } if id == call_id => Some((*done, *ok, result.clone())),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no tool block `{call_id}`"))
+}
+
+/// Bring the panes up to date — what every frame does — until the block of
+/// `call_id` is settled, and return it as [`tool_block`] reads it.
+async fn await_tool_block_settled(h: &mut Harness, call_id: &str) -> (bool, bool, String) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            h.app.sync_panes();
+            let block = tool_block(h, call_id);
+            if block.0 {
+                break block;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the parked call's block settled within 20s")
+}
+
+/// A flush parks the running `shell` call rather than stopping it, and its
+/// block says so: it stays running, not failed, while the call works in the
+/// background, and it settles with what the call printed once it exits. That
+/// result is in the session's jsonl, so a resume shows it too.
+#[tokio::test]
+async fn a_parked_call_keeps_its_block_running_and_settles_it_with_its_result() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: r#"{"command":"sleep 3; echo parked-output"}"#.to_string(),
+        },
+        MockReply::Text("after the flush".to_string()),
+    ])
+    .await;
+
+    h.type_str("run the sleep");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("shell").await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    h.type_str("queued");
+    h.ctrl_enter().await;
+
+    let (done, _, result) = tool_block(&h, "call_0");
+    assert!(
+        !done,
+        "the parked call is still running, so its block is too: {result:?}"
+    );
+
+    h.pump().await;
+    let (_, ok, result) = await_tool_block_settled(&mut h, "call_0").await;
+    assert!(ok, "the command succeeded: {result}");
+    assert!(
+        result.contains("parked-output"),
+        "the block carries what the call printed: {result}"
+    );
+
+    h.app.autosave();
+    h.save_drain().await;
+    let id = h.app.state().id.clone().expect("the session was saved");
+    let loaded =
+        hrdr_app::Session::load(&h.app.current_cwd(), &id, true).expect("session file written");
+    assert!(
+        loaded.state.transcript.iter().any(|e| matches!(
+            &e.kind,
+            EntryKind::Tool { id, done: true, ok: true, result, .. }
+                if id == "call_0" && result.contains("parked-output")
+        )),
+        "the jsonl holds the parked call's end: {:?}",
+        loaded.state.transcript
+    );
+}
+
+/// A parked call cancelled while it runs (`task_cancel`, the background panel)
+/// settles its block as failed, saying so, rather than leaving it running.
+#[tokio::test]
+async fn a_cancelled_parked_call_settles_its_block_as_cancelled() {
+    if no_user_shell() {
+        return;
+    }
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: r#"{"command":"sleep 30"}"#.to_string(),
+        },
+        MockReply::Text("after the flush".to_string()),
+    ])
+    .await;
+
+    h.type_str("run the sleep");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("shell").await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    h.type_str("queued");
+    h.ctrl_enter().await;
+    h.pump().await;
+
+    let id = h
+        .app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t.kind == hrdr_tools::BackgroundKind::Tool)
+        .map(|t| t.id)
+        .expect("the shell call was parked");
+    hrdr_tools::cancel_background_task(&h.app.background_tasks, id, std::time::SystemTime::now())
+        .expect("the parked entry is there to cancel");
+
+    let (_, ok, result) = await_tool_block_settled(&mut h, "call_0").await;
+    assert!(!ok, "a cancelled call did not succeed: {result}");
+    assert_eq!(result, format!("[background task #{id} cancelled]"));
+}
+
+/// A server that numbers its calls per response gives the flush turn's call
+/// the parked call's id. Esc kills that later call: its block settles as
+/// failed at once, and the parked call's block — same id — keeps running and
+/// settles with its own result.
+#[tokio::test]
+async fn a_killed_call_reusing_a_parked_call_s_id_settles_only_its_own_block() {
+    if no_user_shell() {
+        return;
+    }
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: r#"{"command":"sleep 3; echo parked-output"}"#.to_string(),
+        },
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: r#"{"command":"sleep 30"}"#.to_string(),
+        },
+    ])
+    .await;
+
+    h.type_str("run the sleep");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("shell").await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    h.type_str("queued");
+    h.ctrl_enter().await;
+
+    let blocks = |h: &Harness| -> Vec<(bool, bool, String)> {
+        h.app
+            .transcript()
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntryKind::Tool {
+                    id,
+                    done,
+                    ok,
+                    result,
+                    ..
+                } if id == "call_0" => Some((*done, *ok, result.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while blocks(&h).len() < 2 {
+            let msg = h.rx.recv().await.expect("turn channel closed");
+            h.app.on_turn_msg(msg);
+        }
+    })
+    .await
+    .expect("the flush turn's call started within 10s");
+
+    h.app.cancel_turn();
+    let now = blocks(&h);
+    assert!(!now[0].0, "the parked call is still running: {now:?}");
+    assert!(
+        now[1].0 && !now[1].1,
+        "the killed call settled as failed: {now:?}"
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            h.app.sync_panes();
+            if blocks(&h)[0].0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the parked call's block settled within 20s");
+    let settled = blocks(&h);
+    assert!(
+        settled[0].1 && settled[0].2.contains("parked-output"),
+        "the parked block has its own result: {settled:?}"
+    );
+    assert!(
+        !settled[1].1 && !settled[1].2.contains("parked-output"),
+        "the killed block kept its own: {settled:?}"
+    );
+}
+
+/// A detachable tool that takes its time and then fails — the shape of a web
+/// fetch or an MCP call that errors after the flush has parked it.
+struct SlowFailingTool;
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for SlowFailingTool {
+    fn name(&self) -> &'static str {
+        "slow_failing"
+    }
+    fn description(&self) -> &'static str {
+        "wait, then fail"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    fn detachable(&self) -> bool {
+        true
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        anyhow::bail!("the far end refused")
+    }
+}
+
+/// A parked call that fails settles its block as failed, with its error — the
+/// same `ok` the call would have had finishing inside its turn.
+#[tokio::test]
+async fn a_parked_call_that_fails_settles_its_block_as_failed() {
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "slow_failing".to_string(),
+            args: "{}".to_string(),
+        },
+        MockReply::Text("after the flush".to_string()),
+    ])
+    .await;
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowFailingTool)),
+        "the test tool is registered on the main agent"
+    );
+
+    h.type_str("run the slow tool");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_failing").await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    h.type_str("queued");
+    h.ctrl_enter().await;
+    assert!(
+        !tool_block(&h, "call_0").0,
+        "the parked call is still running"
+    );
+
+    h.pump().await;
+    let (_, ok, result) = await_tool_block_settled(&mut h, "call_0").await;
+    assert!(!ok, "the call failed, so its block does: {result}");
+    assert!(
+        result.contains("the far end refused"),
+        "the block carries the call's error: {result}"
+    );
+}
+
 /// A tool that takes its time and is **not** detachable — the
 /// `write`-with-a-slow-hook shape, without needing a hook.
 struct SlowMarkerTool {
@@ -12800,6 +13085,11 @@ async fn a_non_detachable_call_is_waited_out_before_the_flush_turn_starts() {
             .as_deref()
             .is_some_and(|r| r.contains("wrote the marker")),
         "and its result is kept: {waited:?}"
+    );
+    let (done, ok, result) = tool_block(&h, "call_0");
+    assert!(
+        done && ok && result.contains("wrote the marker"),
+        "its block settled with what it returned: {result:?}"
     );
     assert!(
         h.app.running(),

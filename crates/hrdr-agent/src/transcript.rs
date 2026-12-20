@@ -270,12 +270,36 @@ pub fn settle_restored_entries(entries: &mut [Entry]) {
 /// how many open tool entries were settled. When `reason` is `Some(r)` and an
 /// open tool entry has an empty `result`, its `result` is populated with `r`.
 pub fn settle_restored_entries_with_reason(entries: &mut [Entry], reason: Option<&str>) -> usize {
+    settle_open_entries(entries, reason, |_| false)
+}
+
+/// [`settle_restored_entries`] for a turn that was just interrupted, leaving
+/// open the tool calls for which `still_running` holds: a call the interrupt
+/// moved out of the turn (parked in the background, or waited out) keeps
+/// running, and its block is settled by the `ToolEnd` recorded when it
+/// finishes (`AgentRegistry::record_parked_tool_end`), not marked failed here.
+pub fn settle_interrupted_entries(entries: &mut [Entry], still_running: impl Fn(&str) -> bool) {
+    settle_open_entries(entries, None, still_running);
+}
+
+/// Settle every open block in `entries` except the tool calls `still_running`
+/// keeps: a tool call as failed (with `reason` as its result when it has none),
+/// a thought as ended. Returns how many tool calls were settled.
+fn settle_open_entries(
+    entries: &mut [Entry],
+    reason: Option<&str>,
+    still_running: impl Fn(&str) -> bool,
+) -> usize {
     let mut settled_tools = 0;
     for e in entries {
         match &mut e.kind {
             EntryKind::Tool {
-                result, ok, done, ..
-            } if !*done => {
+                id,
+                result,
+                ok,
+                done,
+                ..
+            } if !*done && !still_running(id) => {
                 *done = true;
                 *ok = false;
                 if let Some(r) = reason
@@ -772,6 +796,23 @@ pub(crate) fn finish_open_reasoning_at(transcript: &mut [Entry]) -> Option<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The interrupt's settle keeps running exactly the calls the predicate
+    /// names — a parked one — and settles every other open call as failed.
+    #[test]
+    fn an_interrupted_settle_leaves_only_the_still_running_calls_open() {
+        let mut entries = vec![
+            Entry::tool_running("parked", "shell", "{}"),
+            Entry::tool_running("killed", "shell", "{}"),
+        ];
+        settle_interrupted_entries(&mut entries, |id| id == "parked");
+        let state = |i: usize| match &entries[i].kind {
+            EntryKind::Tool { done, ok, .. } => (*done, *ok),
+            other => panic!("not a tool block: {other:?}"),
+        };
+        assert_eq!(state(0), (false, false), "the parked call is still running");
+        assert_eq!(state(1), (true, false), "the killed call settled as failed");
+    }
 
     fn sample() -> Vec<Entry> {
         vec![

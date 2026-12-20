@@ -38,6 +38,10 @@ const MAX_PASTE_CHARS: usize = 256 * 1024;
 /// warns every frame would otherwise reset one toast for its whole duration.
 pub(crate) const ERROR_TOAST_COOLDOWN: Duration = Duration::from_secs(30);
 
+/// Why a tool call an interrupt killed never returned — the end its block
+/// settles with (`AgentRegistry::end_open_tools`).
+const INTERRUPTED_CALL_REASON: &str = "interrupted";
+
 fn fresh_render_cache_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
@@ -4282,6 +4286,7 @@ impl App {
         self.park_intent
             .store(hrdr_tools::ParkIntent::Kill.as_u8(), Ordering::Release);
         self.abort_in_flight_turn();
+        self.settle_interrupted_turn();
         self.end_watched_turn();
         // If the user typed while the turn was running, those messages are still
         // in the steering queue. They are neither dropped nor sent: they go back
@@ -4429,16 +4434,20 @@ impl App {
                 () = &mut notified => {}
             }
         }
+        // Only now, with the guard dropped and every call it took out of the
+        // abort registered, can the settle tell those calls from the killed ones.
+        self.settle_interrupted_turn();
         self.flush_in_flight = false;
         // The queue survived the abort untouched, and `run` drains it as this
         // turn's opener and steering messages.
         self.launch_turn();
     }
 
-    /// Abort the turn task and settle what it left open, leaving the steering
-    /// queue untouched — the half [`Self::cancel_turn`] and
-    /// [`Self::interrupt_and_flush`] share. They differ only in the abort intent
-    /// set beforehand and in what happens to what was queued.
+    /// Abort the turn task, leaving the steering queue untouched — the half
+    /// [`Self::cancel_turn`] and [`Self::interrupt_and_flush`] share. They differ
+    /// in the abort intent set beforehand, in what happens to what was queued,
+    /// and in when they call [`Self::settle_interrupted_turn`]: a cancel at
+    /// once, a flush only after the aborted turn is reaped.
     fn abort_in_flight_turn(&mut self) {
         let had_turn = self.turn_handle.is_some() || self.running();
         let was_compaction = self.turn_handle_is_compaction;
@@ -4470,6 +4479,36 @@ impl App {
             // the Idle status (above) without an unmatched `TurnEnd`.
             self.notify_hub_turn_end(None);
         }
+    }
+
+    /// Settle whatever an aborted turn left open, except the tool calls it
+    /// moved out of the turn and that are still running.
+    ///
+    /// A call in a background `Tool` entry that is not cancelled — parked, or
+    /// waited out — keeps its block open: it is still running, and its block is
+    /// settled with what it returned by the `ToolEnd` the agent records when it
+    /// finishes. Such an entry exists only once the aborted turn's batch guard
+    /// has dropped, which is why a flush calls this after reaping the turn.
+    fn settle_interrupted_turn(&mut self) {
+        // The calls the abort killed get their end recorded, so their blocks
+        // settle in the jsonl too and the hub hears it; the calls it moved out
+        // of the turn are not among them (`AgentRegistry::end_open_tools`).
+        for ev in self
+            .registry
+            .end_open_tools(hrdr_agent::MAIN_KEY, INTERRUPTED_CALL_REASON)
+        {
+            self.forward_agent_event_to_hub(&ev);
+        }
+        let still_running: std::collections::HashSet<String> = self
+            .background_tasks
+            .lock()
+            .map(|v| {
+                v.iter()
+                    .filter(|t| t.kind == hrdr_tools::BackgroundKind::Tool && !t.cancelled)
+                    .filter_map(|t| t.tool_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         // Settle whatever the cancelled turn left open. The turn was aborted
         // before `finish_tool_call` could emit a `ToolEnd` event, so those
         // entries keep `done: false` and spin forever; a thought is in the same
@@ -4486,7 +4525,9 @@ impl App {
         // entry has pushed off the tail — is then settled below.
         self.sync_panes();
         hrdr_agent::finish_open_reasoning(self.panes.main_mut().transcript_mut());
-        hrdr_agent::settle_restored_entries(self.panes.main_mut().transcript_mut());
+        hrdr_agent::settle_interrupted_entries(self.panes.main_mut().transcript_mut(), |id| {
+            still_running.contains(id)
+        });
     }
 
     /// Quit the session. If a turn is running, cancel it first — which

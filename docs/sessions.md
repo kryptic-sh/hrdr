@@ -28,6 +28,24 @@ chrome — the startup notices (`App::new_with_options`), the attachment note
 refused-default notice (`recover_refused_default`), and the resume-repair
 notices (`SessionState::restored`) — never persisted.
 
+A tool call an interrupt moved out of its turn (Ctrl+Enter parks a detachable
+call and waits out one that cannot detach) is settled by a `ToolEnd` the agent
+records when the call finishes (`AgentRegistry::record_parked_tool_end`), so it
+persists like any other result. One case does not: when a later call reuses the
+parked call's id while it is still in flight, the parked end is held in memory
+(`Events::held_parked_ends`) until that later call's end is written. A held end
+is never persisted, and re-pointing the log (`detach_transcript`, on `/new` and
+`/resume`) drops it, so a session saved or left while it is held resumes with
+the parked block settled as failed, with no result.
+
+Two limits remain. A server that reuses call ids across turns (`call_0` every
+response) can make two parked calls running concurrently share an id, and then
+their results can be swapped between their blocks. And the cancelled end of a
+parked call that `/clear` cancels is recorded by its collector after the log has
+been re-pointed, so it lands in the next session's event log, where no writer is
+attached yet and no block matches it: it settles nothing. Both are open in
+`docs/backlog.md`.
+
 ## Persistence format
 
 - Session and transcript persistence carry no removed fields and neither uses

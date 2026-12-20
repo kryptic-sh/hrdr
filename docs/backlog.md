@@ -381,9 +381,7 @@ small.
    tool calls do not render in the hub PWA; duplicate historical events after a
    hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
    missing backfill on connect is fixed by the durable store in tier 2.)
-2. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
-   notifying the agent on exit.
-3. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+2. Smaller defects: a multi-line ANSI string sequence leaks its continuation
    lines; the status-line timeout kills the shell it started but not what that
    shell started; models keep sending `timeout_secs` below the default (reject
    unknown argument keys).
@@ -517,7 +515,10 @@ where noted.
   entry); `Usage` drops `decode_ms`, cache tokens, `reasoning_tokens`,
   `cost_partial` and `rate_limits` (the latter quota/status data, not transcript
   parity); sub-agent events never reach the hub because only the main pane
-  forwards. The durable JSONL holds only the agent-event fold, not frontend
+  forwards. A tool call moved to the background by Ctrl+Enter settles through a
+  `ToolEnd` recorded only on the registry and the jsonl
+  (`AgentRegistry::record_parked_tool_end`), never forwarded, so its hub card
+  never settles. The durable JSONL holds only the agent-event fold, not frontend
   display chrome (`Header`, `Stats`, `Diff`, frontend notices). Planned in plan
   21 Slices 3-6.
 - **Remote slash and `!` command output is not captured remotely.** Hub prompts
@@ -667,12 +668,13 @@ only the list. Delete a line when its question is answered.
   subscription) — keep `originator: hrdr`, identify the dashboard discrepancy,
   and decide whether to adopt `x-codex-turn-state` / `x-openai-subagent`. _Older
   open items → "OpenAI OAuth usage-dashboard parity"._
-- **Detaching a running call — two presentation leftovers.** Live log routing
-  for an already-running call (the final result is complete; the live tail is
-  not), and a parked call's transcript block is still settled as interrupted by
-  the abort while its panel row says running — decide how the block should read
-  ("moved to background #N"). Evidence: `App::interrupt_and_flush`,
-  `ToolContext::park_intent`, the `BackgroundKind::Tool` entry.
+- **Detaching a running call — live log routing.** A call moved to the
+  background by an interrupt keeps running and its block settles with its
+  result, but its live output stops at the interrupt: the turn's output channel
+  died with it. Route an already-running call's live tail to its block (or its
+  background entry's `log`). Evidence: `App::interrupt_and_flush`,
+  `run_tool_batch`'s per-call stream forwarder, the `BackgroundKind::Tool`
+  entry.
 - **`ask` tool follow-ups.** Three product calls remain open: (1) **repeated
   asks in one turn** — `ask` counts as one tool round and one `max_steps` step,
   and `RepeatGuard` already catches an identical third call; decide whether to
@@ -1033,26 +1035,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 - **Update hudr dependency and integrate hudr's new status-bar feature after its
   release.** [Plan 29](plan/29-usage-subscriptions.md) S8.
 
-- **Ctrl+Enter flush stops the in-flight tool call instead of parking it and
-  notifying the agent on exit.** Reported 2026-12-18: pressing Ctrl+Enter on a
-  queued message kills/stops the current tool call; it should instead move that
-  tool call to the background, send the queued user message, and have the
-  background tool notify the agent when it exits. Current path to review:
-  `App::interrupt_and_flush` (`crates/hrdr-tui/src/app.rs`) stores
-  `ParkIntent::Park` and calls `abort_in_flight_turn`; `ToolBatchGuard::drop`
-  (`crates/hrdr-agent/src/turn_loop.rs`) calls `park_tool_call` for
-  `Tool::detachable()` tools (`shell`, web, MCP) and `wait_out_tool_call` for
-  non-detachable ones; `park_tool_call` pushes a
-  `hrdr_tools::BackgroundTask { kind: BackgroundKind::Tool, .. }` entry and
-  spawns a collector that sets `done`/`result`/`finished_at`. Verify why the
-  observed tool was stopped (detach flag, guard/drop vs abort ordering,
-  `park_waitouts`), and ensure a parked tool's completion notifies/wakes the
-  agent and delivers its result via the normal background-report path
-  (`maybe_deliver_background`/`drain_background`, `BackgroundKind::Tool`
-  report-is-owed); add an e2e test with Ctrl+Enter + a running detachable shell
-  and queued message: tool survives in background, queued message runs, exit
-  wakes/notifies the agent. Not fixed.
-
 - **`/memories` slash command to view saved global and per-project memories.**
   Requested 2026-12-18: add a slash command (register in `SLASH_COMMANDS` +
   `HELP_GROUPS`, TUI `handle_slash`/`CommandHost`, local/TUI-instant not queued)
@@ -1109,6 +1091,23 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   onto the session counter. Proposed: keep them as they are — `goal` holds one
   current goal and `cron` has no replace form that can drop open work. The
   alternative is the same list/create/update split for symmetry.
+- **Servers that reuse tool-call ids across turns.** A server that numbers its
+  calls per response (`call_0` every turn) makes a tool call parked by
+  Ctrl+Enter share its id with later calls, and blocks, parks and held ends are
+  all keyed on that id. Each fix so far guards one case: a parked end that lands
+  while a later same-id call runs is held until that call's end is written
+  (`Events::held_parked_ends`), and a later call killed by an interrupt gets a
+  recorded end (`AgentRegistry::end_open_tools`) so the hold is released. Two
+  parked calls running concurrently with the same id can still have their
+  results swapped (`docs/sessions.md`). Options: (a) accept and document, as
+  now; (b) root fix — give every tool call a session-unique internal id when it
+  is ingested (`Accumulator::into_message` / the turn loop) and map back to the
+  server's id only when sending results, so blocks, parks and holds key on the
+  unique id and most of the hold machinery can go; (c) record park order in
+  `ParkSpec` and keep a detached-but-unended list in `Events`, so each end
+  settles the oldest matching parked block. Trade-off: (b) is the clean one but
+  touches the provider seam and every place a call id is stored; (c) adds a
+  third piece of id-reuse machinery.
 
 - **How `/usage` and `/status` report cost and tokens per agent — raised
   2026-12-21.** Two questions left by the per-agent cost change
@@ -1407,6 +1406,18 @@ What the redesign taught is in
   prune or only flag?
 
 ## Consistency / robustness
+
+- **A parked call's cancelled end can land in the next session's log (low
+  impact).** `/clear` cancels the parked calls (`Agent::clear` →
+  `abort_background_tasks`), and each collector records its cancelled `ToolEnd`
+  (`AgentRegistry::record_parked_tool_end`) asynchronously, after
+  `detach_transcript` has re-pointed the log — so it lands in the new session's
+  event log. No writer is attached yet and no block there matches it, so it
+  settles nothing. (A waited-out call would do the same, but
+  `interrupt_and_flush` awaits `park_waitouts` before anything else runs, so it
+  is practically unreachable.) Fix if it ever matters: an epoch bumped by
+  `detach_transcript` and captured in `ParkSpec`, with ends from an older epoch
+  dropped. Described in `docs/sessions.md`.
 
 - **The leak guard intermittently finds a `.tmp*` dir holding only `data/`
   (2026-12-21).** One of two `no_test_in_the_workspace_writes_real_user_state`

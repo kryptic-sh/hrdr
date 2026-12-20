@@ -250,6 +250,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   record with the settle time (`AgentRegistry::continue_or_finish`), a prompt
   that reopens the run clears it, and the window a resume counts is the one
   counted from the settle (`crates/hrdr-agent`).
+- **A tool call Ctrl+Enter moves to the background no longer looks killed.** The
+  flush kept a running `shell`, web or MCP call going in the background and
+  handed its result to the agent when it exited, but its transcript block was
+  marked failed (`✗`, no result) the moment the chord was pressed and never
+  updated, so it read as stopped. The block now stays running while the call
+  works and settles with what the call returned — `✓` with its output, `✗` with
+  its error, or `[background task #N cancelled]` if it was cancelled — and a
+  call that cannot detach (a waited-out `write`) shows its result the same way.
+  The agent records that end in its event log and the session's `.jsonl`, so a
+  resumed session shows it too; it is kept out of the next turn's clock and
+  never splits a thought in progress. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **A tool call killed by a cancel says so, everywhere.** Esc (or a hub cancel)
+  settled a running call's block as failed with no result, only in the terminal:
+  the hub's card kept spinning and the session's `.jsonl` never recorded an end.
+  The agent now records a failed end for every call the abort killed —
+  `(this call never returned — interrupted)` — which the hub receives and a
+  resumed session shows. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **A notice raised while the model is thinking survives a cancel.** Such a
+  notice is held until the thought ends, so after a turn cancelled mid-thought
+  it — and any notice after it — stayed unshown and out of the session's
+  `.jsonl` until the agent's next turn, and was lost if none came. Ending the
+  turn now closes the thought and writes what was held. (`crates/hrdr-agent`).
 - **Compaction keeps the todo list and goals in view.** After a compaction the
   model saw its todo list and goals only through the summary, so it could
   rebuild the list from memory and drop every open item the summary left out;

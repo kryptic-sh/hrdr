@@ -553,6 +553,12 @@ struct ParkSpec {
     /// The call's `tool_calls` id, recorded as the entry's `tool_id` so the
     /// dangling-call repair can answer the call by naming its task.
     tool_id: Option<String>,
+    /// The tool's name, for the `ToolEnd` that settles the call's block.
+    name: String,
+    /// The agent's own registry entry ([`Agent::attach_live`]) the call's
+    /// `ToolEnd` is recorded on when it finishes; `None` when nothing displays
+    /// the agent, so there is no block to settle.
+    live: Option<(AgentRegistry, u64)>,
     /// The registry the collector writes the finished entry into.
     background_tasks: Arc<std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>>,
     /// The session's id counter the entry's id is minted from.
@@ -639,6 +645,8 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
     let ParkSpec {
         label,
         tool_id,
+        name,
+        live,
         background_tasks,
         ids,
         cancel,
@@ -652,12 +660,20 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
         v.push(hrdr_tools::BackgroundTask {
             id,
             kind: hrdr_tools::BackgroundKind::Tool,
-            tool_id,
+            tool_id: tool_id.clone(),
             label,
             cancel_notify: Some(Arc::clone(&cancel)),
             ..Default::default()
         });
     }
+    detach_from_turn(&live, tool_id.as_deref());
+    let settle = ParkedSettle {
+        id,
+        tool_id,
+        name,
+        live,
+        background_tasks: Arc::clone(&background_tasks),
+    };
     runtime.spawn(async move {
         // Register for cancellation BEFORE checking the entry's own state, so a
         // `task_cancel` that landed right after the push cannot be missed —
@@ -672,6 +688,7 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
             .any(|t| t.id == id && t.cancelled);
         if cancelled {
             handle.abort();
+            settle.finish(None);
             return;
         }
         let mut handle = handle;
@@ -680,29 +697,86 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
             () = &mut notified => None,
             joined = &mut handle => Some(joined),
         };
-        let result = match outcome {
+        match outcome {
             // Cancelled while running: `cancel_background_task` already marked
             // the entry, so stop the work too rather than let it finish unseen.
             None => {
                 handle.abort();
-                return;
+                settle.finish(None);
             }
-            Some(Ok((_elapsed, Ok(text)))) => text,
-            Some(Ok((_elapsed, Err(e)))) => tool_error_text(&e),
-            Some(Err(e)) if e.is_panic() => format!("Error: tool task panicked: {e}"),
-            Some(Err(e)) => format!("Error: tool task cancelled: {e}"),
-        };
-        let mut v = background_tasks
+            Some(joined) => settle.finish(Some(parked_outcome(joined))),
+        }
+    });
+}
+
+/// Tell the agent's registry entry that call `tool_id` left its turn, so a later
+/// call reusing the id is not mistaken for it when its end is recorded (see
+/// `AgentRegistry::detach_open_tool`).
+fn detach_from_turn(live: &Option<(AgentRegistry, u64)>, tool_id: Option<&str>) {
+    if let (Some((live, key)), Some(id)) = (live, tool_id) {
+        live.detach_open_tool(*key, id);
+    }
+}
+
+/// A finished call's `(ok, result)`, split the way `finish_tool_call` splits
+/// one that finished inside its turn.
+fn parked_outcome(joined: Result<TimedResult, tokio::task::JoinError>) -> (bool, String) {
+    match joined {
+        Ok((_elapsed, Ok(text))) => (true, text),
+        Ok((_elapsed, Err(e))) => (false, tool_error_text(&e)),
+        Err(e) if e.is_panic() => (false, format!("Error: tool task panicked: {e}")),
+        Err(e) => (false, format!("Error: tool task cancelled: {e}")),
+    }
+}
+
+/// What a call moved out of its turn settles when it ends: its background
+/// entry, and its transcript block through the `ToolEnd` the aborted turn could
+/// not emit.
+struct ParkedSettle {
+    id: u64,
+    tool_id: Option<String>,
+    name: String,
+    live: Option<(AgentRegistry, u64)>,
+    background_tasks: Arc<std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+}
+
+impl ParkedSettle {
+    /// Settle the call with `outcome`, or as cancelled when it is `None` — the
+    /// call was stopped by a cancel (`task_cancel`). The block shows whatever
+    /// the call returned even when its entry was cancelled after the work was
+    /// done; only the delivery is withdrawn then, so the entry is left as the
+    /// cancel marked it.
+    ///
+    /// The `ToolEnd` is recorded before the entry gets its result, so the
+    /// delivery — which reads the result — can never reach the conversation
+    /// ahead of the block's own result. It is recorded before the background
+    /// lock is taken, so the jsonl write never runs under that lock.
+    fn finish(self, outcome: Option<(bool, String)>) {
+        let (ok, result) =
+            outcome.unwrap_or_else(|| (false, format!("[background task #{} cancelled]", self.id)));
+        if let (Some((live, key)), Some(tool_id)) = (&self.live, &self.tool_id) {
+            live.record_parked_tool_end(
+                *key,
+                &AgentEvent::ToolEnd {
+                    id: tool_id.clone(),
+                    name: self.name,
+                    result: result.clone(),
+                    ok,
+                },
+            );
+        }
+        let mut v = self
+            .background_tasks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = v.iter_mut().find(|t| t.id == id)
+        if let Some(entry) = v.iter_mut().find(|t| t.id == self.id)
             && !entry.cancelled
         {
             entry.done = true;
             entry.result = Some(result);
             entry.finished_at = Some(std::time::SystemTime::now());
         }
-    });
+    }
 }
 
 /// Keep `handle` — a tool call an interrupted turn cannot detach — running, and
@@ -731,6 +805,8 @@ fn wait_out_tool_call(
     let ParkSpec {
         label,
         tool_id,
+        name,
+        live,
         background_tasks,
         ids,
         ..
@@ -743,33 +819,24 @@ fn wait_out_tool_call(
         v.push(hrdr_tools::BackgroundTask {
             id,
             kind: hrdr_tools::BackgroundKind::Tool,
-            tool_id,
+            tool_id: tool_id.clone(),
             label,
             ..Default::default()
         });
     }
+    detach_from_turn(&live, tool_id.as_deref());
+    let settle = ParkedSettle {
+        id,
+        tool_id,
+        name,
+        live,
+        background_tasks,
+    };
     // Counted before the watcher exists, so a `wait` that follows the abort
     // cannot read zero while this call is still live.
     waitouts.begin();
     runtime.spawn(async move {
-        let result = match handle.await {
-            Ok((_elapsed, Ok(text))) => text,
-            Ok((_elapsed, Err(e))) => tool_error_text(&e),
-            Err(e) if e.is_panic() => format!("Error: tool task panicked: {e}"),
-            Err(e) => format!("Error: tool task cancelled: {e}"),
-        };
-        {
-            let mut v = background_tasks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = v.iter_mut().find(|t| t.id == id)
-                && !entry.cancelled
-            {
-                entry.done = true;
-                entry.result = Some(result);
-                entry.finished_at = Some(std::time::SystemTime::now());
-            }
-        }
+        settle.finish(Some(parked_outcome(handle.await)));
         // Last, so a frontend woken by this sees the entry already settled.
         waitouts.end();
     });
@@ -2170,6 +2237,8 @@ impl Agent {
                 Some(ParkSpec {
                     label,
                     tool_id: ctx.call_id.clone(),
+                    name: name.clone(),
+                    live: self.live_home.clone(),
                     background_tasks: Arc::clone(&ctx.background_tasks),
                     ids: ctx.ids.clone(),
                     detachable,
@@ -2882,6 +2951,8 @@ mod tests {
                 park: Some(ParkSpec {
                     label: "shell: sleep 1".to_string(),
                     tool_id: Some("call_parked".to_string()),
+                    name: "shell".to_string(),
+                    live: None,
                     background_tasks: Arc::clone(&registry),
                     ids: hrdr_tools::SessionIds::new(),
                     detachable: true,
@@ -3007,6 +3078,8 @@ mod tests {
         let park_spec = |label: &str| ParkSpec {
             label: label.to_string(),
             tool_id: Some(label.to_string()),
+            name: "shell".to_string(),
+            live: None,
             background_tasks: Arc::clone(&registry),
             ids: ids.clone(),
             detachable: true,
@@ -3076,6 +3149,8 @@ mod tests {
                 park: Some(ParkSpec {
                     label: "write".to_string(),
                     tool_id: Some("call_write".to_string()),
+                    name: "write".to_string(),
+                    live: None,
                     background_tasks: Arc::clone(&registry),
                     ids: hrdr_tools::SessionIds::new(),
                     detachable: false,
