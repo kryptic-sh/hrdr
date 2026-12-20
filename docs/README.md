@@ -59,6 +59,7 @@ below when it is added; `plan/` holds one file per phase, listed in
   declined tool designs.
 - [tui.md](tui.md): TUI behaviour by design, vim hosting, and terminal-specific
   diagnoses.
+- [usage.md](usage.md): what each provider exposes for usage.
 
 ## Plans and backlog
 

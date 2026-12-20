@@ -147,13 +147,7 @@ Bedrock/Google-Cloud number, and hrdr never speaks the Messages API to either).
 
 ## Usage sources
 
-OpenCode Go's usage windows (5-hour, weekly, monthly) are computed by OpenCode's
-console from `LiteTable` via `queryLiteSubscription`
-(`packages/console/core/src/subscription.ts`); the model API `/zen/go/v1/*`
-exposes no usage route, only a 429 `GoUsageLimitError` carrying `Retry-After`
-and `metadata.limitName`. Command Code bills credits in its Studio/console and
-exposes no usage route under `/zen/go/v1` — `/usage` shows local ledger totals
-only.
+What each provider exposes for usage is in [usage.md](usage.md).
 
 ## Gemini OAuth policy
 
