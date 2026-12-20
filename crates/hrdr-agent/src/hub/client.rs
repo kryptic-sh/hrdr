@@ -1404,6 +1404,14 @@ mod tests {
         HUB_FRAME_MAX_BYTES, HubCapabilities, HubRunState, SignedHubCommand, noise_accept_node,
     };
 
+    /// Bound on every wait here that should only expire on a real hang. The
+    /// effective bounds are tighter and owned by the client: a stalled
+    /// handshake fails after `HUB_IO_DEADLINE`, so a state the server holds
+    /// for the test lasts that long past its backoff, and a server read that
+    /// expects frames in strict order sees a heartbeat after
+    /// `HUB_HEARTBEAT_INTERVAL`.
+    const HANG_TIMEOUT: Duration = Duration::from_secs(30);
+
     fn sample_registration(session_id: &str) -> HubSessionRegistration {
         HubSessionRegistration {
             session_id: session_id.to_string(),
@@ -1652,13 +1660,13 @@ mod tests {
 
     async fn accept_registration(stream: &mut crate::hub::protocol::HubNoiseStream) {
         stream
-            .write_frame(&HubFrame::RegisterAccepted, Duration::from_secs(5))
+            .write_frame(&HubFrame::RegisterAccepted, HANG_TIMEOUT)
             .await
             .unwrap();
     }
 
     async fn expect_child_sync_complete(stream: &mut crate::hub::protocol::HubNoiseStream) {
-        let frame = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+        let frame = stream.read_frame(HANG_TIMEOUT).await.unwrap();
         assert_eq!(frame, HubFrame::ChildSyncComplete);
     }
 
@@ -1679,14 +1687,14 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
             assert_eq!(remote_static, expected_node_noise);
 
             // 1. Receive Register frame.
-            let reg_frame = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg_frame = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             match reg_frame {
                 HubFrame::Register(reg) => {
                     assert_eq!(reg.session_id, "sess-alpha");
@@ -1698,7 +1706,7 @@ mod tests {
             expect_child_sync_complete(&mut stream).await;
 
             // 2. Receive streamed TextDelta event.
-            let ev_frame = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let ev_frame = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             match ev_frame {
                 HubFrame::Event(upload) => {
                     assert_eq!(upload.seq, 1);
@@ -1732,10 +1740,10 @@ mod tests {
                 },
             );
             stream
-                .write_frame(&HubFrame::Command(cmd.clone()), Duration::from_secs(5))
+                .write_frame(&HubFrame::Command(cmd.clone()), HANG_TIMEOUT)
                 .await
                 .unwrap();
-            let ack1 = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let ack1 = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert_eq!(
                 ack1,
                 HubFrame::CommandAck {
@@ -1747,10 +1755,10 @@ mod tests {
 
             // Replay same request_id -> must be rejected as duplicate!
             stream
-                .write_frame(&HubFrame::Command(cmd), Duration::from_secs(5))
+                .write_frame(&HubFrame::Command(cmd), HANG_TIMEOUT)
                 .await
                 .unwrap();
-            let ack2 = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let ack2 = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             match ack2 {
                 HubFrame::CommandAck {
                     request_id,
@@ -1776,10 +1784,10 @@ mod tests {
                 HubCommand::Cancel,
             );
             stream
-                .write_frame(&HubFrame::Command(cancel), Duration::from_secs(5))
+                .write_frame(&HubFrame::Command(cancel), HANG_TIMEOUT)
                 .await
                 .unwrap();
-            let ack3 = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let ack3 = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert_eq!(
                 ack3,
                 HubFrame::CommandAck {
@@ -1793,7 +1801,7 @@ mod tests {
         let mut handle = HubClient::start(node_key, config, sample_registration("sess-alpha"));
 
         // Wait briefly for Connected status.
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -1808,7 +1816,7 @@ mod tests {
             text: "hello hub".to_string(),
         });
 
-        let cmd1 = timeout(Duration::from_secs(5), handle.recv_command())
+        let cmd1 = timeout(HANG_TIMEOUT, handle.recv_command())
             .await
             .expect("should receive first command")
             .expect("command channel open");
@@ -1822,7 +1830,7 @@ mod tests {
         cmd1.ack(true, None);
 
         // Next received command MUST be Cancel (the replayed Prompt was dropped by dedupe).
-        let cmd2 = timeout(Duration::from_secs(5), handle.recv_command())
+        let cmd2 = timeout(HANG_TIMEOUT, handle.recv_command())
             .await
             .expect("should receive cancel command")
             .expect("command channel open");
@@ -1850,11 +1858,11 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
@@ -1869,7 +1877,7 @@ mod tests {
                 },
             );
             stream
-                .write_frame(&HubFrame::Command(first), Duration::from_secs(5))
+                .write_frame(&HubFrame::Command(first), HANG_TIMEOUT)
                 .await
                 .unwrap();
             // No auto-ack: nothing arrives until the caller explicitly acks.
@@ -1883,7 +1891,7 @@ mod tests {
                 "client must not acknowledge a command before the caller does"
             );
             let _ = allow_ack_tx.send(());
-            let ack1 = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let ack1 = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert_eq!(
                 ack1,
                 HubFrame::CommandAck {
@@ -1901,10 +1909,10 @@ mod tests {
                 HubCommand::Cancel,
             );
             stream
-                .write_frame(&HubFrame::Command(second), Duration::from_secs(5))
+                .write_frame(&HubFrame::Command(second), HANG_TIMEOUT)
                 .await
                 .unwrap();
-            let ack2 = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let ack2 = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert_eq!(
                 ack2,
                 HubFrame::CommandAck {
@@ -1926,7 +1934,7 @@ mod tests {
         });
 
         let mut handle = HubClient::start(node_key, config, sample_registration("sess-ack"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -1937,7 +1945,7 @@ mod tests {
         .await
         .expect("hub client should connect");
 
-        let first = timeout(Duration::from_secs(5), handle.recv_command())
+        let first = timeout(HANG_TIMEOUT, handle.recv_command())
             .await
             .expect("first command")
             .expect("command channel open");
@@ -1945,7 +1953,7 @@ mod tests {
         allow_ack_rx.await.expect("server allows ack");
         first.ack(true, None);
 
-        let second = timeout(Duration::from_secs(5), handle.recv_command())
+        let second = timeout(HANG_TIMEOUT, handle.recv_command())
             .await
             .expect("second command")
             .expect("command channel open");
@@ -1973,23 +1981,22 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
-            let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
-            else {
+            let HubFrame::Event(upload) = stream.read_frame(HANG_TIMEOUT).await.unwrap() else {
                 panic!("expected Event frame");
             };
             upload
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-bound"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -2002,7 +2009,7 @@ mod tests {
         handle.send_event(HubEvent::TextDelta {
             text: "x".repeat(HUB_EVENT_TEXT_MAX_BYTES * 4),
         });
-        let upload = timeout(Duration::from_secs(5), server)
+        let upload = timeout(HANG_TIMEOUT, server)
             .await
             .expect("bounded event delivered")
             .expect("server task");
@@ -2085,7 +2092,7 @@ mod tests {
         registration.session_id =
             "s".repeat(crate::hub::protocol::HUB_REGISTRATION_SESSION_ID_MAX_BYTES + 1);
         let handle = HubClient::start(InstallKey::generate(), config, registration);
-        timeout(Duration::from_secs(2), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if let HubConnectionStatus::Reconnecting { last_error, .. } = handle.status()
                     && last_error.contains("invalid hub registration")
@@ -2110,39 +2117,55 @@ mod tests {
         let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
         let reason = "hub connected session cap reached (max 1)".to_string();
         let server_reason = reason.clone();
-        let (connect_times_tx, mut connect_times_rx) = mpsc::unbounded_channel::<Instant>();
+        // Each connection reports when it was accepted and when its rejection
+        // write began; a backoff is measured from one rejection to the next
+        // accept, so handshake time under load does not count toward it.
+        let (times_tx, mut times_rx) = mpsc::unbounded_channel::<(Instant, Instant)>();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
         let server = tokio::spawn(async move {
+            // Hold every rejected link open: closing it with the client's
+            // unread frames would reset the connection, and a reset can
+            // reach the client before the rejection it must report.
+            let mut rejected = Vec::new();
             for _ in 0..3 {
                 let (sock, _) = listener.accept().await.unwrap();
-                let _ = connect_times_tx.send(Instant::now());
+                let accepted_at = Instant::now();
                 let (mut stream, _) = noise_accept_node(
                     sock,
                     &hub_key.noise_keypair(),
                     |k| *k == expected_node_noise,
-                    Duration::from_secs(5),
+                    HANG_TIMEOUT,
                 )
                 .await
                 .unwrap();
-                let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+                let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
                 assert!(matches!(reg, HubFrame::Register(_)));
+                let rejected_at = Instant::now();
                 stream
                     .write_frame(
                         &HubFrame::RegisterRejected {
                             reason: server_reason.clone(),
                         },
-                        Duration::from_secs(5),
+                        HANG_TIMEOUT,
                     )
                     .await
                     .unwrap();
+                let _ = times_tx.send((accepted_at, rejected_at));
+                rejected.push(stream);
             }
+            // Keep the listener so the next reconnect stalls in its handshake
+            // instead of failing with a new error. That holds the third
+            // rejection's status for its backoff plus `HUB_IO_DEADLINE`, when
+            // the stalled handshake gives up.
+            let _ = release_rx.await;
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-rejected"));
         let mut times = Vec::new();
-        timeout(Duration::from_secs(8), async {
+        timeout(HANG_TIMEOUT, async {
             while times.len() < 3 {
                 times.push(
-                    connect_times_rx
+                    times_rx
                         .recv()
                         .await
                         .expect("server records each connection"),
@@ -2152,7 +2175,7 @@ mod tests {
         .await
         .expect("three rejected connections should occur");
 
-        timeout(Duration::from_secs(3), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if let HubConnectionStatus::Reconnecting {
                     attempt,
@@ -2168,9 +2191,14 @@ mod tests {
         })
         .await
         .expect("consecutive rejections must increment attempt and keep the reason");
-        server.await.unwrap();
-        let first_delay = times[1].saturating_duration_since(times[0]);
-        let second_delay = times[2].saturating_duration_since(times[1]);
+        assert_eq!(handle.metrics().reconnect_attempts, 3);
+        let _ = release_tx.send(());
+        timeout(HANG_TIMEOUT, server)
+            .await
+            .expect("server task within timeout")
+            .expect("server task");
+        let first_delay = times[1].0.saturating_duration_since(times[0].1);
+        let second_delay = times[2].0.saturating_duration_since(times[1].1);
         assert!(
             first_delay >= Duration::from_millis(800),
             "first rejection backoff too short: {first_delay:?}"
@@ -2187,7 +2215,6 @@ mod tests {
             second_delay <= HUB_RECONNECT_MAX_DELAY + Duration::from_secs(1),
             "reconnect delay must stay bounded: {second_delay:?}"
         );
-        assert_eq!(handle.metrics().reconnect_attempts, 3);
         drop(handle);
     }
 
@@ -2214,44 +2241,39 @@ mod tests {
         assert_eq!(handle.metrics().outbox_events, 1);
 
         let server_reason = reason.clone();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let (sock, _) = listener.accept().await.unwrap();
             let (mut stream, _) = noise_accept_node(
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             stream
                 .write_frame(
                     &HubFrame::RegisterRejected {
                         reason: server_reason,
                     },
-                    Duration::from_secs(5),
+                    HANG_TIMEOUT,
                 )
                 .await
                 .unwrap();
-            // Drain following outbox frames before closing, as the hub does, so
-            // the rejection frame is delivered instead of lost to a TCP reset.
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                let now = Instant::now();
-                if now >= deadline {
-                    break;
-                }
-                let wait = (deadline - now).min(Duration::from_millis(200));
-                match timeout(wait, stream.read_frame(Duration::from_secs(1))).await {
-                    Ok(Ok(_)) => {}
-                    _ => break,
-                }
-            }
+            // Keep the link open, so the queued outbox frames left unread
+            // cannot turn a close into a reset that beats the rejection to the
+            // client, and keep the listener, so the reconnect stalls in its
+            // handshake instead of failing with a new error. That holds the
+            // rejection's status for its backoff plus `HUB_IO_DEADLINE`, when
+            // the stalled handshake gives up.
+            let _ = release_rx.await;
+            drop(stream);
         });
 
-        timeout(Duration::from_secs(3), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if let HubConnectionStatus::Reconnecting {
                     attempt,
@@ -2267,10 +2289,11 @@ mod tests {
         })
         .await
         .expect("non-empty outbox must not lose the register rejection reason");
-        let _ = timeout(Duration::from_secs(2), server).await;
         let metrics = handle.metrics();
         assert_eq!(metrics.reconnect_attempts, 1);
         assert_eq!(metrics.outbox_events, 1);
+        let _ = release_tx.send(());
+        let _ = timeout(HANG_TIMEOUT, server).await;
         drop(handle);
     }
 
@@ -2284,93 +2307,113 @@ mod tests {
         let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
         let reason = "hub connected session cap reached (max 1)".to_string();
         let server_reason = reason.clone();
-        let (connect_tx, mut connect_rx) = mpsc::channel::<Instant>(3);
+        // A backoff is measured from the start of a rejection's write to the
+        // next accept, so handshake time under load does not count toward it.
+        let (rejected_tx, mut rejected_rx) = mpsc::channel::<Instant>(2);
+        let (accepted_tx, mut accepted_rx) = mpsc::channel::<Instant>(2);
+        let (observed_tx, observed_rx) = oneshot::channel::<()>();
         let (release_tx, release_rx) = oneshot::channel::<()>();
 
         let server = tokio::spawn(async move {
+            // Hold every rejected link open: closing it with the client's
+            // unread frames would reset the connection, and a reset can
+            // reach the client before the rejection it must report.
+            let mut rejected = Vec::new();
+
             // Connection 1: reject.
             let (sock, _) = listener.accept().await.unwrap();
-            connect_tx.send(Instant::now()).await.unwrap();
             let (mut stream, _) = noise_accept_node(
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
+            let rejected_at = Instant::now();
             stream
                 .write_frame(
                     &HubFrame::RegisterRejected {
                         reason: server_reason.clone(),
                     },
-                    Duration::from_secs(5),
+                    HANG_TIMEOUT,
                 )
                 .await
                 .unwrap();
-            drop(stream);
+            rejected_tx.send(rejected_at).await.unwrap();
+            rejected.push(stream);
 
             // Connection 2: accept, then reject (resets attempt/backoff before
             // the second rejection).
             let (sock, _) = listener.accept().await.unwrap();
-            connect_tx.send(Instant::now()).await.unwrap();
+            accepted_tx.send(Instant::now()).await.unwrap();
             let (mut stream, _) = noise_accept_node(
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             stream
-                .write_frame(&HubFrame::RegisterAccepted, Duration::from_secs(5))
+                .write_frame(&HubFrame::RegisterAccepted, HANG_TIMEOUT)
                 .await
                 .unwrap();
+            let rejected_at = Instant::now();
             stream
                 .write_frame(
                     &HubFrame::RegisterRejected {
                         reason: server_reason,
                     },
-                    Duration::from_secs(5),
+                    HANG_TIMEOUT,
                 )
                 .await
                 .unwrap();
-            drop(stream);
+            rejected_tx.send(rejected_at).await.unwrap();
+            rejected.push(stream);
 
-            // Connection 3: accept and hold so the client settles Connected.
+            // Connection 3: hold the handshake until the test has read the
+            // status the second rejection left (the client gives up on it
+            // after `HUB_IO_DEADLINE`), then accept and hold so the client
+            // settles Connected.
             let (sock, _) = listener.accept().await.unwrap();
-            connect_tx.send(Instant::now()).await.unwrap();
+            accepted_tx.send(Instant::now()).await.unwrap();
+            let _ = observed_rx.await;
             let (mut stream, _) = noise_accept_node(
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             stream
-                .write_frame(&HubFrame::RegisterAccepted, Duration::from_secs(5))
+                .write_frame(&HubFrame::RegisterAccepted, HANG_TIMEOUT)
                 .await
                 .unwrap();
             let _ = release_rx.await;
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-reset-backoff"));
-        let first_connect = timeout(Duration::from_secs(3), connect_rx.recv())
+        let first_rejected = timeout(HANG_TIMEOUT, rejected_rx.recv())
             .await
-            .expect("first connection")
-            .expect("connection time");
-        let second_connect = timeout(Duration::from_secs(3), connect_rx.recv())
+            .expect("first rejection")
+            .expect("rejection time");
+        let second_accepted = timeout(HANG_TIMEOUT, accepted_rx.recv())
             .await
             .expect("second connection")
             .expect("connection time");
-        timeout(Duration::from_secs(3), async {
+        let second_rejected = timeout(HANG_TIMEOUT, rejected_rx.recv())
+            .await
+            .expect("second rejection")
+            .expect("rejection time");
+        timeout(HANG_TIMEOUT, async {
             loop {
                 let metrics = handle.metrics();
                 if metrics.reconnect_attempts == 2
@@ -2388,11 +2431,12 @@ mod tests {
         })
         .await
         .expect("acceptance must reset attempt before the next rejection");
-        let third_connect = timeout(Duration::from_secs(3), connect_rx.recv())
+        let _ = observed_tx.send(());
+        let third_accepted = timeout(HANG_TIMEOUT, accepted_rx.recv())
             .await
             .expect("third connection")
             .expect("connection time");
-        timeout(Duration::from_secs(3), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -2404,8 +2448,8 @@ mod tests {
         .expect("third connection should be accepted");
         assert_eq!(handle.metrics().reconnect_attempts, 2);
 
-        let first_delay = second_connect.saturating_duration_since(first_connect);
-        let second_delay = third_connect.saturating_duration_since(second_connect);
+        let first_delay = second_accepted.saturating_duration_since(first_rejected);
+        let second_delay = third_accepted.saturating_duration_since(second_rejected);
         assert!(
             first_delay >= Duration::from_millis(800),
             "first rejection backoff too short: {first_delay:?}"
@@ -2415,11 +2459,11 @@ mod tests {
             "reset initial backoff too short: {second_delay:?}"
         );
         assert!(
-            second_delay < first_delay + Duration::from_millis(800),
-            "acceptance must reset backoff to the initial delay: {first_delay:?} then {second_delay:?}"
+            second_delay < HUB_RECONNECT_INITIAL_DELAY.saturating_mul(2),
+            "acceptance must reset backoff to the initial delay, not double it: {first_delay:?} then {second_delay:?}"
         );
         let _ = release_tx.send(());
-        timeout(Duration::from_secs(2), server)
+        timeout(HANG_TIMEOUT, server)
             .await
             .expect("server task within timeout")
             .expect("server task");
@@ -2491,7 +2535,7 @@ mod tests {
                 sock,
                 &actual_hub_key.noise_keypair(),
                 |_| true,
-                Duration::from_secs(2),
+                HANG_TIMEOUT,
             )
             .await;
             // Handshake MUST fail because the client encrypted msg1 to a different static key.
@@ -2505,7 +2549,7 @@ mod tests {
         let handle = HubClient::start(node_key, config, sample_registration("sess-mismatch"));
 
         // Client should transition to Reconnecting (never Connected).
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 match handle.status() {
                     HubConnectionStatus::Reconnecting { attempt, .. } if attempt >= 1 => break,
@@ -2537,7 +2581,7 @@ mod tests {
             bad_config,
             sample_registration("sess-bad-fp"),
         );
-        timeout(Duration::from_secs(2), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if let HubConnectionStatus::Reconnecting { last_error, .. } = handle2.status()
                     && last_error.contains("fingerprint mismatch")
@@ -2624,6 +2668,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (allow_reconnect_tx, allow_reconnect_rx) = oneshot::channel::<()>();
 
         let server = tokio::spawn(async move {
             let (sock, _) = listener.accept().await.unwrap();
@@ -2631,42 +2676,42 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
-            let HubFrame::Event(first) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
-            else {
+            let HubFrame::Event(first) = stream.read_frame(HANG_TIMEOUT).await.unwrap() else {
                 panic!("expected first Event");
             };
             assert_eq!(first.seq, 1);
             // Drop the link abruptly so the client reconnects and replays.
             drop(stream);
 
+            // Hold the reconnect until the test has acted while the client
+            // is offline: the client stays offline for its backoff plus
+            // `HUB_IO_DEADLINE`, when the stalled handshake gives up.
+            let _ = allow_reconnect_rx.await;
             let (sock, _) = listener.accept().await.unwrap();
             let (mut stream, _) = noise_accept_node(
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
-            let HubFrame::Event(replayed) =
-                stream.read_frame(Duration::from_secs(5)).await.unwrap()
-            else {
+            let HubFrame::Event(replayed) = stream.read_frame(HANG_TIMEOUT).await.unwrap() else {
                 panic!("expected replayed Event");
             };
-            let HubFrame::Event(during_backoff) =
-                stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            let HubFrame::Event(during_backoff) = stream.read_frame(HANG_TIMEOUT).await.unwrap()
             else {
                 panic!("expected backoff Event");
             };
@@ -2674,7 +2719,7 @@ mod tests {
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-replay"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -2688,7 +2733,7 @@ mod tests {
             text: "before-disconnect".to_string(),
         });
 
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
                     break;
@@ -2701,8 +2746,11 @@ mod tests {
         handle.send_event(HubEvent::TextDelta {
             text: "during-backoff".to_string(),
         });
+        allow_reconnect_tx
+            .send(())
+            .expect("release gated reconnect");
 
-        let (replayed, during_backoff) = timeout(Duration::from_secs(10), server)
+        let (replayed, during_backoff) = timeout(HANG_TIMEOUT, server)
             .await
             .expect("second connection within timeout")
             .expect("server task");
@@ -2742,23 +2790,22 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
-            let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
-            else {
+            let HubFrame::Event(upload) = stream.read_frame(HANG_TIMEOUT).await.unwrap() else {
                 panic!("expected Event frame");
             };
             upload
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-tool-end"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -2775,7 +2822,7 @@ mod tests {
             ok: true,
         });
 
-        let upload = timeout(Duration::from_secs(5), server)
+        let upload = timeout(HANG_TIMEOUT, server)
             .await
             .expect("bounded ToolEnd delivered")
             .expect("server task");
@@ -2799,6 +2846,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (allow_reconnect_tx, allow_reconnect_rx) = oneshot::channel::<()>();
         let (upload_tx, upload_rx) = oneshot::channel::<HubEventUpload>();
         let (release_tx, release_rx) = oneshot::channel::<()>();
 
@@ -2808,30 +2856,33 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             drop(stream);
 
+            // Hold the reconnect until the test has acted while the client
+            // is offline: the client stays offline for its backoff plus
+            // `HUB_IO_DEADLINE`, when the stalled handshake gives up.
+            let _ = allow_reconnect_rx.await;
             let (sock, _) = listener.accept().await.unwrap();
             let (mut stream, _) = noise_accept_node(
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
-            let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
-            else {
+            let HubFrame::Event(upload) = stream.read_frame(HANG_TIMEOUT).await.unwrap() else {
                 panic!("expected later Event after poison skip");
             };
             let _ = upload_tx.send(upload);
@@ -2839,7 +2890,7 @@ mod tests {
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-poison"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
                     break;
@@ -2876,8 +2927,11 @@ mod tests {
         handle.send_event(HubEvent::TextDelta {
             text: "after-poison".to_string(),
         });
+        allow_reconnect_tx
+            .send(())
+            .expect("release gated reconnect");
 
-        let upload = timeout(Duration::from_secs(10), upload_rx)
+        let upload = timeout(HANG_TIMEOUT, upload_rx)
             .await
             .expect("reconnect and delivery within timeout")
             .expect("server records upload");
@@ -2888,7 +2942,7 @@ mod tests {
                 text: "after-poison".to_string()
             }
         );
-        timeout(Duration::from_secs(2), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.metrics().poison_skipped == 1 {
                     break;
@@ -2904,7 +2958,7 @@ mod tests {
         assert_eq!(metrics.reconnect_attempts, 1);
         assert_eq!(handle.status(), HubConnectionStatus::Connected);
         let _ = release_tx.send(());
-        timeout(Duration::from_secs(2), server)
+        timeout(HANG_TIMEOUT, server)
             .await
             .expect("server task within timeout")
             .expect("server task");
@@ -2926,11 +2980,11 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
@@ -2943,15 +2997,15 @@ mod tests {
                     HubCommand::Cancel,
                 );
                 stream
-                    .write_frame(&HubFrame::Command(cmd), Duration::from_secs(5))
+                    .write_frame(&HubFrame::Command(cmd), HANG_TIMEOUT)
                     .await
                     .unwrap();
             }
-            stream.read_frame(Duration::from_secs(5)).await.unwrap()
+            stream.read_frame(HANG_TIMEOUT).await.unwrap()
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-queue"));
-        let frame = timeout(Duration::from_secs(5), server)
+        let frame = timeout(HANG_TIMEOUT, server)
             .await
             .expect("queue-full ack within timeout")
             .expect("server task");
@@ -3024,18 +3078,18 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let initial = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(initial) = initial else {
                 panic!("expected initial Register");
             };
             assert_eq!(initial.session_name, "demo");
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
-            let updated = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let updated = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(updated) = updated else {
                 panic!("expected updated Register");
             };
@@ -3043,7 +3097,7 @@ mod tests {
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-live-reg"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -3059,7 +3113,7 @@ mod tests {
         updated.run_state = HubRunState::Running;
         handle.update_registration(updated.clone());
 
-        let (initial, observed) = timeout(Duration::from_secs(5), server)
+        let (initial, observed) = timeout(HANG_TIMEOUT, server)
             .await
             .expect("registration update delivered")
             .expect("server task");
@@ -3165,6 +3219,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (allow_reconnect_tx, allow_reconnect_rx) = oneshot::channel::<()>();
 
         let (first_seen_tx, first_seen_rx) = oneshot::channel::<()>();
         let server = tokio::spawn(async move {
@@ -3173,13 +3228,11 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let HubFrame::Register(first) =
-                stream.read_frame(Duration::from_secs(5)).await.unwrap()
-            else {
+            let HubFrame::Register(first) = stream.read_frame(HANG_TIMEOUT).await.unwrap() else {
                 panic!("expected initial Register");
             };
             assert_eq!(first.session_id, "sess-reconnect");
@@ -3190,18 +3243,20 @@ mod tests {
             // Drop the link abruptly so the client reconnects.
             drop(stream);
 
+            // Hold the reconnect until the test has acted while the client
+            // is offline: the client stays offline for its backoff plus
+            // `HUB_IO_DEADLINE`, when the stalled handshake gives up.
+            let _ = allow_reconnect_rx.await;
             let (sock, _) = listener.accept().await.unwrap();
             let (mut stream, _) = noise_accept_node(
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let HubFrame::Register(second) =
-                stream.read_frame(Duration::from_secs(5)).await.unwrap()
-            else {
+            let HubFrame::Register(second) = stream.read_frame(HANG_TIMEOUT).await.unwrap() else {
                 panic!("expected reconnect Register");
             };
             accept_registration(&mut stream).await;
@@ -3209,7 +3264,7 @@ mod tests {
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-reconnect"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -3220,7 +3275,7 @@ mod tests {
         .await
         .expect("hub client should connect");
         let _ = first_seen_tx.send(());
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
                     break;
@@ -3234,8 +3289,11 @@ mod tests {
         updated.session_name = "renamed-during-backoff".to_string();
         updated.model = "gpt-5-mini".to_string();
         handle.update_registration(updated.clone());
+        allow_reconnect_tx
+            .send(())
+            .expect("release gated reconnect");
 
-        let second = timeout(Duration::from_secs(10), server)
+        let second = timeout(HANG_TIMEOUT, server)
             .await
             .expect("second connection within timeout")
             .expect("server task");
@@ -3258,23 +3316,23 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let initial = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(initial) = initial else {
                 panic!("expected initial Register");
             };
             assert_eq!(initial.session_name, "demo");
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
-            let next = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let next = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             (initial, next)
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-dedupe"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -3290,7 +3348,7 @@ mod tests {
         renamed.session_name = "renamed".to_string();
         handle.update_registration(renamed.clone());
 
-        let (_initial, next) = timeout(Duration::from_secs(5), server)
+        let (_initial, next) = timeout(HANG_TIMEOUT, server)
             .await
             .expect("updated register within timeout")
             .expect("server task");
@@ -3317,24 +3375,24 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let initial = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(initial) = initial else {
                 panic!("expected initial Register");
             };
             assert_eq!(initial.session_id, "sess-order-old");
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
-            let next = stream.read_frame(Duration::from_secs(5)).await.unwrap();
-            let event = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let next = stream.read_frame(HANG_TIMEOUT).await.unwrap();
+            let event = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             (next, event)
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-order-old"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -3356,7 +3414,7 @@ mod tests {
             text: "fresh new-session".to_string(),
         });
 
-        let (next, event) = timeout(Duration::from_secs(5), server)
+        let (next, event) = timeout(HANG_TIMEOUT, server)
             .await
             .expect("frames within timeout")
             .expect("server task");
@@ -3427,7 +3485,7 @@ mod tests {
         let mut observed_events = 0usize;
         let mut observed_sessions = HashSet::new();
         let mut observed_epochs = HashSet::new();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG_TIMEOUT;
         while Instant::now() < deadline
             && !(observed_events >= 1 && observed_sessions.len() == 2 && observed_epochs.len() >= 2)
         {
@@ -3486,31 +3544,30 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let initial = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(initial) = initial else {
                 panic!("expected initial Register");
             };
             assert_eq!(initial.session_id, "sess-flip");
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
-            let HubFrame::Event(first) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
-            else {
+            let HubFrame::Event(first) = stream.read_frame(HANG_TIMEOUT).await.unwrap() else {
                 panic!("expected first Event");
             };
             assert_eq!(first.session_id, "sess-flip");
             assert_eq!(first.seq, 1);
             let _ = first_ev_tx.send(first.clone());
 
-            let next = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let next = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(reg) = next else {
                 panic!("a new epoch must resend Register before events, got {next:?}");
             };
             assert_eq!(reg.session_id, "sess-flip");
-            let after = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let after = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Event(second) = after else {
                 panic!("expected new-epoch Event, got {after:?}");
             };
@@ -3518,7 +3575,7 @@ mod tests {
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-flip"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -3531,12 +3588,14 @@ mod tests {
         handle.send_event(HubEvent::TextDelta {
             text: "old-epoch".to_string(),
         });
-        let _old = timeout(Duration::from_secs(5), first_ev_rx)
+        let _old = timeout(HANG_TIMEOUT, first_ev_rx)
             .await
             .expect("first event sent")
             .expect("first event channel");
-        // Let the client loop finish advancing its sent cursor for the old epoch.
-        sleep(Duration::from_millis(50)).await;
+        // The client's sent cursor has already moved: `flush_outbox` advances it
+        // in the same poll as the event's last write, before the server can
+        // read the event. That holds only on `#[tokio::test]`'s current-thread
+        // runtime; a multi-thread runtime would need an explicit sync here.
 
         // A -> B -> A all before the loop observes the intermediate flip.
         handle.update_registration(sample_registration("sess-flip-b"));
@@ -3545,7 +3604,7 @@ mod tests {
             text: "new-epoch".to_string(),
         });
 
-        let (first, second) = timeout(Duration::from_secs(5), server)
+        let (first, second) = timeout(HANG_TIMEOUT, server)
             .await
             .expect("flip frames within timeout")
             .expect("server task");
@@ -3580,11 +3639,11 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let initial = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let initial = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(initial) = initial else {
                 panic!("expected initial Register");
             };
@@ -3592,7 +3651,7 @@ mod tests {
             accept_registration(&mut stream).await;
             let mut events = 0usize;
             loop {
-                match stream.read_frame(Duration::from_secs(10)).await {
+                match stream.read_frame(HANG_TIMEOUT).await {
                     Ok(HubFrame::Register(reg)) => {
                         registered_session = reg.session_id;
                     }
@@ -3623,7 +3682,7 @@ mod tests {
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-race-0"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -3650,7 +3709,7 @@ mod tests {
             text: "sentinel".to_string(),
         });
 
-        let events = timeout(Duration::from_secs(10), result_rx)
+        let events = timeout(HANG_TIMEOUT, result_rx)
             .await
             .expect("sentinel event within timeout")
             .expect("server result channel");
@@ -3658,7 +3717,7 @@ mod tests {
             events.expect("every event must follow its Register") >= 1,
             "at least one event must have been delivered"
         );
-        timeout(Duration::from_secs(5), server)
+        timeout(HANG_TIMEOUT, server)
             .await
             .expect("server task within timeout")
             .expect("server task");
@@ -3688,11 +3747,11 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             expect_child_sync_complete(&mut stream).await;
@@ -3704,14 +3763,14 @@ mod tests {
                 HubCommand::Cancel,
             );
             stream
-                .write_frame(&HubFrame::Command(cmd), Duration::from_secs(5))
+                .write_frame(&HubFrame::Command(cmd), HANG_TIMEOUT)
                 .await
                 .unwrap();
 
             // Read exactly one event to prove flushing started, then pause the
             // server until the test has queued the ack. With the tiny receive
             // buffer the client cannot finish the burst while gated.
-            let first = stream.read_frame(Duration::from_secs(10)).await.unwrap();
+            let first = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(
                 matches!(first, HubFrame::Event(_)),
                 "expected first Event frame, got {first:?}"
@@ -3723,7 +3782,7 @@ mod tests {
             let mut events_before_ack = None;
             let mut ack_ok = None;
             while events_seen < total || ack_ok.is_none() {
-                match stream.read_frame(Duration::from_secs(10)).await.unwrap() {
+                match stream.read_frame(HANG_TIMEOUT).await.unwrap() {
                     HubFrame::Event(_) => {
                         events_seen += 1;
                     }
@@ -3738,7 +3797,7 @@ mod tests {
         });
 
         let mut handle = HubClient::start(node_key, config, sample_registration("sess-interleave"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -3748,7 +3807,7 @@ mod tests {
         })
         .await
         .expect("hub client should connect");
-        let cmd = timeout(Duration::from_secs(5), handle.recv_command())
+        let cmd = timeout(HANG_TIMEOUT, handle.recv_command())
             .await
             .expect("command delivered")
             .expect("command channel open");
@@ -3758,14 +3817,14 @@ mod tests {
         for _ in 0..total {
             handle.send_event(HubEvent::TextDelta { text: text.clone() });
         }
-        timeout(Duration::from_secs(5), first_event_rx)
+        timeout(HANG_TIMEOUT, first_event_rx)
             .await
             .expect("first event flushed")
             .expect("first event signal");
         cmd.ack(true, None);
         release_tx.send(()).unwrap();
 
-        let (events_seen, events_before_ack, ack_ok) = timeout(Duration::from_secs(10), server)
+        let (events_seen, events_before_ack, ack_ok) = timeout(HANG_TIMEOUT, server)
             .await
             .expect("multi-event flush completes within timeout")
             .expect("server task");
@@ -3796,6 +3855,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (allow_reconnect_tx, allow_reconnect_rx) = oneshot::channel::<()>();
         let (child1_seen_tx, child1_seen_rx) = oneshot::channel::<HubChildRegistration>();
         let (event1_seen_tx, event1_seen_rx) = oneshot::channel::<HubEventUpload>();
         let (drop_tx, drop_rx) = oneshot::channel::<()>();
@@ -3806,23 +3866,23 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             assert_eq!(
-                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                stream.read_frame(HANG_TIMEOUT).await.unwrap(),
                 HubFrame::ChildSyncComplete
             );
-            let child1 = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+            let child1 = match stream.read_frame(HANG_TIMEOUT).await.unwrap() {
                 HubFrame::ChildRegister(reg) => reg,
                 other => panic!("expected ChildRegister, got {other:?}"),
             };
             let _ = child1_seen_tx.send(child1);
-            let event1 = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+            let event1 = match stream.read_frame(HANG_TIMEOUT).await.unwrap() {
                 HubFrame::Event(upload) => upload,
                 other => panic!("expected first child Event, got {other:?}"),
             };
@@ -3830,16 +3890,20 @@ mod tests {
             let _ = drop_rx.await;
             drop(stream);
 
+            // Hold the reconnect until the test has acted while the client
+            // is offline: the client stays offline for its backoff plus
+            // `HUB_IO_DEADLINE`, when the stalled handshake gives up.
+            let _ = allow_reconnect_rx.await;
             let (sock, _) = listener.accept().await.unwrap();
             let (mut stream, _) = noise_accept_node(
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(reg) = reg else {
                 panic!("expected reconnect Register, got {reg:?}");
             };
@@ -3847,13 +3911,13 @@ mod tests {
             accept_registration(&mut stream).await;
             let mut frames = Vec::new();
             for _ in 0..6 {
-                frames.push(stream.read_frame(Duration::from_secs(10)).await.unwrap());
+                frames.push(stream.read_frame(HANG_TIMEOUT).await.unwrap());
             }
             frames
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-child-order"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -3865,7 +3929,7 @@ mod tests {
         .expect("hub client should connect");
 
         handle.register_child(sample_child("sub-1"));
-        let child1 = timeout(Duration::from_secs(5), child1_seen_rx)
+        let child1 = timeout(HANG_TIMEOUT, child1_seen_rx)
             .await
             .expect("child register frame")
             .expect("child register channel");
@@ -3876,7 +3940,7 @@ mod tests {
                 text: "child-one".to_string(),
             },
         );
-        let event1 = timeout(Duration::from_secs(5), event1_seen_rx)
+        let event1 = timeout(HANG_TIMEOUT, event1_seen_rx)
             .await
             .expect("child event frame")
             .expect("child event channel");
@@ -3892,7 +3956,7 @@ mod tests {
         );
 
         drop_tx.send(()).unwrap();
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
                     break;
@@ -3912,8 +3976,11 @@ mod tests {
         handle.send_event(HubEvent::TextDelta {
             text: "offline-parent".to_string(),
         });
+        allow_reconnect_tx
+            .send(())
+            .expect("release gated reconnect");
 
-        let frames = timeout(Duration::from_secs(10), server)
+        let frames = timeout(HANG_TIMEOUT, server)
             .await
             .expect("reconnect frames within timeout")
             .expect("server task");
@@ -3977,20 +4044,20 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             assert_eq!(
-                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                stream.read_frame(HANG_TIMEOUT).await.unwrap(),
                 HubFrame::ChildSyncComplete
             );
-            let child = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let child = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert_eq!(child, HubFrame::ChildRegister(sample_child("sub-retire")));
-            let event = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+            let event = match stream.read_frame(HANG_TIMEOUT).await.unwrap() {
                 HubFrame::Event(upload) => upload,
                 other => panic!("expected Event, got {other:?}"),
             };
@@ -4003,24 +4070,24 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
-            let retire = stream.read_frame(Duration::from_secs(10)).await.unwrap();
+            let retire = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert_eq!(
-                stream.read_frame(Duration::from_secs(10)).await.unwrap(),
+                stream.read_frame(HANG_TIMEOUT).await.unwrap(),
                 HubFrame::ChildSyncComplete
             );
-            let replayed = stream.read_frame(Duration::from_secs(10)).await.unwrap();
+            let replayed = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             (retire, replayed)
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-retire-offline"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -4034,12 +4101,12 @@ mod tests {
         handle.send_event(HubEvent::TextDelta {
             text: "queued-before-drop".to_string(),
         });
-        let event = timeout(Duration::from_secs(5), event_seen_rx)
+        let event = timeout(HANG_TIMEOUT, event_seen_rx)
             .await
             .expect("first event delivered")
             .expect("event channel");
         assert_eq!(event.seq, 1);
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
                     break;
@@ -4054,7 +4121,7 @@ mod tests {
             .send(())
             .expect("release gated reconnect after retire");
 
-        let (retire, replayed) = timeout(Duration::from_secs(10), server)
+        let (retire, replayed) = timeout(HANG_TIMEOUT, server)
             .await
             .expect("reconnect retire frames within timeout")
             .expect("server task");
@@ -4093,36 +4160,36 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(reg) = reg else {
                 panic!("expected initial Register");
             };
             assert_eq!(reg.session_id, "sess-switch-old");
             accept_registration(&mut stream).await;
             assert_eq!(
-                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                stream.read_frame(HANG_TIMEOUT).await.unwrap(),
                 HubFrame::ChildSyncComplete
             );
-            let child = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let child = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert_eq!(child, HubFrame::ChildRegister(sample_child("sub-old")));
-            let old_event = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+            let old_event = match stream.read_frame(HANG_TIMEOUT).await.unwrap() {
                 HubFrame::Event(upload) => upload,
                 other => panic!("expected old Event, got {other:?}"),
             };
             let _ = old_event_tx.send(old_event);
             let mut frames = Vec::new();
             for _ in 0..4 {
-                frames.push(stream.read_frame(Duration::from_secs(10)).await.unwrap());
+                frames.push(stream.read_frame(HANG_TIMEOUT).await.unwrap());
             }
             frames
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-switch-old"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -4139,7 +4206,7 @@ mod tests {
                 text: "old-child-event".to_string(),
             },
         );
-        let old_event = timeout(Duration::from_secs(5), old_event_rx)
+        let old_event = timeout(HANG_TIMEOUT, old_event_rx)
             .await
             .expect("old child event delivered")
             .expect("old event channel");
@@ -4158,7 +4225,7 @@ mod tests {
             text: "new-parent-event".to_string(),
         });
 
-        let frames = timeout(Duration::from_secs(10), server)
+        let frames = timeout(HANG_TIMEOUT, server)
             .await
             .expect("switch frames within timeout")
             .expect("server task");
@@ -4412,6 +4479,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (allow_reconnect_tx, allow_reconnect_rx) = oneshot::channel::<()>();
 
         let server = tokio::spawn(async move {
             let (sock, _) = listener.accept().await.unwrap();
@@ -4419,20 +4487,20 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             assert_eq!(
-                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                stream.read_frame(HANG_TIMEOUT).await.unwrap(),
                 HubFrame::ChildSyncComplete
             );
-            let child = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let child = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert_eq!(child, HubFrame::ChildRegister(sample_child("sub-keep")));
-            let first_event = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+            let first_event = match stream.read_frame(HANG_TIMEOUT).await.unwrap() {
                 HubFrame::Event(upload) => upload,
                 other => panic!("expected first child Event, got {other:?}"),
             };
@@ -4440,16 +4508,20 @@ mod tests {
             assert_eq!(first_event.child_id.as_deref(), Some("sub-keep"));
             drop(stream);
 
+            // Hold the reconnect until the test has acted while the client
+            // is offline: the client stays offline for its backoff plus
+            // `HUB_IO_DEADLINE`, when the stalled handshake gives up.
+            let _ = allow_reconnect_rx.await;
             let (sock, _) = listener.accept().await.unwrap();
             let (mut stream, _) = noise_accept_node(
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             let HubFrame::Register(reg) = reg else {
                 panic!("expected reconnect Register, got {reg:?}");
             };
@@ -4457,13 +4529,13 @@ mod tests {
             accept_registration(&mut stream).await;
             let mut frames = Vec::new();
             for _ in 0..4 {
-                frames.push(stream.read_frame(Duration::from_secs(10)).await.unwrap());
+                frames.push(stream.read_frame(HANG_TIMEOUT).await.unwrap());
             }
             (first_event, frames)
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-child-same"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -4480,7 +4552,7 @@ mod tests {
                 text: "before-drop".to_string(),
             },
         );
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
                     break;
@@ -4496,8 +4568,11 @@ mod tests {
                 text: "after-drop".to_string(),
             },
         );
+        allow_reconnect_tx
+            .send(())
+            .expect("release gated reconnect");
 
-        let (first_event, frames) = timeout(Duration::from_secs(10), server)
+        let (first_event, frames) = timeout(HANG_TIMEOUT, server)
             .await
             .expect("reconnect frames within timeout")
             .expect("server task");
@@ -4542,25 +4617,25 @@ mod tests {
                 sock,
                 &hub_key.noise_keypair(),
                 |k| *k == expected_node_noise,
-                Duration::from_secs(5),
+                HANG_TIMEOUT,
             )
             .await
             .unwrap();
-            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
             assert_eq!(
-                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                stream.read_frame(HANG_TIMEOUT).await.unwrap(),
                 HubFrame::ChildSyncComplete
             );
             let _ = sync_complete_tx.send(());
-            let child = stream.read_frame(Duration::from_secs(5)).await.unwrap();
-            let event = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let child = stream.read_frame(HANG_TIMEOUT).await.unwrap();
+            let event = stream.read_frame(HANG_TIMEOUT).await.unwrap();
             (child, event)
         });
 
         let handle = HubClient::start(node_key, config, sample_registration("sess-live-child"));
-        timeout(Duration::from_secs(5), async {
+        timeout(HANG_TIMEOUT, async {
             loop {
                 if handle.status() == HubConnectionStatus::Connected {
                     break;
@@ -4570,7 +4645,7 @@ mod tests {
         })
         .await
         .expect("hub client should connect");
-        timeout(Duration::from_secs(5), sync_complete_rx)
+        timeout(HANG_TIMEOUT, sync_complete_rx)
             .await
             .expect("initial empty child sync completes")
             .expect("sync channel");
@@ -4582,7 +4657,7 @@ mod tests {
             },
         );
 
-        let (child, event) = timeout(Duration::from_secs(10), server)
+        let (child, event) = timeout(HANG_TIMEOUT, server)
             .await
             .expect("live child frames within timeout")
             .expect("server task");
