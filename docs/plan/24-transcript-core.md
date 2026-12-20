@@ -118,11 +118,14 @@ data/state library with no I/O, async runtime, terminal or DOM dependencies.
 **Backend-agnostic (owner, 2026-12-20).** The core must not know which backend
 it runs over, on either axis:
 
-- **Storage and transport.** The local session directory (JSON state, JSONL
-  transcript, zstd compression), the hub's durable store and ring, SSE/hub
-  protocol delivery and an in-browser WASM cache are all backends behind one
-  small interface (append records, read a range, read the tail); no file path,
-  compression detail, ring or wire type appears in the core's types.
+- **Storage and transport.** Local sessions use a JSON + JSONL backend today
+  (JSON session state, JSONL transcript, zstd compression when idle), and the
+  hub writes the same files through the same backend; a different store later
+  would be another backend, with no change to the core. That backend, the hub's
+  durable store and ring, SSE/hub protocol delivery and an in-browser WASM cache
+  are all backends behind one small interface (append records, read a range,
+  read the tail); no file path, compression detail, ring or wire type appears in
+  the core's types.
 - **Model backend.** Native API providers (OpenAI-compatible, Responses,
   Anthropic, Gemini) and ACP agents feed the core through one canonical event
   shape; provider- or ACP-specific data (thinking signatures, reasoning items,
