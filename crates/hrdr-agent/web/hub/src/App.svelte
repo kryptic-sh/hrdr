@@ -1,6 +1,6 @@
 <script>
   import { onMount, tick } from "svelte";
-  import TranscriptItem from "./lib/TranscriptItem.svelte";
+  import TranscriptRow from "./lib/TranscriptRow.svelte";
   import {
     STREAM_STABLE_LIVE_MS,
     applyAskReplyResult,
@@ -27,6 +27,15 @@
     machineGroupLabel,
     statusClass,
   } from "./lib/presentation.js";
+  import {
+    WINDOW_ESTIMATE_HEIGHT,
+    WINDOW_FALLBACK_VIEWPORT,
+    anchoredScrollTop,
+    captureAnchor,
+    computeWindow,
+    scrollTopForAnchor,
+    trimmedItemCount,
+  } from "./lib/window.js";
 
   const TOKEN_KEY = "hrdr_hub_token";
   const POLL_MS = 4000;
@@ -62,18 +71,36 @@
   let transcriptEl = $state(null);
   let authTokenInputEl = $state(null);
   let authRetryBtnEl = $state(null);
+  let scrollTop = $state(0);
+  let viewportHeight = $state(WINDOW_FALLBACK_VIEWPORT);
+  let measuredHeights = $state({});
 
   let authModePromise = null;
   let authModeSeq = 0;
   let pollTimer = null;
   let disposed = false;
+  let stickToBottom = true;
+  let transcriptResizeObserver = null;
+  let detachTranscriptGestures = null;
   let streamAbort = null;
   let streamGeneration = 0;
   let haltedHubSessionId = null;
   let transcriptNoticeId = null;
   let itemCounter = 0;
-  let activeAssistantId = null;
-  let activeReasoningId = null;
+  let toolKeyCounter = 0;
+  let measureEpoch = $state(0);
+  let measuredViewportWidth = 0;
+  let lastObservedScrollTop = 0;
+  let userGestureActive = false;
+  let userGestureTimer = null;
+  let pointerSafetyTimer = null;
+  let gestureDirection = "unknown";
+  let pendingAnchor = null;
+  let pendingAnchorTimer = null;
+  let programmaticScrollTop = null;
+  const activePointers = new Set();
+  let activeAssistantId = $state(null);
+  let activeReasoningId = $state(null);
   const toolItemByKey = new Map();
   const streamCursor = { streamEpoch: "", lastSeq: 0, lastEventId: null };
 
@@ -86,6 +113,17 @@
   let promptDisabled = $derived(!selectedSession || isOffline);
   let cancelVisible = $derived(Boolean(selectedSession) && isRunning);
   let sessionGroups = $derived(groupSessions(sessions));
+  let itemHeights = $derived(
+    transcriptItems.map(
+      (item) => measuredHeights[item.id] ?? WINDOW_ESTIMATE_HEIGHT,
+    ),
+  );
+  let visibleWindow = $derived(
+    computeWindow(itemHeights, scrollTop, viewportHeight),
+  );
+  let visibleItems = $derived(
+    transcriptItems.slice(visibleWindow.start, visibleWindow.end),
+  );
   let authTitle = $derived(
     authUi.kind === "tailscale"
       ? "Tailscale authentication required"
@@ -122,18 +160,415 @@
     return node.scrollHeight - node.scrollTop - node.clientHeight < 96;
   }
 
-  function scrollToBottomIfNeeded(wasNear) {
-    if (!wasNear) return;
+  function setTranscriptScrollTop(value) {
+    if (!transcriptEl) return 0;
+    const before = transcriptEl.scrollTop;
+    transcriptEl.scrollTop = value;
+    const actual = transcriptEl.scrollTop;
+    scrollTop = actual;
+    lastObservedScrollTop = actual;
+    if (Math.abs(actual - before) > 0.5) {
+      programmaticScrollTop = actual;
+    }
+    return actual;
+  }
+
+  function clearPendingAnchor() {
+    if (pendingAnchorTimer !== null) {
+      clearTimeout(pendingAnchorTimer);
+      pendingAnchorTimer = null;
+    }
+    pendingAnchor = null;
+  }
+
+  function schedulePendingAnchorClear(delay = 300) {
+    if (pendingAnchorTimer !== null) {
+      clearTimeout(pendingAnchorTimer);
+    }
+    pendingAnchorTimer = setTimeout(() => {
+      pendingAnchorTimer = null;
+      pendingAnchor = null;
+    }, delay);
+  }
+
+  function scheduleStickToBottom() {
+    if (!stickToBottom) return;
     void tick().then(() => {
-      if (transcriptEl) {
-        transcriptEl.scrollTop = transcriptEl.scrollHeight;
-      }
+      if (!transcriptEl || !stickToBottom) return;
+      setTranscriptScrollTop(transcriptEl.scrollHeight);
+      updateTranscriptMetrics();
     });
+  }
+
+  function currentItemHeights() {
+    return transcriptItems.map(
+      (item) => measuredHeights[item.id] ?? WINDOW_ESTIMATE_HEIGHT,
+    );
+  }
+
+  function syncViewportWidth(element) {
+    if (!element) return;
+    const width = element.clientWidth;
+    if (!(width > 0)) return;
+    if (
+      measuredViewportWidth > 0 &&
+      Math.abs(width - measuredViewportWidth) > 0.5
+    ) {
+      const anchor = !stickToBottom
+        ? captureAnchor(currentItemHeights(), element.scrollTop)
+        : null;
+      measuredHeights = {};
+      measureEpoch += 1;
+      if (anchor && anchor.index >= 0 && anchor.index < transcriptItems.length) {
+        pendingAnchor = {
+          id: transcriptItems[anchor.index].id,
+          offset: anchor.offset,
+        };
+        schedulePendingAnchorClear();
+      }
+      if (stickToBottom) {
+        scheduleStickToBottom();
+      }
+    }
+    measuredViewportWidth = width;
+  }
+
+  function applyPendingAnchor() {
+    if (!pendingAnchor || !transcriptEl) return;
+    const index = transcriptItems.findIndex(
+      (item) => item.id === pendingAnchor.id,
+    );
+    if (index < 0) {
+      clearPendingAnchor();
+      return;
+    }
+    const target = scrollTopForAnchor(
+      currentItemHeights(),
+      index,
+      pendingAnchor.offset,
+    );
+    if (Math.abs(transcriptEl.scrollTop - target) > 0.5) {
+      setTranscriptScrollTop(target);
+    }
+  }
+
+  function clearUserGesture() {
+    if (userGestureTimer !== null) {
+      clearTimeout(userGestureTimer);
+      userGestureTimer = null;
+    }
+    if (pointerSafetyTimer !== null) {
+      clearTimeout(pointerSafetyTimer);
+      pointerSafetyTimer = null;
+    }
+    activePointers.clear();
+    userGestureActive = false;
+  }
+
+  function clearPointerSafetyTimer() {
+    if (pointerSafetyTimer !== null) {
+      clearTimeout(pointerSafetyTimer);
+      pointerSafetyTimer = null;
+    }
+  }
+
+  function refreshPointerSafetyTimer(delay = 1000) {
+    if (pointerSafetyTimer !== null) {
+      clearTimeout(pointerSafetyTimer);
+    }
+    pointerSafetyTimer = setTimeout(() => {
+      pointerSafetyTimer = null;
+      activePointers.clear();
+      userGestureActive = false;
+    }, delay);
+  }
+
+  function pointerKey(event) {
+    const pointerId = event ? event.pointerId : undefined;
+    return pointerId === undefined || pointerId === null
+      ? "default"
+      : pointerId;
+  }
+
+  function beginUserGesture(direction = "unknown") {
+    userGestureActive = true;
+    gestureDirection = direction;
+    clearPendingAnchor();
+    if (userGestureTimer !== null) {
+      clearTimeout(userGestureTimer);
+      userGestureTimer = null;
+    }
+  }
+
+  function endUserGestureSoon(delay = 160) {
+    if (userGestureTimer !== null) {
+      clearTimeout(userGestureTimer);
+    }
+    userGestureTimer = setTimeout(() => {
+      userGestureTimer = null;
+      if (activePointers.size === 0) {
+        userGestureActive = false;
+      }
+    }, delay);
+  }
+
+  function updateTranscriptMetrics() {
+    if (!transcriptEl) return;
+    scrollTop = transcriptEl.scrollTop;
+    lastObservedScrollTop = scrollTop;
+    if (transcriptEl.clientHeight > 0) {
+      viewportHeight = transcriptEl.clientHeight;
+    }
+    syncViewportWidth(transcriptEl);
+  }
+
+  function handleTranscriptPointerDown(event) {
+    if (event.target !== transcriptEl) {
+      return;
+    }
+    const key = pointerKey(event);
+    const wasEmpty = activePointers.size === 0;
+    activePointers.add(key);
+    if (wasEmpty) {
+      beginUserGesture("unknown");
+    }
+    refreshPointerSafetyTimer();
+  }
+
+  function handleTranscriptPointerUp(event) {
+    const key = pointerKey(event);
+    const removed = activePointers.delete(key);
+    if (removed && activePointers.size === 0) {
+      clearPointerSafetyTimer();
+      if (userGestureActive) {
+        endUserGestureSoon(150);
+      }
+    }
+  }
+
+  function handleTranscriptPointerMove(event) {
+    if (!userGestureActive || activePointers.size === 0) {
+      return;
+    }
+    if (!activePointers.has(pointerKey(event))) {
+      return;
+    }
+    refreshPointerSafetyTimer();
+  }
+
+  function handleTranscriptWheel(event) {
+    const direction =
+      event.deltaY < 0 ? "up" : event.deltaY > 0 ? "down" : "unknown";
+    beginUserGesture(direction);
+    endUserGestureSoon(180);
+  }
+
+  function handleTranscriptTouchStart() {
+    beginUserGesture("unknown");
+  }
+
+  function handleTranscriptTouchMove() {
+    if (!userGestureActive) {
+      beginUserGesture("unknown");
+    } else if (userGestureTimer !== null) {
+      clearTimeout(userGestureTimer);
+      userGestureTimer = null;
+    }
+    endUserGestureSoon(180);
+  }
+
+  function handleTranscriptTouchEnd() {
+    if (userGestureActive) {
+      endUserGestureSoon(120);
+    }
+  }
+
+  const SCROLL_UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
+  const SCROLL_DOWN_KEYS = new Set(["ArrowDown", "PageDown", "End", " "]);
+
+  function handleTranscriptKeydown(event) {
+    if (SCROLL_UP_KEYS.has(event.key)) {
+      beginUserGesture("up");
+      endUserGestureSoon(250);
+    } else if (SCROLL_DOWN_KEYS.has(event.key)) {
+      beginUserGesture("down");
+      endUserGestureSoon(250);
+    }
+  }
+
+  function handleTranscriptKeyup(event) {
+    if (
+      userGestureActive &&
+      (SCROLL_UP_KEYS.has(event.key) || SCROLL_DOWN_KEYS.has(event.key))
+    ) {
+      endUserGestureSoon(100);
+    }
+  }
+
+  function handleTranscriptScroll(event) {
+    const el = event.currentTarget;
+    const nextTop = el.scrollTop;
+    const previousTop = lastObservedScrollTop;
+    const isProgrammatic =
+      programmaticScrollTop !== null &&
+      Math.abs(nextTop - programmaticScrollTop) <= 1;
+    programmaticScrollTop = null;
+    scrollTop = nextTop;
+    lastObservedScrollTop = nextTop;
+    if (el.clientHeight > 0) {
+      viewportHeight = el.clientHeight;
+    }
+    syncViewportWidth(el);
+    if (isProgrammatic) {
+      return;
+    }
+    if (userGestureActive && activePointers.size > 0) {
+      refreshPointerSafetyTimer();
+    }
+    const movedUp = nextTop < previousTop - 0.5;
+    const movedDown = nextTop > previousTop + 0.5;
+    const nearBottom = isNearBottom(el);
+    const atBottom = el.scrollHeight - nextTop - el.clientHeight <= 1;
+    if (userGestureActive) {
+      if (movedDown) {
+        gestureDirection = "down";
+      }
+      if (atBottom && !(gestureDirection === "up" && !stickToBottom)) {
+        stickToBottom = true;
+      } else if (movedUp) {
+        stickToBottom = false;
+        gestureDirection = "up";
+      } else if (!nearBottom) {
+        stickToBottom = false;
+      } else if (gestureDirection !== "up") {
+        stickToBottom = true;
+      }
+    } else if (atBottom) {
+      stickToBottom = true;
+    } else if (movedUp) {
+      stickToBottom = false;
+    }
+  }
+
+  function attachTranscriptGestures() {
+    if (!transcriptEl) return () => {};
+    transcriptEl.tabIndex = 0;
+    const listeners = [
+      ["scroll", handleTranscriptScroll],
+      ["wheel", handleTranscriptWheel],
+      ["touchstart", handleTranscriptTouchStart],
+      ["touchmove", handleTranscriptTouchMove],
+      ["touchend", handleTranscriptTouchEnd],
+      ["touchcancel", handleTranscriptTouchEnd],
+      ["keydown", handleTranscriptKeydown],
+      ["keyup", handleTranscriptKeyup],
+      ["pointerdown", handleTranscriptPointerDown],
+    ];
+    for (const [type, handler] of listeners) {
+      transcriptEl.addEventListener(type, handler, { passive: true });
+    }
+    const windowListeners = [
+      ["pointermove", handleTranscriptPointerMove],
+      ["pointerup", handleTranscriptPointerUp],
+      ["pointercancel", handleTranscriptPointerUp],
+    ];
+    for (const [type, handler] of windowListeners) {
+      window.addEventListener(type, handler, { passive: true });
+    }
+    return () => {
+      for (const [type, handler] of listeners) {
+        transcriptEl.removeEventListener(type, handler);
+      }
+      for (const [type, handler] of windowListeners) {
+        window.removeEventListener(type, handler);
+      }
+    };
+  }
+
+  function handleViewportResize() {
+    updateTranscriptMetrics();
+    if (stickToBottom) {
+      scheduleStickToBottom();
+    }
+  }
+
+  function handleItemMeasured(id, height) {
+    if (!Number.isFinite(height) || height <= 0) return;
+    const rounded = Math.round(height * 100) / 100;
+    if (measuredHeights[id] === rounded) return;
+    measuredHeights[id] = rounded;
+    applyPendingAnchor();
+    if (pendingAnchor) {
+      schedulePendingAnchorClear();
+    }
+    if (stickToBottom) {
+      scheduleStickToBottom();
+    }
+  }
+
+  let topSpacerEl = $state(null);
+  let bottomSpacerEl = $state(null);
+
+  $effect(() => {
+    if (topSpacerEl) {
+      topSpacerEl.style.height = visibleWindow.topSpacer + "px";
+    }
+  });
+
+  $effect(() => {
+    if (bottomSpacerEl) {
+      bottomSpacerEl.style.height = visibleWindow.bottomSpacer + "px";
+    }
+  });
+
+  $effect(() => {
+    visibleWindow.start;
+    visibleWindow.end;
+    visibleWindow.topSpacer;
+    visibleWindow.bottomSpacer;
+    if (!transcriptEl || !stickToBottom) return;
+    scheduleStickToBottom();
+  });
+
+  function trimTranscript() {
+    const overflow = trimmedItemCount(transcriptItems.length);
+    if (overflow <= 0) {
+      return;
+    }
+    const removed = transcriptItems.splice(0, overflow);
+    const removedIds = new Set();
+    let removedHeight = 0;
+    for (const item of removed) {
+      removedIds.add(item.id);
+      const height = measuredHeights[item.id];
+      removedHeight +=
+        Number.isFinite(height) && height > 0
+          ? height
+          : WINDOW_ESTIMATE_HEIGHT;
+      delete measuredHeights[item.id];
+    }
+    for (const [key, id] of toolItemByKey) {
+      if (removedIds.has(id)) {
+        toolItemByKey.delete(key);
+      }
+    }
+    if (transcriptNoticeId && removedIds.has(transcriptNoticeId)) {
+      transcriptNoticeId = null;
+    }
+    if (transcriptEl && !stickToBottom) {
+      const nextTop = anchoredScrollTop(
+        transcriptEl.scrollTop,
+        removedHeight,
+        stickToBottom,
+      );
+      setTranscriptScrollTop(nextTop);
+    }
   }
 
   function addItem(fields) {
     const item = { id: "item-" + ++itemCounter, ...fields };
     transcriptItems.push(item);
+    trimTranscript();
     return transcriptItems[transcriptItems.length - 1];
   }
 
@@ -174,6 +609,14 @@
     clearStreamCursor(streamCursor);
     activeAssistantId = null;
     activeReasoningId = null;
+    stickToBottom = true;
+    measuredHeights = {};
+    measureEpoch += 1;
+    clearPendingAnchor();
+    clearUserGesture();
+    scrollTop = 0;
+    lastObservedScrollTop = 0;
+    programmaticScrollTop = null;
     toolItemByKey.clear();
   }
 
@@ -424,7 +867,7 @@
   }
 
   function getOrCreateToolCard(id, name) {
-    const key = id || "tool-" + toolItemByKey.size;
+    const key = id || "tool-" + ++toolKeyCounter;
     const existingId = toolItemByKey.get(key);
     if (existingId) {
       const existing = transcriptItems.find((item) => item.id === existingId);
@@ -446,7 +889,6 @@
 
   function renderHubEvent(ev) {
     if (!ev || typeof ev !== "object") return;
-    const wasNear = isNearBottom(transcriptEl);
 
     switch (ev.kind) {
       case "turn_start": {
@@ -494,6 +936,8 @@
         break;
       }
       case "tool_output": {
+        activeAssistantId = null;
+        activeReasoningId = null;
         const entry = getOrCreateToolCard(ev.id, "tool");
         if (entry.output === null) {
           entry.output = "";
@@ -502,6 +946,8 @@
         break;
       }
       case "tool_end": {
+        activeAssistantId = null;
+        activeReasoningId = null;
         const entry = getOrCreateToolCard(ev.id, ev.name);
         if (ev.name) {
           entry.name = ev.name;
@@ -576,7 +1022,7 @@
         break;
     }
 
-    scrollToBottomIfNeeded(wasNear);
+    scheduleStickToBottom();
   }
 
   async function readSseStream(body, isCurrent, onData) {
@@ -588,9 +1034,8 @@
       if (sse.event === "hrdr-control") {
         const control = applyStreamControl(sse.data, streamCursor);
         if (control) {
-          const wasNear = isNearBottom(transcriptEl);
           addItem({ type: "notice", text: control.message });
-          scrollToBottomIfNeeded(wasNear);
+          scheduleStickToBottom();
           if (onData) {
             onData();
           }
@@ -837,9 +1282,8 @@
         throw new Error(data.error || "HTTP " + resp.status);
       }
       prompt = "";
-      const wasNear = isNearBottom(transcriptEl);
       addItem({ type: "user", text: (steer ? "[steer] " : "") + text });
-      scrollToBottomIfNeeded(wasNear);
+      scheduleStickToBottom();
       void refreshSessions();
     } catch (err) {
       if (err.message !== "unauthorized") {
@@ -974,9 +1418,28 @@
         });
     }
     void boot();
+    updateTranscriptMetrics();
+    detachTranscriptGestures = attachTranscriptGestures();
+    if (typeof ResizeObserver === "function" && transcriptEl) {
+      transcriptResizeObserver = new ResizeObserver(() => {
+        handleViewportResize();
+      });
+      transcriptResizeObserver.observe(transcriptEl);
+    }
     return () => {
       disposed = true;
       stopStream();
+      clearUserGesture();
+      clearPendingAnchor();
+      programmaticScrollTop = null;
+      if (detachTranscriptGestures) {
+        detachTranscriptGestures();
+        detachTranscriptGestures = null;
+      }
+      if (transcriptResizeObserver) {
+        transcriptResizeObserver.disconnect();
+        transcriptResizeObserver = null;
+      }
       if (pollTimer !== null) {
         window.clearInterval(pollTimer);
         pollTimer = null;
@@ -985,7 +1448,7 @@
   });
 </script>
 
-<svelte:window onoffline={handleOffline} ononline={handleOnline} />
+<svelte:window onoffline={handleOffline} ononline={handleOnline} onresize={handleViewportResize} />
 
 <div class="app">
   <div
@@ -1105,7 +1568,13 @@
       </div>
     </header>
 
-    <section id="transcript" class="transcript" aria-live="polite" bind:this={transcriptEl}>
+    <section
+      id="transcript"
+      class="transcript"
+      role="log"
+      aria-live="polite"
+      bind:this={transcriptEl}
+    >
       {#if showPlaceholder}
         <div class="placeholder">
           <h2>hrdr hub</h2>
@@ -1115,9 +1584,25 @@
           </p>
         </div>
       {/if}
-      {#each transcriptItems as item (item.id)}
-        <TranscriptItem {item} onAskReply={submitAskReply} />
+      <div
+        class="transcript-spacer transcript-spacer-top"
+        aria-hidden="true"
+        bind:this={topSpacerEl}
+      ></div>
+      {#each visibleItems as item (item.id)}
+        <TranscriptRow
+          {item}
+          onAskReply={submitAskReply}
+          streaming={item.id === activeAssistantId || item.id === activeReasoningId}
+          onMeasure={handleItemMeasured}
+          {measureEpoch}
+        />
       {/each}
+      <div
+        class="transcript-spacer transcript-spacer-bottom"
+        aria-hidden="true"
+        bind:this={bottomSpacerEl}
+      ></div>
     </section>
 
     <footer class="composer-wrap">

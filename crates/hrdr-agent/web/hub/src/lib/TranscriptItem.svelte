@@ -1,15 +1,21 @@
 <script>
-  let { item, onAskReply } = $props();
+  import MarkdownText from "./MarkdownText.svelte";
+
+  let { item, onAskReply, streaming = false } = $props();
 </script>
 
 {#if item.type === "turn-divider"}
   <div class="turn-divider">{item.text}</div>
 {:else if item.type === "assistant"}
-  <div class="msg-assistant">{item.text}</div>
+  <div class="msg-assistant">
+    <MarkdownText text={item.text} {streaming} entryKey={item.id} />
+  </div>
 {:else if item.type === "reasoning"}
   <details class="reasoning-card">
     <summary>Reasoning</summary>
-    <pre class="reasoning-body">{item.text}</pre>
+    <div class="reasoning-body">
+      <MarkdownText text={item.text} {streaming} entryKey={item.id} />
+    </div>
   </details>
 {:else if item.type === "tool"}
   <div class="tool-card">
@@ -63,11 +69,17 @@
 {:else if item.type === "usage"}
   <div class="usage-pill">{item.text}</div>
 {:else if item.type === "user"}
-  <div class="msg-user">{item.text}</div>
+  <div class="msg-user">
+    <MarkdownText text={item.text} {streaming} entryKey={item.id} />
+  </div>
 {:else if item.type === "error"}
-  <div class="error-card">{item.text}</div>
+  <div class="error-card">
+    <MarkdownText text={item.text} {streaming} entryKey={item.id} />
+  </div>
 {:else if item.type === "transcript-notice"}
   <div class="notice-card" data-kind={item.noticeKind}>{item.text}</div>
 {:else if item.type === "notice"}
-  <div class="notice-card">{item.text}</div>
+  <div class="notice-card">
+    <MarkdownText text={item.text} {streaming} entryKey={item.id} />
+  </div>
 {/if}

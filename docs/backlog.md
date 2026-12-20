@@ -156,6 +156,33 @@ Conventions:
   Implementation is queued; remaining choices above (canonical name, endpoint,
   credential plumbing, `prompt_cache_key`, Chat Completions vs Responses,
   fallback model) still need to be settled as part of that slice.
+- **Context-window/auto-compaction mismatch on a 1M model (2026-12-20).**
+  Session `session-36` ran `go://deepseek-v4.1-flash` (1M catalog/saved window),
+  yet all 10 `ContextFilling` notices in `session-36.jsonl` fired at
+  184.6k–191.4k prompt tokens — the 200k threshold
+  (`200_000 - 16_384 = 183_616`) belonging to the launch model
+  `zen://deepseek-v4-flash-free`. Investigation found a startup race:
+  `spawn_auto_resume` starts before `spawn_context_probe` (run_loop); the probe
+  spawns because the initial pane window is `None`, then its
+  `TurnMsg::ContextWindow` unconditionally sets the pane and the agent's window
+  after auto-resume restored the session provider and its 1M window.
+  `set_context_window` also latches `context_window_probed`, so
+  `ensure_context_window` never corrects it. Related gaps:
+  `adopt_state_inner`/`restore_session_provider`/`apply_reference` trust a saved
+  window over a freshly derived one, `ResolvedModel::context_window` is never
+  refreshed when the catalog changes, and `session.base_url` stayed at the
+  launch endpoint after resume. Fix the probe to wait for auto-resume and carry
+  identity/generation, re-derive the restored model's window before using the
+  saved one as fallback, and add regression coverage for the startup auto-resume
+  probe race and model-catalog refresh. Startup ordering invariant (owner
+  2026-12-20): do not construct the fresh Agent/main-pane session state or start
+  startup probes/hooks until the auto-resume decision says there is no session
+  to resume; currently `App::new_with_options` builds the fresh launch-config
+  agent and pane first, and `run_loop` starts health/context/hooks while
+  `auto_resume_in_flight`. Hub connect deferral (`2f0d3dd`, on `main` but not in
+  installed `0.32.0`) already prevents the provisional session registration, but
+  the fresh in-memory session/probes still start before resume settles. Reported
+  by owner 2026-12-20; queued next after hub Markdown Slice 2.
 
 ## Next-session priority queue — decided 2026-12-18
 
@@ -185,27 +212,21 @@ tagged on `d6eedc2`):
 
 Implementation order and open decisions are in
 [plan 21](plan/21-hub-tui-parity.md). The PWA framework and toolchain decisions
-are resolved (2026-12-20) and plan 21 Slice 1 shipped the Svelte 5/Vite PWA with
+are resolved (2026-12-20): plan 21 Slice 1 shipped the Svelte 5/Vite PWA with
 embedded built assets, strict CSP, service-worker v2, Vitest unit/component
-tests, Playwright headless-Chromium E2E and the CI `pwa` freshness gate. The
+tests, Playwright headless-Chromium E2E and the CI `pwa` freshness gate, and
+Slice 2 shipped sanitized GFM Markdown rendering (`marked` 18.4.2 + `DOMPurify`
+3.5.1, exact-pinned) with per-entry LRU caching, debounced streaming parses,
+measured-height windowed transcripts, sticky-bottom/trim scroll anchoring,
+bounded retention and the Markdown parser/cache microbenchmark harness. The
 items below are the still-open gaps and known limitations, with planned slices
 named where they address them; known limitations such as Tailscale sign-out
 identity are only resolved if a slice/policy decision says so (see Slice 13 and
 Open decisions 2/7). The plan's remaining open decisions (storage root/bounds,
 remote auth model, history on identity changes, sub-agent control, reasoning
-stats semantics, attachments, PWA offline cache, SSE v4 wire shape, Markdown
-parser choice, headless client scope) still need the owner's call where noted.
+stats semantics, attachments, PWA offline cache, SSE v4 wire shape, headless
+client scope) still need the owner's call where noted.
 
-- **Hub PWA message rendering is plain text (no Markdown).** User, assistant and
-  reasoning messages render via `textContent` with `white-space: pre-wrap`; the
-  TUI renders Markdown through `hjkl-markdown`/`hjkl-markdown-tui`. The PWA
-  needs full Markdown rendering (headings, lists, emphasis, links, inline and
-  fenced code, tables, blockquotes) with HTML sanitization, streaming-safe
-  update, and Node tests. Planned in plan 21 Slice 2 with an ecosystem parser +
-  sanitizer (for example `markdown-it` or `marked` with `DOMPurify`; the exact
-  package choice is plan 21 Open decision 10), bounded virtualization and
-  incremental/debounced parsing rather than re-rendering the whole transcript
-  per delta. Not shipped.
 - **Tool calls do not render in the hub PWA (live defect).** The TUI forwards
   `ToolStart`/`ToolOutput`/`ToolEnd` and the PWA handles all three, yet tool
   cards are missing in the live UI; reproduce end-to-end and fix (likely

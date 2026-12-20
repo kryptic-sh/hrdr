@@ -36,6 +36,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Hub PWA renders sanitized GFM Markdown with streaming performance
+  controls.** Under `crates/hrdr-agent/web/hub/`, user, assistant, reasoning,
+  notice and error entries now render Markdown through **`marked` 18.4.2 +
+  `DOMPurify` 3.5.1** (pinned exactly; `src/lib/markdown.js`,
+  `src/lib/MarkdownText.svelte`, `src/lib/TranscriptItem.svelte`,
+  `src/app.css`), covering headings, lists, emphasis/strong, strikethrough,
+  links, inline/fenced code with `language-*` classes, tables and blockquotes;
+  output is sanitized by a strict tag/attribute allowlist that strips disallowed
+  raw HTML and active elements (scripts, styles, iframes, images, forms, event
+  handlers), removes arbitrary classes (allowing only `language-*` on
+  `code`/`pre`), rejects `javascript:`/`data:` links, and opens external
+  `http(s)`/protocol-relative links with
+  `target="_blank" rel="noopener noreferrer"`. Tool args/output/result, usage,
+  turn dividers, transcript notices and ask cards stay plain/preformatted.
+  Closed entries use a bounded per-entry LRU parse cache
+  (`MARKDOWN_CACHE_LIMIT = 200`, recency refreshed on hits and updates);
+  streaming entries coalesce reparses behind `STREAM_MARKDOWN_INTERVAL_MS = 60`
+  with an immediate final cached parse on close; transcripts mount a bounded
+  window with overscan using measured per-row heights
+  (`src/lib/TranscriptRow.svelte`, `src/lib/window.js`), CSP-safe spacer heights
+  with row spacing measured inside rows, width-change height invalidation that
+  preserves the reader's scroll anchor (with stable scrollbar gutter), explicit
+  gesture-aware stick-to-bottom following debounced growth, and retain at most
+  `MAX_RETAINED_ITEMS = 1000` entries with scroll anchoring by measured removed
+  height when available (estimate otherwise). Adds
+  `scripts/bench-transcript.mjs` (`npm run bench:transcript`) plus Vitest and
+  Playwright coverage, and rebuilds the checked-in `dist/`.
 - **Hub PWA migrated to a Svelte 5 + Vite build with embedded assets and
   real-browser tests.** The frameworkless `crates/hrdr-agent/src/hub/pwa.html`
   monolith is replaced by a Svelte 5 runes/keyed app under
