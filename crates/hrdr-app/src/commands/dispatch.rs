@@ -871,6 +871,14 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
+    /// The endpoint `TestHost` reports and its agent is built against. A remote
+    /// host with no credential, so `/doctor`'s probe stops at the missing-key
+    /// guard and never goes on the wire. The [`AgentConfig`] default,
+    /// [`hrdr_agent::DEFAULT_BASE_URL`], is a local port instead, and how long
+    /// a connect to a closed one takes is the OS's business. Linux refuses at
+    /// once; a Windows runner took longer than a second.
+    const TEST_BASE_URL: &str = "http://test.invalid";
+
     /// Minimal `CommandHost` mock. Only the handful of methods the commands
     /// under test actually touch are meaningfully implemented; everything
     /// else is a harmless stub — proving (by never being hit) that these
@@ -917,6 +925,7 @@ mod tests {
             let agent = Agent::new(AgentConfig {
                 cwd: cwd.clone(),
                 model: "local://test-model".parse().unwrap(),
+                base_url: TEST_BASE_URL.to_string(),
                 ..Default::default()
             })
             .unwrap();
@@ -980,7 +989,7 @@ mod tests {
             hrdr_agent::ProjectInstructions::Load
         }
         fn base_url(&self) -> String {
-            "http://test.invalid".to_string()
+            TEST_BASE_URL.to_string()
         }
         fn model_ref(&self) -> hrdr_agent::ModelRef {
             self.model.clone()
@@ -2147,14 +2156,30 @@ mod tests {
         std::fs::read_to_string(path).unwrap_or_default()
     }
 
-    /// Yield until `cond` holds or ~1s passes, letting spawned-task effects
-    /// (agent mutations, posted lines, file writes) land before asserting.
-    async fn settle(cond: impl Fn() -> bool) {
-        for _ in 0..100 {
-            if cond() {
-                return;
+    /// How long [`settle`] waits for its condition before failing the test.
+    /// Generous on purpose: it only bounds a hang, and a slow CI runner must
+    /// not turn into a failure.
+    const SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    /// How often [`settle`] re-checks its condition.
+    const SETTLE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+    /// Yield until `cond` holds, letting spawned-task effects (agent
+    /// mutations, posted lines, file writes) land before asserting. Panics,
+    /// naming the caller, when it still does not hold after
+    /// [`SETTLE_TIMEOUT`]: returning quietly would leave the next assertion
+    /// to fail on an empty value with nothing saying the wait ran out.
+    #[track_caller]
+    fn settle(cond: impl Fn() -> bool) -> impl std::future::Future<Output = ()> {
+        let caller = std::panic::Location::caller();
+        async move {
+            let deadline = tokio::time::Instant::now() + SETTLE_TIMEOUT;
+            while !cond() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "settle at {caller}: condition still false after {SETTLE_TIMEOUT:?}"
+                );
+                tokio::time::sleep(SETTLE_POLL).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
 
@@ -2468,6 +2493,11 @@ mod tests {
         let joined = host.async_log.lock().unwrap().join("\n");
         assert!(joined.contains("git: not a repo"), "{joined}");
         assert!(joined.contains("auth:"), "{joined}");
+        // The probe stopped at the missing-key guard: nothing went on the wire.
+        assert!(
+            joined.contains("no API key configured for local"),
+            "{joined}"
+        );
     }
 
     /// Inside a real git repo the spawned report names the branch.

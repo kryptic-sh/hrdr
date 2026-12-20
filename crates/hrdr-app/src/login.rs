@@ -1329,6 +1329,12 @@ mod tests {
         });
     }
 
+    /// The endpoint `RouteTestHost` reports and its agent is built against, so
+    /// the two agree. A remote host with no credential: anything that probes
+    /// it stops at the missing-key guard rather than connecting to the
+    /// [`hrdr_agent::DEFAULT_BASE_URL`] local port.
+    const TEST_BASE_URL: &str = "http://test.invalid";
+
     /// A minimal [`CommandHost`] for the routing tests: real provider resolution
     /// (so the built-ins resolve), a recording `begin_model_selector_for` and
     /// `info` (so a test can assert what was — or was never — announced), and a
@@ -1355,6 +1361,7 @@ mod tests {
             let model: hrdr_agent::ModelRef = "local://test-model".parse().unwrap();
             let agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig {
                 model: model.clone(),
+                base_url: TEST_BASE_URL.to_string(),
                 ..Default::default()
             })
             .unwrap();
@@ -1404,7 +1411,7 @@ mod tests {
             hrdr_agent::ProjectInstructions::Load
         }
         fn base_url(&self) -> String {
-            "http://test.invalid".to_string()
+            TEST_BASE_URL.to_string()
         }
         fn model_ref(&self) -> hrdr_agent::ModelRef {
             self.model.clone()
