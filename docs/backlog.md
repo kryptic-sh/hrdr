@@ -36,6 +36,45 @@ Conventions:
 
 ## Queued follow-ups — 2026-12-20
 
+- **Group thinking and tool calls into transcript sections in TUI and hub PWA.**
+  Render one expandable activity section per run between actual chat outputs:
+  consecutive thinking blocks **and** tool calls belong in the same section in
+  original order, closed when the model emits normal assistant text; the next
+  thinking/tool run starts a new section. Collapsed summary aggregates thinking
+  time across every thought in the group and reports tool/file activity, e.g.
+  `Thought for {thinking_time}, read {reads} files, edited {writes} files, called {tool_calls}`;
+  expanded view renders all thoughts and tool calls in that section. Apply to
+  both TUI and hub PWA transcripts with tests and plan/changelog updates.
+  Current state to account for: TUI has `EntryKind::Reasoning { text, took_ms }`
+  and `EntryKind::Tool { id, name, args, result, ok, done }`, but
+  `group_absorbs` treats non-empty reasoning as a boundary so TUI alternates
+  thought blocks and tool-only groups; `edit`/`replace` are always-full and
+  excluded, and `tool_group_summary` counts tool calls rather than distinct
+  files. Persisted `transcript_log::Record` carries reasoning text and tool
+  args/results but no durations, so restored-session thinking time needs
+  persisted timing metadata. Hub PWA currently receives `ReasoningDelta` and
+  `ToolStart`/`ToolOutput`/`ToolEnd` and renders individual cards, with no
+  grouping and no reasoning duration/end metadata on the wire or in hub history;
+  add timing metadata so both live and reloaded hub views can match TUI
+  aggregate thinking time, and add distinct-file counting (path extraction or
+  structured tool metadata) if the summary counts files rather than calls.
+  Implement this through the shared Rust transcript core in
+  [plan 24](plan/24-transcript-core.md), not as separate TUI/PWA logic; the
+  shared core also owns the view model used by future desktop/mobile hub
+  renderers.
+- **Shared transcript core across TUI, hub PWA and future hub renderers —
+  plan 24.** Unify transcript behavior and structure in a pure Rust core
+  consumed natively by the TUI and compiled to WebAssembly for the hub PWA (and
+  future desktop/mobile hub UIs); only rendering and UI interaction stay
+  bespoke. The core owns entry folding, stable ids, grouping (including
+  thinking + tool activity sections), summary computation, timing/restoration,
+  and view data; add a WASM build/embed/CSP/service-worker path and a cross-UI
+  parity fixture gate so the seam cannot drift. The hub must also write/read
+  durable transcripts through the same seam and produce the same session file
+  tree and JSON session state / JSONL transcript records as regular TUI
+  sessions; the hub protocol remains only sync/network transport, not a second
+  durable format. Start after plan 21 Slice 6a-1; see
+  [plan 24](plan/24-transcript-core.md).
 - **Remove the steer variant from queued-message handling.** The mailbox queue
   already delivers an envelope as a steer when the turn allows it (drained
   before the next model request) and starts a turn when idle, so the separate
@@ -62,11 +101,13 @@ Conventions:
   and history rendering, storage cleanup and tests), not a text-only hub. Keep
   arbitrary hub-machine paths private; update plan 21 Slice 15 with this parity
   requirement.
-- **Hub PWA must show sub-agents (transcripts and status).** Owner wants
-  sub-agent identities, statuses and transcripts readable in the hub PWA;
-  planned in plan 21 Slice 6 (open decision 4 covers view-only vs prompt/steer/
-  cancel). Add the requirement to the backlog/plan-named slice and include
-  coverage once Slice 6 lands.
+- **Hub child-session follow-ups (plan 21 Slice 6).** Remaining after 6a-1
+  wire/server/client: 6a-2 TUI forwarding of sub-agent registration/events/
+  retire, 6a-3 PWA child transcript/selector UI showing sub-agent transcripts
+  and status, restored/finished durable child history and backfill (plan 21
+  Slices 7/8/9), and deferred sub-agent prompt/steer/cancel control (currently
+  view-only). The minimal child wire is v4 ahead of the full Slice 3
+  transcript-entry wire, which must extend v4 or bump the protocol again.
 - **Session cost is not in durable transcript metadata.** `AgentUsage.cost_usd`
   and `SessionUsage` are held in the session snapshot/statusline, but the
   durable transcript (`transcript_log::Record` and the session `.jsonl`) has no

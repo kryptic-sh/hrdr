@@ -124,3 +124,10 @@ phase file says what is intended, in what order, and what is still open; the
   `sherpa-onnx` streaming/non-streaming ASR vs `whisper-rs`/Vosk,
   capture/VAD/endpointing, transcription pipeline, TUI push-to-talk/composer
   integration, hub/PWA inheritance, and model/license/transport open decisions
+- [24 — Shared transcript core (Rust native + WebAssembly)](24-transcript-core.md)
+  — planned after plan 21 Slice 6a-1 — unify transcript behavior/structure in a
+  pure Rust core consumed natively by the TUI and as WASM by the hub PWA and
+  future desktop/mobile hub renderers, with only rendering bespoke; shared
+  durable TUI/hub session directory, JSON state and JSONL transcript format (hub
+  protocol stays sync/network transport only), plus unified thinking/tool-call
+  activity sections and timing/counting view model
