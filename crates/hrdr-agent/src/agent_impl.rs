@@ -1780,11 +1780,14 @@ impl Agent {
         self.acp_session.as_ref().and_then(|s| s.modes.clone())
     }
 
-    /// Return the plan/tier advertised by the active ACP session's `_meta`
-    /// payload (for example `_meta.antigravity.tier`), or `None` when no live
-    /// ACP session is open or no tier was reported.
-    pub fn acp_tier(&self) -> Option<String> {
-        self.acp_session.as_ref().and_then(|s| s.tier.clone())
+    /// The active ACP session's usage source — the plan/tier its `_meta`
+    /// advertised (for example `_meta.antigravity.tier`) and its connection's
+    /// quota snapshot — or `None` when no live ACP session is open. The returned
+    /// handle reads and refreshes the quota without this agent's lock.
+    pub fn acp_quota(&self) -> Option<acp::AcpQuota> {
+        self.acp_session
+            .as_ref()
+            .map(|s| acp::AcpQuota::new(s.tier.clone(), Arc::clone(&s.client)))
     }
 
     /// Return the slash commands advertised by the active ACP session via

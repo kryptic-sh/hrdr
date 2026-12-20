@@ -148,11 +148,11 @@ fn limit_pool(
         label,
         description: None,
         url: None,
-        state: if exhausted {
+        state: Some(if exhausted {
             QuotaPoolState::Exhausted
         } else {
             QuotaPoolState::Available
-        },
+        }),
         meters,
     })
 }
@@ -212,11 +212,11 @@ fn credits_pool(has_credits: bool, unlimited: bool, balance: Option<&str>) -> Op
         label: None,
         description: unlimited.then(|| "unlimited".to_string()),
         url: None,
-        state: if has_credits || unlimited {
+        state: Some(if has_credits || unlimited {
             QuotaPoolState::Available
         } else {
             QuotaPoolState::Unavailable
-        },
+        }),
         meters,
     })
 }
@@ -311,7 +311,7 @@ mod tests {
         let pool = &report.pools[0];
         assert_eq!(pool.id, "codex");
         assert_eq!(pool.label.as_deref(), Some("GPT-5.5"));
-        assert_eq!(pool.state, QuotaPoolState::Available);
+        assert_eq!(pool.state, Some(QuotaPoolState::Available));
         assert_eq!(
             pool.meters,
             [
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(sonic.meters[0].window_secs, Some(2_700));
         assert_eq!(
             report.pools[2].state,
-            QuotaPoolState::Exhausted,
+            Some(QuotaPoolState::Exhausted),
             "a window used up exhausts its pool"
         );
     }
@@ -419,7 +419,7 @@ mod tests {
                 label: None,
                 description: None,
                 url: None,
-                state: QuotaPoolState::Available,
+                state: Some(QuotaPoolState::Available),
                 meters: vec![QuotaMeter {
                     id: "balance".into(),
                     remaining: Some(42.5),
@@ -437,7 +437,7 @@ mod tests {
             NOW,
         )
         .expect("the flags are a report");
-        assert_eq!(none.pools[0].state, QuotaPoolState::Unavailable);
+        assert_eq!(none.pools[0].state, Some(QuotaPoolState::Unavailable));
         assert!(none.pools[0].meters.is_empty(), "no balance was sent");
 
         let unlimited = codex_quota_from_headers(
@@ -448,7 +448,7 @@ mod tests {
             NOW,
         )
         .expect("the flags are a report");
-        assert_eq!(unlimited.pools[0].state, QuotaPoolState::Available);
+        assert_eq!(unlimited.pools[0].state, Some(QuotaPoolState::Available));
         assert_eq!(unlimited.pools[0].description.as_deref(), Some("unlimited"));
 
         assert_eq!(

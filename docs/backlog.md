@@ -1398,6 +1398,18 @@ What the redesign taught is in
 
 ## Consistency / robustness
 
+- **An ACP quota push that arrives mid-turn shows only after the turn.** The
+  status bar reads a pane's live ACP snapshot through `Agent::acp_quota` with
+  `try_lock` (`focused_quota_billing` in `crates/hrdr-tui/src/app/commands.rs`),
+  and a running turn holds the agent's lock, so a `quota/status_update` that
+  lands mid-turn reaches the bar when the turn ends. For the same reason a busy
+  pane contributes no ACP source to a `/usage` refresh
+  (`collect_live_acp_quota`): its card falls back to the provider's ledger
+  totals. Fix: hold each pane's `AcpQuota` handle (the tier and the connection)
+  outside the agent lock — for example taken when the ACP session starts and
+  kept by the TUI per pane — so reading and refreshing quota never waits on the
+  turn. Topic doc: [usage.md](usage.md#acp-agents).
+
 - **A parked call's cancelled end can land in the next session's log (low
   impact).** `/clear` cancels the parked calls (`Agent::clear` →
   `abort_background_tasks`), and each collector records its cancelled `ToolEnd`

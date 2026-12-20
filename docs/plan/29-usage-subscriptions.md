@@ -51,15 +51,14 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
 
 - The internal model is pools and meters (decision 1):
   `ProviderBilling::Subscription` and `ProviderBilling::Acp` carry `QuotaPool`s,
-  and every snapshot names its `UsageSource`. The ChatGPT OAuth card is the one
-  producer so far: the Codex backend reads its `x-codex-*` headers and
+  and every snapshot names its `UsageSource`. Two producers so far: the ChatGPT
+  OAuth card, whose Codex backend reads its `x-codex-*` headers and
   `codex.rate_limits` event into a `QuotaReport` (`codex_quota.rs`), which
-  reaches the card and the status-line `quota` map through `AgentUsage::quota`.
-  Nothing fills an ACP card's pools until S4.
-- ACP turns send `cost_usd: None` and `rate_limits: None`;
-  `SessionUpdate::UsageUpdate` ignores `cost`; the reader loop in `acp/mod.rs`
-  drops every notification but `session/update`; `initialize` ignores agent
-  capabilities beyond the helpers it already reads.
+  reaches the card and the status-line `quota` map through `AgentUsage::quota`;
+  and ACP agents that advertise `quota` (the ACP quota client,
+  [usage.md](../usage.md#acp-agents)).
+- ACP turns send `cost_usd: None` and `rate_limits: None`, and
+  `SessionUpdate::UsageUpdate` ignores `cost`.
 - `go`, `zen` and `command-code` render as `Metered` with ledger totals and no
   word that no remote source exists. OpenRouter's `usage_daily` is fetched and
   not shown.
@@ -69,9 +68,9 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
 
 ## Slices
 
-Each slice is one coder/reviewer slice, testable offline. Order: S0, S4, S5, S7,
-S6, S8, S9. (S3, the `wham/usage` poll, is declined — decision 2; S10, hub
-carriage, lives in [plan 21](21-hub-tui-parity.md).)
+Each slice is one coder/reviewer slice, testable offline. Order: S0, S5, S7, S6,
+S8, S9. (S3, the `wham/usage` poll, is declined — decision 2; S10, hub carriage,
+lives in [plan 21](21-hub-tui-parity.md).)
 
 ### S0 — Docs own the usage topic
 
@@ -82,36 +81,6 @@ carriage, lives in [plan 21](21-hub-tui-parity.md).)
 - Test: none (docs); `prettier --check` on the touched files.
 - Done when: the above lands and every usage-related backlog entry is either a
   pointer to a slice here or listed as out of scope in the coverage table below.
-
-### S4 — ACP quota client
-
-- Parse `quota` from the agent's `initialize` capabilities.
-- The wire uses ACP's names: `poolId`, `meterId`, `usedPercent`, `window` (an
-  ISO 8601 duration) and `resetsAt` (RFC 3339). Parse into a wire struct that
-  maps them onto `QuotaPool` / `QuotaMeter` (`window` to `window_secs`,
-  `resetsAt` to Unix seconds) and reuses `QuotaPoolState` and `QuotaMeterStatus`
-  for their `#[serde(other)]` handling of unknown values.
-- From S4 until S8 the status-line `quota` map keys meters by meter id alone,
-  the first pool to use an id keeping it, so `claude-agent-acp`'s per-model
-  weekly pools may collide there and only the first shows on the bar; `/usage`
-  lists them all.
-- `AcpClient::quota_status()` (only when advertised), called after `initialize`
-  and on a `/usage` refresh, bounded by a timeout.
-- Route the `quota/status_update` notification in the reader loop to a
-  per-connection snapshot slot (full replacement each time).
-- Map error `-32003` (`QuotaExceededErrorData`) into a turn error that names the
-  pool, the meter and the reset time.
-- `Agent::acp_quota()` replaces `collect_live_acp_tiers` as the TUI's source;
-  the tier stays as a fallback when no quota is advertised (decision 5).
-- Test: the in-memory ACP peer the `acp/mod.rs` tests already drive over
-  `tokio::io::duplex` for the client, and the agent-level tests in
-  `crates/hrdr-agent/tests/acp_agent_turn.rs` that install a fake client with
-  `Agent::set_acp_client`: capability absent (no call made), present, a
-  `quota/status_update` arriving mid-turn, and a `-32003` reply. Payloads from
-  the RFD's examples.
-- Done when: a fake agent's pools and meters appear on its `/usage` card and in
-  the status bar, an agent without `quota` gets no `quota/status` request, and a
-  `-32003` turn error names its pool and reset.
 
 ### S5 — ACP cost and token usage
 
@@ -229,6 +198,11 @@ carriage, lives in [plan 21](21-hub-tui-parity.md).)
   as the backlog recorded it and not yet read against the published crate; read
   the installed 0.5 source before coding. The payload key shape for several
   pools (for example `pool/meter`) waits on that read.
+- Until this slice lands, the status-line `quota` map keys meters by meter id
+  alone, the first pool to use an id keeping it (`focused_provider_quota`), so
+  `claude-agent-acp`'s per-model weekly pools may collide there and only the
+  first shows on the bar; `/usage` lists them all. The payload key shape above
+  settles it.
 - Test: `hudr_status.rs` and `hrdr-app/src/statusline.rs` payload tests with
   several pools and a gauge override.
 - Done when: hudr 0.5 resolves, the bar shows the focused provider's meters with
@@ -252,21 +226,21 @@ carriage, lives in [plan 21](21-hub-tui-parity.md).)
 
 Every usage-related backlog entry and plan item, re-verified 2026-12-21.
 
-| Backlog entry or plan item                                                                                                              | Covered by                                                                                                      |
-| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| "OpenCode Go usage limits are missing from `/usage`"                                                                                    | S6, with S7's label until then                                                                                  |
-| "`agent_usage` tool: expose `/usage` data to the orchestrator/main agent"                                                               | S9                                                                                                              |
-| "Command Code cache-auto and usage gaps", usage half                                                                                    | S7                                                                                                              |
-| Same entry, cache-auto half                                                                                                             | Out of scope: prompt-cache detection, not usage; stays in the backlog                                           |
-| "Update hudr dependency and integrate hudr's new status-bar feature after its release"                                                  | S8                                                                                                              |
-| Tier-3 lines "`agent_usage` tool; OpenCode Go usage limits and Command Code … usage in `/usage`" and "hudr 0.5 quota gauge integration" | S9, S6, S7, S8; moved into the "Between tiers 1 and 2" block                                                    |
-| "OpenAI OAuth usage-dashboard parity" (Older open items, and its Questions-for-the-owner index line)                                    | Out of scope: how hrdr's traffic appears in OpenAI's dashboard, not usage hrdr shows; blocked on a subscription |
-| "hudr status-line leftovers": flat keys, `wrap` layout, hudr config refresh                                                             | Out of scope: status-row rendering, not usage data                                                              |
-| "TUI hub forwarding drops event kinds and sub-agent events" (`Usage` drops cache, reasoning, `cost_partial`, `rate_limits`)             | [Plan 21](21-hub-tui-parity.md) Slice 3 (tier 2), carrying the quota-pool snapshot rather than `RateLimits`     |
-| Plan 21 remote `/usage`                                                                                                                 | Plan 21 Slice 12, reusing S9's report                                                                           |
-| Plan 05's false Codex-headers claim                                                                                                     | S0 (corrected in place; the plan's deletion is tier 2 item 13)                                                  |
-| Plan 05 order-of-work item 5, "provider quota/rate-limit fields, per provider"                                                          | S4 (ACP agents); Codex shipped                                                                                  |
-| Plan 14's unmet promises (deleted plan): Claude/Codex OAuth windows                                                                     | S4 (Claude, through `claude-acp`, decision 4); Codex shipped                                                    |
-| Plan 14's unmet promise: map ACP `usage_update` / `AcpUsage` into the snapshot                                                          | S5                                                                                                              |
-| "Grok (xAI) provider and CLI support", `grok-acp` subscription usage                                                                    | S4 covers it once the preset exists, if `grok-acp` advertises `quota` (not checked); the preset stays tier 3    |
-| `providers.md` § Usage sources                                                                                                          | S0 (moved to `usage.md`)                                                                                        |
+| Backlog entry or plan item                                                                                                              | Covered by                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| "OpenCode Go usage limits are missing from `/usage`"                                                                                    | S6, with S7's label until then                                                                                                 |
+| "`agent_usage` tool: expose `/usage` data to the orchestrator/main agent"                                                               | S9                                                                                                                             |
+| "Command Code cache-auto and usage gaps", usage half                                                                                    | S7                                                                                                                             |
+| Same entry, cache-auto half                                                                                                             | Out of scope: prompt-cache detection, not usage; stays in the backlog                                                          |
+| "Update hudr dependency and integrate hudr's new status-bar feature after its release"                                                  | S8                                                                                                                             |
+| Tier-3 lines "`agent_usage` tool; OpenCode Go usage limits and Command Code … usage in `/usage`" and "hudr 0.5 quota gauge integration" | S9, S6, S7, S8; moved into the "Between tiers 1 and 2" block                                                                   |
+| "OpenAI OAuth usage-dashboard parity" (Older open items, and its Questions-for-the-owner index line)                                    | Out of scope: how hrdr's traffic appears in OpenAI's dashboard, not usage hrdr shows; blocked on a subscription                |
+| "hudr status-line leftovers": flat keys, `wrap` layout, hudr config refresh                                                             | Out of scope: status-row rendering, not usage data                                                                             |
+| "TUI hub forwarding drops event kinds and sub-agent events" (`Usage` drops cache, reasoning, `cost_partial`, `rate_limits`)             | [Plan 21](21-hub-tui-parity.md) Slice 3 (tier 2), carrying the quota-pool snapshot rather than `RateLimits`                    |
+| Plan 21 remote `/usage`                                                                                                                 | Plan 21 Slice 12, reusing S9's report                                                                                          |
+| Plan 05's false Codex-headers claim                                                                                                     | S0 (corrected in place; the plan's deletion is tier 2 item 13)                                                                 |
+| Plan 05 order-of-work item 5, "provider quota/rate-limit fields, per provider"                                                          | Codex and ACP agents shipped                                                                                                   |
+| Plan 14's unmet promises (deleted plan): Claude/Codex OAuth windows                                                                     | Codex and Claude (through `claude-acp`, decision 4) shipped                                                                    |
+| Plan 14's unmet promise: map ACP `usage_update` / `AcpUsage` into the snapshot                                                          | S5                                                                                                                             |
+| "Grok (xAI) provider and CLI support", `grok-acp` subscription usage                                                                    | The ACP quota client covers it once the preset exists, if `grok-acp` advertises `quota` (not checked); the preset stays tier 3 |
+| `providers.md` § Usage sources                                                                                                          | S0 (moved to `usage.md`)                                                                                                       |

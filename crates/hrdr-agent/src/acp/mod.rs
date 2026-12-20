@@ -6,15 +6,16 @@
 
 pub(crate) mod mcp_bridge;
 pub mod protocol;
+pub mod quota;
 pub(crate) mod session;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,6 +37,10 @@ pub use protocol::{
     SessionLoadResult, SessionModeState, SessionModelState, SessionNewParams, SessionNewResult,
     SessionPromptParams, SessionPromptResult, SessionResumeParams, SessionSetModeParams,
     SessionSetModelParams, SessionUpdate, SessionUpdateNotification,
+};
+pub use quota::{
+    ACP_QUOTA_EXCEEDED_CODE, ACP_QUOTA_STATUS_TIMEOUT, AcpQuota, AcpQuotaMeter, AcpQuotaPool,
+    AcpQuotaSnapshot, AcpQuotaStatus, QuotaExceededErrorData,
 };
 
 type BoxWriter = Box<dyn AsyncWrite + Unpin + Send>;
@@ -72,9 +77,14 @@ impl ClosedReason {
 struct PendingState {
     closed: Option<ClosedReason>,
     waiters: HashMap<u64, oneshot::Sender<Result<Value, AcpError>>>,
+    /// Ids of in-flight `quota/status` requests, whose replies the reader
+    /// stores in the quota slot itself, so replies and `quota/status_update`
+    /// pushes replace the snapshot in the order they arrive.
+    quota_requests: HashSet<u64>,
 }
 
 type SharedPending = Arc<Mutex<PendingState>>;
+type SharedQuota = Arc<Mutex<Option<AcpQuotaStatus>>>;
 type SharedEventSink = Arc<Mutex<Option<mpsc::UnboundedSender<IncomingEvent>>>>;
 
 /// Guard that clears the active prompt event sink on drop (including early
@@ -107,6 +117,10 @@ pub struct AcpClient {
     prompt_lock: AsyncMutex<()>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
     child: Mutex<Option<Child>>,
+    /// Whether `initialize` advertised the `quota` capability.
+    quota_advertised: AtomicBool,
+    /// The connection's quota snapshot (one per connection, per the RFD).
+    quota: SharedQuota,
 }
 
 impl AcpClient {
@@ -159,12 +173,14 @@ impl AcpClient {
         let writer: SharedWriter = Arc::new(AsyncMutex::new(Box::new(writer)));
         let pending: SharedPending = Arc::new(Mutex::new(PendingState::default()));
         let event_sink: SharedEventSink = Arc::new(Mutex::new(None));
+        let quota: SharedQuota = Arc::new(Mutex::new(None));
 
         let reader_handle = tokio::spawn(reader_loop(
             reader,
             Arc::clone(&writer),
             Arc::clone(&pending),
             Arc::clone(&event_sink),
+            Arc::clone(&quota),
         ));
 
         Self {
@@ -175,6 +191,8 @@ impl AcpClient {
             prompt_lock: AsyncMutex::new(()),
             reader_task: Mutex::new(Some(reader_handle)),
             child: Mutex::new(child),
+            quota_advertised: AtomicBool::new(false),
+            quota,
         }
     }
 
@@ -188,12 +206,78 @@ impl AcpClient {
                 version: env!("CARGO_PKG_VERSION").to_string(),
             },
         };
-        timeout(DEFAULT_ACP_INIT_TIMEOUT, self.call("initialize", &params))
+        let init: InitializeResult =
+            timeout(DEFAULT_ACP_INIT_TIMEOUT, self.call("initialize", &params))
+                .await
+                .map_err(|_| AcpError::Timeout {
+                    operation: "initialize",
+                    duration: DEFAULT_ACP_INIT_TIMEOUT,
+                })??;
+        self.quota_advertised
+            .store(init.supports_quota(), Ordering::Relaxed);
+        Ok(init)
+    }
+
+    /// Whether the agent advertised the `quota` capability in `initialize`.
+    pub fn supports_quota(&self) -> bool {
+        self.quota_advertised.load(Ordering::Relaxed)
+    }
+
+    /// The connection's last quota snapshot: the latest `quota/status` reply or
+    /// `quota/status_update` push. `None` before the first, and after a
+    /// `quota/status` that failed (the RFD has a client treat quota as unknown
+    /// then).
+    pub fn quota_snapshot(&self) -> Option<AcpQuotaStatus> {
+        self.quota
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Ask the agent for its quota with `quota/status`, bounded by
+    /// [`ACP_QUOTA_STATUS_TIMEOUT`], and return the connection's snapshot.
+    /// `Ok(None)` without sending anything when the agent did not advertise
+    /// `quota`: the RFD forbids the call then.
+    pub async fn quota_status(&self) -> Result<Option<AcpQuotaStatus>, AcpError> {
+        self.quota_status_within(ACP_QUOTA_STATUS_TIMEOUT).await
+    }
+
+    /// [`Self::quota_status`] bounded by `limit` (a test's short timeout).
+    async fn quota_status_within(
+        &self,
+        limit: Duration,
+    ) -> Result<Option<AcpQuotaStatus>, AcpError> {
+        if !self.supports_quota() {
+            return Ok(None);
+        }
+        let rx = self.start_quota_request().await?;
+        let raw = timeout(limit, rx)
             .await
             .map_err(|_| AcpError::Timeout {
-                operation: "initialize",
-                duration: DEFAULT_ACP_INIT_TIMEOUT,
+                operation: "quota/status",
+                duration: limit,
             })?
+            .map_err(|_| AcpError::TransportClosed("ACP reader task exited".to_string()))??;
+        // The reader already stored the reply; this only reports a malformed one.
+        let _: AcpQuotaSnapshot = serde_json::from_value(raw)?;
+        Ok(self.quota_snapshot())
+    }
+
+    /// Send `quota/status` without waiting for the reply, which the reader
+    /// stores in the connection's snapshot when it arrives. A no-op when the
+    /// agent did not advertise `quota`.
+    pub async fn request_quota_status(&self) -> Result<(), AcpError> {
+        if self.supports_quota() {
+            self.start_quota_request().await?;
+        }
+        Ok(())
+    }
+
+    async fn start_quota_request(
+        &self,
+    ) -> Result<oneshot::Receiver<Result<Value, AcpError>>, AcpError> {
+        self.start_request_tracked("quota/status", &json!({}), true)
+            .await
     }
 
     /// Create a new ACP session rooted at `cwd`.
@@ -441,6 +525,17 @@ impl AcpClient {
         method: &str,
         params: &P,
     ) -> Result<oneshot::Receiver<Result<Value, AcpError>>, AcpError> {
+        self.start_request_tracked(method, params, false).await
+    }
+
+    /// [`Self::start_request`], marking the request as a `quota/status` whose
+    /// reply the reader stores in the quota slot when `quota` is set.
+    async fn start_request_tracked<P: Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+        quota: bool,
+    ) -> Result<oneshot::Receiver<Result<Value, AcpError>>, AcpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {
@@ -452,6 +547,9 @@ impl AcpClient {
                 return Err(reason.to_error());
             }
             state.waiters.insert(id, tx);
+            if quota {
+                state.quota_requests.insert(id);
+            }
         }
 
         let frame = json!({
@@ -466,6 +564,7 @@ impl AcpClient {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.waiters.remove(&id);
+            state.quota_requests.remove(&id);
             return Err(err);
         }
         Ok(rx)
@@ -498,6 +597,7 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
     writer: SharedWriter,
     pending: SharedPending,
     event_sink: SharedEventSink,
+    quota: SharedQuota,
 ) {
     let mut line = Vec::new();
     let close_reason = loop {
@@ -547,12 +647,23 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
                         ))
                     };
 
-                    let waiter = {
+                    let (waiter, is_quota) = {
                         let mut state = pending
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        state.waiters.remove(&req_id)
+                        (
+                            state.waiters.remove(&req_id),
+                            state.quota_requests.remove(&req_id),
+                        )
                     };
+                    if is_quota {
+                        // A failed or malformed reply leaves quota unknown.
+                        let status = outcome
+                            .as_ref()
+                            .ok()
+                            .and_then(|v| AcpQuotaStatus::received(v.clone()));
+                        store_quota(&quota, status);
+                    }
                     if let Some(tx) = waiter {
                         let _ = tx.send(outcome);
                     }
@@ -607,6 +718,16 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
                     let _ = write_json_line_shared(&writer_clone, &reply).await;
                 });
             }
+            // A full replacement of the connection's quota snapshot. It belongs
+            // to the connection, not to a session, so it lands whether or not a
+            // prompt is in flight. A malformed one leaves quota unknown.
+            (None, Some("quota/status_update")) => {
+                let status = obj
+                    .get("params")
+                    .cloned()
+                    .and_then(AcpQuotaStatus::received);
+                store_quota(&quota, status);
+            }
             // Incoming agent -> client notification (no `id`).
             (None, Some("session/update")) => {
                 if let Some(params_val) = obj.get("params").cloned()
@@ -643,6 +764,10 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *sink = None;
     }
+}
+
+fn store_quota(slot: &SharedQuota, status: Option<AcpQuotaStatus>) {
+    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = status;
 }
 
 async fn read_bounded_line<R: AsyncBufRead + Unpin>(
@@ -1980,5 +2105,516 @@ mod tests {
             tool_note.update,
             SessionUpdate::ToolCall { ref locations, .. } if locations.len() == 1
         ));
+    }
+
+    async fn answer_initialize<R, W>(server_in: &mut R, server_out: &mut W, caps: Value)
+    where
+        R: AsyncBufRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let req = read_json_line(server_in).await.expect("init req");
+        assert_eq!(req["method"], "initialize");
+        send_json_line(
+            server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": { "protocolVersion": 1, "agentCapabilities": caps }
+            }),
+        )
+        .await;
+    }
+
+    /// The RFD's Codex mapping example.
+    fn rfd_codex_snapshot() -> Value {
+        json!({
+            "pools": [
+                {
+                    "poolId": "codex",
+                    "state": "available",
+                    "meters": [
+                        {
+                            "meterId": "primary",
+                            "usedPercent": 42,
+                            "window": "PT5H",
+                            "resetsAt": "2026-10-06T18:00:00Z"
+                        },
+                        {
+                            "meterId": "secondary",
+                            "usedPercent": 17,
+                            "window": "P7D",
+                            "resetsAt": "2026-10-11T09:00:00Z"
+                        }
+                    ]
+                },
+                {
+                    "poolId": "credits",
+                    "label": "Credits",
+                    "state": "available",
+                    "meters": [
+                        { "meterId": "balance", "remaining": 118.5, "unit": "credits" },
+                        {
+                            "meterId": "spend_cap",
+                            "label": "Monthly spend limit",
+                            "used": 31.5,
+                            "limit": 150,
+                            "unit": "credits",
+                            "window": "P1M"
+                        }
+                    ]
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn initialize_result_detects_the_quota_capability() {
+        let caps = |v: Value| InitializeResult {
+            agent_capabilities: v,
+            ..Default::default()
+        };
+        assert!(!InitializeResult::default().supports_quota());
+        assert!(!caps(json!({ "quota": null })).supports_quota());
+        assert!(caps(json!({ "quota": {} })).supports_quota());
+    }
+
+    /// Without `quota` in `initialize`, neither `quota/status` call sends a
+    /// frame: the next thing the agent reads is the `session/new` that follows.
+    #[tokio::test]
+    async fn quota_status_is_never_sent_to_an_agent_without_the_capability() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+            let next = read_json_line(&mut server_in).await.expect("next frame");
+            assert_eq!(next["method"], "session/new", "{next}");
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": next["id"], "result": { "sessionId": "s" } }),
+            )
+            .await;
+        });
+
+        client.initialize().await.expect("initialize");
+        assert!(!client.supports_quota());
+        assert_eq!(client.quota_status().await.expect("no call"), None);
+        client.request_quota_status().await.expect("no call");
+        client
+            .session_new(Path::new("/tmp"))
+            .await
+            .expect("session/new");
+        assert_eq!(client.quota_snapshot(), None);
+        server.await.expect("server task");
+    }
+
+    /// With `quota` advertised, `quota/status` returns the agent's snapshot
+    /// (the RFD's Codex example) and the connection keeps it; a later failed
+    /// `quota/status` leaves quota unknown.
+    #[tokio::test]
+    async fn quota_status_returns_and_keeps_the_agents_snapshot() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            answer_initialize(&mut server_in, &mut server_out, json!({ "quota": {} })).await;
+            let req = read_json_line(&mut server_in).await.expect("quota/status");
+            assert_eq!(req["method"], "quota/status");
+            assert_eq!(req["params"], json!({}));
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": req["id"], "result": rfd_codex_snapshot() }),
+            )
+            .await;
+            let req = read_json_line(&mut server_in)
+                .await
+                .expect("quota/status 2");
+            assert_eq!(req["method"], "quota/status");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "error": { "code": -32603, "message": "usage endpoint down" }
+                }),
+            )
+            .await;
+        });
+
+        client.initialize().await.expect("initialize");
+        assert!(client.supports_quota());
+        let status = client
+            .quota_status()
+            .await
+            .expect("quota/status")
+            .expect("a snapshot");
+        let ids: Vec<&str> = status.pools.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["codex", "credits"]);
+        let spend_cap = &status.pools[1].meters[1];
+        assert_eq!(spend_cap.display_label(), "Monthly spend limit");
+        assert!(
+            spend_cap.window_secs.is_some_and(|w| w >= 28 * 86_400),
+            "P1M is a month"
+        );
+        assert_eq!(client.quota_snapshot(), Some(status));
+
+        let err = client.quota_status().await.expect_err("agent refused");
+        assert!(matches!(err, AcpError::Rpc(_)), "{err}");
+        assert_eq!(client.quota_snapshot(), None, "quota is unknown now");
+        server.await.expect("server task");
+    }
+
+    /// A `quota/status_update` pushed while a prompt is in flight replaces the
+    /// snapshot whole, and does not reach the prompt's update callback.
+    #[tokio::test]
+    async fn a_quota_status_update_mid_prompt_replaces_the_snapshot() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let client = Arc::new(client);
+        let server = tokio::spawn(async move {
+            answer_initialize(&mut server_in, &mut server_out, json!({ "quota": {} })).await;
+            let req = read_json_line(&mut server_in).await.expect("quota/status");
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": req["id"], "result": rfd_codex_snapshot() }),
+            )
+            .await;
+            let prompt = read_json_line(&mut server_in).await.expect("prompt");
+            assert_eq!(prompt["method"], "session/prompt");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "quota/status_update",
+                    "params": { "pools": [{
+                        "poolId": "plan",
+                        "label": "Plan usage",
+                        "state": "exhausted",
+                        "meters": [{
+                            "meterId": "five_hour",
+                            "usedPercent": 100,
+                            "window": "PT5H",
+                            "resetsAt": "2026-10-06T18:00:00Z",
+                            "status": "exceeded"
+                        }]
+                    }] }
+                }),
+            )
+            .await;
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt["id"],
+                    "result": { "stopReason": "end_turn" }
+                }),
+            )
+            .await;
+        });
+
+        client.initialize().await.expect("initialize");
+        client.quota_status().await.expect("quota/status");
+        let mut updates = 0;
+        client
+            .session_prompt(
+                "s",
+                vec![ContentBlock::text("go")],
+                |_| updates += 1,
+                |_| async { PermissionOutcome::Cancelled },
+            )
+            .await
+            .expect("prompt");
+        assert_eq!(updates, 0, "a quota push is not a session update");
+        let status = client.quota_snapshot().expect("the pushed snapshot");
+        let ids: Vec<&str> = status.pools.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["plan"], "codex and credits are gone");
+        assert_eq!(
+            status.pools[0].state,
+            Some(crate::QuotaPoolState::Exhausted)
+        );
+        server.await.expect("server task");
+    }
+
+    /// A `-32003` reply keeps its `QuotaExceededErrorData`.
+    #[tokio::test]
+    async fn a_quota_exceeded_prompt_reply_carries_its_error_data() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            let prompt = read_json_line(&mut server_in).await.expect("prompt");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt["id"],
+                    "error": {
+                        "code": -32003,
+                        "message": "5-hour limit reached",
+                        "data": {
+                            "poolId": "plan",
+                            "meterId": "five_hour",
+                            "resetsAt": "2026-10-06T18:00:00Z"
+                        }
+                    }
+                }),
+            )
+            .await;
+        });
+        let err = client
+            .session_prompt(
+                "s",
+                vec![ContentBlock::text("go")],
+                |_| {},
+                |_| async { PermissionOutcome::Cancelled },
+            )
+            .await
+            .expect_err("quota exceeded");
+        let AcpError::Rpc(rpc) = err else {
+            panic!("expected an RPC error, got {err}");
+        };
+        let data = quota::quota_exceeded(&rpc).expect("-32003");
+        assert_eq!(
+            data,
+            QuotaExceededErrorData {
+                pool_id: Some("plan".to_string()),
+                meter_id: Some("five_hour".to_string()),
+                resets_at: Some("2026-10-06T18:00:00Z".to_string()),
+            }
+        );
+        server.await.expect("server task");
+    }
+
+    /// A `quota/status` the agent never answers gives up at its timeout and
+    /// keeps the snapshot the connection already holds.
+    #[tokio::test]
+    async fn an_unanswered_quota_status_times_out_and_keeps_the_last_snapshot() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            answer_initialize(&mut server_in, &mut server_out, json!({ "quota": {} })).await;
+            let req = read_json_line(&mut server_in).await.expect("quota/status");
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": req["id"], "result": rfd_codex_snapshot() }),
+            )
+            .await;
+            let req = read_json_line(&mut server_in)
+                .await
+                .expect("quota/status 2");
+            assert_eq!(req["method"], "quota/status");
+            // Never answered; hold the transport open until the test is done.
+            let _ = done_rx.await;
+        });
+
+        client.initialize().await.expect("initialize");
+        let first = client
+            .quota_status()
+            .await
+            .expect("first")
+            .expect("a snapshot");
+        let limit = Duration::from_millis(50);
+        let err = client
+            .quota_status_within(limit)
+            .await
+            .expect_err("no answer");
+        assert!(
+            matches!(
+                err,
+                AcpError::Timeout {
+                    operation: "quota/status",
+                    duration
+                } if duration == limit
+            ),
+            "{err}"
+        );
+        assert_eq!(client.quota_snapshot(), Some(first));
+        let _ = done_tx.send(());
+        server.await.expect("server task");
+    }
+
+    /// A push after a reply replaces it, and a malformed push (`{}`, no
+    /// `pools`) leaves quota unknown rather than empty.
+    #[tokio::test]
+    async fn a_push_after_a_reply_replaces_it_and_a_malformed_push_clears_it() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let (step_tx, mut step_rx) = mpsc::unbounded_channel::<()>();
+        let server = tokio::spawn(async move {
+            answer_initialize(&mut server_in, &mut server_out, json!({ "quota": {} })).await;
+            let req = read_json_line(&mut server_in).await.expect("quota/status");
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": req["id"], "result": rfd_codex_snapshot() }),
+            )
+            .await;
+            step_rx.recv().await.expect("step 1");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "quota/status_update",
+                    "params": { "pools": [{ "poolId": "plan", "meters": [] }] }
+                }),
+            )
+            .await;
+            step_rx.recv().await.expect("step 2");
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "method": "quota/status_update", "params": {} }),
+            )
+            .await;
+            step_rx.recv().await.expect("step 3");
+        });
+
+        async fn wait_for(client: &AcpClient, want: impl Fn(Option<AcpQuotaStatus>) -> bool) {
+            timeout(Duration::from_secs(5), async {
+                while !want(client.quota_snapshot()) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the snapshot changes");
+        }
+
+        client.initialize().await.expect("initialize");
+        client.quota_status().await.expect("quota/status");
+        step_tx.send(()).unwrap();
+        wait_for(&client, |s| {
+            s.is_some_and(|s| s.pools.len() == 1 && s.pools[0].id == "plan")
+        })
+        .await;
+        step_tx.send(()).unwrap();
+        wait_for(&client, |s| s.is_none()).await;
+        step_tx.send(()).unwrap();
+        server.await.expect("server task");
+    }
+
+    /// A refresh that fails keeps what the connection still holds next to the
+    /// error: here the transport closed after a snapshot arrived.
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_the_cached_pools_beside_its_error() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            answer_initialize(&mut server_in, &mut server_out, json!({ "quota": {} })).await;
+            let req = read_json_line(&mut server_in).await.expect("quota/status");
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": req["id"], "result": rfd_codex_snapshot() }),
+            )
+            .await;
+        });
+        let client = Arc::new(client);
+        client.initialize().await.expect("initialize");
+        client.quota_status().await.expect("quota/status");
+        server.await.expect("server task");
+
+        let quota = AcpQuota::new(Some("Max".to_string()), Arc::clone(&client));
+        let live = quota.refresh().await;
+        assert!(live.error.is_some(), "the closed transport is reported");
+        assert_eq!(live.tier.as_deref(), Some("Max"));
+        let ids: Vec<String> = live
+            .pools
+            .expect("the cached pools stay")
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, ["codex", "credits"]);
+    }
+
+    /// A fake agent advertising `quota`: answers `initialize`, then each
+    /// `quota/status` with the next of `snapshots`, first waiting on `gate`
+    /// before the second reply and firing `on_second` when the second request
+    /// arrives.
+    async fn serve_quota<R, W>(
+        mut server_in: R,
+        mut server_out: W,
+        snapshots: [Value; 2],
+        gate: Option<oneshot::Receiver<()>>,
+        on_second: Option<oneshot::Sender<()>>,
+    ) where
+        R: AsyncBufRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        answer_initialize(&mut server_in, &mut server_out, json!({ "quota": {} })).await;
+        let (mut gate, mut on_second) = (gate, on_second);
+        for (i, snapshot) in snapshots.into_iter().enumerate() {
+            let req = read_json_line(&mut server_in).await.expect("quota/status");
+            assert_eq!(req["method"], "quota/status");
+            if i == 1 {
+                if let Some(tx) = on_second.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = gate.take() {
+                    rx.await.expect("the other agent was asked");
+                }
+            }
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": req["id"], "result": snapshot }),
+            )
+            .await;
+        }
+    }
+
+    fn one_pool(id: &str) -> Value {
+        json!({ "pools": [{ "poolId": id, "meters": [] }] })
+    }
+
+    /// Every agent is asked at once: A holds its answer until B has been asked,
+    /// so asking one after the other never finishes. B's fresh answer, not its
+    /// cached snapshot, then fills its card.
+    #[tokio::test]
+    async fn acp_quota_refreshes_run_at_once_and_fill_their_cards() {
+        let (a, a_in, a_out) = make_duplex_pair();
+        let (b, b_in, b_out) = make_duplex_pair();
+        let (b_asked_tx, b_asked_rx) = oneshot::channel();
+        let a_server = tokio::spawn(serve_quota(
+            a_in,
+            a_out,
+            [one_pool("a_cached"), one_pool("a_fresh")],
+            Some(b_asked_rx),
+            None,
+        ));
+        let b_server = tokio::spawn(serve_quota(
+            b_in,
+            b_out,
+            [one_pool("b_cached"), one_pool("b_fresh")],
+            None,
+            Some(b_asked_tx),
+        ));
+        let (a, b) = (Arc::new(a), Arc::new(b));
+        for client in [&a, &b] {
+            client.initialize().await.expect("initialize");
+            client.quota_status().await.expect("cached snapshot");
+        }
+
+        let sources = BTreeMap::from([
+            ("a".to_string(), AcpQuota::new(None, Arc::clone(&a))),
+            ("b".to_string(), AcpQuota::new(None, Arc::clone(&b))),
+        ]);
+        let refreshed = timeout(Duration::from_secs(2), quota::refresh_acp_quota(sources))
+            .await
+            .expect("asked at once, not one after the other");
+
+        let card = |provider: &str| crate::ProviderUsageSnapshot {
+            provider: provider.to_string(),
+            auth_kind: crate::ProviderAuthKind::Acp,
+            billing: crate::ProviderBilling::Metered,
+            weekly: crate::PeriodTotals::default(),
+            monthly: crate::PeriodTotals::default(),
+            source: crate::UsageSource::None,
+            fetched_at: None,
+            error: None,
+        };
+        let mut snapshots = vec![card("a"), card("b")];
+        quota::apply_acp_refresh(&mut snapshots, refreshed);
+        let pool_ids = |snap: &crate::ProviderUsageSnapshot| match &snap.billing {
+            crate::ProviderBilling::Acp { pools, .. } => {
+                pools.iter().map(|p| p.id.clone()).collect::<Vec<_>>()
+            }
+            other => panic!("an ACP card, got {other:?}"),
+        };
+        assert_eq!(pool_ids(&snapshots[0]), ["a_fresh"]);
+        assert_eq!(
+            pool_ids(&snapshots[1]),
+            ["b_fresh"],
+            "the fresh answer, not the cached one"
+        );
+        assert_eq!(snapshots[1].source, crate::UsageSource::Acp);
+        a_server.await.expect("server a");
+        b_server.await.expect("server b");
     }
 }

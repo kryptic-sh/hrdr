@@ -167,6 +167,50 @@ pub struct ProviderUsageSnapshot {
     pub error: Option<String>,
 }
 
+/// What one live ACP connection reports for its provider's `/usage` card.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AcpLiveQuota {
+    /// The plan or tier the session advertised (`_meta.antigravity.tier`), the
+    /// card's fallback when the agent reports no quota.
+    pub tier: Option<String>,
+    /// The connection's quota pools: `None` when the agent did not advertise
+    /// `quota` or no snapshot has arrived.
+    pub pools: Option<Vec<QuotaPool>>,
+    /// Unix seconds when the pools arrived.
+    pub received_at: Option<u64>,
+    /// Why asking for the quota failed, if it did.
+    pub error: Option<String>,
+}
+
+impl ProviderUsageSnapshot {
+    /// Fill this ACP provider's card from `live`: its tier (blank reads as
+    /// none) and pools, with source `acp` when the agent reports quota or
+    /// asking for it failed, else `none`. The ledger totals stay.
+    pub fn apply_acp_live(&mut self, live: AcpLiveQuota) {
+        let AcpLiveQuota {
+            tier,
+            pools,
+            received_at,
+            error,
+        } = live;
+        self.source = if pools.is_some() || error.is_some() {
+            UsageSource::Acp
+        } else {
+            UsageSource::None
+        };
+        self.billing = ProviderBilling::Acp {
+            tier: tier
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string),
+            pools: pools.unwrap_or_default(),
+        };
+        self.fetched_at = received_at;
+        self.error = error;
+    }
+}
+
 /// One line in `<data_dir>/usage-ledger.jsonl`: the token and cost delta from a
 /// single completed model call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -551,15 +595,15 @@ pub async fn fetch_openrouter_key_usage(
 ///
 /// Loads rolling 7-day and 30-day totals once from the local usage ledger,
 /// maps `live_oauth_quota` (the ChatGPT/Codex response's own report) onto any
-/// OAuth provider, merges `acp_tiers`
-/// onto ACP providers, and concurrently fetches DeepSeek / OpenRouter remote
-/// balances with bounded concurrency and a short timeout. Remote fetch errors
-/// are recorded per-provider in [`ProviderUsageSnapshot::error`] without
-/// failing the rest of the collection.
+/// OAuth provider, merges `acp_live` (each live ACP connection's tier and
+/// quota pools) onto ACP providers, and concurrently fetches DeepSeek /
+/// OpenRouter remote balances with bounded concurrency and a short timeout.
+/// Remote fetch errors are recorded per-provider in
+/// [`ProviderUsageSnapshot::error`] without failing the rest of the collection.
 pub async fn collect_connected_provider_usage(
     cfg: &AgentConfig,
     live_oauth_quota: Option<&QuotaReport>,
-    acp_tiers: &BTreeMap<String, String>,
+    acp_live: &BTreeMap<String, AcpLiveQuota>,
 ) -> Vec<ProviderUsageSnapshot> {
     let now_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -573,7 +617,7 @@ pub async fn collect_connected_provider_usage(
     collect_connected_provider_usage_with(
         cfg,
         live_oauth_quota,
-        acp_tiers,
+        acp_live,
         &usage_ledger_path(),
         now_unix_secs,
         &client,
@@ -589,13 +633,13 @@ struct ProviderCollectCandidate {
     api_key: Option<String>,
     weekly: PeriodTotals,
     monthly: PeriodTotals,
-    acp_tier: Option<String>,
+    acp: Option<AcpLiveQuota>,
 }
 
 async fn collect_connected_provider_usage_with(
     cfg: &AgentConfig,
     live_oauth_quota: Option<&QuotaReport>,
-    acp_tiers: &BTreeMap<String, String>,
+    acp_live: &BTreeMap<String, AcpLiveQuota>,
     ledger_path: &Path,
     now_unix_secs: u64,
     client: &reqwest::Client,
@@ -610,14 +654,15 @@ async fn collect_connected_provider_usage_with(
         entry.1 += m;
     }
 
-    let mut canonical_acp_tiers: BTreeMap<String, String> = BTreeMap::new();
-    for (raw_name, tier) in acp_tiers {
-        let trimmed = tier.trim();
-        if !trimmed.is_empty() {
-            let canonical = ProviderName::new(raw_name).as_str().to_string();
-            canonical_acp_tiers.insert(canonical, trimmed.to_string());
-        }
-    }
+    let canonical_acp: BTreeMap<String, AcpLiveQuota> = acp_live
+        .iter()
+        .map(|(raw_name, live)| {
+            (
+                ProviderName::new(raw_name).as_str().to_string(),
+                live.clone(),
+            )
+        })
+        .collect();
 
     let parent_key = cfg.api_key.as_deref();
     let parent_base_url = Some(cfg.base_url.as_str());
@@ -639,7 +684,7 @@ async fn collect_connected_provider_usage_with(
     for name in ledger.keys() {
         candidate_names.insert(name.clone());
     }
-    for name in canonical_acp_tiers.keys() {
+    for name in canonical_acp.keys() {
         candidate_names.insert(name.clone());
     }
 
@@ -653,17 +698,16 @@ async fn collect_connected_provider_usage_with(
             let api_key = resolved
                 .as_ref()
                 .and_then(|r| resolve_api_key(&provider, r, parent_key, parent_base_url));
-            let acp_tier = canonical_acp_tiers.get(&provider).cloned();
-            let auth_kind =
-                if resolved.as_ref().is_some_and(|r| r.acp.is_some()) || acp_tier.is_some() {
-                    ProviderAuthKind::Acp
-                } else if auth_state == Some(ProviderAuthState::OAuth) {
-                    ProviderAuthKind::OAuth
-                } else if resolved.as_ref().is_some_and(|r| !r.remote) {
-                    ProviderAuthKind::Local
-                } else {
-                    ProviderAuthKind::ApiKey
-                };
+            let acp = canonical_acp.get(&provider).cloned();
+            let auth_kind = if resolved.as_ref().is_some_and(|r| r.acp.is_some()) || acp.is_some() {
+                ProviderAuthKind::Acp
+            } else if auth_state == Some(ProviderAuthState::OAuth) {
+                ProviderAuthKind::OAuth
+            } else if resolved.as_ref().is_some_and(|r| !r.remote) {
+                ProviderAuthKind::Local
+            } else {
+                ProviderAuthKind::ApiKey
+            };
             let base_url = resolved
                 .map(|r| r.base_url)
                 .filter(|u| !u.trim().is_empty());
@@ -676,7 +720,7 @@ async fn collect_connected_provider_usage_with(
                 api_key,
                 weekly,
                 monthly,
-                acp_tier,
+                acp,
             }
         })
         .collect();
@@ -690,23 +734,24 @@ async fn collect_connected_provider_usage_with(
                 api_key,
                 mut weekly,
                 mut monthly,
-                acp_tier,
+                acp,
             } = cand;
 
             match auth_kind {
-                ProviderAuthKind::Acp => ProviderUsageSnapshot {
-                    provider,
-                    auth_kind,
-                    billing: ProviderBilling::Acp {
-                        tier: acp_tier,
-                        pools: Vec::new(),
-                    },
-                    weekly,
-                    monthly,
-                    source: UsageSource::None,
-                    fetched_at: None,
-                    error: None,
-                },
+                ProviderAuthKind::Acp => {
+                    let mut snapshot = ProviderUsageSnapshot {
+                        provider,
+                        auth_kind,
+                        billing: ProviderBilling::Metered,
+                        weekly,
+                        monthly,
+                        source: UsageSource::None,
+                        fetched_at: None,
+                        error: None,
+                    };
+                    snapshot.apply_acp_live(acp.unwrap_or_default());
+                    snapshot
+                }
                 ProviderAuthKind::OAuth => {
                     // The report the last response carried, as it arrived: its
                     // source and its time, not this refresh's. Nothing is
@@ -1042,7 +1087,7 @@ mod tests {
                             label: Some("Codex".into()),
                             description: Some("ChatGPT plan limits".into()),
                             url: Some("https://chatgpt.com/codex/settings/usage".into()),
-                            state: QuotaPoolState::Available,
+                            state: Some(QuotaPoolState::Available),
                             meters: vec![
                                 QuotaMeter {
                                     id: "primary".into(),
@@ -1068,7 +1113,7 @@ mod tests {
                             label: None,
                             description: None,
                             url: None,
-                            state: QuotaPoolState::Exhausted,
+                            state: Some(QuotaPoolState::Exhausted),
                             meters: vec![QuotaMeter {
                                 id: "balance".into(),
                                 used: Some(5.0),
@@ -1084,7 +1129,7 @@ mod tests {
                             label: None,
                             description: None,
                             url: None,
-                            state: QuotaPoolState::Unavailable,
+                            state: Some(QuotaPoolState::Unavailable),
                             meters: vec![QuotaMeter {
                                 id: "requests".into(),
                                 status: Some(QuotaMeterStatus::Unknown),
@@ -1137,7 +1182,7 @@ mod tests {
                         label: Some("Plan".into()),
                         description: None,
                         url: None,
-                        state: QuotaPoolState::Available,
+                        state: Some(QuotaPoolState::Available),
                         meters: vec![QuotaMeter {
                             id: "five_hour".into(),
                             used_pct: Some(10.0),
@@ -1184,7 +1229,7 @@ mod tests {
             ]
         }))
         .expect("a pool with values this build does not know still decodes");
-        assert_eq!(pool.state, QuotaPoolState::Unavailable);
+        assert_eq!(pool.state, Some(QuotaPoolState::Unavailable));
         assert_eq!(pool.meters[0].status, Some(QuotaMeterStatus::Unknown));
         assert_eq!(pool.meters[1].status, Some(QuotaMeterStatus::Warning));
         assert_eq!(pool.meters[2].status, None);
@@ -1812,14 +1857,20 @@ mod tests {
                 .await
                 .quota
                 .expect("the Codex response reported quota");
-        let mut acp_tiers = BTreeMap::new();
-        acp_tiers.insert("agy".to_string(), "Ultra".to_string());
+        let mut acp_live = BTreeMap::new();
+        acp_live.insert(
+            "agy".to_string(),
+            AcpLiveQuota {
+                tier: Some("Ultra".to_string()),
+                ..AcpLiveQuota::default()
+            },
+        );
 
         let client = test_http_client();
         let snapshots = collect_connected_provider_usage_with(
             &cfg,
             Some(&*live_quota),
-            &acp_tiers,
+            &acp_live,
             &ledger,
             now,
             &client,
@@ -1846,7 +1897,7 @@ mod tests {
                 assert_eq!(ids, ["codex", "codex_other", "credits"]);
                 let codex = &pools[0];
                 assert_eq!(codex.display_label(), "GPT-5.5");
-                assert_eq!(codex.state, QuotaPoolState::Available);
+                assert_eq!(codex.state, Some(QuotaPoolState::Available));
                 assert_eq!(
                     codex.meters,
                     [
@@ -1868,7 +1919,7 @@ mod tests {
                     ]
                 );
                 assert_eq!(pools[1].meters[0].used_pct, Some(90.0));
-                assert_eq!(pools[2].state, QuotaPoolState::Available);
+                assert_eq!(pools[2].state, Some(QuotaPoolState::Available));
                 assert_eq!(pools[2].meters[0].remaining, Some(12.5));
                 assert_eq!(pools[2].meters[0].unit.as_deref(), Some("credits"));
             }
@@ -1914,6 +1965,7 @@ mod tests {
                 pools: Vec::new(),
             }
         );
+        assert_eq!(acp.source, UsageSource::None);
         assert_eq!(acp.weekly.input_tokens, 8_000);
         assert_eq!(acp.weekly.reasoning_tokens, 600);
 
@@ -1923,5 +1975,80 @@ mod tests {
         assert_eq!(claude.billing, ProviderBilling::Metered);
         assert!((claude.weekly.cost_usd - 1.25).abs() < 1e-9);
         assert_eq!(claude.weekly.input_tokens, 10_000);
+    }
+
+    /// A live ACP connection that reports quota fills its card's pools with
+    /// source `acp` beside the tier; one whose `quota/status` failed says so.
+    #[tokio::test]
+    async fn a_live_acp_connections_quota_fills_its_card() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ledger = tmp.path().join("usage-ledger.jsonl");
+        let pool = QuotaPool {
+            id: "plan".to_string(),
+            label: Some("Plan usage".to_string()),
+            description: None,
+            url: None,
+            state: Some(QuotaPoolState::Available),
+            meters: vec![QuotaMeter {
+                id: "five_hour".to_string(),
+                used_pct: Some(42.0),
+                window_secs: Some(18_000),
+                ..QuotaMeter::default()
+            }],
+        };
+        let mut acp_live = BTreeMap::new();
+        acp_live.insert(
+            "claude-acp".to_string(),
+            AcpLiveQuota {
+                tier: Some("  Max ".to_string()),
+                pools: Some(vec![pool.clone()]),
+                received_at: Some(1_000),
+                error: None,
+            },
+        );
+        acp_live.insert(
+            "agy".to_string(),
+            AcpLiveQuota {
+                error: Some("ACP quota/status timed out".to_string()),
+                ..AcpLiveQuota::default()
+            },
+        );
+
+        let snapshots = collect_connected_provider_usage_with(
+            &AgentConfig::default(),
+            None,
+            &acp_live,
+            &ledger,
+            2_000,
+            &test_http_client(),
+            false,
+        )
+        .await;
+        let by_name: BTreeMap<&str, &ProviderUsageSnapshot> =
+            snapshots.iter().map(|s| (s.provider.as_str(), s)).collect();
+
+        let claude = by_name.get("claude-acp").expect("claude-acp card");
+        assert_eq!(claude.auth_kind, ProviderAuthKind::Acp);
+        assert_eq!(claude.source, UsageSource::Acp);
+        assert_eq!(claude.fetched_at, Some(1_000));
+        assert_eq!(claude.error, None);
+        assert_eq!(
+            claude.billing,
+            ProviderBilling::Acp {
+                tier: Some("Max".to_string()),
+                pools: vec![pool],
+            }
+        );
+
+        let agy = by_name.get("agy").expect("agy card");
+        assert_eq!(agy.source, UsageSource::Acp);
+        assert_eq!(agy.error.as_deref(), Some("ACP quota/status timed out"));
+        assert_eq!(
+            agy.billing,
+            ProviderBilling::Acp {
+                tier: None,
+                pools: Vec::new(),
+            }
+        );
     }
 }

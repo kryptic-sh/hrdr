@@ -66,7 +66,10 @@ pub struct QuotaPool {
     /// Where the user can see or manage this pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    pub state: QuotaPoolState,
+    /// Whether the pool can be used now; `None` when the source does not know
+    /// (the RFD's absent `state`), which is neither healthy nor in trouble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<QuotaPoolState>,
     #[serde(default)]
     pub meters: Vec<QuotaMeter>,
 }
@@ -183,7 +186,7 @@ mod tests {
             label: label.map(str::to_string),
             description: None,
             url: None,
-            state: QuotaPoolState::Available,
+            state: Some(QuotaPoolState::Available),
             meters: vec![QuotaMeter {
                 id: "primary".to_string(),
                 used_pct: Some(used_pct),

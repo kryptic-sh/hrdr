@@ -20781,7 +20781,7 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
                     label: None,
                     description: None,
                     url: None,
-                    state: hrdr_app::QuotaPoolState::Available,
+                    state: Some(hrdr_app::QuotaPoolState::Available),
                     meters: vec![hrdr_app::QuotaMeter {
                         id: "5h".to_string(),
                         used_pct: Some(40.0),
@@ -21115,7 +21115,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
                     label: None,
                     description: None,
                     url: None,
-                    state: hrdr_app::QuotaPoolState::Available,
+                    state: Some(hrdr_app::QuotaPoolState::Available),
                     meters: vec![hrdr_app::QuotaMeter {
                         id: "5h".to_string(),
                         used_pct: Some(40.0),
@@ -21266,7 +21266,7 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
             label: None,
             description: None,
             url: None,
-            state: hrdr_app::QuotaPoolState::Unavailable,
+            state: Some(hrdr_app::QuotaPoolState::Unavailable),
             meters: vec![hrdr_app::QuotaMeter {
                 id: "beta_requests".to_string(),
                 used_pct: Some(10.0),
@@ -21278,7 +21278,7 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
             label: Some("Plan".to_string()),
             description: Some("Claude Max plan".to_string()),
             url: Some("https://claude.ai/settings/usage".to_string()),
-            state: hrdr_app::QuotaPoolState::Available,
+            state: Some(hrdr_app::QuotaPoolState::Available),
             meters: vec![
                 hrdr_app::QuotaMeter {
                     id: "five_hour".to_string(),
@@ -21304,7 +21304,7 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
             label: None,
             description: None,
             url: None,
-            state: hrdr_app::QuotaPoolState::Exhausted,
+            state: Some(hrdr_app::QuotaPoolState::Exhausted),
             meters: vec![hrdr_app::QuotaMeter {
                 id: "weekly".to_string(),
                 used: Some(100.0),
@@ -21319,7 +21319,7 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
             label: Some("Extra usage".to_string()),
             description: None,
             url: None,
-            state: hrdr_app::QuotaPoolState::Available,
+            state: Some(hrdr_app::QuotaPoolState::Available),
             meters: vec![hrdr_app::QuotaMeter {
                 id: "credits".to_string(),
                 used: Some(12.5),
@@ -21334,7 +21334,7 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
             label: None,
             description: None,
             url: None,
-            state: hrdr_app::QuotaPoolState::Available,
+            state: Some(hrdr_app::QuotaPoolState::Available),
             meters: vec![hrdr_app::QuotaMeter {
                 id: "five_hour".to_string(),
                 label: Some("5h opus".to_string()),

@@ -105,6 +105,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that sub-agents can send progress via the seam without ending their run; base
   prompt provenance now separates user/orchestrator instructions from
   semi-trusted verified peer messages. (`crates/hrdr-agent`).
+- **ACP agents that report quota show it in `/usage` and on the status bar.**
+  hrdr speaks the client side of ACP's Quotas and Limits RFD: an agent that
+  advertises `quota` in `initialize` (such as `claude-agent-acp` for Claude
+  Pro/Max through `claude-acp`) is asked with `quota/status` when its session
+  starts and on every `/usage` refresh (bounded by `ACP_QUOTA_STATUS_TIMEOUT`),
+  and each `quota/status_update` it pushes replaces what hrdr holds. Its pools
+  and meters (share used, amounts, window, reset time, status) fill its `/usage`
+  card and the status bar; an agent that does not advertise `quota` is never
+  asked and keeps showing its tier. A `-32003` (Quota exceeded) reply fails the
+  turn with an error naming the pool, the meter and when it resets, and keeps
+  the ACP session open. (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Changed
 

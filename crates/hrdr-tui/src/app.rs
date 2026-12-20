@@ -6650,7 +6650,7 @@ mod tests {
                     label: None,
                     description: None,
                     url: None,
-                    state: hrdr_app::QuotaPoolState::Available,
+                    state: Some(hrdr_app::QuotaPoolState::Available),
                     meters: vec![hrdr_app::QuotaMeter {
                         id: "primary".to_string(),
                         used_pct: Some(25.0),

@@ -187,6 +187,14 @@ impl InitializeResult {
             .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
     }
 
+    /// Whether the server advertised `agentCapabilities.quota` (the Quotas and
+    /// Limits RFD's `quota: {}`; absent and `null` both mean it did not).
+    pub fn supports_quota(&self) -> bool {
+        self.agent_capabilities
+            .get("quota")
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+    }
+
     /// Whether the server advertised `agentCapabilities.mcpCapabilities.http: true`.
     pub fn supports_http_mcp(&self) -> bool {
         self.agent_capabilities

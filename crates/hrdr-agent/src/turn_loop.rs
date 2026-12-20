@@ -1406,6 +1406,9 @@ impl Agent {
             None => Arc::new(acp::AcpClient::spawn(spec, &self.ctx.cwd)?),
         };
         let init = client.initialize().await?;
+        // The reply lands in the connection's quota snapshot; the session does
+        // not wait for it. Sent only when the agent advertised `quota`.
+        client.request_quota_status().await?;
 
         let mut mcp_servers = Vec::new();
         let mcp_bridge = if init.supports_http_mcp() {
@@ -1790,9 +1793,21 @@ impl Agent {
             .await;
 
         cancel_guard.completed = true;
-        let result = match prompt_result {
-            Ok(res) => res,
-            Err(err) => {
+        // A spent quota (`-32003`) is the agent's answer, not a broken
+        // transport: the session and its quota snapshot stay for the next turn,
+        // so the turn's session state is applied and its tools settled before
+        // the error is returned.
+        let quota_exceeded = match &prompt_result {
+            Err(acp::AcpError::Rpc(rpc)) => acp::quota::quota_exceeded(rpc).map(|data| {
+                let pools = client.quota_snapshot().map(|s| s.pools).unwrap_or_default();
+                acp::quota::describe_quota_exceeded(&rpc.message, &data, &pools)
+            }),
+            _ => None,
+        };
+        let result = match (prompt_result, quota_exceeded) {
+            (Ok(res), _) => Ok(res),
+            (Err(_), Some(message)) => Err(message),
+            (Err(err), None) => {
                 // Drop a broken ACP transport/subprocess so the next turn
                 // starts fresh instead of reusing a dead handle.
                 self.acp_session = None;
@@ -1818,14 +1833,14 @@ impl Agent {
         }
 
         // Ensure every started tool call is settled so UIs never leave a
-        // spinner running after the turn completes.
+        // spinner running after the turn completes (or fails on its quota).
         for state in tool_states {
             if state.started && !state.ended {
                 on_event(AgentEvent::ToolEnd {
                     id: state.id,
                     name: state.name,
                     result: String::new(),
-                    ok: true,
+                    ok: result.is_ok(),
                 });
             }
         }
@@ -1833,6 +1848,11 @@ impl Agent {
         if let Some(window) = latest_context_window {
             self.set_context_window(Some(window));
         }
+
+        let result = match result {
+            Ok(result) => result,
+            Err(quota_exceeded) => bail!(quota_exceeded),
+        };
 
         let usage = result.usage.or(latest_turn_usage);
         let prompt_tokens = usage

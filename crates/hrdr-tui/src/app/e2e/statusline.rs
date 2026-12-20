@@ -978,7 +978,7 @@ async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
         label: None,
         description: None,
         url: None,
-        state: hrdr_app::QuotaPoolState::Available,
+        state: Some(hrdr_app::QuotaPoolState::Available),
         meters,
     };
     // What the Codex parser makes of a `codex.rate_limits` event.
@@ -1052,4 +1052,143 @@ async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
         Some("plus · 5h 30% 7d 60%"),
         "the live reading, not the cached 5%"
     );
+}
+
+/// A fake ACP agent that advertises `quota` (payloads from the ACP Quotas and
+/// Limits RFD's example): its pools and meters reach the status bar from the
+/// live connection as soon as the turn ends, and its `/usage` card after a
+/// refresh, which asks the agent again.
+#[tokio::test]
+async fn a_fake_acp_agents_quota_reaches_its_usage_card_and_the_status_bar() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.model = "claude-acp://opus".parse().expect("a model ref")
+    })
+    .await;
+    let (c2s_client, c2s_server) = tokio::io::duplex(64 * 1024);
+    let (s2c_server, s2c_client) = tokio::io::duplex(64 * 1024);
+    let client = Arc::new(hrdr_agent::acp::AcpClient::from_io(
+        tokio::io::BufReader::new(s2c_client),
+        c2s_client,
+    ));
+    h.app.agent.try_lock().expect("idle").set_acp_client(client);
+
+    let snapshot = serde_json::json!({
+        "pools": [
+            {
+                "poolId": "plan",
+                "label": "Plan usage",
+                "state": "exhausted",
+                "meters": [
+                    { "meterId": "five_hour", "label": "5-hour limit", "usedPercent": 100,
+                      "window": "PT5H", "resetsAt": "2026-10-06T18:00:00Z", "status": "exceeded" },
+                    { "meterId": "seven_day", "label": "Weekly limit", "usedPercent": 64,
+                      "window": "P7D", "resetsAt": "2026-10-09T09:00:00Z", "status": "ok" }
+                ]
+            },
+            {
+                "poolId": "extra_usage",
+                "label": "Extra usage",
+                "state": "available",
+                "meters": [
+                    { "meterId": "monthly_cap", "label": "Monthly spend limit", "used": 12.4,
+                      "limit": 50, "unit": "USD", "usedPercent": 24.8,
+                      "resetsAt": "2026-11-01T00:00:00Z", "status": "ok" }
+                ]
+            }
+        ]
+    });
+    let server = tokio::spawn(async move {
+        let mut server_in = tokio::io::BufReader::new(c2s_server);
+        let mut server_out = s2c_server;
+        let mut methods = Vec::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if server_in.read_line(&mut line).await.expect("read") == 0 {
+                break;
+            }
+            let req: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
+            let Some(method) = req["method"].as_str().map(str::to_string) else {
+                continue;
+            };
+            let result = match method.as_str() {
+                "initialize" => serde_json::json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "quota": {} }
+                }),
+                "quota/status" => snapshot.clone(),
+                "session/new" => serde_json::json!({
+                    "sessionId": "sess-usage",
+                    "models": {
+                        "currentModelId": "opus",
+                        "availableModels": [{ "modelId": "opus", "name": "Opus" }]
+                    }
+                }),
+                "session/prompt" => serde_json::json!({ "stopReason": "end_turn" }),
+                _ => continue,
+            };
+            methods.push(method);
+            let reply = serde_json::json!({ "jsonrpc": "2.0", "id": req["id"], "result": result });
+            let mut bytes = serde_json::to_vec(&reply).expect("serialize");
+            bytes.push(b'\n');
+            server_out.write_all(&bytes).await.expect("write");
+            server_out.flush().await.expect("flush");
+            if methods.iter().filter(|m| *m == "quota/status").count() == 2 {
+                break;
+            }
+        }
+        methods
+    });
+
+    h.submit("how much is left?").await;
+
+    // The bar reads the idle agent's live connection: no `/usage` yet.
+    assert!(h.app.provider_usage.is_empty(), "nothing cached yet");
+    assert_eq!(
+        h.app.focused_provider_usage_badge().as_deref(),
+        Some("5-hour limit 100% Weekly limit 64% · exhausted")
+    );
+    let payload: serde_json::Value =
+        serde_json::from_str(&crate::app::statusline::payload_for(&h.app)).expect("valid JSON");
+    let quota = payload["quota"].as_object().expect("a quota map");
+    let keys: Vec<&str> = quota.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["five_hour", "monthly_cap", "seven_day"], "{payload}");
+
+    h.type_str("/usage");
+    h.press(KeyCode::Enter);
+    while h.app.provider_usage_loading {
+        let msg = h.rx.recv().await.expect("the refresh arrives");
+        h.app.on_turn_msg(msg);
+    }
+    let methods = server.await.expect("server task");
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "quota/status",
+            "session/new",
+            "session/prompt",
+            "quota/status"
+        ],
+        "asked after initialize and again on the /usage refresh"
+    );
+
+    let card = h
+        .app
+        .provider_usage_for("claude-acp")
+        .expect("a claude-acp card");
+    assert_eq!(card.source, hrdr_app::UsageSource::Acp);
+    let page = h.app.popup.as_ref().expect("usage popup").text.clone();
+    assert!(page.contains("claude-acp (acp)"), "{page}");
+    for row in [
+        "Plan usage",
+        "5-hour limit",
+        "Weekly limit",
+        "Extra usage",
+        "Monthly spend limit",
+    ] {
+        assert!(page.contains(row), "{row} is listed:\n{page}");
+    }
 }

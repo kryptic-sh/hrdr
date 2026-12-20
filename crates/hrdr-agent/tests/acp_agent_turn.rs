@@ -528,7 +528,11 @@ async fn acp_permission_request_prompts_ask_queue_in_normal_mode_and_auto_approv
                     "toolCall": { "title": "Run shell" },
                     "options": [
                         { "optionId": "deny-1", "name": "Reject once", "kind": "reject_once" },
-                        { "optionId": "allow-always", "name": "Allow always", "kind": "allow_always" }
+                        {
+                            "optionId": "allow-always",
+                            "name": "Allow always",
+                            "kind": "allow_always"
+                        }
                     ]
                 }
             }),
@@ -1538,5 +1542,396 @@ async fn acp_agent_syncs_plan_commands_modes_tool_diffs_and_set_mode() {
         Some("plan".to_string())
     );
 
+    server.await.expect("server task clean");
+}
+
+/// The Quotas and Limits RFD's "Example" snapshot: a subscription whose 5-hour
+/// window is used up, beside an extra-usage pool.
+fn rfd_example_quota() -> Value {
+    json!({
+        "pools": [
+            {
+                "poolId": "plan",
+                "label": "Plan usage",
+                "state": "exhausted",
+                "meters": [
+                    {
+                        "meterId": "five_hour",
+                        "label": "5-hour limit",
+                        "usedPercent": 100,
+                        "window": "PT5H",
+                        "resetsAt": "2026-10-06T18:00:00Z",
+                        "status": "exceeded"
+                    },
+                    {
+                        "meterId": "seven_day",
+                        "label": "Weekly limit",
+                        "usedPercent": 64,
+                        "window": "P7D",
+                        "resetsAt": "2026-10-09T09:00:00Z",
+                        "status": "ok"
+                    }
+                ]
+            },
+            {
+                "poolId": "extra_usage",
+                "label": "Extra usage",
+                "state": "available",
+                "meters": [
+                    {
+                        "meterId": "monthly_cap",
+                        "label": "Monthly spend limit",
+                        "used": 12.4,
+                        "limit": 50,
+                        "unit": "USD",
+                        "usedPercent": 24.8,
+                        "resetsAt": "2026-11-01T00:00:00Z",
+                        "status": "ok"
+                    }
+                ]
+            }
+        ]
+    })
+}
+
+/// The RFD's Codex mapping example: a `codex` pool and a `credits` pool.
+fn rfd_codex_quota() -> Value {
+    json!({
+        "pools": [
+            {
+                "poolId": "codex",
+                "state": "available",
+                "meters": [
+                    {
+                        "meterId": "primary",
+                        "usedPercent": 42,
+                        "window": "PT5H",
+                        "resetsAt": "2026-10-06T18:00:00Z"
+                    },
+                    {
+                        "meterId": "secondary",
+                        "usedPercent": 17,
+                        "window": "P7D",
+                        "resetsAt": "2026-10-11T09:00:00Z"
+                    }
+                ]
+            },
+            {
+                "poolId": "credits",
+                "label": "Credits",
+                "state": "available",
+                "meters": [
+                    { "meterId": "balance", "remaining": 118.5, "unit": "credits" },
+                    {
+                        "meterId": "spend_cap",
+                        "label": "Monthly spend limit",
+                        "used": 31.5,
+                        "limit": 150,
+                        "unit": "credits",
+                        "window": "P1M"
+                    }
+                ]
+            }
+        ]
+    })
+}
+
+/// Answer `initialize` advertising `quota: {}`, then the `quota/status` hrdr
+/// must send next with `snapshot`, then `session/new`.
+async fn handle_init_quota_and_session_new<R, W>(
+    server_in: &mut R,
+    server_out: &mut W,
+    session_id: &str,
+    snapshot: Value,
+) where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let init = read_json_line(server_in).await.expect("initialize request");
+    assert_eq!(init["method"], "initialize");
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": init["id"],
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": { "quota": {} },
+                "agentInfo": { "name": "fake-quota-acp", "version": "1.0.0" }
+            }
+        }),
+    )
+    .await;
+
+    let status = read_json_line(server_in)
+        .await
+        .expect("quota/status request");
+    assert_eq!(status["method"], "quota/status", "{status}");
+    send_json_line(
+        server_out,
+        &json!({ "jsonrpc": "2.0", "id": status["id"], "result": snapshot }),
+    )
+    .await;
+
+    let created = read_json_line(server_in)
+        .await
+        .expect("session/new request");
+    assert_eq!(created["method"], "session/new");
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": created["id"],
+            "result": {
+                "sessionId": session_id,
+                "models": {
+                    "currentModelId": "opus",
+                    "availableModels": [{ "modelId": "opus", "name": "Opus" }]
+                }
+            }
+        }),
+    )
+    .await;
+}
+
+/// An agent that does not advertise `quota` is never sent `quota/status`
+/// (`handle_init_and_session_new` asserts `session/new` follows `initialize`),
+/// and its session holds no quota.
+#[tokio::test]
+async fn an_acp_agent_without_the_quota_capability_gets_no_quota_request() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-noquota", "model-a")
+            .await;
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("hello")));
+    agent
+        .run(Arc::clone(&mailbox), |_| {})
+        .await
+        .expect("the turn succeeds");
+    server.await.expect("server task clean");
+
+    let quota = agent.acp_quota().expect("a live ACP session");
+    assert_eq!(quota.cached().pools, None);
+    // A `/usage` refresh asks nothing either.
+    assert_eq!(quota.refresh().await.pools, None);
+}
+
+/// An agent advertising `quota` is asked after `initialize`, and a
+/// `quota/status_update` pushed mid-turn replaces the whole snapshot.
+#[tokio::test]
+async fn an_acp_agents_quota_arrives_after_initialize_and_a_mid_turn_push_replaces_it() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("claude-acp://opus", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(Arc::clone(&client));
+
+    let (pushed_tx, pushed_rx) = tokio::sync::oneshot::channel::<()>();
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<Vec<String>>();
+    let server = tokio::spawn(async move {
+        handle_init_quota_and_session_new(
+            &mut server_in,
+            &mut server_out,
+            "sess-quota",
+            rfd_codex_quota(),
+        )
+        .await;
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "quota/status_update",
+                "params": rfd_example_quota()
+            }),
+        )
+        .await;
+        let _ = pushed_tx.send(());
+        // Hold the turn open until the test has seen the push land.
+        let seen = seen_rx.await.expect("test saw the push");
+        assert_eq!(seen, ["plan", "extra_usage"]);
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let watcher = tokio::spawn(async move {
+        pushed_rx.await.expect("server pushed");
+        let ids = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(status) = client.quota_snapshot()
+                    && status.pools.first().is_some_and(|p| p.id == "plan")
+                {
+                    return status.pools.iter().map(|p| p.id.clone()).collect();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the mid-turn push lands while the prompt is in flight");
+        let _ = seen_tx.send(ids);
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("how much is left?")));
+    agent
+        .run(Arc::clone(&mailbox), |_| {})
+        .await
+        .expect("the turn succeeds");
+    server.await.expect("server task clean");
+    watcher.await.expect("watcher clean");
+
+    let live = agent.acp_quota().expect("a live ACP session").cached();
+    let pools = live.pools.expect("the pushed snapshot");
+    let ids: Vec<&str> = pools.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["plan", "extra_usage"],
+        "the push replaced the codex/credits snapshot whole"
+    );
+    assert_eq!(pools[0].meters[0].window_secs, Some(5 * 3600));
+    assert!(live.received_at.is_some());
+}
+
+/// A `-32003` reply to `session/prompt` (the RFD's v1 example) is a turn error
+/// naming the pool, the meter and the reset. The session survives it with the
+/// turn's mode, commands and context window applied and its open tool call
+/// settled, and the next turn runs on that same session.
+#[tokio::test]
+async fn a_quota_exceeded_reply_is_a_turn_error_and_the_next_turn_reuses_the_session() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("claude-acp://opus", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        handle_init_quota_and_session_new(
+            &mut server_in,
+            &mut server_out,
+            "sess-exceeded",
+            rfd_example_quota(),
+        )
+        .await;
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        for update in [
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-q",
+                "title": "Run tests",
+                "kind": "execute",
+                "status": "in_progress"
+            }),
+            json!({ "sessionUpdate": "current_mode_update", "currentModeId": "plan" }),
+            json!({
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [{ "name": "compact", "description": "Compact" }]
+            }),
+            json!({ "sessionUpdate": "usage_update", "used": 1000, "size": 200000 }),
+        ] {
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": { "sessionId": "sess-exceeded", "update": update }
+                }),
+            )
+            .await;
+        }
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "error": {
+                    "code": -32003,
+                    "message": "5-hour limit reached",
+                    "data": {
+                        "poolId": "plan",
+                        "meterId": "five_hour",
+                        "resetsAt": "2026-10-06T18:00:00Z"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        // The next turn goes straight to `session/prompt` on the same session.
+        let next = read_json_line(&mut server_in).await.expect("second prompt");
+        assert_eq!(next["method"], "session/prompt", "{next}");
+        assert_eq!(next["params"]["sessionId"], "sess-exceeded");
+        send_json_line(
+            &mut server_out,
+            &json!({ "jsonrpc": "2.0", "id": next["id"], "result": { "stopReason": "end_turn" } }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("one more")));
+    let mut events = Vec::new();
+    let err = agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect_err("a spent quota fails the turn");
+
+    assert_eq!(
+        err.to_string(),
+        "ACP quota exceeded: 5-hour limit reached (pool Plan usage (`plan`), \
+         meter 5-hour limit (`five_hour`), resets 2026-10-06T18:00:00Z)"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolEnd { id, ok: false, .. } if id == "call-q"
+        )),
+        "the open tool call is settled as failed: {events:?}"
+    );
+    assert_eq!(
+        agent.acp_modes().and_then(|m| m.current_mode_id).as_deref(),
+        Some("plan")
+    );
+    let commands: Vec<String> = agent
+        .acp_available_commands()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(commands, ["compact"]);
+    assert_eq!(agent.context_window(), Some(200_000));
+    assert!(
+        agent.acp_quota().is_some(),
+        "a quota error is not a broken transport: the session stays"
+    );
+
+    mailbox.send(Envelope::user(Steer::plain("after the reset")));
+    agent
+        .run(Arc::clone(&mailbox), |_| {})
+        .await
+        .expect("the second turn runs on the kept session");
     server.await.expect("server task clean");
 }

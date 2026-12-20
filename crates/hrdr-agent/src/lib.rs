@@ -236,7 +236,7 @@ pub use models::{
     model_for_resolved_provider_in, record_last_model, record_model_use,
 };
 pub use provider_usage::{
-    MONTH_WINDOW_SECS, OpenRouterKeyUsage, PROVIDER_USAGE_HTTP_TIMEOUT, PeriodTotals,
+    AcpLiveQuota, MONTH_WINDOW_SECS, OpenRouterKeyUsage, PROVIDER_USAGE_HTTP_TIMEOUT, PeriodTotals,
     PrepaidBalance, ProviderAuthKind, ProviderBilling, ProviderUsageSnapshot, QuotaMeter,
     QuotaMeterStatus, QuotaPool, QuotaPoolState, QuotaReport, USAGE_LEDGER_MAX_BYTES,
     UsageLedgerEntry, UsageSource, WEEK_WINDOW_SECS, aggregate_usage_ledger,
