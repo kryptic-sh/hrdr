@@ -4,7 +4,8 @@
 //! The types live here rather than in `hrdr-agent` because a backend fills them:
 //! the Codex client turns its `x-codex-*` headers and `codex.rate_limits` stream
 //! event into a [`QuotaReport`] on the client's own slot
-//! ([`crate::Client::quota_report`]), and `hrdr-agent` carries that report to
+//! ([`crate::Client::quota_report`]), an OpenCode Go endpoint does the same with
+//! the 429 that names a spent limit, and `hrdr-agent` carries that report to
 //! its usage snapshots unchanged.
 
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,19 @@ impl QuotaPool {
     pub fn display_label(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.id)
     }
+
+    /// Whether this pool was exhausted and every one of its meters has since
+    /// reset (`resets_at` at or before `now`): the reading no longer says
+    /// anything, so it is not shown. A pool with a meter that names no reset
+    /// time never lapses, and neither does one that was not exhausted.
+    pub fn lapsed(&self, now: u64) -> bool {
+        self.state == Some(QuotaPoolState::Exhausted)
+            && !self.meters.is_empty()
+            && self
+                .meters
+                .iter()
+                .all(|m| m.resets_at.is_some_and(|at| at <= now))
+    }
 }
 
 /// One meter of a [`QuotaPool`], shaped like a meter in ACP's quota RFD. Every
@@ -134,11 +148,13 @@ impl QuotaMeter {
 /// pools and the plan tier it named.
 ///
 /// Built by the backend that answered and held on the client's slot
-/// ([`crate::Client::quota_report`]). Only the Codex backend fills it today.
+/// ([`crate::Client::quota_report`]): the Codex backend fills it from its
+/// responses, and an OpenCode Go endpoint from the 429 that names a spent
+/// limit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuotaReport {
-    /// Where the latest reading in it came from: the response's headers, or a
-    /// usage event inside its stream.
+    /// Where the latest reading in it came from: the response's headers, a
+    /// usage event inside its stream, or a 429 that named its limit.
     pub source: UsageSource,
     /// Unix epoch seconds when the latest reading in it arrived.
     pub received_at: u64,
@@ -193,6 +209,34 @@ mod tests {
                 ..QuotaMeter::default()
             }],
         }
+    }
+
+    #[test]
+    fn an_exhausted_pool_lapses_once_every_meter_has_reset() {
+        let exhausted = |resets: &[Option<u64>]| QuotaPool {
+            state: Some(QuotaPoolState::Exhausted),
+            meters: resets
+                .iter()
+                .map(|&resets_at| QuotaMeter {
+                    id: "m".to_string(),
+                    resets_at,
+                    ..QuotaMeter::default()
+                })
+                .collect(),
+            ..pool("go", None, 100.0)
+        };
+        assert!(!exhausted(&[Some(100)]).lapsed(99), "not reset yet");
+        assert!(exhausted(&[Some(100)]).lapsed(100), "reset now");
+        assert!(exhausted(&[Some(100)]).lapsed(101));
+        assert!(
+            !exhausted(&[Some(100), Some(200)]).lapsed(150),
+            "one meter still spent"
+        );
+        assert!(!exhausted(&[None]).lapsed(u64::MAX), "no reset time named");
+        assert!(!exhausted(&[]).lapsed(u64::MAX), "no meter to have reset");
+        let mut available = exhausted(&[Some(100)]);
+        available.state = Some(QuotaPoolState::Available);
+        assert!(!available.lapsed(101), "only an exhausted reading lapses");
     }
 
     #[test]

@@ -1612,8 +1612,10 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
             recorder.record(hrdr_agent::MAIN_KEY, &ev);
         }
         if json {
-            println!("{}", event_json(&ev));
-            let _ = std::io::stdout().flush();
+            if let Some(line) = event_json(&ev) {
+                println!("{line}");
+                let _ = std::io::stdout().flush();
+            }
             return;
         }
         match ev {
@@ -1772,8 +1774,10 @@ fn emit_headless_main_notices(notices: Vec<AgentEvent>, json: bool, quiet: bool)
             continue;
         }
         if json {
-            println!("{}", event_json(&event));
-            let _ = std::io::stdout().flush();
+            if let Some(line) = event_json(&event) {
+                println!("{line}");
+                let _ = std::io::stdout().flush();
+            }
         } else if !quiet && let AgentEvent::PeerRelayed { from, to, text } = &event {
             chrome_line(
                 crossterm::style::Color::DarkGrey,
@@ -1798,14 +1802,15 @@ fn peer_event_json_preserves_sender_and_distinguishes_human_input() {
     let encoded = event_json(&AgentEvent::PeerDelivered {
         sender: sender.clone(),
         text: "framed peer text".into(),
-    });
+    })
+    .expect("a peer message is on the stream");
     assert!(!encoded.contains(['\n', '\u{1b}']));
     let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!(value["type"], "peer");
     assert_eq!(value["sender"], serde_json::to_value(sender).unwrap());
     assert_eq!(value["text"], "framed peer text");
     let human: serde_json::Value =
-        serde_json::from_str(&event_json(&AgentEvent::Steered("human".into()))).unwrap();
+        serde_json::from_str(&event_json(&AgentEvent::Steered("human".into())).unwrap()).unwrap();
     assert_eq!(human, serde_json::json!({"type": "steer", "text": "human"}));
 }
 
@@ -1815,7 +1820,8 @@ fn peer_relayed_event_json_preserves_from_to_and_text() {
         from: "task#1".into(),
         to: "task#2".into(),
         text: "found it".into(),
-    });
+    })
+    .expect("a relayed peer message is on the stream");
     let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!(
         value,
@@ -1828,8 +1834,9 @@ fn peer_relayed_event_json_preserves_from_to_and_text() {
     );
 }
 
-/// One [`AgentEvent`] as a single-line JSON object (`hrdr run --json`).
-fn event_json(ev: &AgentEvent) -> String {
+/// One [`AgentEvent`] as a single-line JSON object (`hrdr run --json`), or
+/// `None` for an event the stream does not carry.
+fn event_json(ev: &AgentEvent) -> Option<String> {
     use serde_json::json;
     let v = match ev {
         AgentEvent::Text(t) => json!({"type": "text", "text": t}),
@@ -1886,8 +1893,11 @@ fn event_json(ev: &AgentEvent) -> String {
             })
         }
         AgentEvent::TurnDone => json!({"type": "done"}),
+        // The provider's quota report is the status line's business, as on
+        // `Usage` above.
+        AgentEvent::Quota(_) => return None,
     };
-    v.to_string()
+    Some(v.to_string())
 }
 
 /// Print available model ids, one per line.

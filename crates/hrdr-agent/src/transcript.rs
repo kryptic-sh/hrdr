@@ -736,6 +736,7 @@ pub fn apply_event(transcript: &mut Vec<Entry>, ev: &AgentEvent) -> TranscriptMu
             mutation.include(Some(index));
         }
         AgentEvent::Usage { .. }
+        | AgentEvent::Quota(_)
         | AgentEvent::History(_)
         | AgentEvent::TurnDone
         | AgentEvent::TodoUpdated(_) => {}

@@ -80,6 +80,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **OpenCode Go usage limits on `/usage` and the status line.** When OpenCode Go
+  refuses a call with a 429 `GoUsageLimitError`, hrdr reads the limit it names
+  (`5 hour`, `weekly` or `monthly`, from `metadata.limitName`) and its reset
+  time (the `Retry-After`) and shows it as an exhausted pool at 100% on the `go`
+  card of `/usage` (an open page updates at once), in the status line's `quota`
+  map and on the native bar's badge, until the reset time passes. A limit that
+  frees up within the retry ceiling is waited out as before; one further off
+  ends the turn at once with an error naming the limit and the real wait
+  ("OpenCode Go 5 hour usage limit spent; resets in 4h 12m") instead of retrying
+  a spent window. Only the Go endpoint is read this way: Zen, on the same host
+  and credential, and any other 429 mark nothing. An exhausted pool from any
+  provider now drops off the page and the bar once every one of its windows has
+  reset. (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-tui`).
+
 - **Message seam trust tiers and verified peer framing.** `Origin` now models a
   user-like orchestrator instruction (`Origin::Orchestrator`, delivered to a
   main agent's own sub-agent as plain user input with no peer wrapper), plus

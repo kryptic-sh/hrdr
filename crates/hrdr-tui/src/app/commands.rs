@@ -225,6 +225,54 @@ impl super::App {
             .find_map(|pane| pane.state().usage.quota.clone())
     }
 
+    /// Put the limits refused calls reported (an OpenCode Go 429's, read off
+    /// the call, never fetched) onto each provider's freshly collected
+    /// snapshot: for each provider, the newest such report (by `received_at`)
+    /// any of its panes holds — a later refusal knows more than an earlier one,
+    /// whichever pane met it (see [`hrdr_app::apply_refusal_quota`]).
+    pub(super) fn apply_refusal_quotas(&mut self) {
+        let now = now_unix_secs();
+        let mut newest: std::collections::BTreeMap<String, std::sync::Arc<hrdr_app::QuotaReport>> =
+            std::collections::BTreeMap::new();
+        for pane in std::iter::once(self.panes.main()).chain(self.panes.subs()) {
+            let Some(report) = pane.state().usage.quota.clone() else {
+                continue;
+            };
+            if report.source != hrdr_app::UsageSource::TooManyRequests {
+                continue;
+            }
+            let provider = hrdr_agent::ProviderName::new(pane.provider())
+                .as_str()
+                .to_string();
+            match newest.get(&provider) {
+                Some(held) if held.received_at >= report.received_at => {}
+                _ => {
+                    newest.insert(provider, report);
+                }
+            }
+        }
+        for (provider, report) in newest {
+            hrdr_app::apply_refusal_quota(&mut self.provider_usage, &provider, &report, now);
+        }
+    }
+
+    /// A refused call just reported its limits (`AgentEvent::Quota`): put them
+    /// on the cached cards, and redraw an open `/usage` page so it shows the
+    /// refusal as it arrives rather than at the next refresh.
+    pub(super) fn on_refusal_quota(&mut self) {
+        self.apply_refusal_quotas();
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|p| p.kind == PopupKind::Usage)
+        {
+            let text = self.render_usage_page();
+            if let Some(popup) = &mut self.popup {
+                popup.text = text;
+            }
+        }
+    }
+
     /// Every idle pane's live ACP session, by canonical provider name (the
     /// first pane on a provider keeps it): the source `/usage` asks for a fresh
     /// quota snapshot and falls back to the tier from.
@@ -323,12 +371,10 @@ impl super::App {
         let pane = self.panes.active_pane();
         // The pane's own live plan windows first: they are the newest reading,
         // and a cached snapshot is only as fresh as the last `/usage` refresh.
-        if let Some(badge) = pane
-            .state()
-            .usage
-            .quota
-            .as_ref()
-            .and_then(|report| pools_badge(report.tier.as_deref(), &report.pools))
+        if let Some(badge) =
+            pane.state().usage.quota.as_ref().and_then(|report| {
+                pools_badge(report.tier.as_deref(), &report.pools, now_unix_secs())
+            })
         {
             return Some(badge);
         }
@@ -336,7 +382,7 @@ impl super::App {
             match billing.as_ref() {
                 hrdr_app::ProviderBilling::Subscription { tier, pools }
                 | hrdr_app::ProviderBilling::Acp { tier, pools } => {
-                    if let Some(badge) = pools_badge(tier.as_deref(), pools) {
+                    if let Some(badge) = pools_badge(tier.as_deref(), pools, now_unix_secs()) {
                         return Some(badge);
                     }
                 }
@@ -1278,13 +1324,15 @@ fn quota_pools(billing: &hrdr_app::ProviderBilling) -> &[hrdr_app::QuotaPool] {
 
 /// The native bar's badge for a plan tier and its pools: the tier, the first
 /// two meters with a share used, and the worst trouble, joined by ` · `.
-/// `None` when there is nothing to show.
-fn pools_badge(tier: Option<&str>, pools: &[hrdr_app::QuotaPool]) -> Option<String> {
+/// `None` when there is nothing to show. `now` decides which pools have
+/// lapsed.
+fn pools_badge(tier: Option<&str>, pools: &[hrdr_app::QuotaPool], now: u64) -> Option<String> {
     // An unavailable pool's meters are left off, as hudr leaves off the
-    // buckets they become (`hrdr_app::quota_from_pools`).
+    // buckets they become (`hrdr_app::quota_from_pools`), and so is a lapsed one,
+    // whose exhaustion has reset.
     let pools: Vec<&hrdr_app::QuotaPool> = pools
         .iter()
-        .filter(|p| p.state != Some(hrdr_app::QuotaPoolState::Unavailable))
+        .filter(|p| p.state != Some(hrdr_app::QuotaPoolState::Unavailable) && !p.lapsed(now))
         .collect();
     let summary = pools
         .iter()
@@ -1335,9 +1383,10 @@ fn worst_quota_status(pools: &[&hrdr_app::QuotaPool]) -> Option<&'static str> {
 /// Append every pool and its meters to the `/usage` page: a heading per pool
 /// (its state when exhausted or unavailable — an unknown state, like an
 /// available one, adds nothing — its description and URL when given), then
-/// one row per meter with a bar when a share used is known.
+/// one row per meter with a bar when a share used is known. A lapsed pool
+/// (exhausted, and reset since) is left out.
 fn push_quota_pools(lines: &mut Vec<String>, pools: &[hrdr_app::QuotaPool], ascii: bool, now: u64) {
-    for pool in pools {
+    for pool in pools.iter().filter(|p| !p.lapsed(now)) {
         let mut heading = format!("    {}", pool.display_label());
         match pool.state {
             None | Some(hrdr_app::QuotaPoolState::Available) => {}
@@ -3024,7 +3073,7 @@ mod quota_status_tests {
         };
         assert_eq!(worst_quota_status(&[&unknown]), None);
         assert_eq!(
-            pools_badge(None, std::slice::from_ref(&unknown)).as_deref(),
+            pools_badge(None, std::slice::from_ref(&unknown), 0).as_deref(),
             Some("quota 70%")
         );
         let buckets =
@@ -3038,10 +3087,55 @@ mod quota_status_tests {
             state: Some(hrdr_app::QuotaPoolState::Unavailable),
             ..unknown.clone()
         };
-        assert_eq!(pools_badge(None, std::slice::from_ref(&unavailable)), None);
+        assert_eq!(
+            pools_badge(None, std::slice::from_ref(&unavailable), 0),
+            None
+        );
         let buckets =
             hrdr_app::quota_from_pools(std::slice::from_ref(&unavailable), 0).expect("a bucket");
         assert!(buckets["quota"].disabled);
+    }
+
+    /// An exhausted pool shows on the bar, the badge and the page until its
+    /// reset time, and on none of them from then on.
+    #[test]
+    fn an_exhausted_pool_leaves_the_bar_and_the_page_once_it_resets() {
+        let spent = hrdr_app::QuotaPool {
+            id: "5_hour".to_string(),
+            label: Some("5 hour".to_string()),
+            description: None,
+            url: None,
+            state: Some(hrdr_app::QuotaPoolState::Exhausted),
+            meters: vec![hrdr_app::QuotaMeter {
+                id: "5_hour".to_string(),
+                label: Some("5 hour".to_string()),
+                used_pct: Some(100.0),
+                resets_at: Some(1_000),
+                ..Default::default()
+            }],
+        };
+        let pools = std::slice::from_ref(&spent);
+
+        let buckets = hrdr_app::quota_from_pools(pools, 999).expect("spent until 1000");
+        assert_eq!(buckets["5_hour"].remaining_fraction, 0.0);
+        assert_eq!(buckets["5_hour"].reset_in_seconds, Some(1));
+        assert_eq!(
+            pools_badge(None, pools, 999).as_deref(),
+            Some("5 hour 100% · exhausted")
+        );
+        let mut lines = Vec::new();
+        push_quota_pools(&mut lines, pools, true, 999);
+        assert_eq!(lines[0], "    5 hour · exhausted");
+
+        assert_eq!(
+            hrdr_app::quota_from_pools(pools, 1_000),
+            None,
+            "reset at 1000"
+        );
+        assert_eq!(pools_badge(None, pools, 1_000), None);
+        let mut lines = Vec::new();
+        push_quota_pools(&mut lines, pools, true, 1_000);
+        assert!(lines.is_empty(), "{lines:?}");
     }
 }
 

@@ -134,10 +134,13 @@ pub fn quota_from_rate_limits(limits: &RateLimits) -> Option<BTreeMap<String, Qu
 /// Should even the `pool/meter` key be taken, the first meter to claim it
 /// keeps it.
 ///
+/// A lapsed pool (exhausted, and every window reset by `now`:
+/// [`QuotaPool::lapsed`]) is left out: its reading no longer says anything.
+///
 /// `None` when no meter reports a share, so the payload omits `quota`.
 pub fn quota_from_pools(pools: &[QuotaPool], now: u64) -> Option<BTreeMap<String, QuotaBucket>> {
     let mut quota = BTreeMap::new();
-    for pool in pools {
+    for pool in pools.iter().filter(|p| !p.lapsed(now)) {
         let disabled = pool.state == Some(QuotaPoolState::Unavailable);
         for meter in &pool.meters {
             let Some(pct) = meter.percent_used() else {

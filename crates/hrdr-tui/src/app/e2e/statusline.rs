@@ -1077,6 +1077,8 @@ async fn a_fake_acp_agents_quota_reaches_its_usage_card_and_the_status_bar() {
     ));
     h.app.agent.try_lock().expect("idle").set_acp_client(client);
 
+    // The RFD's example, its reset times moved into the future: an exhausted
+    // pool whose every window has reset is no longer shown (`QuotaPool::lapsed`).
     let snapshot = serde_json::json!({
         "pools": [
             {
@@ -1085,9 +1087,9 @@ async fn a_fake_acp_agents_quota_reaches_its_usage_card_and_the_status_bar() {
                 "state": "exhausted",
                 "meters": [
                     { "meterId": "five_hour", "label": "5-hour limit", "usedPercent": 100,
-                      "window": "PT5H", "resetsAt": "2026-10-06T18:00:00Z", "status": "exceeded" },
+                      "window": "PT5H", "resetsAt": "2099-10-06T18:00:00Z", "status": "exceeded" },
                     { "meterId": "seven_day", "label": "Weekly limit", "usedPercent": 64,
-                      "window": "P7D", "resetsAt": "2026-10-09T09:00:00Z", "status": "ok" }
+                      "window": "P7D", "resetsAt": "2099-10-09T09:00:00Z", "status": "ok" }
                 ]
             },
             {
@@ -1097,7 +1099,7 @@ async fn a_fake_acp_agents_quota_reaches_its_usage_card_and_the_status_bar() {
                 "meters": [
                     { "meterId": "monthly_cap", "label": "Monthly spend limit", "used": 12.4,
                       "limit": 50, "unit": "USD", "usedPercent": 24.8,
-                      "resetsAt": "2026-11-01T00:00:00Z", "status": "ok" }
+                      "resetsAt": "2099-11-01T00:00:00Z", "status": "ok" }
                 ]
             }
         ]
@@ -1194,4 +1196,109 @@ async fn a_fake_acp_agents_quota_reaches_its_usage_card_and_the_status_bar() {
     ] {
         assert!(page.contains(row), "{row} is listed:\n{page}");
     }
+}
+
+/// An OpenCode Go pane refused for a spent limit shows it in the status line's
+/// `quota` map, on the native bar's badge and on the `go` card of an open
+/// `/usage` page as the refusal arrives — not on Zen's card, which shares Go's
+/// credential. (Its leaving once the reset passes is
+/// `an_exhausted_pool_leaves_the_bar_and_the_page_once_it_resets`.)
+#[tokio::test]
+async fn a_go_usage_limit_shows_on_the_bar_and_the_open_go_card() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+        entry.provider = Some("go".to_string());
+        entry.model = "glm-5".to_string();
+    });
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // What the Go client makes of a 429 `GoUsageLimitError` naming `5 hour`.
+    let refusal = hrdr_app::QuotaReport {
+        source: hrdr_app::UsageSource::TooManyRequests,
+        received_at: now,
+        tier: None,
+        pools: vec![hrdr_app::QuotaPool {
+            id: "5_hour".to_string(),
+            label: Some("5 hour".to_string()),
+            description: None,
+            url: None,
+            state: Some(hrdr_app::QuotaPoolState::Exhausted),
+            meters: vec![hrdr_app::QuotaMeter {
+                id: "5_hour".to_string(),
+                label: Some("5 hour".to_string()),
+                used_pct: Some(100.0),
+                resets_at: Some(now + 3_600),
+                status: Some(hrdr_app::QuotaMeterStatus::Exceeded),
+                ..Default::default()
+            }],
+        }],
+    };
+    let metered = |provider: &str| hrdr_app::ProviderUsageSnapshot {
+        provider: provider.to_string(),
+        auth_kind: hrdr_app::ProviderAuthKind::ApiKey,
+        billing: hrdr_app::ProviderBilling::Metered,
+        weekly: hrdr_app::PeriodTotals::default(),
+        monthly: hrdr_app::PeriodTotals::default(),
+        source: hrdr_app::UsageSource::None,
+        fetched_at: None,
+        error: None,
+        today_cost_usd: None,
+        console_url: None,
+        usage_route: None,
+    };
+
+    h.type_str("/usage");
+    h.press(KeyCode::Enter);
+    h.app.on_turn_msg(TurnMsg::ProviderUsageRefreshed(vec![
+        metered("go"),
+        metered("zen"),
+    ]));
+    let page = h.app.popup.as_ref().expect("usage popup").text.clone();
+    assert!(!page.contains("5 hour"), "nothing refused yet:\n{page}");
+
+    // The refused call's own event (no `Usage` follows a refusal), recorded on
+    // the agent's entry by its turn and then delivered to the frontend.
+    let ev = hrdr_agent::AgentEvent::Quota(Some(std::sync::Arc::new(refusal)));
+    h.app.registry.record(hrdr_agent::MAIN_KEY, &ev);
+    h.app.apply_event(ev);
+
+    let payload: serde_json::Value =
+        serde_json::from_str(&crate::app::statusline::payload_for(&h.app)).expect("JSON");
+    let bucket = &payload["quota"]["5_hour"];
+    assert_eq!(
+        bucket["remaining_fraction"].as_f64(),
+        Some(0.0),
+        "{payload}"
+    );
+    let reset = bucket["reset_in_seconds"]
+        .as_u64()
+        .expect("a reset countdown");
+    assert!(reset > 3_500 && reset <= 3_600, "{payload}");
+    assert_eq!(
+        h.app.focused_provider_usage_badge().as_deref(),
+        Some("5 hour 100% · exhausted")
+    );
+
+    let page = h.app.popup.as_ref().expect("usage popup").text.clone();
+    // A card is its heading and the deeper-indented rows under it.
+    let card = |provider: &str| {
+        let heading = format!("  {provider} (api-key)");
+        let mut lines = page.lines().skip_while(|l| *l != heading);
+        let first = lines
+            .next()
+            .unwrap_or_else(|| panic!("a {provider} card:\n{page}"));
+        std::iter::once(first)
+            .chain(lines.take_while(|l| l.starts_with("    ")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let go = card("go");
+    assert!(go.contains("    5 hour · exhausted"), "{go}");
+    assert!(
+        go.contains("100%") && go.contains("exceeded") && go.contains("(resets in"),
+        "{go}"
+    );
+    assert!(!card("zen").contains("5 hour"), "{page}");
 }

@@ -179,6 +179,7 @@ impl App {
                 session_cost_usd: *session_cost_usd,
             },
             AgentEvent::History(_)
+            | AgentEvent::Quota(_)
             | AgentEvent::Steered(_)
             | AgentEvent::PeerDelivered { .. }
             | AgentEvent::PeerRelayed { .. }

@@ -5096,6 +5096,7 @@ impl App {
             }
             TurnMsg::ProviderUsageRefreshed(snapshots) => {
                 self.provider_usage = snapshots;
+                self.apply_refusal_quotas();
                 self.provider_usage_loading = false;
                 if self
                     .popup
@@ -5587,6 +5588,9 @@ impl App {
         // (`AgentRegistry::start_turn`), for every agent alike. Nothing is folded
         // here; this wake-up only brings the panes up to date with that record.
         self.sync_panes();
+        if matches!(ev, AgentEvent::Quota(_)) {
+            self.on_refusal_quota();
+        }
         // The event reaches here on its own, without the stamp its record
         // holds, so it is stamped now. The turn sends each event as it
         // happens, so now trails it only by the channel: a `ToolStart` is
@@ -6701,6 +6705,71 @@ mod tests {
             payload.get("quota").is_none(),
             "a switched pane reports no quota until its new endpoint does: {payload}"
         );
+    }
+
+    /// When several panes on one provider were refused, its `/usage` card takes
+    /// the newest refusal, whichever pane met it — not the last pane walked.
+    #[test]
+    fn a_providers_card_takes_its_newest_refusal_whichever_pane_met_it() {
+        let refusal = |limit: &str, received_at: u64| {
+            Some(std::sync::Arc::new(hrdr_app::QuotaReport {
+                source: hrdr_app::UsageSource::TooManyRequests,
+                received_at,
+                tier: None,
+                pools: vec![hrdr_app::QuotaPool {
+                    id: limit.to_string(),
+                    label: None,
+                    description: None,
+                    url: None,
+                    state: Some(hrdr_app::QuotaPoolState::Exhausted),
+                    meters: vec![hrdr_app::QuotaMeter {
+                        id: limit.to_string(),
+                        used_pct: Some(100.0),
+                        ..Default::default()
+                    }],
+                }],
+            }))
+        };
+        let metered_go = || hrdr_app::ProviderUsageSnapshot {
+            provider: "go".to_string(),
+            auth_kind: hrdr_app::ProviderAuthKind::ApiKey,
+            billing: hrdr_app::ProviderBilling::Metered,
+            weekly: hrdr_app::PeriodTotals::default(),
+            monthly: hrdr_app::PeriodTotals::default(),
+            source: hrdr_app::UsageSource::None,
+            fetched_at: None,
+            error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
+        };
+        let card_pools = |app: &App| -> Vec<String> {
+            match &app.provider_usage_for("go").expect("a go card").billing {
+                hrdr_app::ProviderBilling::Subscription { pools, .. } => {
+                    pools.iter().map(|p| p.id.clone()).collect()
+                }
+                other => panic!("a refusal card: {other:?}"),
+            }
+        };
+        // The sub-agent is the focused pane; the main one is walked after it.
+        for (main_at, sub_at, newest) in [(100, 200, "5_hour"), (200, 100, "weekly")] {
+            let (mut app, key, _tmp) = app_viewing_a_sub_agent();
+            app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+                entry.provider = Some("go".to_string());
+                entry.usage.quota = refusal("weekly", main_at);
+            });
+            app.registry.update(key, |entry| {
+                entry.provider = Some("go".to_string());
+                entry.usage.quota = refusal("5_hour", sub_at);
+            });
+            app.sync_panes();
+            app.on_turn_msg(TurnMsg::ProviderUsageRefreshed(vec![metered_go()]));
+            assert_eq!(
+                card_pools(&app),
+                [newest],
+                "main at {main_at}, sub at {sub_at}"
+            );
+        }
     }
 
     /// A pane whose endpoint reported no quota leaves `quota` out of the

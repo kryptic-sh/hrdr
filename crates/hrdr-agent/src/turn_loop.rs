@@ -2667,6 +2667,12 @@ impl Agent {
                     {
                         continue;
                     }
+                    // No `Usage` follows a call that failed, so the quota the
+                    // refusal itself reported (an OpenCode Go 429 naming the
+                    // limit it spent) travels on its own event.
+                    on_event(AgentEvent::Quota(
+                        self.client.quota_report().map(std::sync::Arc::new),
+                    ));
                     return Err(e);
                 }
             }

@@ -220,6 +220,8 @@ impl AgentUsage {
             // reading of each window, not a running total.
             self.rate_limits = *rate_limits;
             self.quota = quota.clone();
+        } else if let crate::AgentEvent::Quota(quota) = ev {
+            self.quota = quota.clone();
         }
     }
 

@@ -69,10 +69,16 @@ pub enum AgentEvent {
         /// leaves it `None`, which is "no quota known", not "none left".
         rate_limits: Option<crate::RateLimits>,
         /// The account's own quota report as it stood after the call (plan
-        /// windows, credits, tier — [`crate::QuotaReport`]). Only the
-        /// ChatGPT/Codex backend sends one; `None` is "no quota known".
+        /// windows, credits, tier — [`crate::QuotaReport`]): the ChatGPT/Codex
+        /// backend's, or the limits an OpenCode Go endpoint refused calls
+        /// for. `None` is "no quota known".
         quota: Option<std::sync::Arc<crate::QuotaReport>>,
     },
+    /// The account's quota report as it stood after a model call that failed,
+    /// which emits no [`Self::Usage`]: how a limit named by the refusal itself
+    /// (an OpenCode Go 429) reaches the counters. Replaces the report the same
+    /// way `Usage`'s `quota` does.
+    Quota(Option<std::sync::Arc<crate::QuotaReport>>),
     /// The durable chat history right after a completed tool round — every
     /// result committed, no dangling `tool_calls`. Emitted so a frontend can
     /// persist mid-turn (the turn task holds the agent lock for its whole

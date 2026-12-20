@@ -995,9 +995,155 @@ async fn collect_connected_provider_usage_with(
     snapshots
 }
 
+/// Put the limits a provider refused calls for onto its snapshot: `report` is
+/// a [`UsageSource::TooManyRequests`] reading (an OpenCode Go 429's spent
+/// limits), held by the agent that was refused, never fetched here.
+///
+/// Only a snapshot for `provider` (matched by canonical name) that is
+/// [`ProviderBilling::Metered`], or that an earlier refusal already made a
+/// subscription, takes it, becoming a subscription with the report's pools,
+/// its source and its time: a metered card says nothing remote otherwise,
+/// where a card of any other kind already carries what its own source
+/// reported. Pools that have [lapsed](QuotaPool::lapsed) by `now` are left
+/// out, and a report with none left, or of any other source, changes nothing.
+pub fn apply_refusal_quota(
+    snapshots: &mut [ProviderUsageSnapshot],
+    provider: &str,
+    report: &QuotaReport,
+    now: u64,
+) {
+    if report.source != UsageSource::TooManyRequests {
+        return;
+    }
+    let pools: Vec<QuotaPool> = report
+        .pools
+        .iter()
+        .filter(|pool| !pool.lapsed(now))
+        .cloned()
+        .collect();
+    if pools.is_empty() {
+        return;
+    }
+    let provider = ProviderName::new(provider);
+    let Some(snap) = snapshots.iter_mut().find(|snap| {
+        let refusal_card = matches!(snap.billing, ProviderBilling::Subscription { .. })
+            && snap.source == UsageSource::TooManyRequests;
+        (matches!(snap.billing, ProviderBilling::Metered) || refusal_card)
+            && ProviderName::new(&snap.provider).as_str() == provider.as_str()
+    }) else {
+        return;
+    };
+    snap.billing = ProviderBilling::Subscription {
+        tier: report.tier.clone(),
+        pools,
+    };
+    snap.source = report.source;
+    snap.fetched_at = Some(report.received_at);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn metered(provider: &str) -> ProviderUsageSnapshot {
+        ProviderUsageSnapshot {
+            provider: provider.to_string(),
+            auth_kind: ProviderAuthKind::ApiKey,
+            billing: ProviderBilling::Metered,
+            weekly: PeriodTotals::default(),
+            monthly: PeriodTotals::default(),
+            source: UsageSource::None,
+            fetched_at: None,
+            error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
+        }
+    }
+
+    /// An OpenCode Go refusal naming `limits`, each resetting at its time.
+    fn go_refusal(limits: &[(&str, Option<u64>)]) -> QuotaReport {
+        QuotaReport {
+            source: UsageSource::TooManyRequests,
+            received_at: 1_000,
+            tier: None,
+            pools: limits
+                .iter()
+                .map(|&(id, resets_at)| QuotaPool {
+                    id: id.to_string(),
+                    label: None,
+                    description: None,
+                    url: None,
+                    state: Some(QuotaPoolState::Exhausted),
+                    meters: vec![QuotaMeter {
+                        id: id.to_string(),
+                        used_pct: Some(100.0),
+                        resets_at,
+                        ..QuotaMeter::default()
+                    }],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_refusals_limits_land_on_that_providers_metered_card_only() {
+        let mut snapshots = vec![metered("command-code"), metered("go"), metered("zen")];
+        let report = go_refusal(&[("5_hour", Some(2_000)), ("weekly", Some(1_500))]);
+
+        apply_refusal_quota(&mut snapshots, "opencode-go", &report, 1_500);
+
+        let ProviderBilling::Subscription { tier, pools } = &snapshots[1].billing else {
+            panic!("go became a subscription: {:?}", snapshots[1].billing);
+        };
+        assert_eq!(tier, &None);
+        let ids: Vec<&str> = pools.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["5_hour"], "the weekly limit reset at 1500");
+        assert_eq!(snapshots[1].source, UsageSource::TooManyRequests);
+        assert_eq!(snapshots[1].fetched_at, Some(1_000));
+        assert_eq!(snapshots[0], metered("command-code"));
+        assert_eq!(
+            snapshots[2],
+            metered("zen"),
+            "Zen shares Go's credential, not its limits"
+        );
+
+        // A later refusal replaces the card an earlier one made.
+        let mut later = go_refusal(&[("5_hour", Some(2_000)), ("weekly", Some(9_000))]);
+        later.received_at = 1_600;
+        apply_refusal_quota(&mut snapshots, "go", &later, 1_600);
+        let ProviderBilling::Subscription { pools, .. } = &snapshots[1].billing else {
+            panic!("still a subscription: {:?}", snapshots[1].billing);
+        };
+        let ids: Vec<&str> = pools.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["5_hour", "weekly"]);
+        assert_eq!(snapshots[1].fetched_at, Some(1_600));
+    }
+
+    #[test]
+    fn a_lapsed_or_foreign_report_changes_no_card() {
+        let mut snapshots = vec![metered("go")];
+        apply_refusal_quota(
+            &mut snapshots,
+            "go",
+            &go_refusal(&[("5_hour", Some(1_200))]),
+            1_200,
+        );
+        assert_eq!(snapshots[0], metered("go"), "every limit has reset");
+
+        let mut headers = go_refusal(&[("5_hour", None)]);
+        headers.source = UsageSource::ResponseHeaders;
+        apply_refusal_quota(&mut snapshots, "go", &headers, 0);
+        assert_eq!(snapshots[0], metered("go"), "not a refusal's reading");
+
+        let mut prepaid = metered("go");
+        prepaid.billing = ProviderBilling::Prepaid {
+            balances: Vec::new(),
+        };
+        let mut snapshots = vec![prepaid.clone()];
+        apply_refusal_quota(&mut snapshots, "go", &go_refusal(&[("5_hour", None)]), 0);
+        assert_eq!(snapshots[0], prepaid, "a card with its own source keeps it");
+    }
 
     #[test]
     fn usage_ledger_aggregates_weekly_and_monthly_totals_per_provider() {

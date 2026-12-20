@@ -230,6 +230,7 @@ impl Record {
             }),
             AgentEvent::Steered(s) => Some(Record::Steered { text: s.clone() }),
             AgentEvent::Usage { .. }
+            | AgentEvent::Quota(_)
             | AgentEvent::History(_)
             | AgentEvent::TodoUpdated(_)
             | AgentEvent::TurnDone => None,

@@ -38,9 +38,13 @@ Verified against the tree on 2026-12-21.
   `QuotaMeter::percent_used` is `used_pct`, else `used / limit`. `UsageSource`
   says where the remote figures came from: `response_headers`, `stream_event`,
   `acp`, `too_many_requests` (a 429), `http_fetch` or `none`. A `QuotaReport` is
-  what a backend reads off a model response: `source`, `received_at`, `tier` and
-  `pools`. Snapshots and reports are held in memory only (`App::provider_usage`,
-  `AgentUsage::quota`), so changing their shape needs no migration.
+  what a backend reads off a model response, or off the refusal of one:
+  `source`, `received_at`, `tier` and `pools`. `QuotaPool::lapsed` is an
+  exhausted pool whose every meter's `resets_at` has passed; the TUI leaves such
+  a pool off the page, the `quota` map and the badge, whatever its source (a
+  Codex response, an ACP agent's snapshot or a 429). Snapshots and reports are
+  held in memory only (`App::provider_usage`, `AgentUsage::quota`), so changing
+  their shape needs no migration.
 - **The local ledger** is `usage_ledger_path()`
   (`$XDG_DATA_HOME/hrdr/usage-ledger.jsonl`), one `UsageLedgerEntry` per model
   call, appended by `Agent::record_usage_ledger` from the normal, compaction and
@@ -86,6 +90,31 @@ Verified against the tree on 2026-12-21.
   the report reaches `AgentUsage::quota` through `AgentEvent::Usage`, beside
   `rate_limits`. The mapping is under
   [ChatGPT OAuth (Codex)](#chatgpt-oauth-codex).
+- **OpenCode Go's spent limits** come from `crates/hrdr-llm/src/go_quota.rs`. A
+  client whose `base_url` is Go (`is_opencode_go`: the `opencode.ai` host with a
+  `go` path segment, which Zen's `/zen/v1` lacks) reads a non-success response
+  through `Client::opencode_go_error_from_response`: a 429 whose body is a
+  `GoUsageLimitError` naming `metadata.limitName` folds that limit into the
+  client's quota slot (`QuotaReport::merge`, so a second spent limit sits beside
+  the first). When the limit resets within `MAX_BACKOFF` (a rolling window about
+  to roll) the error stays a rate limit the retry loop waits out; further off,
+  or with no reset time, it is `ChatErrorKind::UsageLimit`, so the turn stops,
+  and its message names the limit and the real wait (`go_limit_message`:
+  "OpenCode Go 5 hour usage limit spent; resets in 4h 12m", then OpenCode's own
+  `error.message` from the body after " — ") instead of the clamped
+  `(retry-after: 60s)`. Any other refusal, and every refusal on any other
+  endpoint, is `error_from_response`'s and leaves the slot alone. A successful
+  call does not clear the slot: Go serves its free models with a limit spent, so
+  a success says nothing about the limit; only its reset time does
+  (`QuotaPool::lapsed`). A failed call emits no `AgentEvent::Usage`, so
+  `connect_stream` sends `AgentEvent::Quota` with the slot before returning the
+  error, and `AgentUsage::record_event` takes it into `AgentUsage::quota` the
+  same way; the TUI then puts it on the cached cards (`on_refusal_quota`), so an
+  open `/usage` page shows it at once. A sub-agent's refusal is recorded on its
+  registry entry without reaching the TUI as an event, so its card catches up at
+  the next refresh, while the bar reads the pane at once. `hrdr run --json`
+  leaves it out, as it leaves out `Usage`'s `quota`. The mapping is under
+  [OpenCode Go](#opencode-go).
 - **The TUI** (`crates/hrdr-tui/src/app/commands.rs`): `usage_cmd` opens the
   page at once and starts `spawn_provider_usage_refresh`; `r` calls
   `refresh_provider_usage`. `live_oauth_quota` takes `quota` from a
@@ -118,6 +147,15 @@ Verified against the tree on 2026-12-21.
   only", or for an ACP agent without quota "none; tier and ledger only (the
   agent reports no quota)"; then the unread route (with its note) and the
   `console:` link when the card has them, and OpenRouter's `today (UTC):` spend.
+  When a refresh lands, after the live ACP snapshots are applied,
+  `apply_refusal_quotas` puts the newest `too_many_requests` report each
+  provider's panes hold (by `received_at`) onto that provider's snapshot through
+  `apply_refusal_quota`: a `Metered` card becomes `Subscription` with the
+  report's unlapsed pools, source and time, and a card of any other kind is left
+  alone; a card an earlier refusal made takes the later one. A main-pane `Quota`
+  event does the same, so an open `/usage` page shows a refusal as it arrives.
+  That is how `go`'s card shows a spent limit; Zen's never does, as no Zen
+  client fills its slot.
 
 ### Gaps in today's behaviour
 
@@ -131,8 +169,8 @@ Verified against the tree on 2026-12-21.
 - **A refused Codex call reports no quota.** The `x-codex-*` headers are read
   only off a successful response, so while the account is blocked (a 429) the
   card and the bar keep the last successful reading, which can show a window
-  short of its limit. Reading the limit off the 429 is the same capture
-  [plan 29](plan/29-usage-subscriptions.md) S6 does for OpenCode Go.
+  short of its limit. Reading the limit off the 429 would be the same capture
+  hrdr does for OpenCode Go (`go_quota.rs`).
 
 ## Sources by provider
 
@@ -142,7 +180,7 @@ Verified against the tree on 2026-12-21.
 | Claude Pro/Max                    | subscription                       | `claude-acp` over ACP `quota/status` (below)                                                                                    | yes                                              |
 | `openai` (API key)                | metered                            | no plan windows; an organization usage API that needs an admin key                                                              | ledger only, card neutral                        |
 | `openai` on ChatGPT OAuth (Codex) | subscription                       | `x-codex-*` response headers and the `codex.rate_limits` SSE event (below)                                                      | yes                                              |
-| `go` (OpenCode Go)                | subscription (5h, weekly, monthly) | `GET /inference/go/v1/usage` (below); a 429 `GoUsageLimitError`                                                                 | not yet; route and console shown                 |
+| `go` (OpenCode Go)                | subscription (5h, weekly, monthly) | `GET /inference/go/v1/usage` (below); a 429 `GoUsageLimitError`                                                                 | the 429; route not yet, route and console shown  |
 | `zen` (OpenCode Zen)              | prepaid credits (console)          | workspace CSV usage export (below)                                                                                              | not yet; route and console shown                 |
 | `command-code`                    | credits, 5h and weekly caps        | none documented (below)                                                                                                         | ledger only; "none documented", console linked   |
 | `deepseek`                        | prepaid                            | `GET /user/balance`                                                                                                             | yes                                              |
@@ -209,12 +247,49 @@ without a Go subscription. The same page names
 `https://opencode.ai/inference/go` as the API base, where hrdr's preset uses
 `https://opencode.ai/zen/go/v1`; the same route under that base,
 `https://opencode.ai/zen/go/v1/usage`, answers `401` `AuthError` without a key
-(probed 2026-12-21), so it exists there too. hrdr does not read it yet (whether
-to is the owner's call, in the
+(probed 2026-12-21), so it exists there too. hrdr does not read the route yet
+(whether to is the owner's call, in the
 [backlog](backlog.md#behaviour-decisions-waiting-on-the-owner)): the card says
 "not read yet", names the documented `/inference/go/v1/usage` URL
 (`usage_route`) and links the console, where the docs say usage is tracked under
 **Go subscription**: `https://opencode.ai/console`.
+
+The 429 is read (`go_quota.rs`): it arrives with the refused call itself, which
+makes it useful whatever is decided about the route. After a refusal the `go`
+card's source is `too_many_requests`, so its `remote usage:` row reads "only a
+limit a 429 named as used up; local ledger otherwise", while the unread-route
+note and the console link stay.
+
+Verified in `anomalyco/opencode`: the gateway's handler
+(`packages/console/app/src/routes/zen/util/handler.ts` at `1573a7b608`, the last
+version before the Zen routes became a proxy to OpenCode's separate inference
+service) throws `GoUsageLimitError` only for a Go (`lite`) subscription, with
+the limit names `5 hour`, `weekly` and `monthly` and the seconds until that
+window resets, and answers it as
+
+```json
+{
+  "type": "error",
+  "error": { "type": "GoUsageLimitError", "message": "…" },
+  "metadata": { "workspace": "wrk_…", "limitName": "5 hour" }
+}
+```
+
+with status 429 and `Retry-After` set to those seconds. The current tree
+(`5806817af7`) pins the same body in `packages/core/test/session-error.test.ts`
+and reads `metadata.limitName` in `packages/schema/src/go-refusal.ts`, which
+also lets `metadata` carry `reason`, `resumesAt`, `product`, `source`, `action`
+and `secondary`; hrdr reads none of those. Free models skip the limit checks, so
+a Go call can succeed while a limit is spent.
+
+hrdr's mapping: the named limit is a pool whose id is the name lowercased with
+every run of other characters one `_` (`5_hour`), labelled with the name as
+sent, `exhausted`, with one meter of the same id and label at `used_pct` 100,
+status `exceeded`, and `resets_at` from the `Retry-After` (seconds or an
+HTTP-date, unclamped by the `MAX_BACKOFF` retry ceiling; none without one). The
+meter's 100% is what puts the limit into the status line's `quota` map, which
+takes only meters with a share used, and it is what `exhausted` means. No window
+length is set: the refusal does not send one.
 
 ### OpenCode Zen
 

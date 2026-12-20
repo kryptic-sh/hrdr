@@ -352,6 +352,12 @@ pub(crate) fn classify_status(status: u16) -> ChatErrorKind {
 /// silently retry differently — and a copy per backend is exactly the shape that
 /// drifts. Consumes `resp`: the body is read (capped) for the diagnostic.
 pub(crate) async fn error_from_response(resp: reqwest::Response) -> anyhow::Error {
+    anyhow::Error::new(error_and_body_from_response(resp).await.0)
+}
+
+/// [`error_from_response`]'s typed error, and the (capped) body it was read
+/// from, for a caller that reads more off the refusal than its class.
+async fn error_and_body_from_response(resp: reqwest::Response) -> (ChatError, String) {
     let status = resp.status();
     let retry_after = retry_after_from_headers(resp.headers());
     let text = crate::capped_read::read_capped_text(resp, MAX_DIAGNOSTIC_BYTES).await;
@@ -368,7 +374,7 @@ pub(crate) async fn error_from_response(resp: reqwest::Response) -> anyhow::Erro
     if kind == ChatErrorKind::Transient && crate::retry::is_usage_limit_text(&text) {
         kind = ChatErrorKind::UsageLimit;
     }
-    anyhow::Error::new(ChatError {
+    let error = ChatError {
         status: Some(status_u16),
         retry_after,
         kind,
@@ -376,7 +382,8 @@ pub(crate) async fn error_from_response(resp: reqwest::Response) -> anyhow::Erro
             "chat endpoint returned {status}: {text}{}",
             retry_after_suffix_from(retry_after)
         ),
-    })
+    };
+    (error, text)
 }
 
 /// Parse a `Retry-After` header into a [`Duration`], clamped to
@@ -386,22 +393,42 @@ pub(crate) async fn error_from_response(resp: reqwest::Response) -> anyhow::Erro
 pub(crate) fn retry_after_from_headers(
     headers: &reqwest::header::HeaderMap,
 ) -> Option<std::time::Duration> {
+    let now = now_unix();
+    let at = retry_after_unix(headers, now)?;
+    Some(std::time::Duration::from_secs(
+        (at - now).min(crate::MAX_BACKOFF.as_secs()),
+    ))
+}
+
+/// The Unix second a `Retry-After` header names, unclamped: `now` plus its
+/// delta-seconds, or its IMF-fixdate. `None` when it is absent, unparsable, or
+/// not after `now` — the same cases [`retry_after_from_headers`] reads as no
+/// delay. Where a refusal's reset time is shown rather than waited for (OpenCode
+/// Go's spent limit, which resets hours away), the clamp would be a lie.
+pub(crate) fn retry_after_unix(headers: &reqwest::header::HeaderMap, now: u64) -> Option<u64> {
     let raw = headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())?;
     let trimmed = raw.trim();
     // Delta-seconds: a bare integer.
     if let Ok(secs) = trimmed.parse::<u64>() {
-        return (secs > 0)
-            .then(|| std::time::Duration::from_secs(secs.min(crate::MAX_BACKOFF.as_secs())));
+        return (secs > 0).then(|| now.saturating_add(secs));
     }
     // IMF-fixdate: `Sun, 06 Nov 1994 08:49:37 GMT`
-    parse_imf_fixdate(trimmed)
+    imf_fixdate_unix(trimmed).filter(|&at| at > now)
 }
 
 /// Parse an IMF-fixdate per RFC 7231 §7.1.1.1 into a duration-from-now,
 /// clamped to 60 s. Returns `None` on parse failure or past dates.
+#[cfg(any(test, feature = "fuzzing"))]
 fn parse_imf_fixdate(raw: &str) -> Option<std::time::Duration> {
+    let delay = imf_fixdate_unix(raw)?.saturating_sub(now_unix());
+    (delay > 0).then(|| std::time::Duration::from_secs(delay.min(crate::MAX_BACKOFF.as_secs())))
+}
+
+/// Parse an IMF-fixdate per RFC 7231 §7.1.1.1 into Unix seconds. Returns
+/// `None` on parse failure and for a date before the epoch.
+fn imf_fixdate_unix(raw: &str) -> Option<u64> {
     // Format: `wkday "," SP date SP time SP "GMT"`
     // date = day SP month SP year, e.g. `06 Nov 1994`
     // time = hour ":" minute ":" second, e.g. `08:49:37`
@@ -435,14 +462,10 @@ fn parse_imf_fixdate(raw: &str) -> Option<std::time::Duration> {
     let days = days_from_civil(year, month, day)?;
     // `days` is negative for pre-1970 dates. Cast to `u64` would wrap to
     // ~2^64 and overflow the ×86400 below — a debug panic on a server-supplied
-    // header, or a 2^64-saturated wait otherwise. A past date is `None` per the
-    // contract above, so refuse it before the multiply.
+    // header, or a 2^64-saturated wait otherwise. A pre-epoch date is `None`
+    // per the contract above, so refuse it before the multiply.
     let days = u64::try_from(days).ok()?;
-    let total_secs = days * 86400 + hour * 3600 + min * 60 + sec;
-
-    let now = now_unix();
-    let delay = total_secs.saturating_sub(now);
-    (delay > 0).then(|| std::time::Duration::from_secs(delay.min(crate::MAX_BACKOFF.as_secs())))
+    Some(days * 86400 + hour * 3600 + min * 60 + sec)
 }
 
 /// The current Unix time in whole seconds, `0` on a clock before the epoch.
@@ -630,13 +653,20 @@ pub struct Client {
     rate_limits: std::sync::Arc<std::sync::Mutex<Option<crate::RateLimits>>>,
     /// The account quota (plan windows, credits, plan tier) the ChatGPT/Codex
     /// backend reported on its last successful response: its `x-codex-*`
-    /// headers, then any `codex.rate_limits` event in its stream folded in.
+    /// headers, then any `codex.rate_limits` event in its stream folded in. On
+    /// an OpenCode Go endpoint ([`Self::opencode_go`]), the limits its 429s
+    /// named as spent instead.
     ///
     /// Beside [`Self::rate_limits`], not in place of it: those are Anthropic's
     /// per-model API rate limits, counted in requests and tokens, and this is a
     /// subscription's usage windows. Shared across clones and reset by
     /// [`Client::set_base_url`] for the same reason as `rate_limits`.
     quota: std::sync::Arc<std::sync::Mutex<Option<crate::QuotaReport>>>,
+    /// Whether this endpoint is OpenCode Go ([`is_opencode_go`]), whose 429
+    /// `GoUsageLimitError` names the usage limit it spent: read into
+    /// [`Self::quota`] (see [`crate::go_quota`]). Derived from `base_url`, like
+    /// `backend`.
+    opencode_go: bool,
     /// What [`UNNAMED_MODEL`] resolved to at this endpoint, once asked.
     ///
     /// `None` = not asked yet; `Some(None)` = asked, and the endpoint named
@@ -735,6 +765,18 @@ fn is_openrouter(base_url: &str) -> bool {
 fn is_opencode(base_url: &str) -> bool {
     let host = url_host(base_url);
     host == "opencode.ai" || host.ends_with(".opencode.ai")
+}
+
+/// Whether `base_url` is OpenCode Go (`https://opencode.ai/zen/go/v1`): the
+/// OpenCode gateway with a `go` path segment, which Zen's `/zen/v1` has not.
+/// Go and Zen share the host and the `opencode` credential, so the path is the
+/// one thing that tells a Go refusal's endpoint from Zen's.
+fn is_opencode_go(base_url: &str) -> bool {
+    is_opencode(base_url)
+        && reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|url| url.path_segments().map(|mut s| s.any(|seg| seg == "go")))
+            .unwrap_or(false)
 }
 
 /// Host-matched like [`is_opencode`]: a different site on a lookalike host must
@@ -937,6 +979,7 @@ impl Client {
         let base_url = base_url.into().trim_end_matches('/').to_string();
         let model = model.into();
         let backend = detect_backend_for_model(&base_url, &model);
+        let opencode_go = is_opencode_go(&base_url);
         Ok(Self {
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(300))
@@ -971,6 +1014,7 @@ impl Client {
             resolved_model: std::sync::Arc::new(std::sync::Mutex::new(None)),
             rate_limits: std::sync::Arc::new(std::sync::Mutex::new(None)),
             quota: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            opencode_go,
         })
     }
 
@@ -1264,6 +1308,7 @@ impl Client {
     pub fn set_base_url(&mut self, base_url: impl Into<String>) {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
         self.backend = detect_backend_for_model(&self.base_url, &self.model);
+        self.opencode_go = is_opencode_go(&self.base_url);
         // "Whatever this endpoint serves" is a different answer at a different
         // endpoint. A stale one would send the previous server's model id to
         // the new one — the exact 404 this resolution exists to avoid.
@@ -1302,8 +1347,11 @@ impl Client {
     ///
     /// Replaced by each response's headers, which name every limit, and
     /// updated by a `codex.rate_limits` event in its stream, which names one.
-    /// `None` when that response reported none, and on every other backend.
-    /// Read after a turn — see `hrdr_agent::AgentUsage::quota`.
+    /// On an OpenCode Go endpoint, the limits its 429 `GoUsageLimitError`s
+    /// named, each exhausted until its `Retry-After`, folded in one by one and
+    /// kept through later successful calls (a free model's call succeeds with
+    /// a limit spent). `None` when nothing was reported, and on every other
+    /// backend. Read after a call — see `hrdr_agent::AgentUsage::quota`.
     pub fn quota_report(&self) -> Option<crate::QuotaReport> {
         self.quota.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -1329,6 +1377,51 @@ impl Client {
     #[doc(hidden)]
     pub fn set_backend_for_test(&mut self, backend: Backend) {
         self.backend = backend;
+    }
+
+    /// Treat this endpoint as OpenCode Go (or not) regardless of its
+    /// `base_url`, for the same reason [`Self::set_backend_for_test`] exists:
+    /// a `127.0.0.1` mock is never `opencode.ai`, so a Go refusal could not be
+    /// served to a client that reads it without this.
+    #[doc(hidden)]
+    pub fn set_opencode_go_for_test(&mut self, opencode_go: bool) {
+        self.opencode_go = opencode_go;
+    }
+
+    /// Turn a refusal from an OpenCode Go endpoint into its typed error, and
+    /// record the usage limit a 429 `GoUsageLimitError` names as exhausted
+    /// until its `Retry-After`, folded into [`Self::quota`] beside any limit
+    /// named before.
+    ///
+    /// A limit that resets within [`crate::MAX_BACKOFF`] (a rolling 5-hour
+    /// window about to free up) stays a rate limit the retry loop waits out.
+    /// One further off, or with no reset time, is
+    /// [`ChatErrorKind::UsageLimit`]: the turn stops, with a message naming the
+    /// limit and the real wait rather than the clamped retry delay. Any other
+    /// refusal is [`error_from_response`]'s, and leaves the slot alone.
+    async fn opencode_go_error_from_response(&self, resp: reqwest::Response) -> anyhow::Error {
+        let now = now_unix();
+        let resets_at = retry_after_unix(resp.headers(), now);
+        let (mut error, body) = error_and_body_from_response(resp).await;
+        if error.status == Some(429)
+            && let Some(report) = crate::go_quota::go_quota_from_refusal(&body, resets_at, now)
+        {
+            let soon = resets_at.is_some_and(|at| at - now <= crate::MAX_BACKOFF.as_secs());
+            if !soon {
+                error.kind = ChatErrorKind::UsageLimit;
+                error.message = format!(
+                    "chat endpoint returned {}: {}",
+                    reqwest::StatusCode::TOO_MANY_REQUESTS,
+                    crate::go_quota::go_limit_message(&report, &body, now)
+                );
+            }
+            let mut slot = self.quota.lock().unwrap_or_else(|p| p.into_inner());
+            match slot.as_mut() {
+                Some(held) => held.merge(report),
+                None => *slot = Some(report),
+            }
+        }
+        anyhow::Error::new(error)
     }
 
     /// Whether this endpoint is one that reads OpenAI's `prompt_cache_key`:
@@ -1766,7 +1859,11 @@ impl Client {
             .await
             .context("chat stream request failed")?;
         if !resp.status().is_success() {
-            return Err(error_from_response(resp).await);
+            return Err(if self.opencode_go {
+                self.opencode_go_error_from_response(resp).await
+            } else {
+                error_from_response(resp).await
+            });
         }
 
         // The response's own `Retry-After`, read before the body is consumed and
@@ -4988,6 +5085,217 @@ mod tests {
         );
     }
 
+    // ── OpenCode Go usage limits ─────────────────────────────────────────
+
+    /// A Go refusal as OpenCode's gateway sends it, `limitName` swapped in.
+    fn go_refusal_body(limit_name: &str) -> String {
+        json!({
+            "type": "error",
+            "error": {"type": "GoUsageLimitError", "message": "Go usage limit exceeded"},
+            "metadata": {"workspace": "wrk_go_limit", "limitName": limit_name},
+        })
+        .to_string()
+    }
+
+    /// Serve one 429 with `retry_after` and `body` to a client that is (or is
+    /// not) an OpenCode Go endpoint and already holds `held` in its quota slot;
+    /// return the typed error and the client.
+    async fn refused_call(
+        opencode_go: bool,
+        held: Option<crate::QuotaReport>,
+        retry_after: &'static str,
+        body: String,
+    ) -> (ChatError, Client) {
+        let base_url =
+            serve_response_with_headers("HTTP/1.1 429 Too Many Requests", retry_after, body).await;
+        let mut client = Client::new(base_url, Some("test-key".to_string()), "glm-5");
+        client.set_opencode_go_for_test(opencode_go);
+        *client.quota.lock().unwrap_or_else(|p| p.into_inner()) = held;
+        let err = match client.chat_stream(&[ChatMessage::user("hi")], &[]).await {
+            Ok(_) => panic!("the mock refuses the call"),
+            Err(err) => err,
+        };
+        let typed = err
+            .downcast_ref::<ChatError>()
+            .unwrap_or_else(|| panic!("a typed ChatError, got: {err:#}"));
+        let error = ChatError {
+            status: typed.status,
+            retry_after: typed.retry_after,
+            kind: typed.kind,
+            message: typed.message.clone(),
+        };
+        (error, client)
+    }
+
+    #[test]
+    fn only_the_opencode_gateways_go_path_is_opencode_go() {
+        for (url, go) in [
+            ("https://opencode.ai/zen/go/v1", true),
+            ("https://opencode.ai/inference/go/openai/v1", true),
+            ("https://opencode.ai/zen/v1", false),
+            ("https://opencode.ai/zen/golang/v1", false),
+            ("https://example.com/zen/go/v1", false),
+            ("https://opencode.ai.example.com/zen/go/v1", false),
+        ] {
+            assert_eq!(is_opencode_go(url), go, "{url}");
+        }
+        let mut client = Client::new("https://opencode.ai/zen/go/v1", None, "glm-5");
+        assert!(client.opencode_go, "derived at construction");
+        client.set_base_url("https://opencode.ai/zen/v1");
+        assert!(!client.opencode_go, "and again on a switch, to Zen here");
+    }
+
+    /// A Go 429 `GoUsageLimitError` lands in the client's quota slot as the
+    /// limit it names, exhausted until the `Retry-After` — two hours away,
+    /// unclamped, where the retry delay is clamped — and the error is a usage
+    /// limit, so the turn stops instead of retrying a spent window.
+    #[tokio::test]
+    async fn a_go_usage_limit_refusal_fills_the_quota_slot_until_its_reset() {
+        let before = now_unix();
+        let (error, client) = refused_call(
+            true,
+            None,
+            "Retry-After: 7200\r\n",
+            go_refusal_body("5 hour"),
+        )
+        .await;
+        let after = now_unix();
+
+        assert_eq!(error.status, Some(429));
+        assert_eq!(error.kind, ChatErrorKind::UsageLimit);
+        assert!(
+            error
+                .message
+                .contains("OpenCode Go 5 hour usage limit spent; resets in 2h"),
+            "the message names the limit and the real wait: {}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("retry-after"),
+            "not the clamped retry delay: {}",
+            error.message
+        );
+        assert!(
+            error.message.ends_with(" — Go usage limit exceeded"),
+            "OpenCode's own words close it: {}",
+            error.message
+        );
+        let report = client.quota_report().expect("the refusal named its limit");
+        assert_eq!(report.source, crate::UsageSource::TooManyRequests);
+        assert!((before..=after).contains(&report.received_at));
+        assert_eq!(report.pools.len(), 1);
+        let pool = &report.pools[0];
+        assert_eq!(pool.id, "5_hour");
+        assert_eq!(pool.state, Some(crate::QuotaPoolState::Exhausted));
+        let resets_at = pool.meters[0].resets_at.expect("a reset time");
+        assert!(
+            (before + 7_200..=after + 7_200).contains(&resets_at),
+            "{resets_at} is the Retry-After from now, not the clamped retry delay"
+        );
+        assert!(!pool.lapsed(after), "spent until then");
+        assert!(pool.lapsed(resets_at), "and clear from then on");
+    }
+
+    /// A limit that frees up within the retry ceiling (a rolling 5-hour window
+    /// about to roll) is still recorded, but stays a rate limit the retry loop
+    /// waits out, with the server's own delay.
+    #[tokio::test]
+    async fn a_go_limit_resetting_within_the_retry_ceiling_is_retried() {
+        assert!(
+            crate::MAX_BACKOFF >= Duration::from_secs(30),
+            "the case below only means something while 30s is under the ceiling"
+        );
+        let (error, client) =
+            refused_call(true, None, "Retry-After: 30\r\n", go_refusal_body("5 hour")).await;
+        assert_eq!(error.kind, ChatErrorKind::Transient);
+        assert_eq!(error.retry_after, Some(Duration::from_secs(30)));
+        let report = client.quota_report().expect("the limit is still recorded");
+        assert_eq!(report.pools[0].id, "5_hour");
+    }
+
+    /// A Go refusal with no reset time is a spent limit with nothing to wait
+    /// for: the turn stops, and the message says no reset.
+    #[tokio::test]
+    async fn a_go_limit_with_no_reset_time_stops_the_turn() {
+        let (error, _) = refused_call(true, None, "", go_refusal_body("weekly")).await;
+        assert_eq!(error.kind, ChatErrorKind::UsageLimit);
+        assert!(
+            error
+                .message
+                .ends_with("OpenCode Go weekly usage limit spent — Go usage limit exceeded"),
+            "{}",
+            error.message
+        );
+    }
+
+    /// A limit spent while another is still held sits beside it: the refusal
+    /// names only its own limit, not that the earlier one has reset.
+    #[tokio::test]
+    async fn a_second_go_limit_refusal_keeps_the_limit_named_before() {
+        let weekly = crate::go_quota::go_quota_from_refusal(&go_refusal_body("weekly"), None, 1)
+            .expect("a Go refusal");
+        let (_, client) = refused_call(
+            true,
+            Some(weekly),
+            "Retry-After: 60\r\n",
+            go_refusal_body("5 hour"),
+        )
+        .await;
+        let ids: Vec<String> = client
+            .quota_report()
+            .expect("held")
+            .pools
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, ["weekly", "5_hour"]);
+    }
+
+    /// A 429 that is not a Go usage limit — an ordinary rate limit from the
+    /// same gateway — marks no limit and stays a retryable rate limit, even
+    /// when its metadata names a limit: the error type decides.
+    #[tokio::test]
+    async fn an_unrelated_429_from_go_marks_no_limit() {
+        let body = json!({
+            "type": "error",
+            "error": {"type": "RateLimitError", "message": "Rate limit exceeded"},
+            "metadata": {"limitName": "5 hour"},
+        })
+        .to_string();
+        let held = crate::go_quota::go_quota_from_refusal(&go_refusal_body("weekly"), None, 1);
+        let (error, client) = refused_call(true, held.clone(), "Retry-After: 30\r\n", body).await;
+        assert_eq!(error.kind, ChatErrorKind::Transient);
+        assert_eq!(client.quota_report(), held, "the slot is left as it was");
+        let (_, client) = refused_call(
+            true,
+            None,
+            "Retry-After: 30\r\n",
+            "Too Many Requests".to_string(),
+        )
+        .await;
+        assert_eq!(
+            client.quota_report(),
+            None,
+            "a body that is not JSON marks nothing"
+        );
+    }
+
+    /// The same refusal from any endpoint that is not Go — OpenCode Zen shares
+    /// Go's host and credential — is left to the ordinary classifier and marks
+    /// nothing: the report would describe the wrong account's windows.
+    #[tokio::test]
+    async fn a_go_refusal_from_an_endpoint_that_is_not_go_marks_no_limit() {
+        let (error, client) = refused_call(
+            false,
+            None,
+            "Retry-After: 7200\r\n",
+            go_refusal_body("5 hour"),
+        )
+        .await;
+        assert_eq!(error.kind, ChatErrorKind::Transient);
+        assert_eq!(client.quota_report(), None);
+    }
+
     // ── days_from_civil ──────────────────────────────────────────────────
 
     #[test]
@@ -5072,6 +5380,32 @@ mod tests {
         // A leap day, where an off-by-one in the era arithmetic would show.
         let leap = days_from_civil(2024, 2, 29).unwrap() as u64 * 86400 + 23 * 3600 + 59 * 60 + 59;
         assert_eq!(imf_fixdate(leap), "Thu, 29 Feb 2024 23:59:59 GMT");
+    }
+
+    /// The unclamped reading a shown reset time needs: both forms, as the Unix
+    /// second they name, past the ceiling the retry delay is held to.
+    #[test]
+    fn retry_after_unix_names_the_reset_second_unclamped() {
+        let now = 1_700_000_000;
+        assert_eq!(
+            retry_after_unix(&retry_after_header("7200"), now),
+            Some(now + 7_200)
+        );
+        assert_eq!(
+            retry_after_unix(&retry_after_header(&imf_fixdate(now + 7_200)), now),
+            Some(now + 7_200)
+        );
+        assert_eq!(retry_after_unix(&retry_after_header("0"), now), None);
+        assert_eq!(
+            retry_after_unix(&retry_after_header(&imf_fixdate(now)), now),
+            None,
+            "a date that is not after now names no reset"
+        );
+        assert_eq!(retry_after_unix(&retry_after_header("soon"), now), None);
+        assert_eq!(
+            retry_after_unix(&reqwest::header::HeaderMap::new(), now),
+            None
+        );
     }
 
     /// The `Retry-After` parse, over a real `HeaderMap`.

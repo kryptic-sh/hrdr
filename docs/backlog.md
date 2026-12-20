@@ -926,10 +926,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   hub must also support image and document attachments end to end (plan 21
   Slice 15) rather than being text-only. Not implemented.
 
-- **OpenCode Go usage limits are missing from `/usage`.** Requested 2026-12-18.
-  [Plan 29](plan/29-usage-subscriptions.md) S6 (429 capture); sources in
-  [usage.md](usage.md#opencode-go).
-
 - **Main-agent tool to switch the model on a sub-agent.** Requested 2026-12-18:
   the main agent needs a tool to change the model/provider of an existing
   sub-agent (like `session_message` with `target`: `task#<id>` but for

@@ -19,6 +19,7 @@ mod client;
 mod codex;
 mod codex_quota;
 pub mod fs;
+mod go_quota;
 pub mod media;
 mod pdf;
 mod quota;

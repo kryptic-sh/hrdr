@@ -61,6 +61,10 @@ pub(crate) enum MockResp {
     /// can send a `Retry-After`, which the client reads off the real
     /// response headers (see `retry_after_from_headers`).
     HttpErrorWithHeaders(u16, Vec<(String, String)>),
+    /// An HTTP error with extra response headers and a provider error body —
+    /// an OpenCode Go 429, whose limit is in the body and its reset in the
+    /// `Retry-After`.
+    HttpErrorBodyWithHeaders(u16, Vec<(String, String)>, String),
     /// Read the request and never answer it, holding the connection open: a
     /// request that stays in flight until the test cancels whatever sent it.
     Hang,
@@ -134,6 +138,22 @@ impl MockResp {
                              {head}Content-Length: 0\r\n\
                              Connection: close\r\n\
                              \r\n"
+                )
+                .into_bytes()
+            }
+            MockResp::HttpErrorBodyWithHeaders(status, headers, body) => {
+                let head = headers
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {v}\r\n"))
+                    .collect::<String>();
+                format!(
+                    "HTTP/1.1 {status} Error\r\n\
+                     {head}Content-Type: application/json\r\n\
+                     Content-Length: {}\r\n\
+                     Connection: close\r\n\
+                     \r\n\
+                     {body}",
+                    body.len()
                 )
                 .into_bytes()
             }
@@ -6661,6 +6681,96 @@ async fn codex_quota_headers_and_event_reach_the_usage_counters() {
 #[tokio::test]
 async fn a_codex_response_without_quota_reports_none() {
     let counters = codex_turn_counters(native_summary_response(hrdr_llm::Backend::Codex)).await;
+    assert_eq!(counters.quota, None);
+    assert!(counters.tokens_in > 0, "the turn really ran");
+}
+
+/// An OpenCode Go 429 body naming the limit it spent.
+fn go_usage_limit_body() -> String {
+    serde_json::json!({
+        "type": "error",
+        "error": {"type": "GoUsageLimitError", "message": "Go usage limit exceeded"},
+        "metadata": {"workspace": "wrk_go_limit", "limitName": "5 hour"},
+    })
+    .to_string()
+}
+
+/// A refused call emits no `Usage`, so an OpenCode Go 429's spent limit
+/// reaches the counters on the `Quota` event the failed round sends — exhausted
+/// until the `Retry-After`, an hour out — and the turn stops on the first
+/// refusal instead of retrying a spent window.
+#[tokio::test]
+async fn a_go_usage_limit_refusal_reaches_the_usage_counters() {
+    let server = MockServer::start(vec![MockResp::HttpErrorBodyWithHeaders(
+        429,
+        vec![("Retry-After".to_string(), "3600".to_string())],
+        go_usage_limit_body(),
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    // Detection keys on the host and path, so a loopback mock is never Go
+    // unless forced.
+    agent.client.set_opencode_go_for_test(true);
+    let mut counters = crate::AgentUsage::default();
+    let mut notices = Vec::new();
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let err = agent
+        .run_input("hi", |event| {
+            if let AgentEvent::Notice(n) = &event {
+                notices.push(n.clone());
+            }
+            counters.record_event(&event);
+        })
+        .await
+        .expect_err("the call is refused");
+
+    assert!(
+        err.to_string()
+            .contains("OpenCode Go 5 hour usage limit spent; resets in 1h"),
+        "{err:#}"
+    );
+    assert!(
+        !notices.iter().any(|n| n.contains("retrying")),
+        "a spent limit is not retried: {notices:#?}"
+    );
+    let quota = counters
+        .quota
+        .expect("the refusal's limit reached the counters");
+    assert_eq!(quota.source, crate::UsageSource::TooManyRequests);
+    assert_eq!(quota.pools.len(), 1);
+    let pool = &quota.pools[0];
+    assert_eq!(pool.id, "5_hour");
+    assert_eq!(pool.state, Some(crate::QuotaPoolState::Exhausted));
+    let resets_at = pool.meters[0].resets_at.expect("a reset time");
+    assert!(resets_at >= before + 3_600, "{resets_at} is an hour out");
+    assert_eq!(counters.tokens_in, 0, "no call was counted");
+}
+
+/// The control: the same refusal from an endpoint that is not Go (Zen, on the
+/// same host and credential) marks no limit, and stays a rate limit the turn
+/// retries through.
+#[tokio::test]
+async fn a_go_refusal_from_another_endpoint_reaches_no_counters() {
+    let server = MockServer::start(vec![
+        MockResp::HttpErrorBody(429, go_usage_limit_body()),
+        MockResp::Sse(vec![
+            text_chunk("c1", "Hello from mock"),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    let mut counters = crate::AgentUsage::default();
+    agent
+        .run_input("hi", |event| counters.record_event(&event))
+        .await
+        .expect("the retry lands and the turn completes");
     assert_eq!(counters.quota, None);
     assert!(counters.tokens_in > 0, "the turn really ran");
 }
