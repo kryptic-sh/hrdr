@@ -3722,21 +3722,68 @@ mod tests {
         }
     }
 
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureLogs {
-        type Writer = CaptureLogs;
+    thread_local! {
+        static THREAD_CAPTURE: std::cell::RefCell<Option<CaptureLogs>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Hands each formatted event to the `CaptureLogs` its emitting thread
+    /// installed, and discards it on every other thread.
+    struct ThreadCaptureWriter;
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for ThreadCaptureWriter {
+        type Writer = tracing_subscriber::fmt::writer::OptionalWriter<CaptureLogs>;
 
         fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
+            THREAD_CAPTURE
+                .with(|capture| capture.borrow().clone())
+                .into()
         }
     }
 
-    fn install_capture_subscriber(logs: &CaptureLogs) -> tracing::subscriber::DefaultGuard {
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(logs.clone())
-            .finish();
-        tracing::subscriber::set_default(subscriber)
+    /// Stops the current thread's capture when dropped.
+    struct CaptureGuard;
+
+    impl Drop for CaptureGuard {
+        fn drop(&mut self) {
+            THREAD_CAPTURE.with(|capture| capture.borrow_mut().take());
+        }
+    }
+
+    /// Captures the INFO-and-above events emitted on the current thread until
+    /// the guard drops, so the test's runtime must be `current_thread`.
+    ///
+    /// The subscriber is the process-wide global default rather than a
+    /// per-test `set_default`: tracing caches a callsite's interest when it is
+    /// first hit, and while at most one dispatcher is registered that interest
+    /// comes from the default of the thread that first reaches the callsite.
+    /// Another test thread first reaching a hub log callsite with no
+    /// subscriber of its own would cache it as never enabled, and this
+    /// thread's scoped subscriber would then miss the event. With one global
+    /// subscriber every thread computes the same interest.
+    fn install_capture_subscriber(logs: &CaptureLogs) -> CaptureGuard {
+        static GLOBAL: std::sync::Once = std::sync::Once::new();
+        GLOBAL.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .with_writer(ThreadCaptureWriter)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("no other global subscriber in the hrdr-agent tests");
+            // Registering the dispatcher rebuilt every interest before it
+            // became the global default, so a callsite first reached on
+            // another thread in between was cached as never enabled.
+            tracing::callsite::rebuild_interest_cache();
+        });
+        THREAD_CAPTURE.with(|capture| {
+            let previous = capture.borrow_mut().replace(logs.clone());
+            assert!(
+                previous.is_none(),
+                "log capture already active on this thread"
+            );
+        });
+        CaptureGuard
     }
 
     async fn wait_for_log(logs: &CaptureLogs, predicate: impl Fn(&str) -> bool) -> String {
@@ -9610,6 +9657,24 @@ mod tests {
         assert_eq!(access.path.chars().count(), HUB_ACCESS_LOG_PATH_MAX_CHARS);
         assert!(access.path.starts_with("/bad?path?/"));
         assert!(access.path.chars().all(|ch| !ch.is_control()));
+    }
+
+    #[test]
+    fn a_log_capture_sees_events_whose_callsite_another_thread_hit_first() {
+        fn emit_probe() {
+            tracing::warn!("log capture probe event");
+        }
+
+        let logs = CaptureLogs::default();
+        let _guard = install_capture_subscriber(&logs);
+        std::thread::spawn(emit_probe).join().expect("probe thread");
+        emit_probe();
+        let text = logs.contents();
+        assert_eq!(
+            text.matches("log capture probe event").count(),
+            1,
+            "capture must see this thread's event and only that one:\n{text}"
+        );
     }
 
     #[test]

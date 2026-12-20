@@ -89,6 +89,20 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   exercising the real wrapper belongs in `apps/hrdr/tests/`, where
   `CARGO_BIN_EXE_hrdr` names it.
 
+- **A per-test `tracing::subscriber::set_default` loses events to other test
+  threads.** tracing caches each callsite's interest the first time any thread
+  reaches it, and while at most one dispatcher is registered it asks only the
+  default of the thread that first reaches the callsite. A parallel test thread
+  with no subscriber that hits the same `warn!` first caches it as never
+  enabled, and the capturing test waits for a line that is never written: the
+  hub log test
+  `hub_logs_registration_rejection_and_idle_timeout_without_key_material` timed
+  out that way on macOS CI. Capture logs through `install_capture_subscriber` in
+  `crates/hrdr-agent/src/hub/server.rs`, which installs one global subscriber
+  and routes each event to the capture of the thread that emitted it. The
+  capture only covers events emitted on the test's own thread, so a capture test
+  must run on a `current_thread` runtime.
+
 ## Known flakes
 
 Unattributed flakes are open work: see the backlog (Older open items).
