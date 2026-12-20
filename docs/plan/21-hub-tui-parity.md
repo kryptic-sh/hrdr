@@ -5,7 +5,10 @@ parser/sanitizer decisions resolved 2026-12-20; Slice 1 (Svelte 5/Vite PWA
 migration, embedded build, service worker, Vitest and Playwright E2E, CI
 freshness gate) and Slice 2 (sanitized GFM Markdown rendering, per-entry cache,
 debounced streaming parses, windowed transcripts, bounded retention and
-benchmark harness) implemented 2026-12-20. Remaining slices planned.
+benchmark harness) implemented 2026-12-20. Slice 6 is partially implemented
+2026-12-20 (6a-1 view-only child wire/server/client; 6a-2 TUI forwarding and
+6a-3 PWA UI pending; durable restored child history still required by Slice 6).
+Remaining slices planned.
 
 `docs/plan/20-hub-remote.md` made `hrdr hub` deployable: collision-free
 `hub_session_id` identities, fail-closed node allowlists, hardened HTTP auth, a
@@ -352,6 +355,12 @@ Protocol v3 cannot be extended in place because of `deny_unknown_fields`. Bump
 signing domain to `hrdr-hub-command-v4` (following the v1→v3 clean break
 precedent), updating node, hub, PWA and tests in the same slice.
 
+**Early v4 landing (2026-12-20, Slice 6a-1):** the v4 version, Noise prologue
+and command signing domain bump landed early with the minimal view-only
+child-session wire (`HubChildRegistration`, `ChildRegister`/`ChildRetire`,
+`UserMessage`, `HubEventUpload.child_id`). Remaining Slice 3 entry-wire work
+will extend v4 (or a later protocol version bump if decided).
+
 - Add canonical transcript-entry/live-state events covering every TUI
   `EntryKind`: header (minimum: session metadata), user, assistant, reasoning
   (text, `took_ms`, reasoning-token/timing metadata), tool (`id`, `name`,
@@ -523,6 +532,28 @@ shape.
 
 ### Slice 6 — Sub-agent transcripts and identity
 
+**Status: partially implemented / not done (2026-12-20).** Owner decision 4
+resolved 2026-12-20: minimal live **view-only** child sessions now, with no
+prompt/steer/cancel and with restored/finished durable child history deferred to
+Slices 7/8/9. The implementation is split:
+
+- **6a-1 (landed 2026-12-20):** protocol v4 minimal child wire
+  (`HubChildRegistration`, `ChildRegister`/`ChildRetire`, `UserMessage`,
+  `HubEventUpload.child_id`), hub server child records (derived `hc_<hex>` ids,
+  inherited metadata, view-only capabilities, own epoch/replay/stream, child
+  caps, parent cursor sharing, view-only 403 command routes, offline/takeover/
+  switch/eviction propagation, optional summary fields), and hub client
+  `register_child`/`retire_child`/`send_child_event` with reconnect ordering,
+  session-switch clearing and shared outbox bounds. Tested in
+  `crates/hrdr-agent/src/hub/{protocol,server,client}.rs`; README/changelog
+  updated. The v4 bump landed under 6a-1 ahead of Slice 3's full entry wire.
+- **6a-2 (pending):** TUI forwarding of sub-agent registration/events/retire to
+  the hub.
+- **6a-3 (pending):** PWA sub-agent transcript/child selector UI.
+
+Full Slice 6 remains open: restored/finished durable child history and backfill
+still require Slices 7/8/9.
+
 Sub-agent events are recorded on their own registry/pane transcripts but never
 forwarded to the hub today.
 
@@ -546,8 +577,9 @@ forwarded to the hub today.
 identity, parent linkage and retention, and appears in the PWA alongside the
 main transcript.
 
-**Open decision:** whether remote clients may prompt/cancel/steer sub-agents
-(see Open decisions).
+**Open decisions:** remote prompt/steer/cancel control of sub-agents is deferred
+(Open decision 4 resolved 2026-12-20 as view-only); restored/finished child
+history and backfill remain in Slices 7/8/9.
 
 ### Slice 7 — Durable hub store (`hrdr hub --state-dir`)
 
@@ -942,11 +974,14 @@ trade-off so the owner can answer without re-deriving the research.
    old links. Slice 5 only publishes registration/lifecycle snapshots; Slice 9
    owns hub record alias/merge/orphan handling and depends on Slice 5’s
    snapshots. Trade-off: history continuity vs simple immutable identities.
-4. **Sub-agent control (Slice 6).** Options: view transcript/live state only;
-   allow prompt/steer/cancel of sub-agents (with identity, queue, retention,
-   stop semantics and authorization); or expose basic view + cancel only. Decide
-   whether sub-agents appear as child sessions or nested panes in the API/PWA,
-   and how released/restored runs behave.
+4. **Sub-agent control (Slice 6) — resolved 2026-12-20.** Owner chose minimal
+   live **view-only** child sessions now: child sessions/transcripts stream and
+   list under their parent with view-only capabilities and no prompt/steer/
+   cancel (hub command routes return `403 Forbidden`). Sub-agent prompt/steer/
+   cancel control is deferred, as is restored/finished durable child history/
+   backfill (Slices 7/8/9). Sub-agents appear as child sessions in the API/PWA
+   (grouped by `parent_hub_session_id`); 6a-1 wire/server/client landed
+   2026-12-20, with 6a-2 TUI forwarding and 6a-3 PWA UI still pending.
 5. **Reasoning stats semantics (Slice 11).** `AgentEvent::Usage.decode_ms` is
    whole-round generation time from the first streamed byte of any kind to the
    end of the stream (`crates/hrdr-agent/src/events.rs`), NOT reasoning

@@ -32,7 +32,7 @@ use crate::messaging::network::{
 use crate::messaging::outbox::is_valid_request_id;
 
 /// Current hub wire protocol version.
-pub const HUB_PROTOCOL_VERSION: u32 = 3;
+pub const HUB_PROTOCOL_VERSION: u32 = 4;
 
 /// Maximum logical JSON frame size (in bytes) carried over a hub Noise link.
 pub const HUB_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -78,6 +78,15 @@ pub const HUB_REGISTRATION_MODEL_MAX_BYTES: usize = 256;
 /// Maximum byte length accepted for a client `producer_epoch` identifier.
 pub const HUB_PRODUCER_EPOCH_MAX_BYTES: usize = 128;
 
+/// Maximum byte length accepted for a child session identifier.
+pub const HUB_CHILD_ID_MAX_BYTES: usize = 128;
+
+/// Maximum UTF-8 byte length accepted for a child session display label.
+pub const HUB_CHILD_LABEL_MAX_BYTES: usize = 1024;
+
+/// Maximum number of child sessions retained per parent session.
+pub const HUB_MAX_CHILDREN_PER_SESSION: usize = 32;
+
 /// Maximum accepted producer upload sequence number (rejects poisoned cursors).
 pub const HUB_PRODUCER_SEQ_MAX: u64 = 1_000_000_000;
 
@@ -87,10 +96,10 @@ const HUB_EVENT_TRUNCATION_MARKER: &str = "…[truncated]";
 
 /// Handshake prologue binding the Noise IK transcript to the hub wire protocol
 /// (domain-separated from peer messaging's `hrdr-net-v1`).
-const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v3";
+const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v4";
 
 /// Domain separation prefix for [`SignedHubCommand`] Ed25519 signatures.
-const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v3\0";
+const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v4\0";
 
 /// Live execution state of a connected `hrdr` session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,10 +161,28 @@ pub struct HubSessionRegistration {
     pub capabilities: HubCapabilities,
 }
 
+/// Metadata published by a parent session for one child (sub-agent) session.
+///
+/// Child sessions are view-only transcript streams owned by the parent session
+/// connection: their uploads share the parent producer epoch/sequence stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubChildRegistration {
+    pub child_id: String,
+    pub label: String,
+    pub provider: String,
+    pub model: String,
+    pub run_state: HubRunState,
+    pub done: bool,
+}
+
 /// Normalized live event streamed from a `hrdr` session to the hub.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HubEvent {
+    UserMessage {
+        text: String,
+    },
     TextDelta {
         text: String,
     },
@@ -218,6 +245,8 @@ pub struct HubEventUpload {
     pub session_id: String,
     pub producer_epoch: String,
     pub event: HubEvent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
 }
@@ -340,6 +369,23 @@ pub fn validate_hub_registration(reg: &HubSessionRegistration) -> Result<(), Str
     Ok(())
 }
 
+/// Validate a [`HubChildRegistration`]'s metadata bounds.
+pub fn validate_hub_child_registration(reg: &HubChildRegistration) -> Result<(), String> {
+    if !is_valid_child_id(&reg.child_id) {
+        return Err(format!(
+            "invalid child_id (must be 1..={HUB_CHILD_ID_MAX_BYTES} ASCII alphanumeric, '-' or '_')"
+        ));
+    }
+    validate_field_len("label", &reg.label, HUB_CHILD_LABEL_MAX_BYTES)?;
+    validate_field_len(
+        "provider",
+        &reg.provider,
+        HUB_REGISTRATION_PROVIDER_MAX_BYTES,
+    )?;
+    validate_field_len("model", &reg.model, HUB_REGISTRATION_MODEL_MAX_BYTES)?;
+    Ok(())
+}
+
 fn validate_field_len(name: &str, value: &str, max_bytes: usize) -> Result<(), String> {
     if value.len() > max_bytes {
         return Err(format!(
@@ -350,14 +396,24 @@ fn validate_field_len(name: &str, value: &str, max_bytes: usize) -> Result<(), S
     Ok(())
 }
 
+fn is_valid_bounded_token(value: &str, max_bytes: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_bytes
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Whether `epoch` is an acceptable client producer epoch identifier: a
 /// non-empty bounded ASCII token (generated epochs are 32 lowercase hex).
 pub fn is_valid_producer_epoch(epoch: &str) -> bool {
-    !epoch.is_empty()
-        && epoch.len() <= HUB_PRODUCER_EPOCH_MAX_BYTES
-        && epoch
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    is_valid_bounded_token(epoch, HUB_PRODUCER_EPOCH_MAX_BYTES)
+}
+
+/// Whether `id` is an acceptable child session identifier: a non-empty bounded
+/// ASCII token (never a filesystem path).
+pub fn is_valid_child_id(id: &str) -> bool {
+    is_valid_bounded_token(id, HUB_CHILD_ID_MAX_BYTES)
 }
 
 /// Validate a [`HubEventUpload`]'s metadata and sequence number.
@@ -381,7 +437,15 @@ pub fn validate_hub_event_upload(upload: &HubEventUpload) -> Result<(), String> 
         "session_id",
         &upload.session_id,
         HUB_REGISTRATION_SESSION_ID_MAX_BYTES,
-    )
+    )?;
+    if let Some(child_id) = &upload.child_id
+        && !is_valid_child_id(child_id)
+    {
+        return Err(format!(
+            "invalid child_id (must be 1..={HUB_CHILD_ID_MAX_BYTES} ASCII alphanumeric, '-' or '_')"
+        ));
+    }
+    Ok(())
 }
 
 /// Bound every variable-length field of `event` to the protocol limits.
@@ -392,6 +456,9 @@ pub fn validate_hub_event_upload(upload: &HubEventUpload) -> Result<(), String> 
 pub fn bound_hub_event(event: HubEvent) -> (HubEvent, bool) {
     let mut truncated = false;
     let bounded = match event {
+        HubEvent::UserMessage { text } => HubEvent::UserMessage {
+            text: bound_text(text, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
+        },
         HubEvent::TextDelta { text } => HubEvent::TextDelta {
             text: bound_text(text, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
         },
@@ -736,6 +803,13 @@ pub enum HubFrame {
         ts: u64,
     },
     Event(HubEventUpload),
+    ChildRegister(HubChildRegistration),
+    ChildRetire {
+        child_id: String,
+    },
+    /// The client finished sending its current child retire/register batch on
+    /// this connection; detached children not re-registered may be reclaimed.
+    ChildSyncComplete,
     Command(SignedHubCommand),
     CommandAck {
         request_id: String,
@@ -1116,38 +1190,40 @@ mod tests {
     }
 
     #[test]
-    fn protocol_v3_rejects_version_two_and_v2_signing_domain() {
+    fn protocol_v4_rejects_version_three_and_v3_signing_domain() {
         let hub_key = InstallKey::generate();
         let now = 1_700_000_000u64;
         let cmd = SignedHubCommand::new_signed(
             &hub_key,
             "0123456789abcdef0123456789abcdef",
             now,
-            "sess-v3",
+            "sess-v4",
             HubCommand::Cancel,
         );
+        assert_eq!(cmd.version, 4);
         cmd.verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
-            .expect("current v3 command verifies");
+            .expect("current v4 command verifies");
 
-        let mut old_version = cmd.clone();
-        old_version.version = 2;
-        assert_eq!(
-            old_version
-                .verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
-                .unwrap_err(),
-            HubCommandError::UnsupportedVersion(2)
-        );
+        for old_version in [2, 3] {
+            let mut old = cmd.clone();
+            old.version = old_version;
+            assert_eq!(
+                old.verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
+                    .unwrap_err(),
+                HubCommandError::UnsupportedVersion(old_version)
+            );
+        }
 
-        let mut v2_domain = cmd.clone();
-        let v2_bytes = hub_command_signing_bytes_for_domain(&v2_domain, b"hrdr-hub-command-v2\0");
+        let mut v3_domain = cmd.clone();
+        let v3_bytes = hub_command_signing_bytes_for_domain(&v3_domain, b"hrdr-hub-command-v3\0");
         assert_ne!(
-            hub_command_signing_bytes(&v2_domain),
-            v2_bytes,
-            "v3 signing bytes must differ from the v2 domain"
+            hub_command_signing_bytes(&v3_domain),
+            v3_bytes,
+            "v4 signing bytes must differ from the v3 domain"
         );
-        v2_domain.signature = STANDARD.encode(hub_key.sign_bytes(&v2_bytes));
+        v3_domain.signature = STANDARD.encode(hub_key.sign_bytes(&v3_bytes));
         assert_eq!(
-            v2_domain
+            v3_domain
                 .verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
                 .unwrap_err(),
             HubCommandError::SignatureVerificationFailed
@@ -1155,7 +1231,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn noise_handshake_with_v2_prologue_is_rejected() {
+    async fn noise_handshake_with_v3_prologue_is_rejected() {
+        use std::time::Duration;
+
+        use tokio::net::TcpListener;
+
+        for old_prologue in [b"hrdr-hub-v2".as_slice(), b"hrdr-hub-v3".as_slice()] {
+            let hub_key = InstallKey::generate();
+            let node_key = InstallKey::generate();
+            let hub_noise_pk = hub_key.noise_keypair().public;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            let server = tokio::spawn(async move {
+                let (sock, _) = listener.accept().await.unwrap();
+                noise_accept_node(
+                    sock,
+                    &hub_key.noise_keypair(),
+                    |_| true,
+                    Duration::from_secs(2),
+                )
+                .await
+            });
+
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let mut handshake = snow::Builder::new(noise_params())
+                .local_private_key(&node_key.noise_keypair().private)
+                .unwrap()
+                .remote_public_key(&hub_noise_pk)
+                .unwrap()
+                .prologue(old_prologue)
+                .unwrap()
+                .build_initiator()
+                .unwrap();
+            let mut buf = vec![0u8; NOISE_MESSAGE_MAX_BYTES];
+            let n = handshake.write_message(&[], &mut buf).unwrap();
+            write_raw_frame(
+                &mut stream,
+                &buf[..n],
+                NOISE_MESSAGE_MAX_BYTES,
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+
+            let accepted = server.await.unwrap();
+            assert!(
+                accepted.is_err(),
+                "an old Noise prologue {old_prologue:?} must be rejected by the v4 hub"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn noise_handshake_with_v4_prologue_is_accepted() {
         use std::time::Duration;
 
         use tokio::net::TcpListener;
@@ -1177,32 +1306,21 @@ mod tests {
             .await
         });
 
-        let mut stream = TcpStream::connect(addr).await.unwrap();
-        let mut handshake = snow::Builder::new(noise_params())
-            .local_private_key(&node_key.noise_keypair().private)
-            .unwrap()
-            .remote_public_key(&hub_noise_pk)
-            .unwrap()
-            .prologue(b"hrdr-hub-v2")
-            .unwrap()
-            .build_initiator()
-            .unwrap();
-        let mut buf = vec![0u8; NOISE_MESSAGE_MAX_BYTES];
-        let n = handshake.write_message(&[], &mut buf).unwrap();
-        write_raw_frame(
-            &mut stream,
-            &buf[..n],
-            NOISE_MESSAGE_MAX_BYTES,
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let stream = noise_connect_to_hub(
+            stream,
+            &node_key.noise_keypair(),
+            &hub_noise_pk,
             Duration::from_secs(2),
         )
         .await
-        .unwrap();
-
-        let accepted = server.await.unwrap();
-        assert!(
-            accepted.is_err(),
-            "a v2 Noise prologue handshake must be rejected by the v3 hub"
-        );
+        .expect("v4 prologue handshake succeeds");
+        let (_, remote_static) = server
+            .await
+            .unwrap()
+            .expect("hub accepts v4 prologue handshake");
+        assert_eq!(remote_static, node_key.noise_keypair().public);
+        drop(stream);
     }
 
     #[test]
@@ -1328,6 +1446,7 @@ mod tests {
                 session_id: "sess".to_string(),
                 producer_epoch: generate_hub_epoch(),
                 event: bounded.clone(),
+                child_id: None,
                 truncated,
             })
             .expect("serialize upload");
@@ -1464,6 +1583,7 @@ mod tests {
             session_id: "sess".to_string(),
             producer_epoch: generate_hub_epoch(),
             event: HubEvent::TurnStart,
+            child_id: None,
             truncated: false,
         };
         assert!(validate_hub_event_upload(&valid).is_ok());
@@ -1543,6 +1663,7 @@ mod tests {
             session_id: session_id.clone(),
             producer_epoch,
             event: event.clone(),
+            child_id: None,
             truncated,
         };
         assert!(validate_hub_event_upload(&upload).is_ok());
@@ -1646,5 +1767,187 @@ mod tests {
             serde_json::from_value::<HubStreamControl>(json).unwrap(),
             control
         );
+    }
+
+    fn sample_child_registration() -> HubChildRegistration {
+        HubChildRegistration {
+            child_id: "subagent-1".to_string(),
+            label: "Explore".to_string(),
+            provider: "openai".to_string(),
+            model: "gpt-5".to_string(),
+            run_state: HubRunState::Running,
+            done: false,
+        }
+    }
+
+    #[test]
+    fn hub_child_registration_validation_enforces_token_and_field_bounds() {
+        let valid = HubChildRegistration {
+            child_id: "a".repeat(HUB_CHILD_ID_MAX_BYTES),
+            label: "l".repeat(HUB_CHILD_LABEL_MAX_BYTES),
+            provider: "p".repeat(HUB_REGISTRATION_PROVIDER_MAX_BYTES),
+            model: "m".repeat(HUB_REGISTRATION_MODEL_MAX_BYTES),
+            run_state: HubRunState::Idle,
+            done: true,
+        };
+        assert!(validate_hub_child_registration(&valid).is_ok());
+        assert!(is_valid_child_id("agent-1_A"));
+
+        for bad_child_id in [
+            String::new(),
+            "has space".to_string(),
+            "path/sep".to_string(),
+            "..".to_string(),
+            "é".to_string(),
+            "a".repeat(HUB_CHILD_ID_MAX_BYTES + 1),
+        ] {
+            assert!(
+                !is_valid_child_id(&bad_child_id),
+                "child id {bad_child_id:?} must be rejected"
+            );
+            let mut reg = valid.clone();
+            reg.child_id = bad_child_id.clone();
+            assert!(
+                validate_hub_child_registration(&reg).is_err(),
+                "registration with child id {bad_child_id:?} must be rejected"
+            );
+        }
+
+        let mut over = valid.clone();
+        over.label.push('x');
+        assert!(validate_hub_child_registration(&over).is_err());
+        let mut over = valid.clone();
+        over.provider.push('x');
+        assert!(validate_hub_child_registration(&over).is_err());
+        let mut over = valid.clone();
+        over.model.push('x');
+        assert!(validate_hub_child_registration(&over).is_err());
+    }
+
+    #[test]
+    fn child_frames_and_user_message_round_trip_with_wire_tags() {
+        let reg = sample_child_registration();
+        let frame = HubFrame::ChildRegister(reg.clone());
+        let value = serde_json::to_value(&frame).expect("serialize child register");
+        assert_eq!(value["type"], "child_register");
+        assert_eq!(value["child_id"], "subagent-1");
+        assert_eq!(value["label"], "Explore");
+        assert_eq!(value["run_state"], "running");
+        assert_eq!(value["done"], false);
+        assert_eq!(
+            serde_json::from_value::<HubFrame>(value.clone()).expect("parse child register"),
+            frame
+        );
+        let mut unknown = value;
+        unknown["extra"] = serde_json::json!(true);
+        assert!(
+            serde_json::from_value::<HubFrame>(unknown).is_err(),
+            "unknown child register fields must be rejected"
+        );
+
+        let retire = HubFrame::ChildRetire {
+            child_id: "subagent-1".to_string(),
+        };
+        let value = serde_json::to_value(&retire).expect("serialize child retire");
+        assert_eq!(value["type"], "child_retire");
+        assert_eq!(value["child_id"], "subagent-1");
+        assert_eq!(
+            serde_json::from_value::<HubFrame>(value).expect("parse child retire"),
+            retire
+        );
+
+        let complete = HubFrame::ChildSyncComplete;
+        let value = serde_json::to_value(&complete).expect("serialize child sync complete");
+        assert_eq!(value["type"], "child_sync_complete");
+        assert_eq!(
+            serde_json::from_value::<HubFrame>(value).expect("parse child sync complete"),
+            complete
+        );
+
+        let message = HubEvent::UserMessage {
+            text: "hello child".to_string(),
+        };
+        let value = serde_json::to_value(&message).expect("serialize user message");
+        assert_eq!(value["kind"], "user_message");
+        assert_eq!(value["text"], "hello child");
+        assert_eq!(
+            serde_json::from_value::<HubEvent>(value).expect("parse user message"),
+            message
+        );
+    }
+
+    #[test]
+    fn hub_event_upload_child_id_is_optional_and_validated() {
+        let parent = HubEventUpload {
+            seq: 1,
+            ts: 1,
+            session_id: "sess".to_string(),
+            producer_epoch: generate_hub_epoch(),
+            event: HubEvent::TurnStart,
+            child_id: None,
+            truncated: false,
+        };
+        let value = serde_json::to_value(&parent).expect("serialize parent upload");
+        assert!(
+            value.get("child_id").is_none(),
+            "parent upload omits child_id"
+        );
+        assert_eq!(
+            serde_json::from_value::<HubEventUpload>(value)
+                .expect("parse parent upload without child_id")
+                .child_id,
+            None
+        );
+        assert!(validate_hub_event_upload(&parent).is_ok());
+
+        let child = HubEventUpload {
+            child_id: Some("subagent-1".to_string()),
+            ..parent.clone()
+        };
+        let value = serde_json::to_value(&child).expect("serialize child upload");
+        assert_eq!(value["child_id"], "subagent-1");
+        assert_eq!(
+            serde_json::from_value::<HubEventUpload>(value).expect("parse child upload"),
+            child
+        );
+        assert!(validate_hub_event_upload(&child).is_ok());
+
+        let max = HubEventUpload {
+            child_id: Some("a".repeat(HUB_CHILD_ID_MAX_BYTES)),
+            ..parent.clone()
+        };
+        assert!(validate_hub_event_upload(&max).is_ok());
+        for bad in [
+            Some(String::new()),
+            Some("has space".to_string()),
+            Some("path/sep".to_string()),
+            Some("a".repeat(HUB_CHILD_ID_MAX_BYTES + 1)),
+        ] {
+            let upload = HubEventUpload {
+                child_id: bad.clone(),
+                ..parent.clone()
+            };
+            assert!(
+                validate_hub_event_upload(&upload).is_err(),
+                "child_id {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn bound_hub_event_truncates_user_message_utf8_safely_and_idempotently() {
+        let long = format!("{}🚀", "é".repeat(HUB_EVENT_TEXT_MAX_BYTES));
+        let (bounded, truncated) = bound_hub_event(HubEvent::UserMessage { text: long });
+        assert!(truncated);
+        let HubEvent::UserMessage { text } = bounded else {
+            panic!("expected UserMessage");
+        };
+        assert!(text.ends_with("…[truncated]"));
+        assert!(text.len() <= HUB_EVENT_TEXT_MAX_BYTES);
+        assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+        let (again, truncated_again) =
+            bound_hub_event(HubEvent::UserMessage { text: text.clone() });
+        assert!(!truncated_again);
+        assert_eq!(again, HubEvent::UserMessage { text });
     }
 }

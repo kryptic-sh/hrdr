@@ -1,6 +1,6 @@
 //! Outbound persistent Noise IK client connecting a `hrdr` session to `hrdr hub`.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -11,9 +11,11 @@ use tokio::task::JoinHandle;
 use tokio::time::{interval, sleep, timeout};
 
 use super::protocol::{
-    HUB_PRODUCER_SEQ_MAX, HubCommand, HubEvent, HubEventUpload, HubFrame, HubSessionRegistration,
-    bound_hub_event, generate_hub_epoch, noise_connect_to_hub, read_hub_frame_unbounded,
-    validate_hub_event_upload, validate_hub_registration, write_hub_frame,
+    HUB_MAX_CHILDREN_PER_SESSION, HUB_PRODUCER_SEQ_MAX, HubChildRegistration, HubCommand, HubEvent,
+    HubEventUpload, HubFrame, HubSessionRegistration, bound_hub_event, generate_hub_epoch,
+    is_valid_child_id, noise_connect_to_hub, read_hub_frame_unbounded,
+    validate_hub_child_registration, validate_hub_event_upload, validate_hub_registration,
+    write_hub_frame,
 };
 use crate::config::HubConfig;
 use crate::messaging::identity::{
@@ -455,6 +457,7 @@ pub struct HubClientMetrics {
 struct SharedClientState {
     status: Mutex<HubConnectionStatus>,
     registration: Mutex<HubSessionRegistration>,
+    children: Mutex<BTreeMap<String, HubChildRegistration>>,
     outbox: Mutex<ClientOutbox>,
     revision: watch::Sender<u64>,
     queued: AtomicU64,
@@ -469,6 +472,7 @@ impl SharedClientState {
         Self {
             status: Mutex::new(HubConnectionStatus::Connecting),
             registration: Mutex::new(registration),
+            children: Mutex::new(BTreeMap::new()),
             outbox: Mutex::new(ClientOutbox::new()),
             revision,
             queued: AtomicU64::new(0),
@@ -500,7 +504,13 @@ impl SharedClientState {
 pub struct HubClient;
 
 impl HubClient {
-    /// Start a persistent outbound Noise IK connection to the configured hub.
+    /// Start a persistent outbound Noise IK connection to the configured hub
+    /// with no initial child sessions.
+    ///
+    /// Use [`Self::start_with_children`] instead when restoring retained child
+    /// sessions after a reconnect or on a fresh handle: a post-start
+    /// [`HubClientHandle::register_child`] is a live update and the initial
+    /// `ChildSyncComplete` may already have pruned detached records.
     ///
     /// The returned [`HubClientHandle`] owns the background task and cleanly
     /// terminates it when dropped.
@@ -509,7 +519,31 @@ impl HubClient {
         config: HubClientConfig,
         initial_registration: HubSessionRegistration,
     ) -> HubClientHandle {
+        Self::start_with_children(
+            install_key,
+            config,
+            initial_registration,
+            std::iter::empty::<HubChildRegistration>(),
+        )
+    }
+
+    /// Start a persistent outbound Noise IK connection with initial child
+    /// sessions populated atomically before the client task is spawned.
+    ///
+    /// Initial children go through the normal validation and per-session cap
+    /// path and are included in the connection's first child sync batch before
+    /// `ChildSyncComplete`, so retained child records are reattached before the
+    /// hub prunes detached records. Invalid or over-cap entries are ignored.
+    pub fn start_with_children(
+        install_key: InstallKey,
+        config: HubClientConfig,
+        initial_registration: HubSessionRegistration,
+        initial_children: impl IntoIterator<Item = HubChildRegistration>,
+    ) -> HubClientHandle {
         let shared = Arc::new(SharedClientState::new(initial_registration));
+        for child in initial_children {
+            register_child_state(&shared, child);
+        }
         let (cmd_tx, cmd_rx) = mpsc::channel(HUB_CLIENT_COMMAND_QUEUE_CAPACITY);
 
         let task_shared = Arc::clone(&shared);
@@ -557,6 +591,33 @@ impl HubClientHandle {
     /// oversized metadata is never stored or sent.
     pub fn update_registration(&self, reg: HubSessionRegistration) {
         update_registration_state(&self.shared, reg);
+    }
+
+    /// Register or update a view-only child session under the current parent.
+    ///
+    /// This is a live update after the client has started. To restore retained
+    /// children after a reconnect or on a fresh [`HubClient`] handle, pass them
+    /// to [`HubClient::start_with_children`] so they are in the initial sync
+    /// batch before `ChildSyncComplete`; a post-start registration may arrive
+    /// after the hub has already pruned detached records. Invalid
+    /// registrations and registrations beyond the per-session child cap are
+    /// ignored.
+    pub fn register_child(&self, registration: HubChildRegistration) {
+        register_child_state(&self.shared, registration);
+    }
+
+    /// Retire a previously registered child session (no-op when unknown).
+    pub fn retire_child(&self, child_id: &str) {
+        retire_child_state(&self.shared, child_id);
+    }
+
+    /// Queue a live event for a registered child session.
+    ///
+    /// Child uploads carry the parent `session_id`, producer epoch and
+    /// sequence stream, tagged with `child_id`; invalid or unregistered ids are
+    /// ignored.
+    pub fn send_child_event(&self, child_id: &str, event: HubEvent) {
+        let _ = enqueue_child_event(&self.shared, child_id, event);
     }
 
     /// Current bounded outbox and connection counters.
@@ -622,16 +683,18 @@ fn note_reconnect(shared: &SharedClientState, attempt: &mut u32, error: impl Int
 
 struct OutboxSnapshot {
     registration: HubSessionRegistration,
+    children: BTreeMap<String, HubChildRegistration>,
     producer_epoch: String,
     producer_epoch_changed: bool,
     events: Vec<PendingHubEvent>,
     has_more: bool,
 }
 
-/// Capture the registration, producer epoch, and next outbox batch as one
-/// atomic snapshot under the registration -> outbox lock order, so an event
-/// can never be written ahead of the `Register` that names its session and
-/// epoch. When the producer epoch changed, the sequence cursor restarts at 1.
+/// Capture the registration, children, producer epoch, and next outbox batch
+/// as one atomic snapshot under the registration -> children -> outbox lock
+/// order, so a child registration or event can never be written ahead of the
+/// `Register` that names its session and epoch. When the producer epoch changed,
+/// the sequence cursor restarts at 1.
 fn outbox_snapshot(
     shared: &SharedClientState,
     last_sent_seq: u64,
@@ -639,6 +702,7 @@ fn outbox_snapshot(
     limit: usize,
 ) -> OutboxSnapshot {
     let registration = shared.registration.lock().unwrap();
+    let children = shared.children.lock().unwrap();
     let outbox = shared.outbox.lock().unwrap();
     let producer_epoch_changed = last_sent_producer_epoch != Some(outbox.producer_epoch.as_str());
     let after_seq = if producer_epoch_changed {
@@ -661,6 +725,7 @@ fn outbox_snapshot(
     }
     OutboxSnapshot {
         registration: registration.clone(),
+        children: children.clone(),
         producer_epoch: outbox.producer_epoch.clone(),
         producer_epoch_changed,
         events,
@@ -723,6 +788,53 @@ async fn flush_outbox(
     Ok(timed_out)
 }
 
+/// Send child retirements and registrations so the hub's child view matches
+/// `children`, updating `last_sent_children` only after each successful write.
+///
+/// With `force_register` every current child is (re)sent even when unchanged:
+/// a new hub connection has a new connection id and the hub keeps previous
+/// child records detached until `register_child` reattaches them on the new
+/// link, so each retained child must be re-registered before its replayed
+/// events.
+async fn sync_children(
+    writer: &mut super::protocol::HubNoiseWriter,
+    last_sent_children: &mut BTreeMap<String, HubChildRegistration>,
+    children: &BTreeMap<String, HubChildRegistration>,
+    force_register: bool,
+) -> Result<(), String> {
+    let retired: Vec<String> = last_sent_children
+        .keys()
+        .filter(|child_id| !children.contains_key(*child_id))
+        .cloned()
+        .collect();
+    for child_id in retired {
+        write_hub_frame(
+            writer,
+            &HubFrame::ChildRetire {
+                child_id: child_id.clone(),
+            },
+            HUB_IO_DEADLINE,
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+        last_sent_children.remove(&child_id);
+    }
+    for (child_id, registration) in children {
+        if !force_register && last_sent_children.get(child_id) == Some(registration) {
+            continue;
+        }
+        write_hub_frame(
+            writer,
+            &HubFrame::ChildRegister(registration.clone()),
+            HUB_IO_DEADLINE,
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+        last_sent_children.insert(child_id.clone(), registration.clone());
+    }
+    Ok(())
+}
+
 async fn run_client_loop(
     install_key: InstallKey,
     config: HubClientConfig,
@@ -750,6 +862,8 @@ async fn run_client_loop(
     let local_noise = install_key.noise_keypair();
     let mut dedupe = RequestDedupe::default();
     let mut backoff = HUB_RECONNECT_INITIAL_DELAY;
+    let mut last_sent_children: BTreeMap<String, HubChildRegistration> = BTreeMap::new();
+    let mut last_children_producer_epoch: Option<String> = None;
 
     loop {
         if attempt == 0 {
@@ -802,6 +916,17 @@ async fn run_client_loop(
             continue;
         }
         let mut last_sent_registration = Some(initial_reg);
+        if last_children_producer_epoch.as_deref() != Some(initial_producer_epoch.as_str()) {
+            last_sent_children.clear();
+            last_children_producer_epoch = Some(initial_producer_epoch.clone());
+        }
+        // A new connection starts with a new hub connection id: the hub keeps
+        // prior child records detached/offline until `register_child`
+        // reattaches them on this connection, so every retained child must be
+        // re-registered on this link before any child event is replayed.
+        // Retirements still use the retained tracking to cover children retired
+        // while offline.
+        let mut force_reregister_children = true;
         let mut last_sent_producer_epoch = Some(initial_producer_epoch);
         let mut last_sent_seq = 0u64;
 
@@ -922,7 +1047,10 @@ async fn run_client_loop(
                     HubFrame::Register(_)
                     | HubFrame::Heartbeat { .. }
                     | HubFrame::Event(_)
-                    | HubFrame::CommandAck { .. } => {}
+                    | HubFrame::CommandAck { .. }
+                    | HubFrame::ChildRegister(_)
+                    | HubFrame::ChildRetire { .. }
+                    | HubFrame::ChildSyncComplete => {}
                 }
             }
         })));
@@ -1020,8 +1148,42 @@ async fn run_client_loop(
                             // session; replay the new session's events from 1.
                             last_sent_seq = 0;
                             last_sent_producer_epoch = Some(snapshot.producer_epoch.clone());
+                            last_sent_children.clear();
+                            last_children_producer_epoch = Some(snapshot.producer_epoch);
                         }
                         last_sent_registration = Some(snapshot.registration);
+                    }
+                    if let Err(err) = sync_children(
+                        &mut writer,
+                        &mut last_sent_children,
+                        &snapshot.children,
+                        force_reregister_children,
+                    )
+                    .await
+                    {
+                        break Some(
+                            drain_reader_events(&mut reader_event_rx, &mut attempt, &mut backoff)
+                                .unwrap_or(err),
+                        );
+                    }
+                    if force_reregister_children {
+                        if let Err(err) = write_hub_frame(
+                            &mut writer,
+                            &HubFrame::ChildSyncComplete,
+                            HUB_IO_DEADLINE,
+                        )
+                        .await
+                        {
+                            break Some(
+                                drain_reader_events(
+                                    &mut reader_event_rx,
+                                    &mut attempt,
+                                    &mut backoff,
+                                )
+                                .unwrap_or_else(|| err.to_string()),
+                            );
+                        }
+                        force_reregister_children = false;
                     }
                     let snapshot_has_more = snapshot.has_more;
                     match flush_outbox(
@@ -1089,6 +1251,8 @@ fn update_registration_state(shared: &SharedClientState, reg: HubSessionRegistra
     *registration = reg;
     if session_changed {
         let new_session_id = registration.session_id.clone();
+        let mut children = shared.children.lock().unwrap();
+        children.clear();
         let mut outbox = shared.outbox.lock().unwrap();
         outbox.producer_epoch = generate_hub_epoch();
         outbox.next_seq = 1;
@@ -1105,9 +1269,46 @@ fn update_registration_state(shared: &SharedClientState, reg: HubSessionRegistra
         });
         outbox.total_bytes = outbox.total_bytes.saturating_sub(freed_bytes);
         outbox.dropped = outbox.dropped.saturating_add(pruned);
+        drop(outbox);
+        drop(children);
     }
     drop(registration);
     shared.notify_revision();
+}
+
+fn register_child_state(shared: &SharedClientState, registration: HubChildRegistration) {
+    if validate_hub_child_registration(&registration).is_err() {
+        return;
+    }
+    let _registration = shared.registration.lock().unwrap();
+    let mut children = shared.children.lock().unwrap();
+    let exists = children.contains_key(&registration.child_id);
+    if !exists && children.len() >= HUB_MAX_CHILDREN_PER_SESSION {
+        return;
+    }
+    let changed = children.get(&registration.child_id) != Some(&registration);
+    if changed {
+        children.insert(registration.child_id.clone(), registration);
+    }
+    drop(children);
+    drop(_registration);
+    if changed {
+        shared.notify_revision();
+    }
+}
+
+fn retire_child_state(shared: &SharedClientState, child_id: &str) {
+    if !is_valid_child_id(child_id) {
+        return;
+    }
+    let _registration = shared.registration.lock().unwrap();
+    let mut children = shared.children.lock().unwrap();
+    let removed = children.remove(child_id).is_some();
+    drop(children);
+    drop(_registration);
+    if removed {
+        shared.notify_revision();
+    }
 }
 
 /// Bound and enqueue one event with an atomically allocated producer sequence.
@@ -1117,8 +1318,31 @@ fn update_registration_state(shared: &SharedClientState, reg: HubSessionRegistra
 /// as one consistent snapshot even when a concurrent registration update swaps
 /// sessions.
 fn enqueue_event(shared: &SharedClientState, event: HubEvent) -> bool {
+    enqueue_upload_event(shared, event, None)
+}
+
+fn enqueue_child_event(shared: &SharedClientState, child_id: &str, event: HubEvent) -> bool {
+    if !is_valid_child_id(child_id) {
+        return false;
+    }
+    enqueue_upload_event(shared, event, Some(child_id.to_string()))
+}
+
+fn enqueue_upload_event(
+    shared: &SharedClientState,
+    event: HubEvent,
+    child_id: Option<String>,
+) -> bool {
     let (event, truncated) = bound_hub_event(event);
     let registration = shared.registration.lock().unwrap();
+    let children = child_id.as_ref().map(|_| shared.children.lock().unwrap());
+    if let Some(child_id) = &child_id
+        && !children
+            .as_ref()
+            .is_some_and(|children| children.contains_key(child_id))
+    {
+        return false;
+    }
     let session_id = registration.session_id.clone();
     let mut outbox = shared.outbox.lock().unwrap();
     let seq = outbox.next_seq;
@@ -1131,6 +1355,7 @@ fn enqueue_event(shared: &SharedClientState, event: HubEvent) -> bool {
         session_id,
         producer_epoch: outbox.producer_epoch.clone(),
         event,
+        child_id,
         truncated,
     };
     if validate_hub_event_upload(&upload).is_err() {
@@ -1155,6 +1380,7 @@ fn enqueue_event(shared: &SharedClientState, event: HubEvent) -> bool {
         shared.truncated.fetch_add(1, Ordering::Relaxed);
     }
     drop(outbox);
+    drop(children);
     drop(registration);
     shared.notify_revision();
     true
@@ -1174,6 +1400,7 @@ mod tests {
 
     use super::*;
     use crate::hub::protocol::{
+        HUB_CHILD_ID_MAX_BYTES, HUB_CHILD_LABEL_MAX_BYTES, HUB_EVENT_TEXT_MAX_BYTES,
         HUB_FRAME_MAX_BYTES, HubCapabilities, HubRunState, SignedHubCommand, noise_accept_node,
     };
 
@@ -1430,6 +1657,11 @@ mod tests {
             .unwrap();
     }
 
+    async fn expect_child_sync_complete(stream: &mut crate::hub::protocol::HubNoiseStream) {
+        let frame = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+        assert_eq!(frame, HubFrame::ChildSyncComplete);
+    }
+
     #[tokio::test]
     async fn hub_client_connects_over_noise_ik_streams_events_and_dedupes_signed_commands() {
         let hub_key = InstallKey::generate();
@@ -1463,6 +1695,7 @@ mod tests {
                 other => panic!("expected Register frame, got {other:?}"),
             }
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
 
             // 2. Receive streamed TextDelta event.
             let ev_frame = stream.read_frame(Duration::from_secs(5)).await.unwrap();
@@ -1624,6 +1857,7 @@ mod tests {
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
 
             let first = SignedHubCommand::new_signed(
                 &hub_key,
@@ -1746,6 +1980,7 @@ mod tests {
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
                 panic!("expected Event frame");
@@ -2403,6 +2638,7 @@ mod tests {
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let HubFrame::Event(first) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
                 panic!("expected first Event");
@@ -2423,6 +2659,7 @@ mod tests {
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let HubFrame::Event(replayed) =
                 stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
@@ -2512,6 +2749,7 @@ mod tests {
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
                 panic!("expected Event frame");
@@ -2591,6 +2829,7 @@ mod tests {
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let HubFrame::Event(upload) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
                 panic!("expected later Event after poison skip");
@@ -2625,6 +2864,7 @@ mod tests {
                 event: HubEvent::TextDelta {
                     text: "p".repeat(HUB_FRAME_MAX_BYTES + 1024),
                 },
+                child_id: None,
                 truncated: false,
             };
             let bytes = serde_json::to_vec(&upload).unwrap().len();
@@ -2693,6 +2933,7 @@ mod tests {
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             for i in 0..total {
                 let cmd = SignedHubCommand::new_signed(
                     &hub_key,
@@ -2793,6 +3034,7 @@ mod tests {
             };
             assert_eq!(initial.session_name, "demo");
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let updated = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             let HubFrame::Register(updated) = updated else {
                 panic!("expected updated Register");
@@ -3026,6 +3268,7 @@ mod tests {
             };
             assert_eq!(initial.session_name, "demo");
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let next = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             (initial, next)
         });
@@ -3084,6 +3327,7 @@ mod tests {
             };
             assert_eq!(initial.session_id, "sess-order-old");
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let next = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             let event = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             (next, event)
@@ -3252,6 +3496,7 @@ mod tests {
             };
             assert_eq!(initial.session_id, "sess-flip");
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let HubFrame::Event(first) = stream.read_frame(Duration::from_secs(5)).await.unwrap()
             else {
                 panic!("expected first Event");
@@ -3450,6 +3695,7 @@ mod tests {
             let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
             assert!(matches!(reg, HubFrame::Register(_)));
             accept_registration(&mut stream).await;
+            expect_child_sync_complete(&mut stream).await;
             let cmd = SignedHubCommand::new_signed(
                 &hub_key,
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -3529,6 +3775,830 @@ mod tests {
         assert!(
             events_before_ack < total,
             "ack must interleave before the final event, got {events_before_ack}/{total}"
+        );
+    }
+
+    fn sample_child(child_id: &str) -> HubChildRegistration {
+        HubChildRegistration {
+            child_id: child_id.to_string(),
+            label: format!("label-{child_id}"),
+            provider: "anthropic".to_string(),
+            model: "claude-sonnet".to_string(),
+            run_state: HubRunState::Running,
+            done: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn client_reconnect_orders_child_register_before_replayed_child_events() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (child1_seen_tx, child1_seen_rx) = oneshot::channel::<HubChildRegistration>();
+        let (event1_seen_tx, event1_seen_rx) = oneshot::channel::<HubEventUpload>();
+        let (drop_tx, drop_rx) = oneshot::channel::<()>();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
+            assert_eq!(
+                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                HubFrame::ChildSyncComplete
+            );
+            let child1 = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+                HubFrame::ChildRegister(reg) => reg,
+                other => panic!("expected ChildRegister, got {other:?}"),
+            };
+            let _ = child1_seen_tx.send(child1);
+            let event1 = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+                HubFrame::Event(upload) => upload,
+                other => panic!("expected first child Event, got {other:?}"),
+            };
+            let _ = event1_seen_tx.send(event1);
+            let _ = drop_rx.await;
+            drop(stream);
+
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(reg) = reg else {
+                panic!("expected reconnect Register, got {reg:?}");
+            };
+            assert_eq!(reg.session_id, "sess-child-order");
+            accept_registration(&mut stream).await;
+            let mut frames = Vec::new();
+            for _ in 0..6 {
+                frames.push(stream.read_frame(Duration::from_secs(10)).await.unwrap());
+            }
+            frames
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-child-order"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+
+        handle.register_child(sample_child("sub-1"));
+        let child1 = timeout(Duration::from_secs(5), child1_seen_rx)
+            .await
+            .expect("child register frame")
+            .expect("child register channel");
+        assert_eq!(child1, sample_child("sub-1"));
+        handle.send_child_event(
+            "sub-1",
+            HubEvent::UserMessage {
+                text: "child-one".to_string(),
+            },
+        );
+        let event1 = timeout(Duration::from_secs(5), event1_seen_rx)
+            .await
+            .expect("child event frame")
+            .expect("child event channel");
+        assert_eq!(event1.seq, 1);
+        assert_eq!(event1.child_id.as_deref(), Some("sub-1"));
+        assert_eq!(event1.session_id, "sess-child-order");
+        assert_eq!(event1.producer_epoch.len(), 32);
+        assert_eq!(
+            event1.event,
+            HubEvent::UserMessage {
+                text: "child-one".to_string()
+            }
+        );
+
+        drop_tx.send(()).unwrap();
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("client enters reconnect backoff");
+        handle.register_child(sample_child("sub-2"));
+        handle.send_child_event(
+            "sub-2",
+            HubEvent::TextDelta {
+                text: "offline-child".to_string(),
+            },
+        );
+        handle.send_event(HubEvent::TextDelta {
+            text: "offline-parent".to_string(),
+        });
+
+        let frames = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("reconnect frames within timeout")
+            .expect("server task");
+        assert_eq!(
+            &frames[0..2],
+            &[
+                HubFrame::ChildRegister(sample_child("sub-1")),
+                HubFrame::ChildRegister(sample_child("sub-2")),
+            ],
+            "every retained child must be registered before replayed child events"
+        );
+        assert_eq!(frames[2], HubFrame::ChildSyncComplete);
+        let uploads: Vec<HubEventUpload> = frames[3..]
+            .iter()
+            .map(|frame| match frame {
+                HubFrame::Event(upload) => upload.clone(),
+                other => panic!("expected replayed Event, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            uploads.iter().map(|u| u.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert!(
+            uploads
+                .iter()
+                .all(|upload| upload.producer_epoch == event1.producer_epoch
+                    && upload.session_id == "sess-child-order")
+        );
+        assert_eq!(uploads[0], event1, "seq 1 child upload replays identically");
+        assert_eq!(uploads[1].child_id.as_deref(), Some("sub-2"));
+        assert_eq!(
+            uploads[1].event,
+            HubEvent::TextDelta {
+                text: "offline-child".to_string()
+            }
+        );
+        assert_eq!(uploads[2].child_id, None);
+        assert_eq!(
+            uploads[2].event,
+            HubEvent::TextDelta {
+                text: "offline-parent".to_string()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn client_retires_child_removed_while_offline_on_reconnect() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (event_seen_tx, event_seen_rx) = oneshot::channel::<HubEventUpload>();
+        let (allow_reconnect_tx, allow_reconnect_rx) = oneshot::channel::<()>();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
+            assert_eq!(
+                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                HubFrame::ChildSyncComplete
+            );
+            let child = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert_eq!(child, HubFrame::ChildRegister(sample_child("sub-retire")));
+            let event = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+                HubFrame::Event(upload) => upload,
+                other => panic!("expected Event, got {other:?}"),
+            };
+            let _ = event_seen_tx.send(event);
+            drop(stream);
+            let _ = allow_reconnect_rx.await;
+
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
+            let retire = stream.read_frame(Duration::from_secs(10)).await.unwrap();
+            assert_eq!(
+                stream.read_frame(Duration::from_secs(10)).await.unwrap(),
+                HubFrame::ChildSyncComplete
+            );
+            let replayed = stream.read_frame(Duration::from_secs(10)).await.unwrap();
+            (retire, replayed)
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-retire-offline"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        handle.register_child(sample_child("sub-retire"));
+        handle.send_event(HubEvent::TextDelta {
+            text: "queued-before-drop".to_string(),
+        });
+        let event = timeout(Duration::from_secs(5), event_seen_rx)
+            .await
+            .expect("first event delivered")
+            .expect("event channel");
+        assert_eq!(event.seq, 1);
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("client enters reconnect backoff");
+        handle.retire_child("sub-retire");
+        allow_reconnect_tx
+            .send(())
+            .expect("release gated reconnect after retire");
+
+        let (retire, replayed) = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("reconnect retire frames within timeout")
+            .expect("server task");
+        assert_eq!(
+            retire,
+            HubFrame::ChildRetire {
+                child_id: "sub-retire".to_string()
+            },
+            "retire-while-offline must be sent before replayed events"
+        );
+        let HubFrame::Event(replayed) = replayed else {
+            panic!("expected replayed Event after ChildRetire, got {replayed:?}");
+        };
+        assert_eq!(replayed.seq, 1);
+        assert_eq!(
+            replayed.event,
+            HubEvent::TextDelta {
+                text: "queued-before-drop".to_string()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn client_session_switch_clears_children_without_replaying_old_child_events() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (old_event_tx, old_event_rx) = oneshot::channel::<HubEventUpload>();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(reg) = reg else {
+                panic!("expected initial Register");
+            };
+            assert_eq!(reg.session_id, "sess-switch-old");
+            accept_registration(&mut stream).await;
+            assert_eq!(
+                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                HubFrame::ChildSyncComplete
+            );
+            let child = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert_eq!(child, HubFrame::ChildRegister(sample_child("sub-old")));
+            let old_event = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+                HubFrame::Event(upload) => upload,
+                other => panic!("expected old Event, got {other:?}"),
+            };
+            let _ = old_event_tx.send(old_event);
+            let mut frames = Vec::new();
+            for _ in 0..4 {
+                frames.push(stream.read_frame(Duration::from_secs(10)).await.unwrap());
+            }
+            frames
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-switch-old"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        handle.register_child(sample_child("sub-old"));
+        handle.send_child_event(
+            "sub-old",
+            HubEvent::TextDelta {
+                text: "old-child-event".to_string(),
+            },
+        );
+        let old_event = timeout(Duration::from_secs(5), old_event_rx)
+            .await
+            .expect("old child event delivered")
+            .expect("old event channel");
+        assert_eq!(old_event.child_id.as_deref(), Some("sub-old"));
+        assert_eq!(old_event.seq, 1);
+
+        handle.update_registration(sample_registration("sess-switch-new"));
+        handle.register_child(sample_child("sub-new"));
+        handle.send_child_event(
+            "sub-new",
+            HubEvent::TextDelta {
+                text: "new-child-event".to_string(),
+            },
+        );
+        handle.send_event(HubEvent::TextDelta {
+            text: "new-parent-event".to_string(),
+        });
+
+        let frames = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("switch frames within timeout")
+            .expect("server task");
+        let HubFrame::Register(new_reg) = &frames[0] else {
+            panic!("expected new Register, got {:?}", frames[0]);
+        };
+        assert_eq!(new_reg.session_id, "sess-switch-new");
+        assert_eq!(
+            frames[1],
+            HubFrame::ChildRegister(sample_child("sub-new")),
+            "old child must be cleared without a ChildRetire or re-registration"
+        );
+        let uploads: Vec<HubEventUpload> = frames[2..]
+            .iter()
+            .map(|frame| match frame {
+                HubFrame::Event(upload) => upload.clone(),
+                other => panic!("expected new Event, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(uploads.len(), 2);
+        assert_ne!(uploads[0].producer_epoch, old_event.producer_epoch);
+        assert_eq!(uploads[0].producer_epoch, uploads[1].producer_epoch);
+        assert_eq!(uploads[0].seq, 1);
+        assert_eq!(uploads[1].seq, 2);
+        assert!(
+            uploads
+                .iter()
+                .all(|upload| upload.session_id == "sess-switch-new")
+        );
+        assert_eq!(uploads[0].child_id.as_deref(), Some("sub-new"));
+        assert_eq!(
+            uploads[0].event,
+            HubEvent::TextDelta {
+                text: "new-child-event".to_string()
+            }
+        );
+        assert_eq!(uploads[1].child_id, None);
+        assert_eq!(
+            uploads[1].event,
+            HubEvent::TextDelta {
+                text: "new-parent-event".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn client_child_state_ignores_invalid_enforces_cap_and_retires() {
+        let shared = SharedClientState::new(sample_registration("sess-child-state"));
+        let mut revision = shared.revision.subscribe();
+
+        let mut invalid = sample_child("bad/id");
+        register_child_state(&shared, invalid.clone());
+        invalid.child_id = "a".repeat(HUB_CHILD_ID_MAX_BYTES + 1);
+        register_child_state(&shared, invalid);
+        let mut overlong_label = sample_child("overlong-label");
+        overlong_label.label = "l".repeat(HUB_CHILD_LABEL_MAX_BYTES + 1);
+        register_child_state(&shared, overlong_label);
+        assert!(shared.children.lock().unwrap().is_empty());
+        assert!(!revision.has_changed().unwrap());
+
+        register_child_state(&shared, sample_child("child-0"));
+        assert_eq!(shared.children.lock().unwrap().len(), 1);
+        assert_eq!(
+            shared.children.lock().unwrap().get("child-0").cloned(),
+            Some(sample_child("child-0"))
+        );
+        assert!(revision.has_changed().unwrap());
+        let _ = revision.borrow_and_update();
+        register_child_state(&shared, sample_child("child-0"));
+        assert!(
+            !revision.has_changed().unwrap(),
+            "identical child registration must not notify"
+        );
+
+        for i in 1..HUB_MAX_CHILDREN_PER_SESSION {
+            register_child_state(&shared, sample_child(&format!("child-{i}")));
+        }
+        assert_eq!(
+            shared.children.lock().unwrap().len(),
+            HUB_MAX_CHILDREN_PER_SESSION
+        );
+        let _ = revision.borrow_and_update();
+        register_child_state(&shared, sample_child("child-over-cap"));
+        assert_eq!(
+            shared.children.lock().unwrap().len(),
+            HUB_MAX_CHILDREN_PER_SESSION
+        );
+        assert!(
+            !shared
+                .children
+                .lock()
+                .unwrap()
+                .contains_key("child-over-cap")
+        );
+        assert!(!revision.has_changed().unwrap());
+
+        let mut updated = sample_child("child-0");
+        updated.label = "updated".to_string();
+        updated.done = true;
+        register_child_state(&shared, updated.clone());
+        assert_eq!(
+            shared.children.lock().unwrap().len(),
+            HUB_MAX_CHILDREN_PER_SESSION
+        );
+        assert_eq!(
+            shared.children.lock().unwrap().get("child-0").cloned(),
+            Some(updated)
+        );
+        assert!(revision.has_changed().unwrap());
+        let _ = revision.borrow_and_update();
+
+        retire_child_state(&shared, "bad/id");
+        retire_child_state(&shared, "missing-child");
+        assert_eq!(
+            shared.children.lock().unwrap().len(),
+            HUB_MAX_CHILDREN_PER_SESSION
+        );
+        assert!(!revision.has_changed().unwrap());
+        retire_child_state(&shared, "child-0");
+        assert_eq!(
+            shared.children.lock().unwrap().len(),
+            HUB_MAX_CHILDREN_PER_SESSION - 1
+        );
+        assert!(!shared.children.lock().unwrap().contains_key("child-0"));
+        assert!(revision.has_changed().unwrap());
+    }
+
+    #[test]
+    fn client_child_events_share_bounds_truncation_and_producer_stream() {
+        let shared = SharedClientState::new(sample_registration("sess-child-bounds"));
+        assert!(!enqueue_child_event(&shared, "bad/id", HubEvent::TurnStart));
+        assert!(!enqueue_child_event(
+            &shared,
+            &"a".repeat(HUB_CHILD_ID_MAX_BYTES + 1),
+            HubEvent::TurnStart
+        ));
+        assert!(!enqueue_child_event(
+            &shared,
+            "unregistered-child",
+            HubEvent::TurnStart
+        ));
+        assert!(shared.outbox.lock().unwrap().events.is_empty());
+        register_child_state(&shared, sample_child("child-1"));
+
+        assert!(enqueue_child_event(
+            &shared,
+            "child-1",
+            HubEvent::TextDelta {
+                text: "z".repeat(HUB_EVENT_TEXT_MAX_BYTES * 2),
+            },
+        ));
+        let upload = {
+            let outbox = shared.outbox.lock().unwrap();
+            assert_eq!(outbox.events.len(), 1);
+            outbox.events[0].upload.clone()
+        };
+        let metrics = shared.metrics();
+        assert_eq!(upload.child_id.as_deref(), Some("child-1"));
+        assert_eq!(upload.session_id, "sess-child-bounds");
+        assert_eq!(upload.seq, 1);
+        assert_eq!(upload.producer_epoch.len(), 32);
+        assert!(upload.truncated);
+        let HubEvent::TextDelta { text } = &upload.event else {
+            panic!("expected TextDelta");
+        };
+        assert!(text.len() <= HUB_EVENT_TEXT_MAX_BYTES);
+        assert!(text.ends_with("…[truncated]"));
+        assert_eq!(metrics.truncated, 1);
+
+        let extra = HUB_REPLAY_CAPACITY + 10;
+        for i in 0..extra {
+            assert!(enqueue_child_event(
+                &shared,
+                "child-1",
+                HubEvent::TextDelta {
+                    text: format!("event-{i}"),
+                },
+            ));
+        }
+        let outbox = shared.outbox.lock().unwrap();
+        assert_eq!(outbox.events.len(), HUB_REPLAY_CAPACITY);
+        assert_eq!(outbox.dropped, (1 + extra - HUB_REPLAY_CAPACITY) as u64);
+        assert!(
+            outbox
+                .events
+                .iter()
+                .all(|pending| pending.upload.child_id.as_deref() == Some("child-1"))
+        );
+        let total_created = (1 + extra) as u64;
+        assert_eq!(outbox.events.back().unwrap().upload.seq, total_created);
+        assert_eq!(
+            outbox.events.front().unwrap().upload.seq,
+            total_created - HUB_REPLAY_CAPACITY as u64 + 1
+        );
+        assert_eq!(
+            outbox
+                .events
+                .iter()
+                .map(|pending| pending.bytes)
+                .sum::<usize>(),
+            outbox.total_bytes
+        );
+        assert!(outbox.total_bytes <= HUB_REPLAY_MAX_BYTES);
+        assert_eq!(
+            outbox
+                .events
+                .iter()
+                .filter(|pending| pending.upload.producer_epoch == upload.producer_epoch)
+                .count(),
+            HUB_REPLAY_CAPACITY
+        );
+        let outbox_bytes = outbox.total_bytes;
+        drop(outbox);
+        let metrics = shared.metrics();
+        assert_eq!(metrics.outbox_events, HUB_REPLAY_CAPACITY);
+        assert_eq!(metrics.outbox_bytes, outbox_bytes);
+        assert_eq!(metrics.queued, 1 + extra as u64);
+    }
+
+    #[test]
+    fn client_child_events_require_registered_child_and_keep_queued_sequence_after_retire() {
+        let shared = SharedClientState::new(sample_registration("sess-child-retire"));
+        register_child_state(&shared, sample_child("child-1"));
+        assert!(enqueue_child_event(&shared, "child-1", HubEvent::TurnStart));
+        retire_child_state(&shared, "child-1");
+        assert!(
+            !enqueue_child_event(&shared, "child-1", HubEvent::TurnEnd { error: None }),
+            "retired child events must not allocate a shared producer sequence"
+        );
+        assert!(enqueue_event(&shared, HubEvent::TurnStart));
+        let uploads: Vec<HubEventUpload> = shared
+            .outbox
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .map(|pending| pending.upload.clone())
+            .collect();
+        assert_eq!(uploads.len(), 2);
+        assert_eq!(uploads[0].seq, 1);
+        assert_eq!(uploads[0].child_id.as_deref(), Some("child-1"));
+        assert_eq!(uploads[1].seq, 2);
+        assert_eq!(uploads[1].child_id, None);
+    }
+
+    #[tokio::test]
+    async fn client_reconnect_reregisters_unchanged_child_before_replayed_events() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
+            assert_eq!(
+                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                HubFrame::ChildSyncComplete
+            );
+            let child = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert_eq!(child, HubFrame::ChildRegister(sample_child("sub-keep")));
+            let first_event = match stream.read_frame(Duration::from_secs(5)).await.unwrap() {
+                HubFrame::Event(upload) => upload,
+                other => panic!("expected first child Event, got {other:?}"),
+            };
+            assert_eq!(first_event.seq, 1);
+            assert_eq!(first_event.child_id.as_deref(), Some("sub-keep"));
+            drop(stream);
+
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let HubFrame::Register(reg) = reg else {
+                panic!("expected reconnect Register, got {reg:?}");
+            };
+            assert_eq!(reg.session_id, "sess-child-same");
+            accept_registration(&mut stream).await;
+            let mut frames = Vec::new();
+            for _ in 0..4 {
+                frames.push(stream.read_frame(Duration::from_secs(10)).await.unwrap());
+            }
+            (first_event, frames)
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-child-same"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        handle.register_child(sample_child("sub-keep"));
+        handle.send_child_event(
+            "sub-keep",
+            HubEvent::TextDelta {
+                text: "before-drop".to_string(),
+            },
+        );
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(handle.status(), HubConnectionStatus::Reconnecting { .. }) {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("client enters reconnect backoff");
+        handle.send_child_event(
+            "sub-keep",
+            HubEvent::TextDelta {
+                text: "after-drop".to_string(),
+            },
+        );
+
+        let (first_event, frames) = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("reconnect frames within timeout")
+            .expect("server task");
+        assert_eq!(
+            frames[0],
+            HubFrame::ChildRegister(sample_child("sub-keep")),
+            "an unchanged child must be re-registered on every new connection"
+        );
+        assert_eq!(frames[1], HubFrame::ChildSyncComplete);
+        let uploads: Vec<HubEventUpload> = frames[2..]
+            .iter()
+            .map(|frame| match frame {
+                HubFrame::Event(upload) => upload.clone(),
+                other => panic!("expected replayed Event, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(uploads.len(), 2);
+        assert_eq!(uploads[0], first_event);
+        assert_eq!(uploads[1].seq, 2);
+        assert_eq!(uploads[1].child_id.as_deref(), Some("sub-keep"));
+        assert_eq!(
+            uploads[1].event,
+            HubEvent::TextDelta {
+                text: "after-drop".to_string()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn client_child_registered_after_connect_is_sent_as_live_update() {
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let expected_node_noise = node_key.noise_keypair().public;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+        let (sync_complete_tx, sync_complete_rx) = oneshot::channel::<()>();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = noise_accept_node(
+                sock,
+                &hub_key.noise_keypair(),
+                |k| *k == expected_node_noise,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let reg = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            assert!(matches!(reg, HubFrame::Register(_)));
+            accept_registration(&mut stream).await;
+            assert_eq!(
+                stream.read_frame(Duration::from_secs(5)).await.unwrap(),
+                HubFrame::ChildSyncComplete
+            );
+            let _ = sync_complete_tx.send(());
+            let child = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            let event = stream.read_frame(Duration::from_secs(5)).await.unwrap();
+            (child, event)
+        });
+
+        let handle = HubClient::start(node_key, config, sample_registration("sess-live-child"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if handle.status() == HubConnectionStatus::Connected {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hub client should connect");
+        timeout(Duration::from_secs(5), sync_complete_rx)
+            .await
+            .expect("initial empty child sync completes")
+            .expect("sync channel");
+        handle.register_child(sample_child("sub-live"));
+        handle.send_child_event(
+            "sub-live",
+            HubEvent::TextDelta {
+                text: "live-event".to_string(),
+            },
+        );
+
+        let (child, event) = timeout(Duration::from_secs(10), server)
+            .await
+            .expect("live child frames within timeout")
+            .expect("server task");
+        assert_eq!(child, HubFrame::ChildRegister(sample_child("sub-live")));
+        let HubFrame::Event(upload) = event else {
+            panic!("expected live child Event, got {event:?}");
+        };
+        assert_eq!(upload.seq, 1);
+        assert_eq!(upload.child_id.as_deref(), Some("sub-live"));
+        assert_eq!(upload.session_id, "sess-live-child");
+        assert_eq!(
+            upload.event,
+            HubEvent::TextDelta {
+                text: "live-event".to_string()
+            }
         );
     }
 }

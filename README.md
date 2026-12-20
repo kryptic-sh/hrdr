@@ -1221,16 +1221,72 @@ carrying `Authorization` or `Tailscale-User-Login` headers. The PWA CSP is
 `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
 (no inline script/style, zero external origins).
 
-Hub protocol v3: nodes and hubs speak `HUB_PROTOCOL_VERSION = 3`, the Noise IK
-prologue `hrdr-hub-v3`, and the Ed25519 command signing domain
-`hrdr-hub-command-v3`; v2 nodes and hubs are incompatible. Each node handle
-uploads events with a random `producer_epoch` and a `seq` starting at `1`, and
-the hub deduplicates replayed `(producer_epoch, seq)` uploads, detects producer
-gaps (inserting a hub `Notice` `"N event(s) did not reach the hub"` before the
-accepted event), and assigns each accepted event its own contiguous per-session
-log `seq` (starting at `1`) and random 32-hex `stream_epoch`. The hub keeps
-bounded producer epoch cursors per session so a reconnecting node reusing an old
-epoch/seq cannot reset the stream.
+Hub protocol v4: nodes and hubs speak `HUB_PROTOCOL_VERSION = 4`, the Noise IK
+prologue `hrdr-hub-v4`, and the Ed25519 command signing domain
+`hrdr-hub-command-v4`; v3 and older nodes and hubs are incompatible. Each node
+handle uploads events with a random `producer_epoch` and a `seq` starting at
+`1`, and the hub deduplicates replayed `(producer_epoch, seq)` uploads, detects
+producer gaps (inserting a hub `Notice` `"N event(s) did not reach the hub"`
+before the accepted event), and assigns each accepted event its own contiguous
+per-session log `seq` (starting at `1`) and random 32-hex `stream_epoch`. The
+hub keeps bounded producer epoch cursors per session so a reconnecting node
+reusing an old epoch/seq cannot reset the stream.
+
+Protocol v4 adds minimal view-only child (sub-agent) sessions. Nodes send
+`HubFrame::ChildRegister(HubChildRegistration)` (`child_id`, `label`,
+`provider`, `model`, `run_state`, `done`), `HubFrame::ChildRetire { child_id }`,
+and `HubFrame::ChildSyncComplete` after a connection's first child
+retire/register sync pass (even when empty); child ids are bounded ASCII tokens
+(`1..=128` bytes, alphanumeric/`-`/`_`, never a path), labels up to `1 KiB`,
+provider/model up to `256` bytes each, and at most `32` children per parent
+(`HUB_MAX_CHILDREN_PER_SESSION`). Invalid or over-cap registrations are ignored
+with a warning, re-registering an existing child id under the same parent
+updates it idempotently, and child IDs are derived
+(`derive_child_hub_session_id`, `hc_<64 lowercase hex>`) from the node
+fingerprint, parent local session id and child id. Child records inherit the
+parent's `session_name`, `machine` and `cwd` (never exposing a child path) and
+advertise `capabilities: { live_stream: true, interrupt: false, ask: false }`
+with no command channel. Child summaries in `/api/sessions` add optional
+`parent_hub_session_id`, `child_label` and `child_done` fields (parent summaries
+omit them). Each child record has its own random `stream_epoch`, contiguous
+`seq`, replay ring (capped at `HUB_CHILD_REPLAY_CAPACITY = 200` events and
+`HUB_CHILD_REPLAY_MAX_BYTES = 1 MiB`, or the hub config if smaller) and SSE
+stream at `/api/sessions/:hub_session_id/stream`; child and parent/sibling
+transcripts and streams stay isolated.
+
+Child events use `HubEventUpload.child_id = Some(child_id)` while carrying the
+parent's `session_id`, producer epoch and sequence stream: parent and child
+uploads share the parent record's producer cursor for dedupe, gap detection and
+reconnect replay. `HubEventEnvelope.session_id` is the child id for child
+records. `HubEvent` also gains bounded `UserMessage { text }`. A parent
+heartbeat propagates `last_seen_ts` to its children. Parent takeover or
+reconnect preserves prior child records detached/offline until `register_child`
+reattaches them, keeping each child's `stream_epoch`, replay ring, `next_seq`
+and `events_tx` so a resumed SSE cursor continues without a Reset; detached
+children are protected from reclaim until the client sends `ChildSyncComplete`
+after its first child sync pass on the connection (even with no children), after
+which unattached children are cleaned up (any remaining unclaimed detached
+children are reclaimed before rejecting a new child over
+`HUB_MAX_CHILDREN_PER_SESSION` and dropped when the parent goes offline).
+Same-connection switch-away/reactivation still drops prior children, parent
+metadata updates propagate inherited `session_name`/`machine`/`cwd` to live
+children, and parent disconnect/session switch mark attached children offline;
+offline eviction removes children with their parent and counts only parent
+records. A skipped-sequence `Notice` lands in the target record's stream;
+unknown, retired or stale-connection child uploads are validated uploads that
+consume the shared parent producer sequence without storing an event or creating
+a false gap notice, while their skipped sequences still put their `Notice` on
+the parent stream. `/api/sessions` updates accordingly. HTTP command routes
+(`prompt`, `cancel`, `ask`) reject child hub ids with `403 Forbidden`
+`"child sessions are view-only"` before capability/offline checks, and parent
+routes are unchanged. Clients expose `HubClient::start_with_children` to
+atomically preload initial child sessions before the client task spawns (so
+retained children join the first sync batch before `ChildSyncComplete`; a
+post-start `HubClientHandle::register_child` is a live update), plus
+`HubClientHandle::retire_child` and `send_child_event`; registrations/retires
+are ordered around `Register` and before replayed events on every reconnect,
+cleared on session switch, child events require a currently registered child,
+and child events share the bounded outbox.
 
 Hub events are bounded and truncated client-side before enqueue and again by the
 hub: primary text fields (`text`, `args`, `chunk`, `result`, `message`,
