@@ -21,7 +21,8 @@ know-how and stated coverage gaps.
 
 ## Asserting prompt text
 
-Those tests failed because they pinned where a sentence WRAPPED
+When `prettier --write` reflowed `templates/write.md` (2026-08-02), prompt tests
+failed. Those tests failed because they pinned where a sentence WRAPPED
 (`p.contains("the\n  comment outlives …")`), which is layout, not content.
 `prompt::says` / `prompt::unwrapped` fix that properly: they collapse a soft
 wrap (a single newline plus its indent) to one space on both sides of the
@@ -90,28 +91,7 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
 
 ## Known flakes
 
-Unattributed flakes: one full-suite run saw `Messaging::start` fail with
-`WouldBlock` under the old 2 s wire retry budget (directory operations now retry
-for `DIRECTORY_DEADLINE`, introduced afterwards,
-`crates/hrdr-agent/src/messaging/mod.rs:35`, the retry at `:561-571`); one later
-full run passed, which does not prove it gone. Session-save timing failures were
-also seen and never attributed. Two further flakes, both unattributed: one
-parallel `local_ipc` run failed
-`native_cross_process_rejects_malformed_truncated_and_stalled_frames` after a 43
-s stall, and four reruns passed in ~5 s; a 2026-10-18 Windows run failed that
-test plus `native_cross_process_sequential_clients` on a `TimedOut` connect,
-while `lsp::tests::pre_warm_spawns_the_server_before_any_edit` and
-`json_rpc_error_responses_are_forwarded_not_discarded` reported "the python3
-language server is not available" — all four passed alone and in the next full
-run.
-
-**Unattributed flake:** `a_real_tool_round_keeps_the_scrolled_up_viewport`
-failed once with `Elapsed(())` and leaked tempdirs into `/tmp`; never
-attributed.
-
-The session-write label slice's default-nextest shell/watch timeout failures
-were not independently attributed, and reduced-concurrency runs passed without
-test changes.
+Unattributed flakes are open work: see the backlog (Older open items).
 
 ## CI know-how
 

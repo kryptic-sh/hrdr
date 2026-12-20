@@ -22,25 +22,9 @@ vendor-doc facts.
 
 ## Retry and stop-reason behaviour
 
-- **408/522/524 are retryable only because `classify_status` says so.**
-  `is_transient`'s text fallback has needles for the other six transient
-  statuses and none for these, so those three arms are the only thing making a
-  Cloudflare origin timeout retryable rather than fatal. A test derives the
-  unprotected set from real behaviour, so both deleting an arm and quietly
-  adding a needle fail loudly. Giving them needles is a behaviour change nobody
-  has asked for — decide, don't drift.
-
-- **`retry_after_hint`'s text scan matches exactly one phrasing.** The
-  mid-stream half of the rate-limit fix rests on it — a mid-stream error arrives
-  inside a 200, which rarely carries `Retry-After`, so the delay usually exists
-  only in the message the gateway wrote — and the scan splits on the literal
-  `retry-after:` and reads the digits after it. A provider that writes
-  `try again in 12s`, `please retry after 12 seconds` or names an absolute time
-  is not matched, and hrdr falls back to its own backoff exactly as before.
-  Widening it is a parser change with a false-positive surface (any number in
-  any error message that happens to follow a matching phrase), so it wants a
-  real provider message to justify each spelling added rather than a guess at
-  the set. Nobody has collected those messages.
+Which statuses retry (408/522/524) and which `retry_after` phrasings
+`retry_after_hint` reads are open owner questions: backlog › Provider
+divergences.
 
 - **An unrecognized Anthropic `stop_reason` still reports
   `truncated() == false`.** Deliberate: it now raises a notice naming the value

@@ -23,13 +23,12 @@ are toasts (`crates/hrdr-tui/src/app/session.rs:27-34`). There is no error store
 and no panel.
 
 Pre-existing turn errors are unrecoverable: `SessionState.transcript` is not
-serialized (`crates/hrdr-agent/src/session.rs:147-159`) and the turn error is
-pushed frontend-only, never recorded as an event. `EntryKind::Notice` is UI and
-message chrome — the startup notices (`app.rs:1018-1032`), the attachment note
-(`:2062-2081`), `/clear`'s reloaded notice and the refused-default notice
-(`crates/hrdr-tui/src/app/commands.rs:108`, `:706`, `:711`), and the
-resume-repair notices (`crates/hrdr-agent/src/session.rs:499`, `:506`) — never
-persisted.
+serialized (`#[serde(default, skip_serializing)]`) and the turn error is pushed
+frontend-only, never recorded as an event. `EntryKind::Notice` is UI and message
+chrome — the startup notices (`App::new_with_options`), the attachment note
+(`App::note_attachments`), `/clear`'s reloaded notice (`clear_all_with`) and the
+refused-default notice (`recover_refused_default`), and the resume-repair
+notices (`Session::restored`) — never persisted.
 
 ## Persistence format
 
@@ -39,11 +38,12 @@ persisted.
 
 ## Locks
 
-PID-reuse vs stale session/store locks — closed 2026-10-15 for every lock hrdr
-now writes: each records its owner's `ProcessLease`, and `is_stale_lock` reaps a
-lock whose pid now belongs to a different process. What is left: a lock written
-by an older hrdr (no lease), or one whose owner cannot be probed
-(`ProcessLiveness::Unknown`), still falls back to the pid alone;
+**From the 2026-08-04 correctness pass:** PID-reuse vs stale session/store locks
+— closed 2026-10-15 for every lock hrdr now writes: each records its owner's
+`ProcessLease`, and `is_stale_lock` reaps a lock whose pid now belongs to a
+different process. What is left: a lock written by an older hrdr (no lease), or
+one whose owner cannot be probed (`ProcessLiveness::Unknown`), still falls back
+to the pid alone.
 
 - **Making `remove_lock_file_if_owned` atomic — declined 2026-10-16.** It reads
   the lock's pid, then deletes by path, so a reap and reclaim between the two

@@ -118,6 +118,8 @@ overrides it). Residual, recorded as hardening below.
 
 ## Checked and correct as-is
 
+Do not "fix" these: each was checked and is correct as it stands.
+
 - `git_metadata_roots` (`sandbox.rs`) serves hrdr **itself** being launched
   inside a user's linked worktree, where the agent must still commit. Its
   sibling `enclosing_git_dir` does the same for an agent scoped _below_ a repo

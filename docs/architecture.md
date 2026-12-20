@@ -39,6 +39,8 @@ refactors already weighed and declined.
 
 ## Turn loop
 
+**From the 2026-08-06 correctness pass:**
+
 - `Agent::run`'s round loop (`turn_loop.rs`) — `max_steps` is no longer a hard
   per-turn cap: every delivered steer resets the round budget, so sustained
   steering (or a held key) keeps the turn alive indefinitely; the cap only binds

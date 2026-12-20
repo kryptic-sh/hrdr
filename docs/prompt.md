@@ -62,12 +62,6 @@ Decisions and observations about the system prompt hrdr assembles for the model.
   stops selecting. Neither is a defect; both are what is left of "the always-on
   prompt is too long".
 
-- **The evidence gate checks presence, not relevance.** A `verification` field
-  containing "git log shows 3 commits" satisfies a claim it does not support.
-  Weakest of the set — whether evidence _answers_ its claim is a semantic
-  judgement a string check cannot make. One observation behind it; worth leaving
-  until there is a second.
-
 ## Declined
 
 - **Capping `AGENTS.md` by token count rather than bytes — declined

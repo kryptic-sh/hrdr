@@ -766,9 +766,12 @@ only the list. Delete a line when its question is answered.
   [peer-comparison.md](peer-comparison.md#ideas-gated-on-a-trigger); and session
   search, prompt-size introspection and a truncation-cap experiment.
   _Peer-comparison follow-ups._
-- **Teeth for the test nudge.** _Agent nudges and gates._
-- **Reasoning replay keyed on the field rather than the model.** _Provider
-  divergences._
+- **The guardrail-to-model escalations** — `AGENTS.md` content scanning (wants
+  evidence of a real attempt first), teeth for the test nudge, and an evidence
+  gate that judges relevance. _Agent nudges and gates._
+- **Provider divergences** — reasoning replay keyed on the field rather than the
+  model, which statuses retry (408/522/524), and more `retry_after` phrasings
+  (wants real provider messages). _Provider divergences._
 - **Drop the `apply_cache_breakpoints` re-export from `hrdr-llm`** — a
   public-API break for a published crate. _Open questions from reviews and
   audits._
@@ -800,12 +803,10 @@ only the list. Delete a line when its question is answered.
   (_Tooling / agent capability_); a live image smoke per dialect (_Media
   attachments_).
 - **Declined by judgment 2026-10-20, yours to overrule — each tagged where it
-  lives:** a real `fork` test and unlock-failure injection for the IPC lock
-  ([messaging.md](messaging.md#declined-tests)); a second wrap-up compaction and
-  a clippy ban on `dirs::home_dir` (_Open questions from reviews and audits_);
-  and, from earlier sessions, a batch's siblings outliving a panicking tool and
-  the labelled partial reply left by a mid-stream retry (_Behaviour decisions
-  waiting on the owner_).
+  lives:** a second wrap-up compaction and a clippy ban on `dirs::home_dir`
+  (_Open questions from reviews and audits_); and, from earlier sessions, a
+  batch's siblings outliving a panicking tool and the labelled partial reply
+  left by a mid-stream retry (_Behaviour decisions waiting on the owner_).
 - **Added 2026-10-20, third pass:** the declined running token counter, macOS
   end-to-end tests for the strict Seatbelt profile and network, and CI as the
   only runner of the unix-only guard tests (_Open questions from reviews and
@@ -957,6 +958,23 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `EntryKind::Notice` doc comment (`transcript.rs`), which still lists toasts
   ("resumed session", "session saved as", "config reloaded") as examples. What a
   session persists today: [sessions.md](sessions.md#what-a-session-persists).
+- **Unattributed messaging and IPC flakes.** One full-suite run saw
+  `Messaging::start` fail with `WouldBlock` under the old 2 s wire retry budget
+  (directory operations now retry for `DIRECTORY_DEADLINE`); one later full run
+  passed, which does not prove it gone. Session-save timing failures were seen
+  and never attributed. One parallel `local_ipc` run failed
+  `native_cross_process_rejects_malformed_truncated_and_stalled_frames` after a
+  43 s stall (four reruns passed in ~5 s); a 2026-10-18 Windows run failed it
+  and `native_cross_process_sequential_clients` on a `TimedOut` connect, while
+  `lsp::tests::pre_warm_spawns_the_server_before_any_edit` and
+  `json_rpc_error_responses_are_forwarded_not_discarded` reported "the python3
+  language server is not available"; all four passed alone and in the next full
+  run. Needs attribution or a recurrence with a log.
+- **`a_real_tool_round_keeps_the_scrolled_up_viewport` failed once** with
+  `Elapsed(())` and leaked tempdirs into `/tmp`; never attributed.
+- **Default-nextest shell/watch timeouts** seen during the session-write label
+  work were not attributed; reduced-concurrency runs passed without test
+  changes.
 - **Native-pipe backpressure tests intermittently fail:**
   `backpressure_write_timeout_releases_native_handle` /
   `dropped_backpressured_write_releases_native_handle`; uncorrected.
@@ -1278,6 +1296,12 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   the tool/command surface, provider API, output storage and TUI display before
   planning it. The input/read plan is [plan 18](plan/18-images.md).
 
+- **grep still reads each file under the cap whole** (`grep.rs`, low priority).
+  Files over `MAX_READ_BYTES` are already named and skipped; the multiline walk
+  must read whole. Streaming the single-line walk needs a binary check up front
+  (`read_to_string` rejects non-UTF-8 today) and a ring buffer for `-C`; worth
+  it only if large-but-under-cap files show up in profiles.
+
 ## Behaviour decisions waiting on the owner
 
 - **Verbose-gating the session-opening banner.** The `App::new` welcome and
@@ -1411,6 +1435,20 @@ What hrdr already decided about attachments, and what the vendor docs say:
 
 ## Agent nudges and gates
 
+- **Content scanning for `AGENTS.md`.** The trust gate already answers "may this
+  checkout's files steer my agent" before anything is read
+  ([security.md](security.md#agentsmd-content-scanning)); what is unbuilt is an
+  injection heuristic that blocks a file with a `[BLOCKED: …]` placeholder,
+  which would only bite inside a directory the user vouched for. A regex scanner
+  over project docs false-positives on exactly the repos a coding agent is
+  pointed at, and a false positive silently drops conventions the user asked
+  for. **Question:** build it, or keep it deferred until there is evidence of a
+  real attempt?
+- **The evidence gate checks presence, not relevance.** A `verification` field
+  containing "git log shows 3 commits" satisfies a claim it does not support;
+  whether evidence answers its claim is a semantic judgement a string check
+  cannot make. One observation behind it. **Question:** leave it until a second
+  observation, or try a relevance check?
 - **The test nudge has no teeth.** Fired 3/3 in one session, obeyed 1/3. With
   the prompt's CI verification gate run through `shell` (`type: "verify"`) in
   place, decide whether the nudge should escalate or stay advisory.
@@ -1593,8 +1631,24 @@ What the redesign taught is in
 
 ## Provider divergences
 
-The retry and stop-reason behaviour already decided is in
+The stop-reason behaviour already decided is in
 [providers.md](providers.md#retry-and-stop-reason-behaviour).
+
+- **408/522/524 are retryable only because `classify_status` says so.**
+  `is_transient`'s text fallback has needles for the other six transient
+  statuses and none for these three, so a Cloudflare origin timeout is retryable
+  only through those `classify_status` arms; a test derives the unprotected set
+  from real behaviour, so deleting an arm or quietly adding a needle fails
+  loudly. **Question:** give the three statuses text needles too (a behaviour
+  change nobody has asked for), or keep them retryable through `classify_status`
+  alone and record that as the decision?
+- **`retry_after_hint` reads exactly one phrasing.** The mid-stream half of the
+  rate-limit fix rests on it (a mid-stream error arrives inside a 200, which
+  rarely carries `Retry-After`), and the scan matches only the literal
+  `retry-after:`; `try again in 12s`, `please retry after 12 seconds` or an
+  absolute time fall back to hrdr's own backoff. Widening it is a parser change
+  with a false-positive surface. **Question:** collect real provider messages
+  and add a spelling per message seen, or keep the one phrasing?
 
 - **Whether a reasoning replay should follow the FIELD rather than the model
   name.** The `reasoning_content` graft in `Client::body_json` was keyed on
@@ -1646,11 +1700,12 @@ covered is in [audits.md](audits.md).
   the untrusted-content envelope — they are written by the server, which you
   installed but may not control — at the cost of a longer, noisier tool block,
   or keep treating them as operator-trusted config?
-- **macOS end-to-end tests for the strict Seatbelt profile.** Only the `write`
-  profile is validated by the kernel ([sandbox.md](sandbox.md#backends)).
-  **Question:** add macOS end-to-end tests for the strict profile's read refusal
-  and a confined network call (CI-only, since no Mac is here), or keep the text
-  checks?
+- **macOS end-to-end tests for the strict Seatbelt profile.** Seatbelt profiles
+  are the macOS sandbox profiles hrdr writes itself (`seatbelt_profile` in
+  `sandbox.rs`) for `sandbox-exec`; only the `write` profile is validated by the
+  kernel ([sandbox.md](sandbox.md#backends)). **Question:** add macOS end-to-end
+  tests for the strict profile's read refusal and a confined network call
+  (CI-only, since no Mac is here), or keep the text checks?
 - **CRLF files through `replace` and `write`.** `edit` recovers a CRLF file
   (`is_crlf_dominant` in `edit.rs`), `replace` does not: a pattern containing
   `\n` never matches a CRLF file, and a `\n` in the replacement leaves mixed
@@ -1774,11 +1829,6 @@ covered is in [audits.md](audits.md).
   **Question:** accept the decline, or build the running token counter (about
   eleven message-mutation sites to keep in step, to save microseconds per
   round)?
-- **grep still reads each file under the cap whole** (`grep.rs`, low). Files
-  over `MAX_READ_BYTES` are already named and skipped; the multiline walk must
-  read whole. Streaming the single-line walk needs a binary check up front
-  (`read_to_string` rejects non-UTF-8 today) and a ring buffer for `-C`; worth
-  it only if large-but-under-cap files show up in profiles.
 - **Drop the unused `apply_cache_breakpoints` re-export from `hrdr-llm`.**
   `hrdr-llm/src/lib.rs` re-exports it, the only caller uses
   `crate::types::apply_cache_breakpoints`, and no workspace crate imports the

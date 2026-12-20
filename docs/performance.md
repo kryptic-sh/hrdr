@@ -143,14 +143,11 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
   `Agent::account_usage` (`budget.rs`): when the endpoint reports no usage,
   `estimate_tokens_in_messages(&self.messages)` is O(N) per round. Fix: keep a
   running prompt-token estimate, add only messages appended since the last call.
-  Same as the archived review's #5, still open.
-
-**Context — `budget`'s O(H) token estimate per round when the server reports no
-usage.** `Agent::account_usage` in `crates/hrdr-agent/src/budget.rs`
-(`estimate_tokens_in_messages(&self.messages, …)` per round when `acc.usage` is
-None). Cheap per pass; hoistable into a running total, but needs care across
-compaction/resume. Not worth it unless the no-usage case (self-hosted servers)
-is common.
+  Same as the archived review's #5. The same item came back from the 2026-08-06
+  pass as `budget`'s O(H) estimate: cheap per pass, hoistable into a running
+  total but needing care across compaction/resume, and not worth it unless the
+  no-usage case (self-hosted servers) is common. Whether to build the counter
+  anyway is an open owner question in the backlog.
 
 - **Dropped: compaction "overlapping suffixes".** The run claimed
   `compaction_tail_start` re-sums a growing slice per candidate turn — the
@@ -224,8 +221,10 @@ is common.
   it means giving the shared `ChatChunk` an `error` field for a gain nobody has
   measured. Revisit only with a profile showing it.
 
-#12 (`replace`'s literal path counts matches before replacing) is declined: the
-count is what bounds the output size before the replacement allocates.
+- **`replace`'s literal path counts matches before replacing — declined
+  2026-10-14** (performance review 2026-08-30, finding #12, settled in the
+  2026-09-04 pass): the count is what bounds the output size before the
+  replacement allocates.
 
 ## Attach reads on the UI thread
 

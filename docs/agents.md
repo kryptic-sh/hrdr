@@ -1,7 +1,7 @@
 # Agents
 
-How sub-agents, delegation and run retention behave, including orderings that
-look like bugs and are not.
+Sub-agent behaviour that looks like a bug and is deliberate, such as a steer and
+a cancel in one tool batch.
 
 ## Steer-then-cancel in one tool batch
 

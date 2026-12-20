@@ -12,12 +12,13 @@ property of code that still exists. Read before "simplifying" any of them.
 advisory — correctness rests on the connect-time `SsrfGuardResolver`, one
 refactor from being the only guard (`web.rs`).
 
-`atomic_write` write-path TOCTOU (`tools/mutation.rs` — admitted in the comment;
-requires a hostile process racing the agent's own edits);
+**From the 2026-08-05 security audit:** the `atomic_write` write-path TOCTOU is
+accepted (`tools/mutation.rs` — admitted in the comment; it requires a hostile
+process racing the agent's own edits).
 
-`/export` writes to any absolute path the user names (`export_conversation` —
-equivalent to the user's own shell redirection, but the transcript contains
-model output).
+**From the 2026-08-05 security audit:** `/export` writes to any absolute path
+the user names (`export_conversation` — equivalent to the user's own shell
+redirection, but the transcript contains model output).
 
 - The OpenRouter callback server reflects the attacker's own (escaped) state
   string (`parse_callback`, `oauth.rs`); its comment against echoing
@@ -112,12 +113,8 @@ directory's files may then do:
   size, and the block header states the provenance and the ceiling. What is
   still unbuilt is hermes' `_scan_context_content` — blocking a file with a
   `[BLOCKED: …]` placeholder on an injection heuristic — which would now only
-  bite inside a directory the user explicitly vouched for. Deliberately
-  deferred, and more so than before: a regex scanner over project docs
-  false-positives on exactly the repos a coding agent gets pointed at (security
-  tooling, shell-hardening guides, this file), hermes needed three scopes to
-  make it tolerable, and a false positive silently drops conventions the user
-  asked for. **Wants evidence of a real attempt first.**
+  bite inside a directory the user explicitly vouched for. Whether to build it
+  is an open owner question: backlog › Agent nudges and gates.
 
 ## Guardrails: deliberate gaps and declined widenings
 

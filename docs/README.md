@@ -26,17 +26,18 @@ below when it is added; `plan/` holds one file per phase, listed in
 
 ## Reference
 
+- [agents.md](agents.md): sub-agent behaviour that looks like a bug and is
+  deliberate.
 - [architecture.md](architecture.md): crate ownership, the terminal-only
   frontend, threading, the transcript model, no migration before 1.0, and the
   refactors and dedups already declined.
-- [agents.md](agents.md): sub-agents, delegation and run retention.
 - [audits.md](audits.md): what each dated correctness, security, tidy and
   performance review traced and cleared, and what it covered.
 - [commands.md](commands.md): slash commands, `:commands` and Agent Skills.
 - [compaction.md](compaction.md): the constraints and decisions behind context
   compaction.
-- [hub.md](hub.md): `hrdr hub` and its PWA: stack, API behaviour and known
-  limitations.
+- [hub.md](hub.md): the hub PWA's stack, the API's offline behaviour and the
+  hub's known limitations.
 - [messaging.md](messaging.md): session messaging, covering discovery, local and
   cross-machine delivery, signing and trust tiers, and the harnesses it bridges.
 - [peer-comparison.md](peer-comparison.md): hrdr against codex, hermes-agent,

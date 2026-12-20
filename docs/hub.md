@@ -1,7 +1,7 @@
 # Hub
 
-How `hrdr hub` and its PWA are built, how the API behaves, and its known
-limitations.
+How `hrdr hub`'s PWA is built, how the API behaves while a session is offline,
+and the hub's known limitations.
 
 ## PWA stack
 

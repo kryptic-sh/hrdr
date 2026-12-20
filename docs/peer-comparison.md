@@ -270,10 +270,10 @@ away. Not work; guardrails on work.
   `background: true, type: "watch"` starts a check and wakes the agent when it
   finishes. What stays declined is the resident daemon. Note the second-order
   cost hermes paid: cron sessions poisoned session-search ranking badly enough
-  to need a demotion tier. The one detail worth stealing if hrdr ever ships
-  anything scheduled is the _posture_ — cron runs get `skip_memory=True`
-  unconditionally because _"cron system prompts would corrupt user
-  representations"_, and approvals fail **closed** there.
+  to need a demotion tier. The detail worth comparing with hrdr's own `cron`
+  tool is the _posture_ — cron runs get `skip_memory=True` unconditionally
+  because _"cron system prompts would corrupt user representations"_, and
+  approvals fail **closed** there.
 
 - **Code mode / V8 tool execution.** Codex ships it and makes it mandatory on
   its newest models (`gpt-5.6-{sol,terra,luna}` declare

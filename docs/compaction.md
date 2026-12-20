@@ -104,9 +104,10 @@ steer adds a turn a second compaction could fold.
 
 ## Behaviour by design
 
-- `context_after` (`compaction.rs`) is a ~4-bytes/token local estimate, not a
-  provider reading; the post-compaction gauge drifts from the provider's real
-  `prompt_tokens` (the estimator deliberately under-counts).
+- **From the 2026-08-06 correctness pass:** `context_after` (`compaction.rs`) is
+  a ~4-bytes/token local estimate, not a provider reading; the post-compaction
+  gauge drifts from the provider's real `prompt_tokens` (the estimator
+  deliberately under-counts).
 
 - **Auto-compaction delays the reply, not the message.** When a session opens a
   turn against a near-full context, the designed auto-compaction runs before the
