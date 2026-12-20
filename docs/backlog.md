@@ -279,8 +279,9 @@ Conventions:
   - `todo_create` — `items: [{content, status?, waits_on?}]`, always a list (one
     todo is a one-item list); appends, returns the new ids and the full current
     list; cannot touch existing items.
-  - `todo_update` — exactly one todo:
-    `{id, status?, content?, evidence?, waits_on?}`; changes only that item;
+  - `todo_update` — `updates: [{id, status?, content?, evidence?, waits_on?}]`,
+    always a list (one change is a one-item list); changes only the items it
+    names and leaves the rest as they were; applied as a whole or not at all;
     refuses an unknown id, a `completed` without `evidence`, a second
     `in_progress` item and a waiting loop between todos; returns the full
     current list.
@@ -300,9 +301,9 @@ Conventions:
   for a list it does not know exists); the turn-end nudge text in `turn_loop.rs`
   ("send the full list back") is rewritten around `todo_update`; `TodoUpdated`
   events and the TUI/hub todo views keep receiving the whole list. Regression
-  tests: a `todo_update` leaves every other item as it was; a resumed session
-  mints ids above every persisted one; compacting with open todos carries them
-  into the continuation message.
+  tests: a `todo_update` leaves every item it does not name as it was; a resumed
+  session mints ids above every persisted one; compacting with open todos
+  carries them into the continuation message.
 
 - **The turn-end goal nudge ignores running background shell tasks
   (2026-12-20).** In the same session the full gate ran as background task #36
