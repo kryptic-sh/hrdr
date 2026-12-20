@@ -59,9 +59,9 @@ already reaches the model at the earliest point it can.
 ## Slice order
 
 1. **Remove the steer variant** (backlog: "Remove the steer variant from
-   queued-message handling"; ordered to land right after the tier-1 release,
-   ahead of the rest of this plan): one prompt route in hub and TUI; protocol,
-   PWA, tests and changelog.
+   queued-message handling"; runs ahead of the rest of this plan; it no longer
+   waits for a release, which is on hold): one prompt route in hub and TUI;
+   protocol, PWA, tests and changelog.
 2. **`InputQueue` in `hrdr-agent`** carrying messages only, replacing the TUI's
    message path, with the merge rule preserved. Tests: order, merge, idle start,
    delivery at round boundaries.

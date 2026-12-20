@@ -94,8 +94,9 @@ Conventions:
   `HubCommand::Steer`, the hub prompt route's `steer` flag, the PWA "Steer
   active turn" checkbox, `hub_steer`, and any prompt/steer split in the TUI
   queue path into one prompt route with clear idle-vs-running semantics, and
-  update protocol, PWA, TUI, tests, and changelog. Ordered by the owner to land
-  immediately after the next BCTP release.
+  update protocol, PWA, TUI, tests, and changelog. Ordered by the owner to
+  follow the next BCTP release; that release is on hold (2026-12-20), so this no
+  longer waits for it.
 - **Hub PWA transcript initial load/render must be bounded by size, not turn
   count.** Load and render only the newest transcript entries within a
   transcript size budget (define the exact payload/render byte budget in Slice
@@ -475,6 +476,84 @@ Conventions:
   error). Trust tiers, `peer_access` gating and wake behaviour stay where they
   are, applied by the router rather than per path. Shares its transports with
   the transport-agnostic agent seam (entry above).
+- **Seam review findings, 2026-12-20** (read-only pass over every seam; each
+  path read in the source, items 2, 4 and 6 re-checked on the tree):
+- **Four hand-written copies of `AgentEvent`, and the hub gets a different
+  order.** `transcript_log::Record::from_event`/`as_event` (session `.jsonl`),
+  `App::forward_agent_event_to_hub` (`HubEvent`), `event_json`
+  (`apps/hrdr/src/main.rs`, `hrdr run --json`) and the `apply_event` fold; field
+  names drifted (`msg`/`message`/`text`, `chunk`/`text`, `steered`/`steer`).
+  `record_event_on_entry` (`registry.rs`) holds a notice that lands
+  mid-reasoning (`reasoning_open`, `pending_notices`) so a thought is not split,
+  but only the registry log and `.jsonl` see that order — the hub gets the raw
+  order. Fix: one shared transcript-event stage that every consumer reads, then
+  one canonical serde event (`Record` = event + framing; `HubEvent` and
+  `event_json` embed it). Goes in plan 24 Slices 1–2; the fold stays separate
+  (its decline still holds).
+- **Back-compat paths that break "no migration before 1.0".** `SessionState`'s
+  hand-written `Deserialize` folding v1 sessions plus `provider_unset` and its
+  TUI handling (`adopt_state`); the embedded-transcript fallback in
+  `SessionState.transcript` / `Session::load_path_tail_first`; the legacy flat
+  layout scanned by `list_sessions` and the sub-agent sweep (`session.rs`); the
+  bespoke "old split provider/model keys" error (`legacy_error`,
+  `agents_dir.rs`); the `session_message` `agent` argument ("Legacy
+  cross-session selector", `session_tools.rs`); legacy `cancelled` goals
+  (`goal.rs`); the raw-name fallback in `auth_store`. Fix: one deletion slice
+  per item, with its migration tests.
+- **`AgentEntry` still splits the model identity.** `AgentEntry.model: String`
+  plus `provider: Option<String>` (`registry.rs`); production always fills
+  `provider`, only tests pass `None`, and the TUI rebuilds the pair with
+  `unwrap_or_default()`. `HubSessionRegistration` / `HubChildRegistration` carry
+  separate `provider`/`model` strings. Fix: `AgentEntry.model: ModelRef` and one
+  `model` string on the wire.
+- **Run state split across overlapping fields.** New in plan 21 Slice 6a-1
+  (protocol v4, unreleased): `HubChildRegistration` carries `run_state` _and_
+  `done` (mirrored as `HubSessionRecord.child_done`), with `done: true` paired
+  with `run_state: Idle` — two fields for one fact; give `HubRunState` a
+  finished state or drop `done`, before v4 is released. Also `BackgroundTask`'s
+  `done`/`cancelled`/`delivered` booleans (status derived), and
+  `PersistedBackgroundTask.kind`/`command_type` as strings hand-mirroring
+  `BackgroundKind`/`ShellCommandType`. Fix: the v4 field first (next slice),
+  then enum-typed persisted kinds.
+- **ACP tool calls carry backend shapes into the transcript.** `turn_loop` puts
+  ACP `ToolCall.title` (free prose) into `ToolStart.name` and drops `kind`, so
+  everything keyed on tool name (`tool_display`, `is_always_full_tool`, TUI
+  group summaries) misreads ACP calls; ACP `SessionUpdate::Plan` replaces the
+  whole todo list (`acp_plan_entries_to_todos`), crossing plan 25. Fix: map ACP
+  `kind` to a canonical tool category at the ACP boundary; `title` is the
+  display label only.
+- **`HubEvent::UserMessage` is dead.** Emitted only in `client.rs` tests; the
+  PWA's `switch (ev.kind)` has no case and the TUI drops `Steered`. Goes with
+  the canonical event above.
+- **Steer naming outlives the steer variant.**
+  `registry::PromptDelivery::Steered` and `PaneStatus::Running`'s "mid-turn
+  steering" doc; rename in the steer removal slice (plan 27 Slice 1).
+- **Provider-named replay fields in session JSON.** `persisted_messages` writes
+  `anthropic_thinking_blocks` and `responses_reasoning_items`; fold into one
+  tagged `provider_replay` enum, one variant per dialect (so cross-provider
+  replay stays impossible). `AgentEvent::History(Arc<Vec<ChatMessage>>)` carries
+  provider-shaped messages through the event seam only to trigger a TUI save —
+  move it to an agent→store channel. Plan 24 / plan 28.
+- **Hub transcript logic that belongs elsewhere** (the hub is only a network
+  stack, plan 24): `HubEvent` is its own transcript schema; `bound_hub_event`
+  truncates per field so hub history differs from the transcript;
+  `HubServerState::record_event` injects a made-up `HubEvent::Notice` ("N
+  event(s) did not reach the hub") beside the SSE `HubStreamControl::Gap`
+  control frame; the replay ring doubles as history (`push_event`,
+  `catch_up_from_state`, `summary`'s `event_count`); child metadata
+  (`HubChildRegistration` label/provider/model/state, `HubSessionRecord`
+  `child_label`/`child_done`/`children`, `derive_child_hub_session_id`)
+  duplicates the session store. Plan 24 Slice 5 and plan 28 Slice 5.
+- **Storage leaks for a future database backend:** `AgentRegistry` holds a
+  concrete `TranscriptWriter = Arc<Mutex<TranscriptLog>>` attached by path;
+  `BackfillSpec { path, end_offset }` / `read_transcript_prefix` /
+  `TailTranscriptLoad.prefix_end_offset` are JSONL byte offsets, read by the TUI
+  itself; `read_transcript_tail` budgets by turns where the hub needs size; file
+  layout is rebuilt in `load_path_tail_first`, `Session::fork`,
+  `resolve_transcript_path`, `inspect_transcript_retention`;
+  `PersistedSubagentRun` keys runs by `transcript_dir: PathBuf` plus stem; four
+  parallel event stores (`AgentEntry.events`, the `.jsonl`, the hub client
+  replay, the hub server ring). Plan 24 Slice 1 audit and Slice 2.
 
 ## Priority order — decided 2026-12-20
 
@@ -488,14 +567,18 @@ code is reviewed, the full gate is waiting to run, then commit and push.
 
 **Tier 1 — bugs, in this order:**
 
+0. Before anything else, a small follow-up to 6a-1: one run-state field on the
+   protocol v4 child registration (drop `done` or add a finished state), while
+   v4 is unreleased.
 1. Context-window/auto-compaction mismatch on a 1M model — slice A: drop a
    context probe answer for a model the agent has since left; slice B: the
    startup ordering invariant (no fresh session, probes or hooks before the
    auto-resume decision); slice C: re-derive a restored session's window before
    falling back to the saved one.
-2. **Cut a BCTP release** once tier-1 item 1 is on `main`, then update the local
-   install with `paru` (`hrdr-bin`, already the only install) without restarting
-   the running session or hub (the owner restarts it).
+2. **The release is on hold** (owner, 2026-12-20) — no BCTP cut until the owner
+   says so. When it is cut: update the local install with `paru` (`hrdr-bin`,
+   already the only install) without restarting the running session or hub (the
+   owner restarts it).
 3. [Plan 25](plan/25-session-ids-and-todo-tools.md): the todo list is lost when
    the model replaces it after a compaction — the `todo_list` / `todo_create` /
    `todo_update` rework with one session id space (approved 2026-12-20) plus
@@ -524,8 +607,9 @@ code is reviewed, the full gate is waiting to run, then commit and push.
 
 **Tier 2 — refactors, in this order:**
 
-1. Remove the steer variant from queued-message handling — ordered by the owner
-   to land immediately after the tier-1 release.
+1. Remove the steer variant from queued-message handling (first slice of
+   [plan 27](plan/27-input-queue.md); it was ordered to follow the release,
+   which is now on hold, so it no longer waits for one).
 2. Review every seam against today's architecture, and rank the stale ones found
    into this tier as their own small slices.
 3. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
@@ -556,6 +640,10 @@ code is reviewed, the full gate is waiting to run, then commit and push.
     uncommitted; explain the user-message timestamp prefix.
 11. Sub-agent visibility for the parent: current tool, elapsed time and last
     output in `running_tasks_hint` and the steer reply.
+12. Delete the back-compat paths that break "no migration before 1.0" (one slice
+    per path; entry under "Seam review findings").
+13. `AgentEntry.model: ModelRef` and one model string on the hub wire; ACP tool
+    calls mapped to canonical tool categories at the ACP boundary.
 
 Larger refactors that stay below these until one of them is chosen: parse shell
 commands instead of regex-matching them, and one permission evaluator in place

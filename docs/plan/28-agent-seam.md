@@ -69,6 +69,19 @@ record/replay test transport — each one more adapter.
    of hub commands go; plan 21's remaining forwarding slices (6a-2 and the
    event-kind gaps) are re-planned on this rather than built as TUI forwarding.
 
+Seam review (2026-12-20) confirmed the TUI paths to move: `CommandHost::agent()`
+returning `Arc<Mutex<Agent>>`; parallel input calls (`send_prompt`,
+`send_goal_prompt`, `start_compaction`, `queue_compaction`); `TurnMsg` carrying
+both agent events and hub commands; session saving in the TUI
+(`persist_mid_turn` on `History`, `autosave`); and the hub's route through the
+TUI (`TuiHost { from_hub, hub_error }`, `CommandHost::is_hub_origin` early
+returns in `dispatch.rs`, `route_submitted_input(.., from_hub)`,
+`remote_control_cmd_origin`, `handle_hub_command`,
+`forward_agent_event_to_hub`). Its proposed order matches the slices above, with
+session saving moving to an agent-side session owner (so headless runs save too)
+and `CommandHost` split into agent commands (through the handle) and UI
+operations (popup, input, theme, editor).
+
 ## Open decisions
 
 - Where a session host runs when no TUI is attached (inside the hub process, a
