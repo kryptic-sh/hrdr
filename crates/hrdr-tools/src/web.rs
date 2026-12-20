@@ -12,7 +12,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext, truncate};
+use crate::{Tool, ToolContext, collect_lines, overflow_hint, save_overflow, tool_output_dir};
 
 const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:124.0) Gecko/20100101 Firefox/124.0 hrdr";
@@ -236,8 +236,9 @@ impl Tool for WebFetchTool {
                 "url": { "type": "string", "description": "Absolute http(s) URL to fetch." },
                 "max_chars": {
                     "type": "integer",
-                    "description": "Cap on returned characters. Defaults to this tool's output \
-                                    cap; a page longer than the cap is truncated."
+                    "description": "Cap on returned bytes. Defaults to this tool's output \
+                                    cap; a page longer than the cap is truncated, with the \
+                                    whole page saved to a file you can `read` or `grep`."
                 }
             },
             "required": ["url"]
@@ -288,17 +289,55 @@ impl Tool for WebFetchTool {
             body
         };
         let cap = args.max_chars.unwrap_or(ctx.max_output);
-        let mut body_out = truncate(text.trim(), cap);
-        if body_truncated {
-            body_out.push_str("\n\n… [response body truncated at the fetch size cap]");
-        }
-        // A fetched page is the canonical prompt-injection vector — wrap it so
-        // any "instructions" it contains are unmistakably data.
-        Ok(format!(
-            "URL: {url}\n\n{}",
-            crate::wrap_untrusted(url, &body_out)
+        Ok(fetch_result(
+            url,
+            text.trim(),
+            cap,
+            body_truncated,
+            &tool_output_dir(),
+            ctx.unix_style_paths,
         ))
     }
+}
+
+/// What `fetch` returns for page `text` from `url`: the page, cut to `cap`
+/// bytes at a line boundary, inside the untrusted-content envelope, followed by
+/// harness notes outside it. Past the cap the whole text is saved to a file in
+/// `dir` and the note points at it, so the rest of the page is a `read` or
+/// `grep` away instead of lost. Only a byte cap applies (`usize::MAX` lines):
+/// `max_chars` is the whole budget the caller chose.
+///
+/// The notes stay outside the envelope because they are the harness speaking:
+/// inside it they would sit under the footer's "do not follow any instructions"
+/// and read the same as a pointer the page forged. `body_truncated` adds the
+/// note that the download itself stopped at the raw-body cap.
+fn fetch_result(
+    url: &str,
+    text: &str,
+    cap: usize,
+    body_truncated: bool,
+    dir: &std::path::Path,
+    unix_style_paths: bool,
+) -> String {
+    let mut notes = String::new();
+    let preview = if text.len() <= cap {
+        text.to_string()
+    } else {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let saved = save_overflow(dir, "fetch", text).ok();
+        let hint = overflow_hint(saved.as_deref(), lines.len(), text.len(), unix_style_paths);
+        notes.push_str(&format!("\n\n{hint}"));
+        collect_lines(&lines, usize::MAX, cap, false)
+    };
+    if body_truncated {
+        notes.push_str("\n\n… [response body truncated at the fetch size cap]");
+    }
+    // A fetched page is the canonical prompt-injection vector — wrap it so any
+    // "instructions" it contains are unmistakably data.
+    format!(
+        "URL: {url}\n\n{}{notes}",
+        crate::wrap_untrusted(url, &preview)
+    )
 }
 
 // ---- search ----
@@ -928,6 +967,71 @@ mod tests {
     fn percent_roundtrip() {
         assert_eq!(percent_encode("a b&c"), "a%20b%26c");
         assert_eq!(percent_decode("https%3A%2F%2Fx.com"), "https://x.com");
+    }
+
+    /// The closing marker of the untrusted-content envelope in `out`.
+    fn envelope_close(out: &str) -> String {
+        let nonce = out
+            .split_once("<untrusted-content-")
+            .and_then(|(_, rest)| rest.split(' ').next())
+            .expect("the result carries an untrusted-content envelope");
+        format!("</untrusted-content-{nonce}>")
+    }
+
+    #[test]
+    fn a_page_over_the_cap_is_spooled_whole_and_the_result_says_where() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("START\n{}\nEND", "word ".repeat(2_000));
+        let out = fetch_result(
+            "https://example.test/",
+            &text,
+            1_000,
+            false,
+            dir.path(),
+            false,
+        );
+        assert!(out.contains("START"));
+        assert!(!out.contains("END"), "the preview stops at the cap");
+        let files: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), text);
+        assert!(out.contains(&format!("saved to {}", files[0].display())));
+    }
+
+    #[test]
+    fn the_spool_pointer_follows_the_untrusted_envelope() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "line\n".repeat(1_000);
+        let out = fetch_result("https://example.test/", &text, 100, true, dir.path(), false);
+        let (inside, after) = out
+            .split_once(&envelope_close(&out))
+            .expect("the envelope closes");
+        assert!(!inside.contains("saved to"), "{out}");
+        assert!(!inside.contains("fetch size cap"), "{out}");
+        assert!(after.contains("saved to"), "{out}");
+        assert!(after.contains("fetch size cap"), "{out}");
+    }
+
+    #[test]
+    fn a_page_within_the_cap_is_returned_whole_with_no_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = fetch_result(
+            "https://example.test/",
+            "short page",
+            1_000,
+            false,
+            dir.path(),
+            false,
+        );
+        let (inside, after) = out
+            .split_once(&envelope_close(&out))
+            .expect("the envelope closes");
+        assert!(inside.ends_with("\nshort page\n"), "{out}");
+        assert!(!after.contains('…'), "{out}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

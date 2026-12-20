@@ -168,6 +168,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   184k tokens on a 1M model) for the rest of the session. A probe answer now
   names the model it was asked about and is dropped wherever the pane or the
   agent has moved to another model. (`crates/hrdr-tui`).
+- **`fetch` keeps the whole page retrievable.** A page longer than the output
+  cap (`max_chars` bytes, defaulting to the context's output cap) used to be cut
+  and the rest discarded; it is now cut in bytes at a line boundary, the full
+  page text is saved to the tool-output directory, as `shell` and `grep` already
+  do, and a note after the untrusted-content block names the file to `read` or
+  `grep` for the rest. The "response body truncated at the fetch size cap" note
+  moved outside that block too. (`crates/hrdr-tools`).
+- **`~/` paths resolve to the home directory.** A path given as `~` or starting
+  with `~/` was joined onto the working directory (`read ~/.cargo/x` read
+  `<cwd>/~/.cargo/x`, and a `write` would create a literal `./~` directory); it
+  now names the home directory, gated by the sandbox like any absolute path.
+  `~user/x` and `a/~/b` are unchanged. (`crates/hrdr-tools`).
 
 ## [0.32.0] - 2026-12-20
 

@@ -312,15 +312,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
 - **Transcript-mining findings, 2026-12-20** (a read-only pass over all of
   `session-36.jsonl` and its 64 sub-agent transcripts; each cause read in the
   source, items 1, 2 and 7 re-checked on the tree):
-- **`fetch` truncates pages at the output cap with no spooled copy.**
-  `WebFetchTool::execute` (`crates/hrdr-tools/src/web.rs`) uses plain
-  `truncate(text, cap)` with `cap` defaulting to `ctx.max_output`
-  (`DEFAULT_MAX_OUTPUT`), where `shell` uses `truncate_saved` (full output
-  spooled, path given). Main session: 20 of 33 fetches cut, 464,719 bytes
-  dropped; a plan-review sub-agent: 26 of 33 cut, 701,707 bytes; a research
-  sub-agent fell back to 38 `curl | grep | sed` shell calls. Fix: route `fetch`
-  through `truncate_saved` (and/or an `offset` argument); consider a larger
-  default for pages.
 - **Id arguments given as strings are refused, with a misleading error.**
   `agent_release`, `agent_cancel` and `agent_peer_access` read
   `args.get("id").and_then(|v| v.as_u64())` (`delegation.rs`), so `"26"` fails
@@ -366,11 +357,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   the call over one stale link. Fold into the todo rework: a link to a finished
   task is dropped with a note rather than refusing, and `todo_create` returns
   ids so later links can name them.
-- **A leading `~` in a path is not expanded.** `resolve_under`
-  (`crates/hrdr-tools/src/lib.rs`) joins any non-absolute path onto the cwd, so
-  `read ~/.cargo/...` became `<cwd>/~/.cargo/...`, and a `write` would create a
-  literal `./~` directory. One occurrence. Fix: expand a leading `~/` to the
-  home directory there.
 - **Prompt: docs-only backlog/plan edits sat uncommitted beside slice code.**
   The owner asked three times in a row why they were not pushed.
   `templates/committing_main.md` says to record requests in the backlog at once
@@ -522,10 +508,8 @@ small.
 8. Running shell-tail preview jiggles on narrow terminals when lines wrap.
 9. Sub-agent run records get a wrong or missing `finished_at`; id arguments
    given as strings are refused (shared id parser, with the session id space).
-10. `fetch` truncates pages with no spooled copy.
-11. "Changed on disk, modified by X" names the wrong command; a leading `~` in a
-    path is not expanded.
-12. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+10. "Changed on disk, modified by X" names the wrong command.
+11. Smaller defects: a multi-line ANSI string sequence leaks its continuation
     lines; the status-line timeout kills the shell it started but not what that
     shell started; models keep sending `timeout_secs` below the default (reject
     unknown argument keys).

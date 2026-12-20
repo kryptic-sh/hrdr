@@ -574,7 +574,9 @@ fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
     else {
         return Vec::new();
     };
-    let gitdir = canonicalize_nearest(&crate::resolve_under(&repo_root, target));
+    // A plain join, not `resolve_under`: the pointer resolves where git resolves
+    // it, and git never expands `~` in a `gitdir:` or `commondir` pointer.
+    let gitdir = canonicalize_nearest(&repo_root.join(target));
     if !gitdir.is_dir() {
         return Vec::new();
     }
@@ -585,7 +587,7 @@ fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
     if commondir.is_empty() {
         return Vec::new();
     }
-    let common = canonicalize_nearest(&crate::resolve_under(&gitdir, commondir));
+    let common = canonicalize_nearest(&gitdir.join(commondir));
     if !common.is_dir() {
         return Vec::new();
     }
@@ -621,7 +623,7 @@ fn enclosing_git_dir(cwd: &Path) -> Option<PathBuf> {
 
 /// Home directory, cross-platform (`$HOME`, else `%USERPROFILE%`). `None` in an
 /// environment with neither, where every home-relative default below drops out.
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())
@@ -2460,6 +2462,24 @@ mod tests {
             git_metadata_roots(&scoped.join("not_created_yet")),
             expected
         );
+    }
+
+    #[test]
+    fn a_gitdir_pointer_starting_with_a_tilde_is_not_resolved_under_home() {
+        let home = home_dir().expect("the test sandbox set $HOME");
+        let home_gitdir = home.join("x");
+        std::fs::create_dir_all(&home_gitdir).unwrap();
+        std::fs::write(home_gitdir.join("commondir"), ".\n").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ~/x\n").unwrap();
+
+        let roots = git_metadata_roots(&wt);
+        let home = canonicalize_nearest(&home);
+        assert!(!roots.iter().any(|r| r.starts_with(&home)), "{roots:?}");
+        assert!(roots.is_empty(), "{roots:?}");
     }
 
     #[test]

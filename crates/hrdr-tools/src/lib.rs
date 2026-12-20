@@ -1139,14 +1139,32 @@ pub enum ReadState {
     Fresh,
 }
 
-/// Resolve `path` against `base`: absolute paths pass through unchanged,
-/// relative ones are joined onto `base`.
+/// Resolve `path` against `base`: absolute paths pass through unchanged, a
+/// leading `~` (alone, or followed by a path separator) names the home
+/// directory, and other relative paths are joined onto `base`. `~user/x` and
+/// `a/~/b` are ordinary relative paths, and so is `~/x` when there is no home
+/// directory to expand it to.
 pub fn resolve_under(base: &std::path::Path, path: &str) -> PathBuf {
+    if let Some(home_path) = expand_home(path) {
+        return home_path;
+    }
     let p = std::path::Path::new(path);
     if p.is_absolute() {
         p.to_path_buf()
     } else {
         base.join(p)
+    }
+}
+
+/// `path` with a leading `~` or `~/` expanded to the home directory, or `None`
+/// when it does not start that way or no home directory is set.
+fn expand_home(path: &str) -> Option<PathBuf> {
+    let rest = path.strip_prefix('~')?;
+    let mut chars = rest.chars();
+    match chars.next() {
+        None => sandbox::home_dir(),
+        Some(c) if std::path::is_separator(c) => Some(sandbox::home_dir()?.join(chars.as_str())),
+        Some(_) => None,
     }
 }
 
@@ -4351,6 +4369,29 @@ TAIL-ERROR-LINE",
                 assert_eq!(out, expected);
             }
         }
+    }
+
+    #[test]
+    fn a_leading_tilde_slash_resolves_under_the_home_directory() {
+        let home = sandbox::home_dir().expect("the test environment sets a home");
+        let base = std::path::Path::new("base");
+        assert_eq!(resolve_under(base, "~/x/y"), home.join("x/y"));
+    }
+
+    #[test]
+    fn a_lone_tilde_resolves_to_the_home_directory() {
+        let home = sandbox::home_dir().expect("the test environment sets a home");
+        assert_eq!(resolve_under(std::path::Path::new("base"), "~"), home);
+    }
+
+    #[test]
+    fn a_tilde_that_is_not_a_leading_component_is_left_alone() {
+        let base = std::path::Path::new("base");
+        assert_eq!(resolve_under(base, "a/~/b"), base.join("a/~/b"));
+        assert_eq!(resolve_under(base, "~user/x"), base.join("~user/x"));
+        // A backslash is a file-name character on unix, not a separator.
+        #[cfg(unix)]
+        assert_eq!(resolve_under(base, "~\\x"), base.join("~\\x"));
     }
 
     #[test]
