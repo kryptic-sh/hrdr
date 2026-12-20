@@ -291,10 +291,10 @@ impl super::App {
     /// its own live quota report (a ChatGPT/Codex response's), then its quota
     /// pools from [`Self::focused_quota_billing`] (the idle agent's live ACP
     /// snapshot, else the cached pools for that same provider). Pools become
-    /// buckets keyed by meter id (the first pool to name an id keeps it); a
-    /// meter with no share used to report is left out, and a meter of an
-    /// unavailable pool is marked `disabled`. Never leaks another provider's
-    /// quota onto a focused sub-agent.
+    /// buckets through [`hrdr_app::quota_from_pools`], keyed by meter id (the
+    /// first pool to name an id keeps it); a meter with no share used to report
+    /// is left out, and a meter of an unavailable pool is marked `disabled`.
+    /// Never leaks another provider's quota onto a focused sub-agent.
     pub(crate) fn focused_provider_quota(
         &self,
     ) -> Option<std::collections::BTreeMap<String, hrdr_app::QuotaBucket>> {
@@ -310,12 +310,12 @@ impl super::App {
         if let Some(live) = usage
             .quota
             .as_ref()
-            .and_then(|report| quota_buckets(&report.pools))
+            .and_then(|report| hrdr_app::quota_from_pools(&report.pools, now_unix_secs()))
         {
             return Some(live);
         }
         let billing = self.focused_quota_billing()?;
-        quota_buckets(quota_pools(&billing))
+        hrdr_app::quota_from_pools(quota_pools(&billing), now_unix_secs())
     }
 
     /// Compact provider quota/balance/tier badge for the **currently focused
@@ -1232,7 +1232,7 @@ fn quota_pools(billing: &hrdr_app::ProviderBilling) -> &[hrdr_app::QuotaPool] {
 /// `None` when there is nothing to show.
 fn pools_badge(tier: Option<&str>, pools: &[hrdr_app::QuotaPool]) -> Option<String> {
     // An unavailable pool's meters are left off, as hudr leaves off the
-    // buckets they become (`quota_buckets`).
+    // buckets they become (`hrdr_app::quota_from_pools`).
     let pools: Vec<&hrdr_app::QuotaPool> = pools
         .iter()
         .filter(|p| p.state != Some(hrdr_app::QuotaPoolState::Unavailable))
@@ -1256,31 +1256,6 @@ fn pools_badge(tier: Option<&str>, pools: &[hrdr_app::QuotaPool]) -> Option<Stri
     .flatten()
     .collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
-/// The status-line `quota` buckets for `pools`: every meter with a share used,
-/// keyed by meter id (the first pool to name an id keeps it), a meter of an
-/// unavailable pool marked `disabled`. `None` when no meter reports a share.
-fn quota_buckets(
-    pools: &[hrdr_app::QuotaPool],
-) -> Option<std::collections::BTreeMap<String, hrdr_app::QuotaBucket>> {
-    let now = now_unix_secs();
-    let mut map = std::collections::BTreeMap::new();
-    for pool in pools {
-        let disabled = pool.state == Some(hrdr_app::QuotaPoolState::Unavailable);
-        for meter in &pool.meters {
-            let Some(pct) = meter.percent_used() else {
-                continue;
-            };
-            map.entry(meter.id.clone())
-                .or_insert(hrdr_app::QuotaBucket {
-                    remaining_fraction: (1.0 - pct / 100.0).clamp(0.0, 1.0),
-                    reset_in_seconds: meter.resets_at.map(|r| r.saturating_sub(now)),
-                    disabled,
-                });
-        }
-    }
-    (!map.is_empty()).then_some(map)
 }
 
 /// The worst trouble any pool reports, as the word the status bar shows: an
@@ -3003,7 +2978,8 @@ mod quota_status_tests {
             pools_badge(None, std::slice::from_ref(&unknown)).as_deref(),
             Some("quota 70%")
         );
-        let buckets = quota_buckets(std::slice::from_ref(&unknown)).expect("a bucket");
+        let buckets =
+            hrdr_app::quota_from_pools(std::slice::from_ref(&unknown), 0).expect("a bucket");
         assert!(!buckets["quota"].disabled, "unknown is not unavailable");
         let mut lines = Vec::new();
         push_quota_pools(&mut lines, std::slice::from_ref(&unknown), true, 0);
@@ -3014,7 +2990,8 @@ mod quota_status_tests {
             ..unknown.clone()
         };
         assert_eq!(pools_badge(None, std::slice::from_ref(&unavailable)), None);
-        let buckets = quota_buckets(std::slice::from_ref(&unavailable)).expect("a bucket");
+        let buckets =
+            hrdr_app::quota_from_pools(std::slice::from_ref(&unavailable), 0).expect("a bucket");
         assert!(buckets["quota"].disabled);
     }
 }

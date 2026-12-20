@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use hrdr_agent::{RateLimitBucket, RateLimits};
+use hrdr_agent::{QuotaPool, QuotaPoolState, RateLimitBucket, RateLimits};
 use serde::{Serialize, Serializer};
 
 use crate::StatusInputs;
@@ -43,7 +43,8 @@ pub struct UsageExtras {
     /// Terminal width in cells, when the frontend knows it.
     pub terminal_width: Option<u16>,
     /// The provider's own quota report, as hudr's `quota` map — `None` when no
-    /// provider reported one. Build it with [`quota_from_rate_limits`].
+    /// provider reported one. Build it with [`quota_from_rate_limits`] or
+    /// [`quota_from_pools`].
     pub quota: Option<BTreeMap<String, QuotaBucket>>,
 }
 
@@ -116,6 +117,28 @@ pub fn quota_from_rate_limits(limits: &RateLimits) -> Option<BTreeMap<String, Qu
             Some((name.to_string(), bucket))
         })
         .collect::<BTreeMap<_, _>>();
+    (!quota.is_empty()).then_some(quota)
+}
+
+/// A quota report's pools as hudr's `quota` map, at Unix time `now`: every
+/// meter with a share used, keyed by meter id (the first pool to name an id
+/// keeps it), its reset counted from `now`, and a meter of an unavailable pool
+/// marked `disabled`. `None` when no meter reports a share.
+pub fn quota_from_pools(pools: &[QuotaPool], now: u64) -> Option<BTreeMap<String, QuotaBucket>> {
+    let mut quota = BTreeMap::new();
+    for pool in pools {
+        let disabled = pool.state == Some(QuotaPoolState::Unavailable);
+        for meter in &pool.meters {
+            let Some(pct) = meter.percent_used() else {
+                continue;
+            };
+            quota.entry(meter.id.clone()).or_insert(QuotaBucket {
+                remaining_fraction: (1.0 - pct / 100.0).clamp(0.0, 1.0),
+                reset_in_seconds: meter.resets_at.map(|r| r.saturating_sub(now)),
+                disabled,
+            });
+        }
+    }
     (!quota.is_empty()).then_some(quota)
 }
 
