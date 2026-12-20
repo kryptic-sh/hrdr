@@ -508,6 +508,12 @@ small.
    shell started; models keep sending `timeout_secs` below the default (reject
    unknown argument keys).
 
+**Between tiers 1 and 2 — finish `/usage`** (owner, 2026-12-21): subscription
+usage windows for subscription-based accounts on every provider that has them,
+and usage for agents run over ACP, covering every backlog entry and plan item
+that touches the usage page. The plan is being drafted; the release waits for
+it.
+
 **Tier 2 — refactors, in this order:**
 
 1. Remove the steer variant from queued-message handling (first slice of
@@ -570,10 +576,13 @@ of four ([Peer comparison](peer-comparison.md#ideas-gated-on-a-trigger)).
 **Tier 3 — features, after tiers 1 and 2** (order inside the tier is still the
 2026-12-18 one where it set one):
 
+- **First after the release** (owner, 2026-12-21): full ACP support for every
+  ACP provider, and the planned Grok support over both ACP (`grok-acp`) and the
+  API (`xai` provider) — see the Grok (xAI) entry under Queued follow-ups.
 - Vim mode UX ([details](#vim-mode--proper-support-requested-2026-10-18)).
 - Durable session-scoped error/warning panel (`F2` + `/errors`)
   ([details](#older-open-items)).
-- Native `gemini://` API-key provider; Grok (xAI) provider and `grok-acp`.
+- Native `gemini://` API-key provider.
 - Hub remaining parity: bounded-by-size initial transcript with lazy load,
   remote slash/`!` command output, push session-list stream, reasoning stats
   without reasoning text, offline non-PWA stream behaviour, headless hub client
