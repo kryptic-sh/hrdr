@@ -10,6 +10,18 @@ benchmark harness) implemented 2026-12-20. Slice 6 is partially implemented
 6a-3 PWA UI pending; durable restored child history still required by Slice 6).
 Remaining slices planned.
 
+**Re-plan on the seams first (owner, 2026-12-20).** Once the session and
+transcript seams are refactored — the shared transcript core with
+backend-agnostic storage ([plan 24](24-transcript-core.md)) and the
+transport-agnostic agent seam ([plan 28](28-agent-seam.md)) — the hub is one
+more client of the same agent interface and transcript core, so most remaining
+parity here should come for free: durable history, backfill on connect, every
+event kind, sub-agent transcripts and remote commands follow from the seams
+rather than from per-event TUI forwarding. No new forwarding-based slice (6a-2
+TUI forwarding, the event-kind gaps in Slices 3–5) starts before those plans;
+when they land, re-plan this file's remaining slices on top of them and drop
+what they made redundant.
+
 `docs/plan/20-hub-remote.md` made `hrdr hub` deployable: collision-free
 `hub_session_id` identities, fail-closed node allowlists, hardened HTTP auth, a
 streaming PWA, protocol v3, replay/gap handling and graceful shutdown. This plan
