@@ -218,6 +218,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   detached call no longer stamps a sub-agent record that carries the same id;
   and a record adopted from an earlier process is never stamped by this one.
   (`crates/hrdr-agent`).
+- **"Changed on disk" names the right command.** A background `shell` command
+  claimed every change to a tracked file made during its lifetime, so an `edit`
+  refusal could say "modified by `gh run watch …`" for a file a foreground
+  `prettier` run had rewritten. A background command now never overwrites an
+  attribution already on record, notes only a file that is still stale, and
+  words its note as "changed while background command `…` was running".
+  Shortening a long compound command for that message also keeps the stage
+  naming the changed file (`… && prettier --write README.md`) instead of cutting
+  it off. (`crates/hrdr-tools`).
 
 ## [0.32.0] - 2026-12-20
 

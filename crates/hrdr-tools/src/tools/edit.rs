@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext};
+use crate::{ChangeCulprit, Tool, ToolContext};
 
 use super::MAX_READ_BYTES;
 use super::mutation::apply_file_change;
@@ -56,11 +56,15 @@ fn lf_to_crlf(s: &str) -> String {
     out
 }
 
-/// " — modified by `cargo fmt --all`" when we know which shell command changed
-/// the file, empty when we don't (the user's editor, a background process).
+/// " — modified by `cargo fmt --all`" when a foreground shell command changed
+/// the file, " — changed while background command `…` was running" when it only
+/// changed during one, empty when no command explains it (the user's editor).
 fn culprit_clause(ctx: &ToolContext, path: &std::path::Path) -> String {
     match ctx.change_culprit(path) {
-        Some(cmd) => format!(" — modified by `{cmd}`"),
+        Some(ChangeCulprit::Ran(cmd)) => format!(" — modified by `{cmd}`"),
+        Some(ChangeCulprit::RanDuring(cmd)) => {
+            format!(" — changed while background command `{cmd}` was running")
+        }
         None => String::new(),
     }
 }
@@ -557,6 +561,31 @@ mod tests {
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
         }
+    }
+
+    #[tokio::test]
+    async fn a_change_during_a_background_command_is_not_reported_as_made_by_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        std::fs::write(&path, "original\n").unwrap();
+        let c = ToolContext::new(dir.path());
+        c.mark_read(&path);
+        let before = c.tracked_sigs();
+        std::fs::write(&path, "changed by something else\n").unwrap();
+        c.note_background_command(&before, "gh run watch 123");
+        let err = EditTool
+            .execute(
+                json!({"path": path, "old_string": "original", "new_string": "x"}),
+                &c,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("changed while background command `gh run watch 123` was running"),
+            "{err}"
+        );
+        assert!(!err.contains("modified by"), "{err}");
     }
 
     /// The `read` path-name synonyms work here too — a call spelled `file` (or

@@ -313,14 +313,12 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   `running_tasks_hint` and the steer reply (or a read-only `agent_status`), and
   tell the prompt that a `gatr job` that may wait on a lock runs with
   `background: true`.
-- **"Changed on disk, modified by X" often names the wrong command.** The
-  background `shell` path snapshots `tracked_sigs()` at start and calls
-  `note_modifying_command` at exit, blaming itself for every change made during
-  its lifetime (`docs/backlog.md` "modified by `gh run watch …`" after a
-  prettier run; 13 similar cases in sub-agents), and `shorten_command` cuts the
-  `&& prettier --write README.md` stage that actually wrote the file. Fix: no
-  attribution from background commands (or "changed while `X` was running"), and
-  keep the stage naming the file when shortening.
+- **A foreground `shell` command is credited with a background command's write**
+  (2026-12-21). The foreground path in `ShellTool` snapshots `tracked_sigs()`
+  before and after its own run, so a file a concurrent background command wrote
+  in that window is reported "modified by" the foreground command. Fix: record
+  `ChangeCulprit::RanDuring` instead of `Ran` when any background command ran
+  during the foreground window.
 - **Stale `waits_on` links reject the whole `todo` call.** 9 rejected calls: 5
   used a list position as `waits_on_todo` (real ids were #135+), 4 pointed
   `waits_on` at a task that had already finished; `invalid_watch_links` refuses
@@ -481,8 +479,7 @@ small.
    not in durable transcript metadata.
 7. A run lingering at process exit is never stamped `finished_at`; id arguments
    given as strings are refused (shared id parser, with the session id space).
-8. "Changed on disk, modified by X" names the wrong command.
-9. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+8. Smaller defects: a multi-line ANSI string sequence leaks its continuation
    lines; the status-line timeout kills the shell it started but not what that
    shell started; models keep sending `timeout_secs` below the default (reject
    unknown argument keys).
