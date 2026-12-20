@@ -43,8 +43,25 @@ Conventions:
   `HubCommand::Steer`, the hub prompt route's `steer` flag, the PWA "Steer
   active turn" checkbox, `hub_steer`, and any prompt/steer split in the TUI
   queue path into one prompt route with clear idle-vs-running semantics, and
-  update protocol, PWA, TUI, tests, and changelog. Requested by the user as a
-  backlog entry.
+  update protocol, PWA, TUI, tests, and changelog. Ordered by the owner to land
+  immediately after the next BCTP release.
+- **Hub PWA transcript initial load/render must be bounded by size, not turn
+  count.** Load and render only the newest transcript entries within a
+  transcript size budget (define the exact payload/render byte budget in Slice
+  10; always include the newest entry even if it exceeds the budget), and
+  lazy-load older entries from durable history when the user scrolls above the
+  loaded transcript while preserving the scroll anchor. Update plan 21 Slice 10
+  and its history/scroll tests; the earlier "last N turns" idea is replaced by a
+  size budget.
+- **Hub PWA image and document attachments must ship with hrdr file-attachment
+  support.** [Plan 18](plan/18-images.md) adds pasted file paths as `@path`
+  mentions and media `read` results; when that or a broader hrdr file-attachment
+  implementation lands, plan 21 Slice 15 must ship hub/PWA image and document
+  attachments end-to-end (file picker/drag/paste, bounded authenticated upload
+  through the content-addressed store, provider modality/size gates, transcript
+  and history rendering, storage cleanup and tests), not a text-only hub. Keep
+  arbitrary hub-machine paths private; update plan 21 Slice 15 with this parity
+  requirement.
 - **Session cost is not in durable transcript metadata.** `AgentUsage.cost_usd`
   and `SessionUsage` are held in the session snapshot/statusline, but the
   durable transcript (`transcript_log::Record` and the session `.jsonl`) has no
@@ -1309,7 +1326,11 @@ live here:
   results cannot carry image/PDF attachments. Needs paste-path detection +
   mention insertion, media results from `read`, and provider-parseable
   attachment plumbing for tool results (modality/size gates, session storage,
-  provider serializers). Not implemented.
+  provider serializers). **Hub parity:** when this lands, hrdr hub must also
+  support image and document attachments end-to-end (plan 21 Slice 15) rather
+  than being text-only, with an authenticated PWA attach/upload flow, bounded
+  type/size checks, content-addressed storage, modality gates, transcript and
+  history rendering, and cleanup tests. Not implemented.
 
 - **OpenCode Go usage limits are missing from `/usage`.** Requested 2026-12-18
   from an OpenCode Go dashboard screenshot showing `Usage limits`: 5-hour window

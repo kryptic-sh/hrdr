@@ -665,6 +665,13 @@ the Slice 3 entry durability classification.
 - Load session list and transcript history from the durable API, paginate older
   history on demand, and merge with live SSE by stable entry identity/revision
   (updates replace/append in order, never duplicate).
+- Bound the initially loaded/rendered transcript by a **size budget, not a turn
+  count**: render only the newest entries that fit the transcript payload/render
+  byte budget (define the exact metric and default in this slice; always include
+  the newest entry even when it alone exceeds the budget), then lazy-load older
+  entries from durable history when the user scrolls above the loaded
+  transcript, preserving the scroll anchor. Cover budget boundaries, oversized
+  newest entries, upward-scroll lazy loading and anchor preservation in tests.
 - Persist the selected session, cursor, session list and a bounded transcript
   cache locally so a cold PWA opened offline shows what was last seen (not
   blank) and reconnects/resumes cleanly. Define cache invalidation on
@@ -681,9 +688,10 @@ the Slice 3 entry durability classification.
   unknown/offline 404/409 behaviour; service worker still serves only the static
   shell and does not cache authenticated API responses.
 
-**Done when** the PWA reads durable history, survives offline cold open and
-reconnect/restart without duplicate entries, and its offline/error behaviour is
-tested.
+**Done when** the PWA reads durable history, loads and renders only the newest
+transcript entries within its size budget with lazy upward loading of older
+history, survives offline cold open and reconnect/restart without duplicate
+entries, and its offline/error behaviour is tested.
 
 **Open decision:** PWA offline cache storage/size/clear policy (see Open
 decisions).
@@ -828,7 +836,10 @@ via the existing `pwa` CI job.
 
 Decide whether the hub/PWA supports attachments and images end-to-end (see Open
 decisions). Plan 18 (`docs/plan/18-images.md`) defines TUI attachment input; the
-remote side is not designed yet.
+remote side is not designed yet. **Owner requirement (2026-12-20): when hrdr's
+file-attachment support lands (plan 18 or a broader implementation), the hub/PWA
+must also support image and document attachments end-to-end — not remain
+text-only.**
 
 - If supported: design an authenticated upload/add flow from the PWA, bounded by
   media type and size, stored through the existing content-addressed attachment
@@ -949,12 +960,14 @@ trade-off so the owner can answer without re-deriving the research.
    misleading when provider usage is absent or would be mislabelled as thinking
    time.
 6. **Attachments and images (Slice 15).** Options: text-only hub/PWA with an
-   explicit refusal; upload images/PDFs from the PWA with bounded size/type,
-   auth, content-addressed storage and provider modality gates; or support
-   attachment references/links without upload. Decide cache/cleanup, history
-   rendering and whether files can be read from the hub machine (recommended: no
-   arbitrary filesystem reads). Trade-off: full parity vs attack surface and
-   storage/auth complexity.
+   explicit refusal; upload images and documents/PDFs from the PWA with bounded
+   size/type, auth, content-addressed storage and provider modality gates; or
+   support attachment references/links without upload. **Owner requirement
+   (2026-12-20):** text-only is not the end state — when hrdr file-attachment
+   support lands (plan 18), the hub/PWA must also support image and document
+   attachments end-to-end. Decide cache/cleanup, history rendering and whether
+   files can be read from the hub machine (recommended: no arbitrary filesystem
+   reads). Trade-off: full parity vs attack surface and storage/auth complexity.
 7. **PWA offline cache (Slice 10).** Options: IndexedDB (larger structured
    history, async, quota/eviction management) vs `localStorage` (small, simple,
    size-limited); choose max cached sessions/entries/bytes, TTL, eviction, and
