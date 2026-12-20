@@ -290,15 +290,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   ever share an id; compacting with open todos carries them into the
   continuation message.
 
-- **The turn-end goal nudge ignores running background shell tasks
-  (2026-12-20).** In the same session the full gate ran as background task #36
-  under `gatr job`, queued for hours behind another session's perf lock. The
-  todo nudge respects `waits_on`, but the goal nudge in `turn_loop.rs` is
-  skipped only by `has_running_subagent()`, so each turn that ended while #36
-  was queued drew a "turn ended with 1 pending goals" nudge (9 in the session)
-  and a filler "still blocked on #36" reply. Suppress the goal nudge while a
-  background task is running, or while an active todo `waits_on` a running task,
-  the same way the todo nudge treats waiting items. Needs a test that pins it.
 - **Models keep sending `timeout_secs` below the default (2026-12-20).**
   `session-36.jsonl` has 138 `timeout_floor_note` notes ("timeout_secs=N was
   raised to the 300s default") and 9 calls that used the made-up key
@@ -366,6 +357,11 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
 - **Minor:** the goal was re-`add`ed 17 times just to bump a "slice N/10"
   counter in its text (about 900 characters each) — a goal edit op or a cadence
   counter would avoid it.
+- **Headless `hrdr run` drops background command reports (2026-12-20).** It
+  exits with background `shell` commands still running, and their reports are
+  lost: `wait_for_main_work` (`apps/hrdr/src/headless_messaging.rs`) waits only
+  on sub-agent work (`has_active_subagent_work`). It should also wait on running
+  background rows.
 - **The agent seam is transport-agnostic (owner, 2026-12-20).** Everything a
   frontend does with an agent — commands in (prompts, slash commands, cancel,
   model switch, approvals/`ask` answers) and events out (the `AgentEvent`
@@ -494,24 +490,23 @@ small.
    the model replaces it after a compaction — the `todo_list` / `todo_create` /
    `todo_update` rework with one session id space (approved 2026-12-20) plus
    carrying todos and goals into the compaction continuation message.
-3. The turn-end goal nudge ignores running background shell tasks.
-4. Hub live defects
+3. Hub live defects
    ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
    tool calls do not render in the hub PWA; duplicate historical events after a
    hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
    missing backfill on connect is fixed by the durable store in tier 2.)
-5. Sub-agent file-change notices/diffs appear in the parent's main transcript.
-6. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
+4. Sub-agent file-change notices/diffs appear in the parent's main transcript.
+5. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
    notifying the agent on exit.
-7. Sub-agent cost is not aggregated into main session costing; session cost is
+6. Sub-agent cost is not aggregated into main session costing; session cost is
    not in durable transcript metadata.
-8. Sub-agent run records get a wrong or missing `finished_at`; id arguments
+7. Sub-agent run records get a wrong or missing `finished_at`; id arguments
    given as strings are refused (shared id parser, with the session id space).
-9. "Changed on disk, modified by X" names the wrong command.
-10. Smaller defects: a multi-line ANSI string sequence leaks its continuation
-    lines; the status-line timeout kills the shell it started but not what that
-    shell started; models keep sending `timeout_secs` below the default (reject
-    unknown argument keys).
+8. "Changed on disk, modified by X" names the wrong command.
+9. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+   lines; the status-line timeout kills the shell it started but not what that
+   shell started; models keep sending `timeout_secs` below the default (reject
+   unknown argument keys).
 
 **Tier 2 — refactors, in this order:**
 

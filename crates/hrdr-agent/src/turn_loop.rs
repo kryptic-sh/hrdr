@@ -1141,8 +1141,14 @@ impl Agent {
                 // The same backstop for standing goals: a model that ends its
                 // turn with goals still pending either keeps working toward
                 // them, pauses one it is setting aside (`goal pause <id>`), or
-                // cancels each one explicitly (achieved or abandoned).
-                if !suppress_goal_nudge && !nudged_this_turn && !self.has_running_subagent() {
+                // cancels each one explicitly (achieved or abandoned). Not
+                // while background work is running (a long gate in a
+                // background `shell`, a sub-agent): ending the turn to wait
+                // for it is the right move. An interactive session wakes on
+                // its delivery and reconsiders the goals then; a headless run
+                // does not wait for background commands.
+                if !suppress_goal_nudge && !nudged_this_turn && !self.has_running_background_work()
+                {
                     let pending = self.active_goals();
                     if !pending.is_empty() {
                         nudged_this_turn = true;

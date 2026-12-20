@@ -2506,6 +2506,131 @@ async fn agent_run_no_goal_nudge_while_a_background_subagent_is_running() {
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
 
+fn background_shell(id: u64, done: bool) -> hrdr_tools::BackgroundTask {
+    hrdr_tools::BackgroundTask {
+        id,
+        kind: hrdr_tools::BackgroundKind::Command,
+        label: "shell: gatr job -- cargo nextest run".to_string(),
+        done,
+        // A finished row's report has already been read, so the turn does not
+        // fold it in: the row is only there to be finished.
+        result: done.then(|| "[exit status: 0]".to_string()),
+        delivered: done,
+        ..Default::default()
+    }
+}
+
+/// A pending goal does not fire a turn-end nudge while a background `shell`
+/// command is still running: the model is waiting for it, and in an
+/// interactive session its delivery wakes the agent to reconsider the goal.
+#[tokio::test]
+async fn agent_run_no_goal_nudge_while_a_background_shell_command_is_running() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "Waiting on the gate."),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    *agent.goals().lock().unwrap() = vec![GoalItem {
+        content: "ship the fix".to_string(),
+        id: 1,
+        status: "pending".to_string(),
+    }];
+    agent
+        .background_tasks()
+        .lock()
+        .unwrap()
+        .push(background_shell(36, false));
+    assert!(!agent.has_running_subagent());
+    assert!(agent.has_running_background_work());
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("run the gate", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|m| m.origin == MessageOrigin::Nudge),
+        "no goal nudge while a background shell command is running"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("pending goals"))),
+        "no goal nudge Notice: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+}
+
+/// Once the background `shell` command has finished, nothing is running, so a
+/// turn that ends with a goal still pending is nudged as usual.
+#[tokio::test]
+async fn agent_run_nudges_pending_goals_once_the_background_shell_command_has_finished() {
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            text_chunk("c1", "The gate passed."),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Continuing."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    *agent.goals().lock().unwrap() = vec![GoalItem {
+        content: "ship the fix".to_string(),
+        id: 1,
+        status: "pending".to_string(),
+    }];
+    agent
+        .background_tasks()
+        .lock()
+        .unwrap()
+        .push(background_shell(36, true));
+    assert!(!agent.has_running_background_work());
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("check the gate", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    let nudges: Vec<&ChatMessage> = agent
+        .messages()
+        .iter()
+        .filter(|m| m.origin == MessageOrigin::Nudge)
+        .collect();
+    assert_eq!(nudges.len(), 1, "exactly one goal nudge: {nudges:?}");
+    assert!(
+        nudges[0]
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .contains("ship the fix"),
+        "nudge must name the pending goal: {:?}",
+        nudges[0].content
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("pending goals"))),
+        "expected pending goals Notice: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+}
+
 /// A settled, retained sub-agent still has a lingering background task handle
 /// (`bg_handle_count() > 0`), but it is no longer running — so an unfinished
 /// TODO must still trigger the turn-end nudge.

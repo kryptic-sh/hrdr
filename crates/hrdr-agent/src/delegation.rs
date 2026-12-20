@@ -4227,6 +4227,63 @@ impl Agent {
     pub fn has_running_subagent(&self) -> bool {
         self.registry.has_running_subagent()
     }
+
+    /// Whether this agent has background work still in flight that reports
+    /// back on its own: a running sub-agent ([`Self::has_running_subagent`]),
+    /// or a background `shell` command, detached tool call or sub-agent row
+    /// that has neither finished nor been cancelled. A turn that ends while it
+    /// runs is waiting, not stalling: an interactive session wakes on its
+    /// delivery (a headless run does not wait for background commands).
+    ///
+    /// Both checks are needed: [`Self::has_running_subagent`] covers a
+    /// retained sub-agent with a queued steer, whose `Task` row is already
+    /// done; the row check covers commands, detached calls and a `Task` row
+    /// still waiting for a slot.
+    pub fn has_running_background_work(&self) -> bool {
+        self.has_running_subagent()
+            || self
+                .ctx
+                .background_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|t| t.status() == hrdr_tools::BackgroundStatus::Running)
+    }
+}
+
+#[cfg(test)]
+mod background_work_tests {
+    use super::*;
+
+    /// Running background work is any row that has neither finished nor been
+    /// cancelled, whatever produced it.
+    #[tokio::test]
+    async fn running_background_work_counts_every_unfinished_uncancelled_row() {
+        let agent = Agent::new(AgentConfig::default()).unwrap();
+        let tasks = agent.background_tasks();
+        let row = |kind, done, cancelled| hrdr_tools::BackgroundTask {
+            id: 1,
+            kind,
+            done,
+            cancelled,
+            ..Default::default()
+        };
+        let cases = [
+            (hrdr_tools::BackgroundKind::Command, false, false, true),
+            (hrdr_tools::BackgroundKind::Tool, false, false, true),
+            (hrdr_tools::BackgroundKind::Task, false, false, true),
+            (hrdr_tools::BackgroundKind::Command, true, false, false),
+            (hrdr_tools::BackgroundKind::Command, false, true, false),
+        ];
+        for (kind, done, cancelled, running) in cases {
+            *tasks.lock().unwrap() = vec![row(kind, done, cancelled)];
+            assert_eq!(
+                agent.has_running_background_work(),
+                running,
+                "{kind:?} done={done} cancelled={cancelled}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

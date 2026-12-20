@@ -71,10 +71,10 @@ sequences, nonces.
     already finished is dropped with a note, not a refusal.
 - **Compaction carries the lists:** the continuation message lists the current
   todos and goals, so the model never rebuilds them from a summary.
-- **Nudges:** the turn-end todo nudge is reworded around `todo_update`; the goal
-  nudge is suppressed while a background task is running or while an active todo
-  waits on one (backlog: "The turn-end goal nudge ignores running background
-  shell tasks").
+- **Nudges:** the turn-end todo nudge is reworded around `todo_update`. The goal
+  nudge already waits while any unfinished background row runs: a background
+  shell command, detached tool call or sub-agent
+  (`Agent::has_running_background_work`).
 - `TodoUpdated` events and the TUI/hub todo views keep receiving the whole list.
 
 ## Slice order
@@ -92,9 +92,8 @@ sequences, nonces.
    templates and tool descriptions updated; nudge text reworded. Tests: an
    update leaves unnamed items unchanged; whole-or-nothing; stale link dropped
    with a note.
-4. **Compaction carries todos and goals; goal nudge waits for background
-   tasks.** Tests: compacting with open todos puts them in the continuation
-   message; no goal nudge while a background task runs.
+4. **Compaction carries todos and goals.** Test: compacting with open todos puts
+   them in the continuation message.
 
 ## Open decisions
 

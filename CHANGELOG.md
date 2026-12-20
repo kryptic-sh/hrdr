@@ -189,6 +189,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   shows its newest rows under the `⋮ (live · N earlier line(s))` marker, which
   is cut to one row. (`crates/hrdr-tui`).
 
+- **The turn-end goal nudge waits for running background work.** A turn that
+  ended with goals pending was nudged ("turn ended with N pending goals") unless
+  a sub-agent was running, so a model waiting on a background `shell` command (a
+  long gate under `gatr job`) was nudged at every turn end and answered with
+  filler. The nudge is now skipped while any background `shell` command,
+  detached tool call or sub-agent of the agent is still running. An interactive
+  session wakes on its delivery and reconsiders the goals then; a headless run
+  does not wait for background commands. (`crates/hrdr-agent`).
+
 ## [0.32.0] - 2026-12-20
 
 ### Breaking
