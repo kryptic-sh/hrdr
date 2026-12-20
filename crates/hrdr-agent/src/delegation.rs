@@ -1159,9 +1159,12 @@ fn spawn_retained_worker(
             e.retention.linger = None;
             e.retention.finished_at.get_or_insert(ended);
         });
-        // The pointer this run was recorded under: stamp the settlement time so
-        // the persisted record says when, and a retention window has a reference
-        // even after the entry above is pruned.
+        // The pointer this run was recorded under: stamp the end so the
+        // persisted record says when, and a retention window has a reference
+        // even after the entry above is pruned. A run that settled and lingered
+        // was stamped at that settle (`AgentRegistry::continue_or_finish`), which
+        // this leaves alone; this is for the runs that ended without one — an
+        // error, a panic, an entry released under the turn.
         if is_fresh {
             live_done.finish_subagent_run(id, ended);
         }
@@ -3386,9 +3389,10 @@ impl TaskReleaseTool {
                 .find(|e| e.bg_id == Some(id))
                 .map(|e| (e.key, e.label.clone()))
         });
-        // The worker is aborted below, which drops its settle-time stamp, so a
-        // released run's persisted pointer is stamped here: with the time its
-        // row finished, which is when the run settled, or now when it has none.
+        // The worker is aborted below, which drops its end-of-run stamp, so a
+        // released run's persisted pointer is stamped here, unless its settle
+        // already did: with the time its row finished, which is when the run
+        // settled, or now when it has none.
         let finished_at = row
             .and_then(|t| t.finished_at)
             .unwrap_or_else(std::time::SystemTime::now);

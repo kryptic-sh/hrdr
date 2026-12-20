@@ -7240,6 +7240,57 @@ mod tests {
         );
     }
 
+    /// A resume seeds the session's spend counters — the total and the floor
+    /// mark — before the adopted session's transcript attaches, so the first
+    /// `cost` line it writes counts on from its own total, never from the
+    /// session it replaced.
+    #[tokio::test]
+    async fn a_resumed_sessions_first_cost_line_counts_on_from_its_own_total() {
+        let _data_home = super::e2e::isolated_data_home();
+        let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+        // The session being left spent more, part of it on an unpriced model.
+        app.registry.seed_session_spend(2.0, true);
+        let state = hrdr_app::SessionState {
+            model: app.state().model.clone(),
+            usage: hrdr_agent::AgentUsage {
+                cost_usd: 0.25,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        app.adopt_state_inner(state, Some("resumed-cost".to_string()), false, false);
+
+        // One priced call, accounted the way `Agent::account_usage` does it.
+        let total = {
+            let agent = app.agent.lock().await;
+            let total = agent.session_cost() + 0.5;
+            agent.set_session_cost(total);
+            total
+        };
+        app.registry.record(
+            hrdr_agent::MAIN_KEY,
+            &hrdr_agent::AgentEvent::Usage {
+                prompt_tokens: 100,
+                completion_tokens: 10,
+                decode_ms: 0,
+                cached_prompt_tokens: None,
+                cache_creation_tokens: None,
+                reasoning_tokens: None,
+                cost_usd: Some(0.5),
+                session_cost_usd: Some(total),
+                cost_partial: false,
+                rate_limits: None,
+            },
+        );
+
+        let jsonl = hrdr_app::session_transcript_path(&app.current_cwd(), "resumed-cost");
+        assert_eq!(
+            hrdr_app::read_transcript_tail(&jsonl, 0).unwrap().cost,
+            Some(hrdr_agent::TranscriptCost::from_usd(0.75, false)),
+            "the adopted session's total plus the call, and not a floor"
+        );
+    }
+
     /// Resuming a session seeds its id counter above every id the file
     /// carries — here a dead background task's, the highest of all kinds — and
     /// the next save writes the counter back, so ids never repeat across a

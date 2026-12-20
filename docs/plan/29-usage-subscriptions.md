@@ -39,12 +39,11 @@ and the declined sources are in [usage.md](../usage.md).
 
 ## Prerequisite
 
-The tier-1 cost slice ([backlog](../backlog.md) entry "Session cost reads the
-focused pane, and a sub-agent's own cost is the session's total"): the status
-line and `/session` show the session total whatever pane is focused, and
-per-agent cost comes from a per-agent counter beside the shared one, with ACP
-turns unknown per agent. It is planned and implemented there, not here; S5 and
-S9 build on its per-agent counter.
+The session-cost display, which has shipped: the status line and `/session` show
+the session total whatever pane is focused, and per-agent cost comes from a
+per-agent counter beside the shared one (`AgentUsage::own_cost_usd` and
+`own_cost_partial`), with ACP turns unknown per agent. S5 and S9 build on that
+per-agent counter.
 
 ## Current state, in brief
 
@@ -294,8 +293,6 @@ Every usage-related backlog entry and plan item, re-verified 2026-12-21.
 | "OpenAI OAuth usage-dashboard parity" (Older open items, and its Questions-for-the-owner index line)                                    | Out of scope: how hrdr's traffic appears in OpenAI's dashboard, not usage hrdr shows; blocked on a subscription |
 | "hudr status-line leftovers": flat keys, `wrap` layout, hudr config refresh                                                             | Out of scope: status-row rendering, not usage data                                                              |
 | "hudr status-line leftovers": the timeout does not kill what the shell started                                                          | Out of scope: tier 1 "Smaller defects"                                                                          |
-| "Session cost is not in durable transcript metadata"                                                                                    | Out of scope: tier 1 "Session cost"                                                                             |
-| "Session cost reads the focused pane, and a sub-agent's own cost is the session's total"                                                | Out of scope: tier 1 "Session cost"; it is this plan's prerequisite                                             |
 | "TUI hub forwarding drops event kinds and sub-agent events" (`Usage` drops cache, reasoning, `cost_partial`, `rate_limits`)             | [Plan 21](21-hub-tui-parity.md) Slice 3 (tier 2), carrying S1's snapshot type rather than `RateLimits`          |
 | Plan 21 remote `/usage`                                                                                                                 | Plan 21 Slice 12, reusing S9's report                                                                           |
 | Plan 05's false Codex-headers claim                                                                                                     | S0 (corrected in place; the plan's deletion is tier 2 item 13)                                                  |

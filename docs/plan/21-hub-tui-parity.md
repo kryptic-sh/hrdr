@@ -390,12 +390,13 @@ will extend v4 (or a later protocol version bump if decided).
   Slice 12) is live-forwarded but not in the TUI JSONL — `Header` is
   reconstructed from session metadata, `Stats` is reconstructed from persisted
   usage/session state where available or carried as a display-only record (the
-  backlog session-cost metadata entry may be needed for full history), and other
-  display chrome is persisted only in the hub store when received live, never
-  fabricated from the JSONL backfill. Note for `Reasoning { took_ms }`: live
-  `took_ms` is a local measurement; the JSONL stores only its text, so restored
-  blocks carry no recovered duration (the existing restored fold uses a
-  placeholder) unless persisted metadata is added.
+  session JSONL carries the session's cost total as `cost` records,
+  `transcript_log::Record::Cost`), and other display chrome is persisted only in
+  the hub store when received live, never fabricated from the JSONL backfill.
+  Note for `Reasoning { took_ms }`: live `took_ms` is a local measurement; the
+  JSONL stores only its text, so restored blocks carry no recovered duration
+  (the existing restored fold uses a placeholder) unless persisted metadata is
+  added.
 - Extend `Usage`/live state with the dropped fields: `decode_ms`,
   `cached_prompt_tokens`, `cache_creation_tokens`, `reasoning_tokens`,
   `cost_partial` (plus existing prompt/completion/cost fields) and the live
@@ -456,9 +457,9 @@ displayed `EntryKind` as durable:
   `autosave_writes_the_state_and_it_loads_back_identically` remains the parity
   constraint: `Header`/`Stats`/`Notice` chrome is never claimed to round-trip
   from the JSONL. `Header` is reconstructed from session metadata, `Stats` from
-  persisted usage/session state where available (otherwise display-only; see the
-  backlog session-cost metadata entry), and other display chrome is hub-stored
-  only when received live.
+  persisted usage/session state where available (otherwise display-only; the
+  session cost total is in the JSONL's `cost` records), and other display chrome
+  is hub-stored only when received live.
 - **Stable identity:** assign stable ids to agent-fold entries when created and
   persist/derive them through the durable transcript log (extend record/entry
   metadata or use a deterministic session/turn/ordinal identity — never the
@@ -684,6 +685,12 @@ display chrome is absent just as it is after a TUI restart.
   alias/merge policy so the hub does not end up with two transcripts, an orphan
   provisional record, or lost entries; define which side is fresher and what
   happens to hub-only display chrome across the merge (Open decision 3).
+- Carry the session's cost into the hub's history: the JSONL's last `cost`
+  record (`transcript_log::Record::Cost`, the session total in micro-dollars and
+  its floor mark, `transcript_log::TranscriptCost`) is the total, so a history
+  read after a hub restart shows what the session cost, `≥ $X` when it is a
+  floor, and rebuilt `Stats` take their cost from it. Test: a hub restarted
+  after a priced session shows that session's cost from history.
 - Do not send the whole transcript as one frame; respect caps with chunked
   backfill and bounded outbox/retry. Backfill must be idempotent under repeated
   reconnects and hub restarts.

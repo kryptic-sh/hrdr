@@ -226,6 +226,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   onto the agent's record, so a main-agent call whose usage landed after the
   last frame lost its token, cache and own-cost counts. The write now starts
   from the agent's own usage, under the registry's lock. (`crates/hrdr-tui`).
+- **A resumed session's cost includes the spend after its last save.** The
+  session's cost total lived only in the session `.json`, written at a save, so
+  a process that died between saves resumed with the total of the last save and
+  lost every call since — sub-agent calls included. The session's own transcript
+  (`<id>.jsonl`) now records the total as a `cost` line (`cost_micro_usd`, and
+  `cost_partial` when the total is only a floor) each time any agent's model
+  call changes it, and a resume takes the larger of the last such line's total
+  and the snapshot's, keeping the `≥ $X` floor mark. Sessions written before
+  this carry no such line and resume from the snapshot as before
+  (`crates/hrdr-agent`).
+- **A resumed session no longer inherits the floor mark of the session it
+  replaced.** `/resume` seeded only the cost total, and only when the agent was
+  idle, leaving the shared floor mark of the session just left in place, so a
+  fully priced resumed session could show `≥ $X`. The total and floor mark are
+  now both seeded from the resumed session, before its transcript attaches
+  (`AgentRegistry::seed_session_spend`; `crates/hrdr-agent`, `crates/hrdr-tui`).
+- **A sub-agent run lingering at exit is recorded as settled.** A settled run
+  waits out its retention window for one more prompt, and its persisted record
+  was stamped `finished_at` only when that wait ended; a process that exited
+  during the wait left the record unstamped, so a resume read the run as
+  interrupted and could re-adopt it past its window. The settle now stamps the
+  record with the settle time (`AgentRegistry::continue_or_finish`), a prompt
+  that reopens the run clears it, and the window a resume counts is the one
+  counted from the settle (`crates/hrdr-agent`).
 - **Compaction keeps the todo list and goals in view.** After a compaction the
   model saw its todo list and goals only through the summary, so it could
   rebuild the list from memory and drop every open item the summary left out;

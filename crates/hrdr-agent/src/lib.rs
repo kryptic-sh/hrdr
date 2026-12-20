@@ -72,7 +72,8 @@ mod transcript;
 mod transcript_log;
 pub use transcript::*;
 pub use transcript_log::{
-    DEFAULT_TAIL_RESUME_TURNS, TailTranscriptLoad, read_transcript_prefix, read_transcript_tail,
+    DEFAULT_TAIL_RESUME_TURNS, TailTranscriptLoad, TranscriptCost, read_transcript_prefix,
+    read_transcript_tail,
 };
 mod attachment_store;
 pub use attachment_store::{

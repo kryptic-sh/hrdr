@@ -1768,10 +1768,14 @@ impl Session {
         // `with_file_name` gives the sibling regardless of `.json` vs `.json.zst`.
         // An older file that still carries an embedded transcript and has no jsonl
         // keeps the one it deserialized (the fallback branch does nothing).
+        //
+        // The jsonl also carries the session's spend (`Record::Cost`), written at
+        // every call rather than at a save, so a total the snapshot missed — a
+        // process that died between saves — comes back with the history.
         if let Some(stem) = session.state.id.as_deref() {
             let jsonl = path.with_file_name(format!("{stem}.jsonl"));
             if let Some(resolved) = crate::transcript_log::resolve_transcript_path(&jsonl) {
-                if let Some(target_turns) = tail_turns
+                let cost = if let Some(target_turns) = tail_turns
                     && resolved == jsonl
                     && let Ok(tail) =
                         crate::transcript_log::read_transcript_tail(&resolved, target_turns)
@@ -1783,8 +1787,15 @@ impl Session {
                             end_offset: tail.prefix_end_offset,
                         });
                     }
+                    tail.cost
                 } else {
-                    session.state.transcript = crate::transcript_log::read_transcript(&resolved);
+                    let (transcript, cost) =
+                        crate::transcript_log::read_transcript_with_cost(&resolved);
+                    session.state.transcript = transcript;
+                    cost
+                };
+                if let Some(cost) = cost {
+                    cost.apply_to(&mut session.state.usage);
                 }
             }
             // The rounds committed since the last full save (see

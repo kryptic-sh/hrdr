@@ -102,13 +102,23 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   the caller picks, and nothing outside `hub/` registers a child yet. The
   minimal child wire is v4 ahead of the full Slice 3 transcript-entry wire,
   which must extend v4 or bump the protocol again.
-- **Session cost is not in durable transcript metadata.** `AgentUsage.cost_usd`
-  and `SessionUsage` are held in the session snapshot/statusline, but the
-  durable transcript (`transcript_log::Record` and the session `.jsonl`) has no
-  cost metadata, and hub history cannot show what a session cost after a hub
-  restart. Persist the session cost total (including `cost_partial`/floor
-  semantics) in transcript metadata and surface it when a restarted session or
-  hub history is loaded.
+- **Switching sessions leaves background sub-agents running.**
+  `App::apply_session` refuses `/resume` only while the main agent runs
+  (`App::running`), and `App::adopt_state_inner` aborts no background task. A
+  sub-agent from the session left keeps running: its spend goes into the adopted
+  session's shared counter (`AgentRegistry` `cost_total`, which
+  `seed_session_spend` has just set to the adopted total), and its report and
+  pane outlive the switch. Read from code, not observed. Decision for the owner:
+  abort them on a switch, refuse the switch while any run, or carry them with
+  their own session (their own counter and transcript).
+- **The main session's tail-first resume never skips anything.**
+  `read_transcript_tail` counts `Record::Start` lines to find the newest turns,
+  but only `delegation.rs` writes one; the main session's jsonl has none, so
+  `prefix_end_offset` is always 0 and `Session::load_path_tail_first` folds the
+  whole file. Found by reading only. A fix needs a turn boundary the main jsonl
+  does carry (its `Steered` lines, or a `Start` per main turn); once it skips,
+  `last_cost_before` reads the skipped prefix backward for the session's cost on
+  every resume whose tail holds no `cost` line.
 - **Speech-to-text and text-to-speech built into hrdr — parked 2026-12-20.**
   Parked at the user's request pending discussion; no code or dependencies
   added. The feature must live in hrdr's core speech subsystem and the hub
@@ -216,15 +226,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
 - **Transcript-mining findings, 2026-12-20** (a read-only pass over all of
   `session-36.jsonl` and its 64 sub-agent transcripts; each cause read in the
   source, items 1, 2 and 7 re-checked on the tree):
-- **A run still lingering when its process exits is never stamped
-  `finished_at`.** A settled sub-agent waits out its retention window for one
-  more prompt, and its worker stamps the persisted record only when that wait
-  ends, or when `agent_cancel` / `agent_release` stamps it first. A process that
-  exits mid-wait leaves the record with `finished_at: None`, and
-  `restore_subagent_run` reads a missing time as "settled now", so such a run
-  can be re-adopted on resume past its retention window. Inferred from code, not
-  observed. Fix: stamp the record at the first settle (clearing it on a steered
-  continuation), or have the restore treat a missing time as expired.
 - **The parent cannot see what a running sub-agent is doing.** A coder ran
   `gatr job` in the foreground behind another session's perf lock until its 1200
   s timeout; the main agent could only guess from file mtimes and the owner had
@@ -382,9 +383,7 @@ small.
    missing backfill on connect is fixed by the durable store in tier 2.)
 2. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
    notifying the agent on exit.
-3. Session cost is not in durable transcript metadata.
-4. A run lingering at process exit is never stamped `finished_at`.
-5. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+3. Smaller defects: a multi-line ANSI string sequence leaks its continuation
    lines; the status-line timeout kills the shell it started but not what that
    shell started; models keep sending `timeout_secs` below the default (reject
    unknown argument keys).

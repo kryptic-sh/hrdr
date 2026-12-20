@@ -1247,6 +1247,14 @@ impl super::App {
             (known, saved_window)
         };
         state.usage.context_window = known.or(fallback);
+        // The resumed session's spend is seeded into the session's shared counter,
+        // so the agent counts on from there — rather than the frontend keeping a
+        // second tally and adding it to the agent's on the way to the screen. It
+        // is seeded before the adopted session's transcript attaches below: every
+        // call by any agent writes the counter's reading into that transcript,
+        // and one landing in between must not record the session we just left.
+        let (spent, partial) = (self.state().usage.cost_usd, self.state().usage.cost_partial);
+        self.registry.seed_session_spend(spent, partial);
         // Drop the outgoing session's transcript writer before pointing the dirs
         // at the incoming one: `refresh_subagent_dir` then re-attaches against the
         // adopted id (append mode — a resume continues that session's jsonl).
@@ -1259,10 +1267,7 @@ impl super::App {
         // the next draw quietly restores the ones we just replaced.
         self.publish_main_agent();
 
-        // The resumed session's spend is seeded into the agent's own counter, so it
-        // counts on from there — rather than the frontend keeping a second tally and
-        // adding it to the agent's on the way to the screen.
-        let (messages, todos, goals, crons, spent, acp_session) = {
+        let (messages, todos, goals, crons, acp_session) = {
             let s = self.state();
             let acp_session = s
                 .acp_session
@@ -1273,14 +1278,12 @@ impl super::App {
                 s.todos.clone(),
                 s.goals.clone(),
                 s.crons.clone(),
-                s.usage.cost_usd,
                 acp_session,
             )
         };
         self.with_agent(|a| {
             a.set_messages(messages);
             a.set_acp_session_binding(acp_session);
-            a.set_session_cost(spent);
         });
 
         // The conversation's IDENTITY comes back with it — provider and model

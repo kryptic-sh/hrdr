@@ -1215,14 +1215,28 @@ impl AgentRegistry {
     /// stamped. A record adopted from an earlier process ended there — or died
     /// with it — and nothing that happens to an id in this process says when.
     pub fn finish_subagent_run(&self, spawn_bg_id: u64, at: std::time::SystemTime) {
+        self.with_spawned_run(spawn_bg_id, |run| {
+            run.finished_at.get_or_insert(at);
+        });
+    }
+
+    /// Clear a run's finish time: a prompt reopened it after it settled, so it
+    /// is running again and its record must say so until the next settle
+    /// stamps it ([`Self::continue_or_finish`]). Only a run this process
+    /// spawned, as for [`Self::finish_subagent_run`].
+    fn reopen_subagent_run(&self, spawn_bg_id: u64) {
+        self.with_spawned_run(spawn_bg_id, |run| run.finished_at = None);
+    }
+
+    /// Apply `f` to the record of run `spawn_bg_id`, if this process spawned it.
+    fn with_spawned_run(&self, spawn_bg_id: u64, f: impl FnOnce(&mut crate::PersistedSubagentRun)) {
         let spawned = self.spawned_runs.lock().unwrap_or_else(|p| p.into_inner());
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(run) = runs.iter_mut().find(|r| {
             r.spawn_bg_id == spawn_bg_id
-                && r.finished_at.is_none()
                 && spawned.contains(&(r.transcript_dir.clone(), r.transcript_stem.clone()))
         }) {
-            run.finished_at = Some(at);
+            f(run);
         }
     }
 
@@ -1249,23 +1263,67 @@ impl AgentRegistry {
     /// the agent did and what it spent are recorded in one place, by the agent,
     /// with nothing required to be watching.
     pub fn record(&self, key: u64, ev: &crate::AgentEvent) {
+        let is_usage = matches!(ev, crate::AgentEvent::Usage { .. });
         // Record usage/turn/events under the registry lock; the transcript
-        // writer is cloned out so the file I/O below runs outside it.
-        let out = self.with(|v| {
+        // writers are cloned out so the file I/O below runs outside it.
+        let (out, cost) = self.with(|v| {
+            let spend = |v: &[AgentEntry]| {
+                v.iter()
+                    .find(|e| e.owns_session())
+                    .map(|e| (e.usage.cost_usd, e.usage.cost_partial))
+            };
+            // Read before the event lands: the session's own `Usage` event moves
+            // the figure itself.
+            let before = if is_usage { spend(v) } else { None };
             let out = v
                 .iter_mut()
                 .find(|e| e.key == key)
                 .and_then(|e| record_event_on_entry(e, ev));
-            if matches!(ev, crate::AgentEvent::Usage { .. })
-                && let Some(main) = v.iter_mut().find(|e| e.owns_session())
-            {
+            let mut cost = None;
+            if is_usage && let Some(main) = v.iter_mut().find(|e| e.owns_session()) {
                 self.fold_session_spend(&mut main.usage);
+                // A call by ANY agent moves the session's total, so it is written
+                // to the session's own transcript here, whichever agent called.
+                // Only a change is written: a run of unpriced calls on a local
+                // model adds nothing worth a line.
+                if before != Some((main.usage.cost_usd, main.usage.cost_partial)) {
+                    cost = main.transcript.clone();
+                }
             }
-            out
+            (out, cost)
         });
         if let Some((ts, to_write)) = out {
             flush_transcript_events(&ts, &to_write);
         }
+        if let Some(ts) = cost {
+            // The counter is read under the writer's lock, so two agents' calls
+            // landing together write their lines in counter order and the last
+            // line in the file is the total.
+            let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (usd, partial) = self.session_spend_now();
+            w.write(&crate::transcript_log::Record::Cost(
+                crate::transcript_log::TranscriptCost::from_usd(usd, partial),
+            ));
+        }
+    }
+
+    /// The session's spend counters as they read now: the total and whether
+    /// it is only a floor.
+    fn session_spend_now(&self) -> (f64, bool) {
+        (
+            *self.cost_total.lock().unwrap_or_else(|p| p.into_inner()),
+            self.cost_partial.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Seed the session's spend counters — what a resumed session already
+    /// spent, and whether that total is a floor — before the session's
+    /// transcript is attached, so the first `cost` line the resumed session
+    /// writes counts on from its own total, not the one it replaced.
+    pub fn seed_session_spend(&self, cost_usd: f64, cost_partial: bool) {
+        *self.cost_total.lock().unwrap_or_else(|p| p.into_inner()) = cost_usd;
+        self.cost_partial
+            .store(cost_partial, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The session's shared spend counters, for the session's agent to account
@@ -1286,11 +1344,11 @@ impl AgentRegistry {
     /// (`AgentUsage::record_event`): no figure until something was priced, and
     /// the partial mark latches.
     fn fold_session_spend(&self, usage: &mut crate::AgentUsage) {
-        let total = *self.cost_total.lock().unwrap_or_else(|p| p.into_inner());
+        let (total, partial) = self.session_spend_now();
         if total > 0.0 {
             usage.cost_usd = total;
         }
-        usage.cost_partial |= self.cost_partial.load(std::sync::atomic::Ordering::Relaxed);
+        usage.cost_partial |= partial;
     }
 
     /// The failed `ToolEnd` every tool call still open on agent `key` never got,
@@ -1558,15 +1616,21 @@ impl AgentRegistry {
     /// retention window exact: `send_prompt` accepts a finished agent only through
     /// the marker this stamps, and the same lock is what decides which of the two
     /// it is.
+    ///
+    /// A settle also stamps the run's persisted record
+    /// ([`Self::finish_subagent_run`]) with the same time: the run waits out its
+    /// retention window from here, and a process that exits during that wait
+    /// must still leave a record saying when it settled, or a resume would read
+    /// it as interrupted and give it a fresh window.
     pub fn continue_or_finish(&self, key: u64) -> TurnEnd {
-        self.with(|v| {
+        let (end, settled) = self.with(|v| {
             let Some(e) = v.iter_mut().find(|e| e.key == key) else {
-                return TurnEnd::Gone;
+                return (TurnEnd::Gone, None);
             };
             // Poison-free by construction: the mailbox recovers a poisoned lock.
             let has_more = !e.mailbox.is_empty();
             if has_more {
-                return TurnEnd::Continue;
+                return (TurnEnd::Continue, None);
             }
             e.running = false;
             e.turn.end();
@@ -1578,14 +1642,19 @@ impl AgentRegistry {
             // would leave it "delivered", and `AgentEntry::disposable` could prune
             // the pane whose fresh report nobody has read.
             e.delivered = false;
-            e.retention.finished_at = Some(std::time::SystemTime::now());
+            let at = std::time::SystemTime::now();
+            e.retention.finished_at = Some(at);
             let notify = Arc::clone(
                 e.retention
                     .linger
                     .get_or_insert_with(|| Arc::new(tokio::sync::Notify::new())),
             );
-            TurnEnd::Retained(notify)
-        })
+            (TurnEnd::Retained(notify), e.bg_id.map(|id| (id, at)))
+        });
+        if let Some((id, at)) = settled {
+            self.finish_subagent_run(id, at);
+        }
+        end
     }
 
     /// How much of `key`'s retention window is left, counted from the settle the
@@ -1711,21 +1780,25 @@ impl AgentRegistry {
     /// is bumped by the caller's [`RunGuard::begin_next_turn`], so this leaves the
     /// guard owning whatever it already owned until that call.
     pub fn reopen_retained(&self, key: u64) -> bool {
-        self.with(|v| {
-            let Some(e) = v.iter_mut().find(|e| e.key == key) else {
-                return false;
-            };
-            if e.retention.linger.take().is_none() {
-                return false;
-            }
+        let reopened = self.with(|v| {
+            let e = v.iter_mut().find(|e| e.key == key)?;
+            e.retention.linger.take()?;
             e.running = true;
             e.done = false;
             e.delivered = false;
             e.retention.finished_at = None;
             // The next settle arms its own window; this stretch is running.
             e.retention.armed_window = None;
-            true
-        })
+            Some(e.bg_id)
+        });
+        let Some(bg_id) = reopened else {
+            return false;
+        };
+        // The settle stamped the persisted record; the run is live again.
+        if let Some(id) = bg_id {
+            self.reopen_subagent_run(id);
+        }
+        true
     }
 
     /// A snapshot of `key`'s turn clock, for the frontend showing that agent.
@@ -3933,6 +4006,35 @@ mod tests {
         assert_eq!(main.cost_usd, 0.25, "the priced spend still counts");
     }
 
+    /// The session's spend reaches its own durable transcript whichever agent
+    /// made the call, so a session reloaded after a process that died between
+    /// saves shows what it really cost — not the total its last snapshot held.
+    #[test]
+    fn the_session_cost_survives_a_reload_from_its_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cost.json");
+        let live = AgentRegistry::new();
+        live.register(entry(MAIN_KEY));
+        live.register(entry(1));
+        live.attach_transcript(MAIN_KEY, &dir.path().join("cost.jsonl"));
+        spend(&live, MAIN_KEY, Some(0.25));
+        // The last save: it holds the spend so far.
+        crate::Session::new(crate::SessionState {
+            usage: live.usage(MAIN_KEY).unwrap(),
+            ..Default::default()
+        })
+        .save_to_path(&path, true)
+        .unwrap();
+        // After it, a sub-agent's priced call and an unpriced one; then the
+        // process dies without saving again.
+        spend(&live, 1, Some(0.5));
+        spend(&live, 1, None);
+
+        let back = crate::Session::load_path(&path, true).unwrap().state.usage;
+        assert_eq!(back.cost_usd, 0.75, "the spend after the last save is back");
+        assert!(back.cost_partial, "and so is the floor mark");
+    }
+
     /// The session's agent accounts against the registry's counter, which is
     /// what lets the registry read the live total: a resumed session's seed
     /// and a reset land on the same number the main entry is folded from.
@@ -4132,6 +4234,45 @@ mod tests {
             live.with(|v| v[0].retention.finished_at.is_some() && v[0].retention.linger.is_some()),
             "the settle time and the wait are stamped under the same lock"
         );
+    }
+
+    /// A run that settles waits out its retention window for another prompt,
+    /// and a process can exit during that wait — so the settle itself stamps the
+    /// run's persisted record, with the settle time the window counts from. A
+    /// prompt that reopens the run clears it, and the next settle stamps it
+    /// again.
+    #[test]
+    fn a_run_lingering_after_its_settle_is_stamped_finished_on_its_record() {
+        let live = AgentRegistry::new();
+        live.register(AgentEntry {
+            bg_id: Some(7),
+            ..entry(7)
+        });
+        live.record_subagent_run(crate::PersistedSubagentRun {
+            spawn_bg_id: 7,
+            transcript_dir: "/data/sessions/x/subagents/s".into(),
+            transcript_stem: "007-explore".to_string(),
+            ..Default::default()
+        });
+        let stamped = || live.subagent_runs()[0].finished_at;
+        let settled = || live.with(|v| v[0].retention.finished_at);
+
+        live.begin_turn(7);
+        assert!(matches!(live.continue_or_finish(7), TurnEnd::Retained(_)));
+        assert!(settled().is_some());
+        assert_eq!(
+            stamped(),
+            settled(),
+            "the lingering run's record says when it settled"
+        );
+
+        assert!(live.reopen_retained(7), "a prompt reopens the run");
+        assert_eq!(stamped(), None, "a running run's record has no finish time");
+
+        live.begin_turn(7);
+        assert!(matches!(live.continue_or_finish(7), TurnEnd::Retained(_)));
+        assert!(settled().is_some());
+        assert_eq!(stamped(), settled(), "the next settle stamps it again");
     }
 
     /// Every settle leaves the entry **owed** (`delivered = false`), including one

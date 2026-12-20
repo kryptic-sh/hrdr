@@ -58,8 +58,8 @@ fn is_zero(n: &u64) -> bool {
 /// One line in an agent's transcript. A complete, serializable projection of
 /// that agent's `AgentEvent` stream — tool calls keep their full args and
 /// results — plus the `Start`/`End`/`Error` framing needed for orphan
-/// detection. Serialized with a `t` discriminator so a reader can dispatch on
-/// the record kind.
+/// detection, and the session's running cost ([`Record::Cost`]). Serialized
+/// with a `t` discriminator so a reader can dispatch on the record kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Record {
@@ -130,6 +130,62 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "is_zero")]
         ts: u64,
     },
+    /// The session's estimated spend so far: the shared counter every model
+    /// call by any agent in the session adds to. Only the session's own
+    /// transcript carries it, one line each time a call changes the figure
+    /// (`AgentRegistry::record`), so the file holds the total as of the last
+    /// call that reached the disk — including calls made after the session
+    /// `.json` was last saved. Folds to no transcript entry.
+    ///
+    /// The counter is read under the transcript writer's lock, so the lines
+    /// land in counter order and the last one is the total; a reader takes the
+    /// last.
+    Cost(TranscriptCost),
+}
+
+/// Micro-dollars in a dollar: [`TranscriptCost`]'s unit.
+const MICRO_USD_PER_USD: f64 = 1_000_000.0;
+
+/// The session's spend as a transcript records it (a `Record::Cost` line).
+///
+/// Whole micro-dollars rather than an `f64`: a decimal float does not always
+/// survive a JSON round trip bit for bit, and an integer does. A micro-dollar
+/// is far below what any cost display shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TranscriptCost {
+    pub cost_micro_usd: u64,
+    /// The total is only a floor: some call was unpriced and left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_partial: bool,
+}
+
+impl TranscriptCost {
+    /// The record of a total in USD, rounded to the micro-dollar.
+    pub fn from_usd(cost_usd: f64, cost_partial: bool) -> Self {
+        Self {
+            // `as` saturates: a negative or NaN total, which no counter holds,
+            // records as zero.
+            cost_micro_usd: (cost_usd * MICRO_USD_PER_USD).round() as u64,
+            cost_partial,
+        }
+    }
+
+    /// The recorded total in USD.
+    pub fn cost_usd(self) -> f64 {
+        self.cost_micro_usd as f64 / MICRO_USD_PER_USD
+    }
+
+    /// Bring a loaded session's counters up to this figure. The transcript is
+    /// written at every call that moves the total while the snapshot is written
+    /// only at a save, so the transcript is normally ahead; but a torn final
+    /// line is skipped on read, leaving an earlier total that the snapshot may
+    /// already have passed. Within one file the total only grows (`/clear`
+    /// starts a new session), so the larger of the two is the true one, and the
+    /// floor mark is set if either says so.
+    pub fn apply_to(self, usage: &mut crate::AgentUsage) {
+        usage.cost_usd = usage.cost_usd.max(self.cost_usd());
+        usage.cost_partial |= self.cost_partial;
+    }
 }
 
 impl Record {
@@ -225,7 +281,7 @@ impl Record {
             }),
             Record::Steered { text } => Some(AgentEvent::Steered(text.clone())),
             Record::Error { msg, .. } => Some(AgentEvent::Notice(msg.clone())),
-            Record::End { .. } => None,
+            Record::End { .. } | Record::Cost(_) => None,
         }
     }
 
@@ -738,6 +794,9 @@ const REVERSE_READ_CHUNK_BYTES: usize = 64 * 1024;
 pub struct TailTranscriptLoad {
     pub entries: Vec<crate::Entry>,
     pub prefix_end_offset: u64,
+    /// The session's spend: the last `Record::Cost` in the whole file,
+    /// skipped prefix included.
+    pub cost: Option<TranscriptCost>,
 }
 
 fn is_start_record_line(line: &[u8]) -> bool {
@@ -768,68 +827,104 @@ pub fn read_transcript_tail(
 ) -> std::io::Result<TailTranscriptLoad> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
-    if file_len == 0 {
-        return Ok(TailTranscriptLoad {
-            entries: Vec::new(),
-            prefix_end_offset: 0,
-        });
-    }
-    if target_turns == 0 {
-        return Ok(TailTranscriptLoad {
-            entries: Vec::new(),
-            prefix_end_offset: file_len,
-        });
-    }
+    let (entries, prefix_end_offset, cost) = if target_turns == 0 {
+        (Vec::new(), file_len, None)
+    } else {
+        let mut found_starts = 0usize;
+        let mut tail_start_offset: Option<u64> = None;
+        visit_lines_rev(&mut file, file_len, |line_start, line| {
+            if is_start_record_line(line) {
+                found_starts += 1;
+                if found_starts >= target_turns {
+                    tail_start_offset = Some(line_start);
+                    return true;
+                }
+            }
+            false
+        })?;
+        let prefix_end_offset = tail_start_offset.unwrap_or(0);
+        file.seek(SeekFrom::Start(prefix_end_offset))?;
+        let lines = text_lines_from_reader(&mut file, crate::session::MAX_SESSION_FILE_BYTES);
+        let (entries, _, cost) = fold_lines(lines);
+        (entries, prefix_end_offset, cost)
+    };
+    // The total is the last `cost` line in the file. When the folded tail has
+    // none, it is in the skipped prefix, if anywhere: found by reading that
+    // backward to its last such line, not by folding it.
+    let cost = match cost {
+        Some(cost) => Some(cost),
+        None => last_cost_before(&mut file, prefix_end_offset)?,
+    };
+    Ok(TailTranscriptLoad {
+        entries,
+        prefix_end_offset,
+        cost,
+    })
+}
 
-    let mut pos = file_len;
+/// Visit the lines of `file[..end]` from the last to the first, each with the
+/// byte offset it starts at, until `f` returns `true`. Reads backward in
+/// [`REVERSE_READ_CHUNK_BYTES`] chunks, so a visit that stops near the end
+/// never reads the rest. A single line longer than
+/// [`crate::session::MAX_SESSION_FILE_BYTES`] ends the visit there.
+fn visit_lines_rev(
+    file: &mut File,
+    end: u64,
+    mut f: impl FnMut(u64, &[u8]) -> bool,
+) -> std::io::Result<()> {
+    let mut pos = end;
     let mut carry: Vec<u8> = Vec::new();
-    let mut found_starts = 0usize;
-    let mut tail_start_offset: Option<u64> = None;
-
-    'chunks: while pos > 0 {
+    while pos > 0 {
         let chunk_start = pos.saturating_sub(REVERSE_READ_CHUNK_BYTES as u64);
         let chunk_len = (pos - chunk_start) as usize;
         let mut buf = vec![0u8; chunk_len];
         file.seek(SeekFrom::Start(chunk_start))?;
         file.read_exact(&mut buf)?;
-        if !carry.is_empty() {
-            buf.extend_from_slice(&carry);
-            carry.clear();
-        }
+        buf.append(&mut carry);
 
         let mut line_end = buf.len();
         for i in (0..buf.len()).rev() {
             if buf[i] == b'\n' {
                 let line_start = i + 1;
-                if is_start_record_line(&buf[line_start..line_end]) {
-                    found_starts += 1;
-                    if found_starts >= target_turns {
-                        tail_start_offset = Some(chunk_start + line_start as u64);
-                        break 'chunks;
-                    }
+                if f(chunk_start + line_start as u64, &buf[line_start..line_end]) {
+                    return Ok(());
                 }
                 line_end = i;
             }
         }
 
         if chunk_start == 0 {
-            break;
+            f(0, &buf[..line_end]);
+            return Ok(());
         }
         if line_end as u64 > crate::session::MAX_SESSION_FILE_BYTES {
-            break;
+            return Ok(());
         }
         carry.extend_from_slice(&buf[..line_end]);
         pos = chunk_start;
     }
+    Ok(())
+}
 
-    let prefix_end_offset = tail_start_offset.unwrap_or(0);
-    file.seek(SeekFrom::Start(prefix_end_offset))?;
-    let lines = text_lines_from_reader(file, crate::session::MAX_SESSION_FILE_BYTES);
-    let (entries, _) = fold_lines(lines);
-    Ok(TailTranscriptLoad {
-        entries,
-        prefix_end_offset,
-    })
+/// The last [`Record::Cost`] in `file[..end]`, read backward.
+///
+/// Costs one backward read of the prefix up to its last cost line — linear in
+/// the prefix when it holds none — and runs once per tail-first resume.
+fn last_cost_before(file: &mut File, end: u64) -> std::io::Result<Option<TranscriptCost>> {
+    let mut cost = None;
+    visit_lines_rev(file, end, |_, line| {
+        // Cheap pre-filter before the parse: a cost line's tag is `"cost"`,
+        // which a JSON string holding that word would have escaped.
+        if !line.windows(6).any(|w| w == b"\"cost\"") {
+            return false;
+        }
+        if let Ok(Record::Cost(c)) = serde_json::from_slice::<Record>(line) {
+            cost = Some(c);
+            return true;
+        }
+        false
+    })?;
+    Ok(cost)
 }
 
 /// Read and fold only the byte prefix `0..end_offset` of an uncompressed
@@ -854,9 +949,25 @@ pub fn read_transcript(path: &Path) -> Vec<crate::Entry> {
     fold_transcript(path).0
 }
 
-fn fold_lines(lines: impl Iterator<Item = String>) -> (Vec<crate::Entry>, usize) {
+/// [`read_transcript`] plus the session's spend as the file recorded it
+/// ([`TranscriptCost`]) — what a session resume reads, so a total the snapshot
+/// missed comes back with the history.
+pub(crate) fn read_transcript_with_cost(
+    path: &Path,
+) -> (Vec<crate::Entry>, Option<TranscriptCost>) {
+    let Some(lines) = text_lines(path) else {
+        return (Vec::new(), None);
+    };
+    let (entries, _, cost) = fold_lines(lines);
+    (entries, cost)
+}
+
+fn fold_lines(
+    lines: impl Iterator<Item = String>,
+) -> (Vec<crate::Entry>, usize, Option<TranscriptCost>) {
     let mut entries = Vec::new();
     let mut skipped = 0usize;
+    let mut cost = None;
     for line in lines {
         if line.trim().is_empty() {
             continue;
@@ -865,12 +976,16 @@ fn fold_lines(lines: impl Iterator<Item = String>) -> (Vec<crate::Entry>, usize)
             skipped += 1;
             continue;
         };
+        if let Record::Cost(c) = rec {
+            cost = Some(c);
+            continue;
+        }
         // Each record folds through the shared event reducer.
         if let Some(ev) = rec.as_event() {
             crate::apply_event(&mut entries, &ev);
         }
     }
-    (entries, skipped)
+    (entries, skipped, cost)
 }
 
 /// [`read_transcript`] plus how many non-empty lines had to be skipped because
@@ -882,7 +997,8 @@ fn fold_transcript(path: &Path) -> (Vec<crate::Entry>, usize) {
     let Some(lines) = text_lines(path) else {
         return (Vec::new(), 0);
     };
-    fold_lines(lines)
+    let (entries, skipped, _) = fold_lines(lines);
+    (entries, skipped)
 }
 
 #[cfg(feature = "fuzzing")]
@@ -1179,6 +1295,101 @@ mod tests {
         let mut ok = Vec::new();
         assert_eq!(append_all(&mut ok, b"abc\n"), Ok(()));
         assert_eq!(ok, b"abc\n");
+    }
+
+    /// A cost line is metadata, not transcript: it folds to no entry and does
+    /// not split the text around it. The reader takes the last line, floor
+    /// mark and all: the lines land in counter order, so the last is the total.
+    #[test]
+    fn a_transcript_cost_is_the_last_cost_line_and_folds_to_no_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        t.write(&Record::Text {
+            chunk: "one ".into(),
+        });
+        t.write(&Record::Cost(TranscriptCost::from_usd(0.5, false)));
+        t.write(&Record::Text {
+            chunk: "reply".into(),
+        });
+        t.write(&Record::Cost(TranscriptCost::from_usd(0.75, true)));
+        drop(t);
+
+        let (entries, cost) = read_transcript_with_cost(&path);
+        assert!(
+            matches!(&entries[..], [e] if matches!(&e.kind, crate::EntryKind::Assistant(s) if s == "one reply")),
+            "{entries:?}"
+        );
+        assert_eq!(cost, Some(TranscriptCost::from_usd(0.75, true)));
+        assert_eq!(cost.unwrap().cost_usd(), 0.75);
+        assert_eq!(read_transcript_tail(&path, 8).unwrap().cost, cost);
+    }
+
+    /// A torn final line is skipped on read, so the last intact cost line can
+    /// be behind a snapshot saved after it: the loaded total is the larger of
+    /// the two, and the floor mark is set if either says so.
+    #[test]
+    fn a_torn_last_cost_line_never_lowers_the_snapshots_total() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("torn.json");
+        crate::Session::new(crate::SessionState {
+            usage: crate::AgentUsage {
+                cost_usd: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .save_to_path(&path, true)
+        .unwrap();
+        let jsonl = dir.path().join("torn.jsonl");
+        let mut t = TranscriptLog::append(&jsonl).unwrap();
+        t.write(&Record::Cost(TranscriptCost::from_usd(0.5, true)));
+        drop(t);
+        // The line that would have said 1.25: cut off mid-write.
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&jsonl)
+                .unwrap();
+            f.write_all(b"{\"t\":\"cost\",\"cost_micro_us").unwrap();
+        }
+
+        let usage = crate::Session::load_path(&path, true).unwrap().state.usage;
+        assert_eq!(usage.cost_usd, 1.0, "the snapshot's total stands");
+        assert!(usage.cost_partial, "the line's floor mark still counts");
+    }
+
+    /// A tail-first read folds only the newest turns, but the session's total
+    /// is the file's last `cost` line wherever it is — here only in the
+    /// skipped prefix, behind a tail that holds none.
+    #[test]
+    fn a_tail_read_finds_the_last_cost_line_in_the_skipped_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("000-x.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let start = |prompt: &str| Record::Start {
+            model: "m".into(),
+            label: "x".into(),
+            prompt: prompt.into(),
+            ts: 1,
+        };
+        t.write(&start("first"));
+        t.write(&Record::Cost(TranscriptCost::from_usd(0.25, false)));
+        t.write(&Record::Cost(TranscriptCost::from_usd(1.5, true)));
+        t.write(&start("second"));
+        t.write(&Record::Text {
+            chunk: "tail".into(),
+        });
+        drop(t);
+
+        let tail = read_transcript_tail(&path, 1).unwrap();
+        assert!(tail.prefix_end_offset > 0, "the first turn was skipped");
+        assert_eq!(tail.cost, Some(TranscriptCost::from_usd(1.5, true)));
+        assert_eq!(
+            read_transcript_tail(&path, 0).unwrap().cost,
+            tail.cost,
+            "a read that folds nothing still finds it"
+        );
     }
 
     /// **The bug.** A full disk left 21 bytes of a `Reasoning` record on disk with

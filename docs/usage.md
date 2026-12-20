@@ -193,9 +193,7 @@ Command Code bills credits in its Studio console and exposes no usage route, so
   charges one shared counter, held on `AgentRegistry`
   (`AgentRegistry::session_spend`) and handed to each sub-agent as its
   `cost_total` (`delegation.rs`), so `max_cost` already counts sub-agent spend.
-  What is left is open work in the backlog entry "Session cost reads the focused
-  pane, and a sub-agent's own cost is the session's total"
-  ([backlog](backlog.md)).
+  The per-agent counter is `AgentUsage::own_cost_usd` and `own_cost_partial`.
 
 ## Considered and declined
 

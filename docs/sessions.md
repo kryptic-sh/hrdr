@@ -95,6 +95,38 @@ before they existed resumes with every agent's own cost at zero and counts on
 from there, while the session's `cost_usd` carries forward. A session saved
 since carries them forward like the token counts.
 
+**The session's cost total is in its transcript as well as its snapshot.** The
+`.json` holds `usage` as of its last save; the session's own `<id>.jsonl` gets a
+`cost` line (`transcript_log::Record::Cost`, holding a `TranscriptCost`: whole
+`cost_micro_usd`, an integer so it survives a JSON round trip exactly, and
+`cost_partial` when the total is a floor) each time a model call by any agent in
+the session changes the total (`AgentRegistry::record`). The line holds the
+shared counter as read under the transcript writer's lock, so lines land in
+counter order and the last one is the total. A resume (`Session::load_path`)
+raises the snapshot's total to the last line's and sets the floor mark if either
+has it (`TranscriptCost::apply_to`), so a process that died between saves
+resumes with the spend it made since, and a torn final line — skipped on read —
+cannot lower a total the snapshot already holds; a tail-first load reads the
+skipped prefix backward for that line when the folded tail has none. Sub-agent
+transcripts carry no `cost` line; a run's figures are in its own snapshot.
+
+**A resume seeds the session's spend before attaching its transcript.**
+`App::adopt_state_inner` sets the shared counter and floor mark
+(`AgentRegistry::seed_session_spend`) to the adopted session's figures before
+the adopted `.jsonl` attaches, so no `cost` line in the adopted transcript can
+carry the left session's total or floor mark. A background sub-agent still
+running from the session left does charge the adopted one, through the shared
+counter: that is open work, the backlog entry "Switching sessions leaves
+background sub-agents running".
+
+**A settled sub-agent run is stamped when it settles.**
+`AgentRegistry::continue_or_finish` stamps the run's persisted
+`PersistedSubagentRun::finished_at` with the settle time as the run starts its
+retention wait, and `reopen_retained` clears it when a prompt reopens the run. A
+process that exits during the wait leaves a record that says when the run
+settled, so a resume counts the window from then; a record with no time is a run
+that was still working, which a resume treats as settled at the resume.
+
 ## Naming
 
 - **The initial session name is not model-generated.** It is the working
