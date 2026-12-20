@@ -2035,6 +2035,7 @@ async fn thinking_and_verbose_toggles_are_independent() {
 
 #[tokio::test]
 async fn statusbar_slash_command_updates_state() {
+    let _data_home = isolated_data_home();
     // /statusbar is a local slash command — no model turn consumed.
     let mut h = Harness::new(vec![]).await;
     assert!(
@@ -13129,6 +13130,7 @@ async fn path_style_reload_rebuilds_warm_tool_headers_without_changing_payloads(
 /// persist in cached rows.
 #[tokio::test]
 async fn a_theme_switch_invalidates_transcript_cache() {
+    let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     h.app.push_entry(Entry::user("hello"));
     h.app.push_entry(Entry::assistant("hi there"));
@@ -14441,6 +14443,7 @@ async fn argument_completion_offers_values_and_tab_fills_the_argument() {
 /// the first Enter fills the box (and suppresses the popup), the second sends it.
 #[tokio::test]
 async fn enter_accepts_a_partial_completion_then_a_second_enter_submits() {
+    let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     // A partial slash command: the popup completes to /statusbar.
     h.type_str("/statusba");

@@ -563,6 +563,7 @@ async fn a_config_reload_applies_the_hudr_table() {
 /// effect.
 #[tokio::test]
 async fn a_config_reload_from_disk_preserves_cli_ui_and_statusline_overrides() {
+    let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     let overrides = hrdr_app::UiLaunchOverrides {
         bell: Some(false),
