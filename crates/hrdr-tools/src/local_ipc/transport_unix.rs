@@ -110,7 +110,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_existing_endpoint_and_preserves_replacement_socket() {
-        let root = super::super::tests::test_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let directory = UserDirectory::open_in(root.path()).unwrap();
         let endpoint = EndpointId::fresh();
         let listener = Listener::bind(
@@ -142,7 +142,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_endpoint_symlink_even_to_same_process() {
-        let root = super::super::tests::test_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let directory = UserDirectory::open_in(root.path()).unwrap();
         let endpoint = EndpointId::fresh();
         let _listener = Listener::bind(
@@ -165,7 +165,7 @@ mod tests {
 
     #[tokio::test]
     async fn drop_leaves_dead_endpoint_without_unlinking() {
-        let root = super::super::tests::test_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let directory = UserDirectory::open_in(root.path()).unwrap();
         let endpoint = EndpointId::fresh();
         let listener = Listener::bind(
@@ -194,7 +194,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_replaced_directory_for_bind_connect_accept_and_cleanup() {
-        let root = super::super::tests::test_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let directory = UserDirectory::open_in(root.path()).unwrap();
         let endpoint = EndpointId::fresh();
         let mut listener = Listener::bind(
@@ -235,7 +235,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_directory_symlink_replacement() {
-        let root = super::super::tests::test_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let directory = UserDirectory::open_in(root.path()).unwrap();
         let moved = root.path().join("moved");
         std::fs::rename(&directory.path, &moved).unwrap();

@@ -2106,14 +2106,6 @@ mod tests {
     use crate::seam::Origin;
     use hrdr_tools::local_ipc::UserDirectory;
 
-    fn temp_root() -> tempfile::TempDir {
-        #[cfg(unix)]
-        let root = tempfile::tempdir_in("/tmp");
-        #[cfg(windows)]
-        let root = tempfile::tempdir();
-        root.unwrap()
-    }
-
     #[tokio::test]
     async fn noise_ik_delivers_signed_envelope_including_full_64_kib_payload() {
         let server_key = Arc::new(InstallKey::generate());
@@ -2484,7 +2476,7 @@ mod tests {
 
     #[tokio::test]
     async fn loopback_token_handshake_authenticates_tcp_and_never_appears_in_session_descriptor() {
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let install_key = Arc::new(InstallKey::generate());
         let receiver_mailbox = Mailbox::new();
         let sender_mailbox = Mailbox::new();
@@ -2794,7 +2786,7 @@ mod tests {
 
     #[tokio::test]
     async fn noise_ik_delivers_multi_chunk_binary_attachments_with_integrity_and_dedupe() {
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let storage = root.path().join("net-attachments");
         let server_key = Arc::new(InstallKey::generate());
         let client_key = Arc::new(InstallKey::generate());
@@ -2926,7 +2918,7 @@ mod tests {
     #[tokio::test]
     async fn opportunistic_leader_fans_out_probes_messages_attachments_and_hands_over_on_shutdown()
     {
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let dir_a = UserDirectory::open_in(root.path()).unwrap();
         let dir_b = UserDirectory::open_in(root.path()).unwrap();
 
@@ -3129,7 +3121,7 @@ mod tests {
 
     #[test]
     fn forwarded_transfer_map_enforces_capacity_ttl_and_sender_install_key_isolation() {
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let dir = UserDirectory::open_in(root.path()).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -3204,7 +3196,7 @@ mod tests {
 
     #[tokio::test]
     async fn leader_self_delivery_tracks_messaging_refresh_and_session_rotation() {
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let dir1 = UserDirectory::open_in(root.path()).unwrap();
         let dir2 = UserDirectory::open_in(root.path()).unwrap();
         let key_path = root.path().join("install.key");
@@ -3309,7 +3301,7 @@ mod tests {
 
     #[tokio::test]
     async fn network_leader_returns_non_addr_in_use_bind_errors_immediately() {
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let dir = UserDirectory::open_in(root.path()).unwrap();
         let local_key = InstallKey::generate();
         let msg = Arc::new(

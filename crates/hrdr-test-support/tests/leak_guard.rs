@@ -38,6 +38,12 @@ fn no_test_in_the_workspace_writes_real_user_state() {
     let sentinel = std::env::temp_dir().join(format!("hrdr-leak-sentinel-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&sentinel);
     std::fs::create_dir_all(&sentinel).expect("a sentinel dir is creatable");
+    // The child's own temp dir. The machine-wide one is shared with every other suite
+    // running at the same time (another worktree's gate, another session's tests), whose
+    // live `tempfile` dirs would read as this suite's leaks.
+    let child_tmp = std::env::temp_dir().join(format!("hrdr-leak-tmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&child_tmp);
+    std::fs::create_dir_all(&child_tmp).expect("a private temp dir is creatable");
 
     let mut cmd = Command::new(env!("CARGO"));
     cmd.current_dir(&root)
@@ -45,8 +51,9 @@ fn no_test_in_the_workspace_writes_real_user_state() {
         // The child IS the suite. It must not arm the guard again.
         .env_remove(GATE)
         // Every root a test could resolve user state through, aimed at the sentinel. A
-        // test binary's ctor overrides all of these with its own /tmp sandbox — which is
-        // the point: what reaches the sentinel is what the ctor did not cover.
+        // test binary's ctor overrides all of these with its own sandbox in the temp
+        // dir — which is the point: what reaches the sentinel is what the ctor did not
+        // cover.
         .env("HOME", &sentinel)
         .env("USERPROFILE", &sentinel)
         .env("XDG_CONFIG_HOME", &sentinel)
@@ -57,20 +64,34 @@ fn no_test_in_the_workspace_writes_real_user_state() {
         // re-download the registry and the toolchain into the sentinel — a leak that is
         // not hrdr's. Pin them to the real ones.
         .env("CARGO_HOME", tool_home("CARGO_HOME", ".cargo"))
-        .env("RUSTUP_HOME", tool_home("RUSTUP_HOME", ".rustup"));
+        .env("RUSTUP_HOME", tool_home("RUSTUP_HOME", ".rustup"))
+        // `std::env::temp_dir()` — and through it `tempfile` and each binary's sandbox
+        // root — reads `TMPDIR` on unix and `TMP`, then `TEMP`, on Windows.
+        .env("TMPDIR", &child_tmp)
+        .env("TMP", &child_tmp)
+        .env("TEMP", &child_tmp);
 
-    // /tmp: the sentinel above only sees writes under `$HOME` and the XDG roots.
+    // The temp dir: the sentinel above only sees writes under `$HOME` and the XDG roots.
     // The suite used to leak `tempfile` dirs into `temp_dir()` too — a dropped
     // `TempDir` whose directory a background writer re-created, then the e2e
     // harness's kept private roots and the wire-log test's latched file, which
-    // now go through `defer_tempdir`'s exit dtor. Count tempfile dirs before and
-    // after the child suite; a NEW one is a leak this sentinel cannot see.
-    let tmp_before = tmp_dirs();
+    // now go through `defer_tempdir`'s exit dtor. Count tempfile dirs in the child's
+    // private temp dir before and after the suite; a NEW one is a leak this sentinel
+    // cannot see.
+    let tmp_before = tmp_dirs(&child_tmp);
     let status = cmd.status().expect("cargo test is runnable");
-    let tmp_after = tmp_dirs();
+    let tmp_after = tmp_dirs(&child_tmp);
 
     let written = files_under(&sentinel);
     let _ = std::fs::remove_dir_all(&sentinel);
+
+    // Described before the private temp dir goes: what a leaked dir holds names its test.
+    let new_tmp: Vec<String> = tmp_after
+        .iter()
+        .filter(|p| !tmp_before.contains(p))
+        .map(|p| format!("  {}  [{}]", p.display(), sample_entries(p)))
+        .collect();
+    let _ = std::fs::remove_dir_all(&child_tmp);
 
     assert!(
         written.is_empty(),
@@ -91,25 +112,17 @@ fn no_test_in_the_workspace_writes_real_user_state() {
             .join("\n")
     );
 
-    let new_tmp: Vec<&PathBuf> = tmp_after
-        .iter()
-        .filter(|p| !tmp_before.contains(p))
-        .collect();
     assert!(
         new_tmp.is_empty(),
-        "A TEST LEAKED TEMPFILE DIRS INTO /tmp.\n\
-         The suite ran and these `tempfile` directories appeared under {} and were never \
-         removed — the exit dtor of `hrdr_test_support::defer_tempdir` should have \
-         reclaimed them:\n{}\n\n\
+        "A TEST LEAKED TEMPFILE DIRS INTO THE TEMP DIR.\n\
+         The suite ran with its temp dir pointed at {}, and these `tempfile` directories \
+         appeared there and were never removed — the exit dtor of \
+         `hrdr_test_support::defer_tempdir` should have reclaimed them:\n{}\n\n\
          Fix: a directory that must outlive the test that created it (a private XDG \
          root sibling tests resolve into, a latched log file) goes through \
          `defer_tempdir`; anything else outliving its test is a leak.",
-        std::env::temp_dir().display(),
-        new_tmp
-            .iter()
-            .map(|p| format!("  {}  [{}]", p.display(), sample_entries(p)))
-            .collect::<Vec<_>>()
-            .join("\n")
+        child_tmp.display(),
+        new_tmp.join("\n")
     );
 
     // Checked after the leak assertions on purpose: a failing suite must not hide a leak.
@@ -169,16 +182,15 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Every `tempfile::tempdir()` directory under the process temp dir that still
+/// Every `tempfile::tempdir()` directory directly under `root` that still
 /// holds content — the `.tmpXXXXXX` naming tempfile uses, with at least one
 /// entry. Empty `.tmp*` dirs are rustc build artifacts (one per compilation,
 /// left behind in TMPDIR, verified empty after the build) and are not leaks;
 /// every hrdr leak this guard exists for held real state (`hrdr/sessions/…`,
-/// `wire.log`). `hrdr-test-sandbox-*` and the sentinel are deliberately not
-/// matched: they have their own lifecycle and their own checks.
-fn tmp_dirs() -> Vec<PathBuf> {
-    let root = std::env::temp_dir();
-    let Ok(entries) = std::fs::read_dir(&root) else {
+/// `wire.log`). Each binary's `hrdr-test-sandbox-*` root is deliberately not
+/// matched: it has its own lifecycle.
+fn tmp_dirs(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = entries

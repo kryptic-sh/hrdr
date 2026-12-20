@@ -1162,21 +1162,13 @@ mod tests {
         assert!(err.contains("does not accept `attachments`"), "{err}");
     }
 
-    fn short_ipc_root() -> tempfile::TempDir {
-        #[cfg(unix)]
-        let root = tempfile::tempdir_in("/tmp");
-        #[cfg(windows)]
-        let root = tempfile::tempdir();
-        root.unwrap()
-    }
-
     #[tokio::test]
     async fn cross_session_attachments_validate_paths_and_accept_allowed_files() {
         use crate::messaging::{InstallKey, Messaging};
         use hrdr_tools::local_ipc::UserDirectory;
         use std::sync::Arc;
 
-        let ipc_root = short_ipc_root();
+        let ipc_root = hrdr_test_support::ipc_tempdir();
         let dir_a = UserDirectory::open_in(ipc_root.path()).unwrap();
         let dir_b = UserDirectory::open_in(ipc_root.path()).unwrap();
         let rt_a = Arc::new(

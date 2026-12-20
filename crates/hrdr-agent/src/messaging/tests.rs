@@ -16,7 +16,7 @@ impl Drop for WorkerExitGuard {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn close_waits_for_worker_destruction() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let target = runtime(root.path(), "target", "/target").await;
     let (release, released) = std::sync::mpsc::channel();
     let exit = Arc::new(WorkerExit {
@@ -43,7 +43,7 @@ async fn close_waits_for_worker_destruction() {
 async fn an_incompatible_session_does_not_hide_the_others() {
     use hrdr_tools::local_ipc::{Listener, Registration};
 
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut listener = Listener::bind(&directory).unwrap();
@@ -66,14 +66,6 @@ async fn an_incompatible_session_does_not_hide_the_others() {
 
     assert_eq!(a.discover().await.unwrap(), vec![a.descriptor()]);
     drop(older.await.unwrap());
-}
-
-fn root() -> tempfile::TempDir {
-    #[cfg(unix)]
-    let root = tempfile::tempdir_in("/tmp");
-    #[cfg(windows)]
-    let root = tempfile::tempdir();
-    root.unwrap()
 }
 
 /// A running runtime and the mailbox it delivers onto — the same one a real
@@ -122,7 +114,7 @@ async fn runtime(root: &std::path::Path, id: &str, cwd: &str) -> Session {
 
 #[tokio::test]
 async fn close_reaps_finished_listener_once() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let target = runtime(root.path(), "target", "/target").await;
     target
         .shutdown
@@ -147,7 +139,7 @@ async fn close_reaps_finished_listener_once() {
 
 #[tokio::test]
 async fn close_joins_native_handshake_workers() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let target = runtime(root.path(), "target", "/target").await;
     let mut peers = Vec::new();
     for _ in 0..MAX_WORKERS {
@@ -173,7 +165,7 @@ async fn close_joins_native_handshake_workers() {
 
 #[tokio::test]
 async fn close_racing_delivery_preserves_every_accepted_message() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let sender = runtime(root.path(), "sender", "/sender").await;
     for _ in 0..16 {
         let target = runtime(root.path(), "target", "/target").await;
@@ -196,7 +188,7 @@ async fn close_racing_delivery_preserves_every_accepted_message() {
 
 #[tokio::test]
 async fn native_sessions_preserve_attribution_and_idle_wakeup() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
     let live = a.discover().await.unwrap();
@@ -234,7 +226,7 @@ async fn native_sessions_preserve_attribution_and_idle_wakeup() {
 
 #[tokio::test]
 async fn native_mailbox_count_bytes_and_utf8_limits() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
     let target = b.descriptor();
@@ -290,7 +282,7 @@ async fn native_mailbox_count_bytes_and_utf8_limits() {
 
 #[tokio::test]
 async fn native_refresh_close_and_new_generation() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
     let old = b.descriptor();
@@ -351,7 +343,7 @@ async fn native_refresh_close_and_new_generation() {
 /// can say what it saw of them.
 #[tokio::test]
 async fn each_connection_leaves_how_it_ended() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let target = runtime(root.path(), "target", "/target").await;
     let prober = runtime(root.path(), "prober", "/prober").await;
     assert_eq!(target.connections(), Vec::<String>::new());
@@ -378,7 +370,7 @@ async fn each_connection_leaves_how_it_ended() {
 /// The ring keeps only the newest [`RECENT_CONNECTIONS`] events, in order.
 #[tokio::test]
 async fn the_connection_log_keeps_the_newest_events() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let target = runtime(root.path(), "target", "/target").await;
     let prober = runtime(root.path(), "prober", "/prober").await;
     // A failed connection first, which the ring must evict…
@@ -450,7 +442,7 @@ async fn raw(target: &Messaging, request: serde_json::Value) -> io::Result<Reply
 
 #[tokio::test]
 async fn native_rejects_forged_malformed_and_changed_receiver() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
     let envelope = a
@@ -501,7 +493,7 @@ async fn native_rejects_forged_malformed_and_changed_receiver() {
 
 #[tokio::test]
 async fn native_drop_releases_lease_and_excludes_stale() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
     let task = b.task.lock().unwrap().as_ref().unwrap().abort_handle();
@@ -569,7 +561,7 @@ async fn runtime_child() {
 
 #[tokio::test]
 async fn native_cross_process_runtime_delivery_and_pid_rejection() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let parent = runtime(root.path(), "parent", "/parent").await;
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "messaging::tests::runtime_child", "--nocapture"])
@@ -612,7 +604,7 @@ async fn native_cross_process_runtime_delivery_and_pid_rejection() {
 /// instead of hanging up mid-exchange.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_waits_out_a_directory_held_past_the_wire_deadline() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
     let lock_path = find_file(root.path(), ".mutation.lock").expect("the directory's lock file");
@@ -659,7 +651,7 @@ fn find_file(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
 /// what lets a listing say why a session the user can see is missing.
 #[tokio::test]
 async fn discovery_reports_a_session_that_did_not_accept_and_why() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
     b.shared.state.lock().unwrap().open = false;
@@ -680,7 +672,7 @@ async fn discovery_reports_a_session_that_did_not_accept_and_why() {
 async fn a_failed_probe_names_the_step_it_failed_at() {
     use hrdr_tools::local_ipc::{Listener, Registration};
 
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut listener = Listener::bind(&directory).unwrap();
@@ -715,7 +707,7 @@ async fn a_failed_probe_names_the_step_it_failed_at() {
 /// live session is not dropped from the listing on one miss.
 #[tokio::test]
 async fn discovery_retries_a_session_that_was_unavailable_once() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
     b.shared.state.lock().unwrap().open = false;
@@ -736,7 +728,7 @@ async fn discovery_retries_a_session_that_was_unavailable_once() {
 /// subsequent `close()` still completes cleanly.
 #[tokio::test]
 async fn stop_accepting_refuses_peer_messages_before_close_shuts_down() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let sender = runtime(root.path(), "sender", "/sender").await;
     let target = runtime(root.path(), "target", "/target").await;
     let descriptor = target.descriptor();
@@ -965,7 +957,7 @@ async fn local_ipc_peer_and_in_process_subagent_share_the_same_mailbox_path() {
     use crate::{Agent, AgentEvent, MessageOrigin, Steer};
     use hrdr_llm::Role;
 
-    let ipc_root = root();
+    let ipc_root = hrdr_test_support::ipc_tempdir();
     let cwd = tempfile::tempdir().unwrap();
     let shared_mailbox = Mailbox::new();
 
@@ -1097,7 +1089,7 @@ async fn deliver_via<T: Transport>(
 async fn messaging_transport_delivers_to_main_agent_with_authenticated_peer_provenance() {
     use crate::Steer;
 
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
 
@@ -1137,7 +1129,7 @@ async fn messaging_transport_delivers_to_main_agent_with_authenticated_peer_prov
 async fn messaging_transport_refuses_task_addresses() {
     use crate::Steer;
 
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
 
@@ -1160,7 +1152,7 @@ async fn messaging_transport_refuses_task_addresses() {
 async fn messaging_transport_returns_unavailable_for_unknown_session() {
     use crate::Steer;
 
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
 
     assert_eq!(
@@ -1180,7 +1172,7 @@ async fn messaging_transport_returns_unavailable_for_unknown_session() {
 async fn messaging_transport_returns_queue_full_when_peer_mailbox_is_full() {
     use crate::Steer;
 
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
 
@@ -1224,7 +1216,7 @@ async fn messaging_transport_returns_queue_full_when_peer_mailbox_is_full() {
 async fn messaging_transport_refuses_oversized_body_and_closed_sender() {
     use crate::Steer;
 
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
 
@@ -1258,7 +1250,7 @@ async fn messaging_transport_refuses_oversized_body_and_closed_sender() {
 async fn messaging_transport_rejects_ambiguous_duplicate_session_id() {
     use crate::Steer;
 
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let sender = runtime(root.path(), "sender", "/sender").await;
     let first = runtime(root.path(), "dup", "/first").await;
     let second = runtime(root.path(), "dup", "/second").await;
@@ -1283,7 +1275,7 @@ async fn messaging_transport_rejects_ambiguous_duplicate_session_id() {
 
 #[tokio::test]
 async fn local_ipc_dedupes_replayed_request_id_without_double_delivery() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
 
@@ -1329,7 +1321,7 @@ async fn local_ipc_dedupes_replayed_request_id_without_double_delivery() {
 
 #[tokio::test]
 async fn local_ipc_refuses_tampered_envelopes_before_dedupe_or_queueing() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
     let b = runtime(root.path(), "b", "/two").await;
 
@@ -1419,7 +1411,7 @@ async fn local_ipc_refuses_tampered_envelopes_before_dedupe_or_queueing() {
 
 #[tokio::test]
 async fn local_ipc_stamps_machine_and_fingerprint_provenance_from_verified_envelope() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let custom_install = Arc::new(InstallKey::generate());
     let sender_mailbox = Mailbox::new();
     let sender_rt = Messaging::start_with_install_key(
@@ -1498,7 +1490,7 @@ async fn local_ipc_stamps_machine_and_fingerprint_provenance_from_verified_envel
 
 #[tokio::test]
 async fn local_ipc_delivers_multi_chunk_binary_attachments_with_integrity_and_dedupe() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let storage = root.path().join("attachments");
     let sender_rt = runtime(root.path(), "sender", "/sender").await;
     let target = runtime(root.path(), "target", "/target").await;
@@ -1637,7 +1629,7 @@ async fn local_ipc_delivers_multi_chunk_binary_attachments_with_integrity_and_de
 
 #[tokio::test]
 async fn sibling_rejects_tampered_forwarded_remote_signature_and_unregistered_forwarder() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let forwarder = runtime(root.path(), "forwarder-1", "/tmp/leader").await;
     let target = runtime(root.path(), "sibling-1", "/tmp/sibling").await;
 

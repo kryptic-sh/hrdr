@@ -5,19 +5,9 @@ const DEADLINE: Duration = Duration::from_secs(10);
 const PAYLOAD: &[u8] = b"native IPC\0\xff\nexact bytes";
 const CHILD: &str = "local_ipc::transport::tests::native_child";
 
-pub(super) fn test_root() -> tempfile::TempDir {
-    // macOS's default per-user temp path can exceed sockaddr_un's pathname limit.
-    // A fresh private directory under /tmp keeps real socket tests isolated and short.
-    #[cfg(unix)]
-    let root = tempfile::tempdir_in("/tmp");
-    #[cfg(windows)]
-    let root = tempfile::tempdir();
-    root.unwrap()
-}
-
 #[test]
 fn owned_lock_releases_while_duplicate_remains_open() {
-    let root = test_root();
+    let root = hrdr_test_support::ipc_tempdir();
     let path = root.path().join("owner.lock");
     let file = std::fs::File::create(&path).unwrap();
     let duplicate = file.try_clone().unwrap();
@@ -41,7 +31,7 @@ fn owned_lock_releases_while_duplicate_remains_open() {
 /// holding an inherited copy — leaves the acquirer's lock held.
 #[test]
 fn a_foreign_process_dropping_the_guard_keeps_the_lock() {
-    let root = test_root();
+    let root = hrdr_test_support::ipc_tempdir();
     let path = root.path().join("owner.lock");
     let file = std::fs::File::create(&path).unwrap();
     let acquirer = file.try_clone().unwrap();
@@ -148,7 +138,7 @@ async fn native_child() {
 
 #[tokio::test]
 async fn native_cross_process_sequential_clients() {
-    let root = test_root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut listener = Listener::bind(&directory).unwrap();
     for _ in 0..3 {
@@ -172,7 +162,7 @@ async fn native_cross_process_sequential_clients() {
 
 #[tokio::test]
 async fn native_cross_process_rejects_malformed_truncated_and_stalled_frames() {
-    let root = test_root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut listener = Listener::bind(&directory).unwrap();
     for (mode, expected) in [
@@ -209,7 +199,7 @@ async fn native_cross_process_rejects_malformed_truncated_and_stalled_frames() {
 
 #[tokio::test]
 async fn refuses_spoofed_endpoint_pid_before_frames() {
-    let root = test_root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut endpoint = EndpointId::fresh();
     endpoint.pid = endpoint.pid.checked_add(1).unwrap();
@@ -228,7 +218,7 @@ async fn refuses_spoofed_endpoint_pid_before_frames() {
 
 #[tokio::test]
 async fn native_accept_deadline() {
-    let root = test_root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut listener = Listener::bind(&directory).unwrap();
     assert_eq!(
@@ -349,7 +339,7 @@ async fn cancelled_frame_closes_connection() {
 
 #[tokio::test]
 async fn rapid_request_reply_when_server_drops_immediately() {
-    let root = test_root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut listener = Listener::bind(&directory).unwrap();
     let endpoint = listener.endpoint().clone();

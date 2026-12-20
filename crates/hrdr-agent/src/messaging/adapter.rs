@@ -1039,14 +1039,6 @@ mod tests {
     use hrdr_tools::local_ipc::UserDirectory;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    fn temp_root() -> tempfile::TempDir {
-        #[cfg(unix)]
-        let root = tempfile::tempdir_in("/tmp");
-        #[cfg(windows)]
-        let root = tempfile::tempdir();
-        root.unwrap()
-    }
-
     #[test]
     fn resolve_foreign_session_id_prefers_explicit_then_native_env_then_minted() {
         let env = |key: &str| -> Option<String> {
@@ -1096,7 +1088,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_stdio_adapter_lists_sessions_and_delivers_signed_claude_message() {
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let install_key = Arc::new(InstallKey::generate());
 
         // Start a live native hrdr peer to receive the message.
@@ -1279,7 +1271,7 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let install_key = Arc::new(InstallKey::generate());
         let codex_mailbox = Mailbox::new();
         let codex_node = Messaging::start_with_install_key_for_harness(
@@ -1410,7 +1402,7 @@ mod tests {
             assert_eq!(mode, 0o700);
         }
 
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let install_key = Arc::new(InstallKey::generate());
         let claude_mailbox = Mailbox::new();
         let claude_node = Messaging::start_with_install_key_for_harness(
@@ -1482,7 +1474,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_stdio_rejects_oversize_line_and_non_object_json_request() {
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let install_key = Arc::new(InstallKey::generate());
         let adapter_mailbox = Mailbox::new();
         let adapter_messaging = Arc::new(
@@ -1606,7 +1598,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_stdio_drain_inbox_drains_queued_peer_messages_once() {
-        let root = temp_root();
+        let root = hrdr_test_support::ipc_tempdir();
         let spool_dir = tempfile::tempdir().unwrap();
         let spool = PromptBoundarySpool::open(spool_dir.path().join("inbox")).unwrap();
         let install_key = Arc::new(InstallKey::generate());

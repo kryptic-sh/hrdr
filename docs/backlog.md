@@ -858,17 +858,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Older open items
 
-- **The leak guard fails when another workspace suite runs at the same time
-  (2026-12-21).** `no_test_in_the_workspace_writes_real_user_state`
-  (`crates/hrdr-test-support/tests/leak_guard.rs`) counts `.tmp*` directories in
-  the machine-wide `temp_dir()` before and after its child suite, so a second
-  suite running beside it (two worktree gates, another session's tests) leaves
-  directories it never made and fails the guard. Seen twice on 2026-12-20 with
-  four gates running at once; the same trees passed when gated alone. Which
-  assertion fired is unknown (the gate filtered the output), so the shared temp
-  dir is the likely cause, not a confirmed one; the sentinel-`$HOME` check runs
-  the same child suite. Fix: run the child suite with its own `TMPDIR` (a fresh
-  directory the guard creates and counts), so only its own leaks are visible.
 - **`two_live_tuis_message_each_other` fails intermittently on Windows CI.** The
   receiver is live on the same endpoint and never makes its wake request; not
   root-caused, guarded only by the in-process `PeerReady` test. Decided
@@ -1531,6 +1520,12 @@ What the redesign taught is in
 
 ## Consistency / robustness
 
+- **The leak guard intermittently finds a `.tmp*` dir holding only `data/`
+  (2026-12-21).** One of two `no_test_in_the_workspace_writes_real_user_state`
+  runs on the same tree failed on such a dir in the child's private temp dir,
+  with the child suite green. Likely a dropped `TempDir` whose `data/` a
+  background writer re-created. Fix: route that test's dir through
+  `defer_tempdir`, or stop the writer before the drop.
 - **hrdr sets no Windows ACL on any file it writes.** **[Deferred — question for
   the owner; see the index at the top]** The guarantee left on Windows is the
   containing per-user directory's inherited default, stated once on

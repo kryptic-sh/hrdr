@@ -65,7 +65,7 @@ fn sandbox_user_state() {
     for dir in ["home", "data", "config", "state", "cache", "runtime", "tmp"] {
         std::fs::create_dir_all(root.join(dir)).expect("a test sandbox is creatable");
     }
-    hold_sandbox_alive(&root);
+    hold_alive(&root, &SANDBOX_ALIVE);
     sweep_abandoned_sandboxes(&root);
 
     // SAFETY: a ctor runs before `main`, and therefore before the test harness has
@@ -109,7 +109,12 @@ fn sandbox_user_state() {
         // the suite its own, so a test session is never discoverable by — and
         // never discovers — the developer's real sessions.
         let ipc = ipc_parent(&root);
-        std::fs::create_dir_all(&ipc).expect("a test IPC directory is creatable");
+        // On unix it sits outside the sandbox root, so a run that skipped its dtors
+        // can leave one for this pid; no live process can own it.
+        let _ = std::fs::remove_dir_all(&ipc);
+        std::fs::create_dir_all(&ipc)
+            .unwrap_or_else(|e| panic!("cannot create test IPC dir {}: {e}", ipc.display()));
+        hold_alive(&ipc, &IPC_ALIVE);
         std::env::set_var("HRDR_IPC_DIR", &ipc);
         // No test reaches models.dev. Building an `Agent` warms the catalog in the
         // background, which is right in production and wrong in a test suite:
@@ -142,19 +147,27 @@ fn remove_sandbox() {
 /// Every test binary's sandbox root is `<temp>/<SANDBOX_PREFIX><pid>`.
 const SANDBOX_PREFIX: &str = "hrdr-test-sandbox-";
 
-/// The file in a sandbox root its process holds an exclusive lock on for life.
+/// The file in a sandbox root, and in its IPC dir, that its process holds an
+/// exclusive lock on for life.
 const ALIVE_FILE: &str = ".alive";
 
-/// How old a sandbox root with no [`ALIVE_FILE`] must be before a sweep removes
-/// it: long enough that it cannot be a sibling binary still between creating its
-/// root and locking the file.
+/// How old a sandbox root or IPC dir with no [`ALIVE_FILE`] must be before a
+/// sweep removes it: long enough that it cannot be a sibling binary still between
+/// creating the dir and locking the file.
 const UNLOCKED_SANDBOX_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// The lock that marks this process's sandbox as in use; never released while the
 /// process runs, and released by the OS however the process ends.
 static SANDBOX_ALIVE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
-/// Lock `root`'s [`ALIVE_FILE`] for the life of the process.
+/// The same lock for this process's [`ipc_parent`]. On unix that directory is
+/// named by pid alone, outside the sandbox root, so two sandboxes in different
+/// temp dirs (the leak guard gives its child suite a private one) can map to the
+/// same IPC dir when a pid is reused; the sweep removes it only once this is free.
+static IPC_ALIVE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+/// Lock `root`'s [`ALIVE_FILE`] for the life of the process, keeping the handle
+/// in `slot`.
 ///
 /// The exit dtors cannot be the only cleanup: on Windows `std::process::exit` —
 /// how libtest ends a binary with a failed test — calls `ExitProcess`, which runs
@@ -168,19 +181,20 @@ static SANDBOX_ALIVE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::
 /// sibling binary's sweep can never take a live root's lock in the moment
 /// between creating the file and locking it, which would both fail this ctor
 /// and delete a running binary's sandbox.
-fn hold_sandbox_alive(root: &Path) {
+fn hold_alive(root: &Path, slot: &std::sync::OnceLock<std::fs::File>) {
     let pending = root.join(".alive-pending");
     let file = std::fs::OpenOptions::new()
         .create_new(true)
         .read(true)
         .write(true)
         .open(&pending)
-        .expect("a test sandbox's liveness file is creatable");
+        .unwrap_or_else(|e| panic!("cannot create {}: {e}", pending.display()));
     file.try_lock()
-        .expect("a liveness file no other process has opened is unlocked");
-    std::fs::rename(&pending, root.join(ALIVE_FILE))
-        .expect("a test sandbox's liveness file is publishable");
-    let _ = SANDBOX_ALIVE.set(file);
+        .unwrap_or_else(|e| panic!("cannot lock {}: {e}", pending.display()));
+    let alive = root.join(ALIVE_FILE);
+    std::fs::rename(&pending, &alive)
+        .unwrap_or_else(|e| panic!("cannot publish {}: {e}", alive.display()));
+    let _ = slot.set(file);
 }
 
 /// Remove sandbox roots their processes left behind, which a live process's
@@ -208,12 +222,16 @@ fn sweep_abandoned_sandboxes(own: &Path) {
         if path == own || !sandbox_is_abandoned(&path) {
             continue;
         }
-        let _ = std::fs::remove_dir_all(ipc_parent_for(&path, pid));
+        let ipc = ipc_parent_for(&path, pid);
+        if sandbox_is_abandoned(&ipc) {
+            let _ = std::fs::remove_dir_all(ipc);
+        }
         let _ = std::fs::remove_dir_all(&path);
     }
 }
 
-/// Whether nothing holds `root` — see [`sweep_abandoned_sandboxes`].
+/// Whether nothing holds `root`, a sandbox root or its IPC dir — see
+/// [`sweep_abandoned_sandboxes`].
 fn sandbox_is_abandoned(root: &Path) -> bool {
     match std::fs::OpenOptions::new()
         .read(true)
@@ -254,9 +272,17 @@ fn ipc_parent_for(root: &Path, pid: u32) -> PathBuf {
 /// A private temp dir inside this process's sandbox root rather than the system
 /// temp dir — what a test hands to [`defer_tempdir`] should come from here, so
 /// that a run whose exit dtors never ran leaves it where the next run's sweep
-/// reclaims it (see `hold_sandbox_alive`).
+/// reclaims it (see `hold_alive`).
 pub fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(sandbox_root().join("tmp")).expect("a sandbox temp dir is creatable")
+}
+
+/// A private temp dir for a test that binds its own unix sockets: under this
+/// process's IPC parent (see `ipc_parent`), whose path is short enough for a
+/// socket under it to fit `sun_path` on macOS, and which the exit dtor and the
+/// next run's sweep remove with the sandbox.
+pub fn ipc_tempdir() -> tempfile::TempDir {
+    tempfile::tempdir_in(ipc_parent(&sandbox_root())).expect("an IPC temp dir is creatable")
 }
 
 /// Keep a test's private temp dir alive until the test binary exits.
@@ -731,6 +757,23 @@ mod tests {
         assert!(
             !super::sandbox_is_abandoned(unlocked.path()),
             "a fresh root with no liveness file may be a sibling still starting"
+        );
+    }
+
+    /// On unix the IPC dir is named by pid alone, so a sweep that finds an
+    /// abandoned sandbox with this process's pid in another temp dir must still
+    /// see this process's IPC dir as live.
+    #[test]
+    fn a_running_binary_holds_its_ipc_dir() {
+        let ipc = super::ipc_parent(&super::sandbox_root());
+        // Present, so the verdict is the lock's and not a young dir's grace period.
+        assert!(
+            ipc.join(super::ALIVE_FILE).is_file(),
+            "the IPC dir is marked"
+        );
+        assert!(
+            !super::sandbox_is_abandoned(&ipc),
+            "this process holds its own IPC dir"
         );
     }
 }

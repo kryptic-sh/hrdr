@@ -7896,14 +7896,6 @@ mod recorded_default_tests {
         main_mailbox
     }
 
-    fn short_ipc_root() -> tempfile::TempDir {
-        #[cfg(unix)]
-        let root = tempfile::tempdir_in("/tmp");
-        #[cfg(windows)]
-        let root = tempfile::tempdir();
-        root.unwrap()
-    }
-
     async fn start_test_messaging(
         ipc_root: &std::path::Path,
         session_id: &str,
@@ -7930,7 +7922,7 @@ mod recorded_default_tests {
     async fn subagent_tools_expose_main_only_without_peer_access_and_refuse_cross_session_fields() {
         use hrdr_tools::Tool;
 
-        let ipc_root = short_ipc_root();
+        let ipc_root = hrdr_test_support::ipc_tempdir();
         let (rt_a, _mb_a) =
             start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
         let (rt_b, mb_b) =
@@ -8014,7 +8006,7 @@ mod recorded_default_tests {
     {
         use hrdr_tools::Tool;
 
-        let ipc_root = short_ipc_root();
+        let ipc_root = hrdr_test_support::ipc_tempdir();
         let (rt_a, _mb_a) =
             start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
         let (rt_b, mb_b) =
@@ -8146,7 +8138,7 @@ mod recorded_default_tests {
     #[tokio::test]
     async fn cross_session_messages_to_subagent_targets_are_refused_without_touching_mailboxes_or_attachments()
      {
-        let ipc_root = short_ipc_root();
+        let ipc_root = hrdr_test_support::ipc_tempdir();
         let (rt_a, mb_a) =
             start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
         let (rt_b, _mb_b) =
@@ -8294,7 +8286,7 @@ mod recorded_default_tests {
 
     #[tokio::test]
     async fn cross_session_subagent_targets_are_refused_without_attachments_or_wake() {
-        let ipc_root = short_ipc_root();
+        let ipc_root = hrdr_test_support::ipc_tempdir();
         let (rt_a, mb_a) =
             start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
         let (rt_b, _mb_b) =

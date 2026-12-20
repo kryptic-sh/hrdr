@@ -3,7 +3,7 @@ use std::{io::Write, path::Path, time::Duration};
 
 #[tokio::test]
 async fn publication_failures_preserve_record_and_recover_temporary() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
     let old = descriptor(&listener);
@@ -94,7 +94,7 @@ async fn retry_busy<T>(mut operation: impl FnMut() -> io::Result<T>) -> T {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_refresh_and_independent_listing_are_exact_snapshots() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let reader = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
@@ -135,14 +135,6 @@ async fn concurrent_refresh_and_independent_listing_are_exact_snapshots() {
     assert_eq!(reader.list_candidates().unwrap(), vec![old]);
 }
 
-fn root() -> tempfile::TempDir {
-    #[cfg(unix)]
-    let root = tempfile::tempdir_in("/tmp");
-    #[cfg(windows)]
-    let root = tempfile::tempdir();
-    root.unwrap()
-}
-
 fn descriptor(listener: &Listener) -> SessionDescriptor {
     SessionDescriptor {
         endpoint: listener.endpoint().clone(),
@@ -155,7 +147,7 @@ fn descriptor(listener: &Listener) -> SessionDescriptor {
 
 #[tokio::test]
 async fn mutation_lock_blocks_independent_handles_and_registration() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let reopened = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
@@ -194,7 +186,7 @@ async fn mutation_lock_blocks_independent_handles_and_registration() {
 
 #[test]
 fn mutation_lock_rejects_wrong_type() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let path = directory.path.join(".mutation.lock");
     std::fs::create_dir(&path).unwrap();
@@ -219,7 +211,7 @@ async fn native_mutation_lock_child() {
 #[tokio::test]
 async fn mutation_lock_child_readiness_and_release() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -275,7 +267,7 @@ async fn mutation_lock_child_readiness_and_release() {
 
 #[tokio::test]
 async fn duplicate_names_refresh_and_stale_candidates() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let first = Listener::bind(&directory).unwrap();
     let second = Listener::bind(&directory).unwrap();
@@ -328,7 +320,7 @@ async fn duplicate_names_refresh_and_stale_candidates() {
 
 #[tokio::test]
 async fn rejects_malicious_records_and_bounds() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
     let expected = descriptor(&listener);
@@ -393,7 +385,7 @@ async fn rejects_malicious_records_and_bounds() {
 
 #[tokio::test]
 async fn bind_retries_after_observed_mutation_contention() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let guard = storage::MutationGuard::acquire(&directory).unwrap();
     assert_eq!(
@@ -428,7 +420,7 @@ async fn bind_retries_after_observed_mutation_contention() {
 
 #[tokio::test]
 async fn socket_only_turnover_stays_bounded_with_live_survivor() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut survivor = retry_busy(|| Listener::bind(&directory)).await;
     let record = Registration::publish(&survivor, descriptor(&survivor)).unwrap();
@@ -474,7 +466,7 @@ async fn socket_only_turnover_stays_bounded_with_live_survivor() {
 
 #[tokio::test]
 async fn reaper_preserves_insecure_generation_and_legacy() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
     let endpoint = listener.endpoint().clone();
@@ -506,7 +498,7 @@ async fn reaper_preserves_insecure_generation_and_legacy() {
 #[tokio::test]
 async fn reaper_refuses_invalid_lease_and_temporary_paths() {
     for suffix in ["lease", "tmp"] {
-        let root = root();
+        let root = hrdr_test_support::ipc_tempdir();
         let directory = UserDirectory::open_in(root.path()).unwrap();
         let listener = Listener::bind(&directory).unwrap();
         let name = format!("{}.{suffix}", listener.endpoint().name());
@@ -525,7 +517,7 @@ async fn reaper_refuses_invalid_lease_and_temporary_paths() {
 
 #[test]
 fn overflow_snapshot_reclaims_encountered_generations() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let guard = storage::MutationGuard::acquire(&directory).unwrap();
     for _ in 0..MAX_DIRECTORY_ENTRIES {
@@ -537,7 +529,7 @@ fn overflow_snapshot_reclaims_encountered_generations() {
 
 #[tokio::test]
 async fn creations_respect_total_entry_cap() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
     let count = std::fs::read_dir(&directory.path).unwrap().count();
@@ -563,7 +555,7 @@ async fn creations_respect_total_entry_cap() {
 
 #[tokio::test]
 async fn publication_reserves_only_peak_additions() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
     let count = std::fs::read_dir(&directory.path).unwrap().count();
@@ -602,7 +594,7 @@ async fn publication_reserves_only_peak_additions() {
 
 #[test]
 fn scanner_counts_unrelated_entries() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     for index in 0..MAX_DIRECTORY_ENTRIES {
         std::fs::write(directory.path.join(format!("unrelated-{index}")), b"").unwrap();
@@ -657,7 +649,7 @@ async fn killed_child_releases_generation() {
 }
 
 async fn child_lease_release(kill: bool) {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
     let parent = descriptor(&listener);
@@ -738,7 +730,7 @@ async fn child_lease_release(kill: bool) {
 #[tokio::test]
 async fn unix_rejects_symlinks_modes_and_nonregular_files() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
     Registration::publish(&listener, descriptor(&listener)).unwrap();
@@ -757,7 +749,7 @@ async fn unix_rejects_symlinks_modes_and_nonregular_files() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn macos_rejects_extended_file_acl() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
     Registration::publish(&listener, descriptor(&listener)).unwrap();
@@ -775,7 +767,7 @@ async fn macos_rejects_extended_file_acl() {
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_rejects_unprotected_files_and_reparse_points() {
-    let root = root();
+    let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();
     let path = directory.path.join(record_name(listener.endpoint()));
