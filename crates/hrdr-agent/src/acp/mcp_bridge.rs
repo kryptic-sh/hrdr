@@ -402,7 +402,15 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<BridgeState>) -> io
                 .and_then(|p| p.get("arguments"))
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let call_result = match tool.execute(args, &state.ctx).await {
+            // Checked against the schema `tools/list` advertised: plain
+            // `parameters()`, with no `timeout_secs`, since no deadline is
+            // applied here.
+            let result = match hrdr_tools::check_arg_keys(tool.as_ref(), &tool.parameters(), &args)
+            {
+                Ok(()) => tool.execute(args, &state.ctx).await,
+                Err(err) => Err(err),
+            };
+            let call_result = match result {
                 Ok(text) => json!({
                     "content": [{ "type": "text", "text": text }],
                     "isError": false,
@@ -643,6 +651,55 @@ mod tests {
         let call_json: Value = call_resp.json().await.expect("tools/call json");
         assert_eq!(call_json["result"]["isError"], false);
         assert_eq!(call_json["result"]["content"][0]["text"], "listed:active");
+
+        // 4b. an argument key the tool does not declare is refused, as it is
+        // for a call the agent makes through its own registry
+        let unknown_resp = client
+            .post(&url)
+            .header("Authorization", &auth)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "session_list",
+                    "arguments": { "filtr": "active" }
+                }
+            }))
+            .send()
+            .await
+            .expect("unknown-key tools/call request");
+        let unknown_json: Value = unknown_resp.json().await.expect("unknown-key json");
+        assert_eq!(unknown_json["result"]["isError"], true);
+        let text = unknown_json["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(text.contains("unknown key `filtr`"), "{text}");
+        assert!(text.contains("did you mean `filter`?"), "{text}");
+
+        // 4c. `timeout_secs` is not in the advertised schema and the bridge
+        // applies no deadline, so it is refused rather than silently ignored
+        let timeout_resp = client
+            .post(&url)
+            .header("Authorization", &auth)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "session_list",
+                    "arguments": { "filter": "active", "timeout_secs": 900 }
+                }
+            }))
+            .send()
+            .await
+            .expect("timeout tools/call request");
+        let timeout_json: Value = timeout_resp.json().await.expect("timeout json");
+        assert_eq!(timeout_json["result"]["isError"], true);
+        let text = timeout_json["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(text.contains("unknown key `timeout_secs`"), "{text}");
 
         // 5. tools/call on non-bridged `read` -> JSON-RPC -32602
         let blocked_resp = client

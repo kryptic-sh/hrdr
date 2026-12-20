@@ -473,10 +473,12 @@ fn shell_parameters(command_desc: &str) -> serde_json::Value {
                 "type": "integer",
                 "default": crate::DEFAULT_TOOL_TIMEOUT_SECS,
                 "description": "How long to let the command run, in seconds. \
-                                Default 300 (5 minutes). Raise it for something you \
-                                expect to be slow — a cold build, a full test suite, a \
-                                dependency install — rather than letting it be killed \
-                                and starting over."
+                                Default 300 (5 minutes). Only a value above the default \
+                                has any effect: a lower one is raised to the default, so \
+                                leave it out unless you need longer. Raise it for \
+                                something you expect to be slow — a cold build, a full \
+                                test suite, a dependency install — rather than letting \
+                                it be killed and starting over."
             },
             "keep_ansi": {
                 "type": "boolean",
@@ -599,6 +601,12 @@ async fn request_guardrail_approval(
 
 #[async_trait]
 impl Tool for ShellTool {
+    /// `timeout_ms`, refused with its own message by `reject_timeout_ms`,
+    /// and `shell`, which the schema lists only when more than one shell is
+    /// installed but which `ShellTool::select` reads either way.
+    fn extra_arg_keys(&self) -> Vec<&'static str> {
+        vec!["timeout_ms", "shell"]
+    }
     fn name(&self) -> &'static str {
         "shell"
     }
@@ -2178,6 +2186,27 @@ mod tests {
             Duration::from_secs(900),
             "a model that asks for fifteen minutes gets fifteen minutes"
         );
+    }
+
+    /// With one shell installed the schema has no `shell` key, but a call
+    /// naming one still reaches `select` and its "not available" refusal.
+    #[tokio::test]
+    async fn a_shell_named_with_one_installed_gets_the_tools_own_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new(Shell::Posix);
+        assert!(tool.parameters()["properties"]["shell"].is_null());
+        let mut registry = crate::ToolRegistry::new();
+        registry.register(std::sync::Arc::new(tool));
+        let err = registry
+            .execute(
+                "shell",
+                json!({"command": "echo ran", "shell": "no-such-shell"}),
+                &ToolContext::new(dir.path()),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is not available here"), "{err}");
     }
 
     /// The old spelling must fail loudly, not quietly.

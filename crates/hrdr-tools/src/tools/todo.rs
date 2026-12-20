@@ -45,6 +45,12 @@ const EVIDENCE_DESCRIPTION: &str = "How you verified this item: the command you 
      reported (e.g. `cargo test -p x: 12 passed`). REQUIRED to move an item to `completed` — the \
      call is refused without it. Omit for every other status.";
 
+/// The other names `todo_create` reads its `items` list from.
+const CREATE_LIST_ALIASES: [&str; 2] = ["todos", "tasks"];
+
+/// The other names `todo_update` reads its `updates` list from.
+const UPDATE_LIST_ALIASES: [&str; 2] = ["items", "todos"];
+
 pub struct TodoListTool;
 
 #[async_trait]
@@ -72,6 +78,10 @@ pub struct TodoCreateTool;
 
 #[async_trait]
 impl Tool for TodoCreateTool {
+    /// The names `extract_list` also reads the list from.
+    fn extra_arg_keys(&self) -> Vec<&'static str> {
+        CREATE_LIST_ALIASES.to_vec()
+    }
     fn name(&self) -> &'static str {
         "todo_create"
     }
@@ -118,7 +128,7 @@ impl Tool for TodoCreateTool {
         false
     }
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
-        let items: Vec<NewItem> = extract_list(args, "items", &["todos", "tasks"])
+        let items: Vec<NewItem> = extract_list(args, "items", &CREATE_LIST_ALIASES)
             .and_then(|entries| entries.into_iter().map(parse_new_item).collect())
             .context("invalid todo_create args")?;
         if items.is_empty() {
@@ -163,6 +173,10 @@ pub struct TodoUpdateTool;
 
 #[async_trait]
 impl Tool for TodoUpdateTool {
+    /// The names `extract_list` also reads the list from.
+    fn extra_arg_keys(&self) -> Vec<&'static str> {
+        UPDATE_LIST_ALIASES.to_vec()
+    }
     fn name(&self) -> &'static str {
         "todo_update"
     }
@@ -205,7 +219,7 @@ impl Tool for TodoUpdateTool {
         false
     }
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
-        let updates: Vec<Update> = extract_list(args, "updates", &["items", "todos"])
+        let updates: Vec<Update> = extract_list(args, "updates", &UPDATE_LIST_ALIASES)
             .and_then(|entries| entries.into_iter().map(parse_update).collect())
             .context("invalid todo_update args")?;
         if updates.is_empty() {

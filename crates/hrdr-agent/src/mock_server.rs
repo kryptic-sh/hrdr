@@ -1000,7 +1000,7 @@ async fn a_panicking_tool_closes_its_transcript_entry() {
             "explodes"
         }
         fn parameters(&self) -> serde_json::Value {
-            json!({"type": "object", "properties": {}})
+            json!({"type": "object", "properties": {"n": {"type": "integer"}}})
         }
         fn read_only(&self) -> bool {
             true

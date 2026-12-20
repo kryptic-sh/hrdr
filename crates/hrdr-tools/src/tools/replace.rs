@@ -84,6 +84,10 @@ fn has_regex_metachars(s: &str) -> bool {
 
 #[async_trait]
 impl Tool for ReplaceTool {
+    /// The removed names `reject_removed_args` refuses with its own message.
+    fn extra_arg_keys(&self) -> Vec<&'static str> {
+        vec!["find", "regex"]
+    }
     fn name(&self) -> &'static str {
         "replace"
     }

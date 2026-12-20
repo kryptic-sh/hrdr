@@ -70,6 +70,10 @@ impl Tool for McpTool {
     fn parameters(&self) -> Value {
         self.schema.clone()
     }
+    /// The schema is the server's, and so is the call on what it accepts.
+    fn checks_arg_keys(&self) -> bool {
+        false
+    }
     fn read_only(&self) -> bool {
         self.read_only
     }
@@ -136,6 +140,31 @@ mod tests {
             op,
             read_only: false,
         }
+    }
+
+    /// The server's schema decides what it accepts: a key hrdr has never
+    /// heard of goes to the server rather than being refused here.
+    #[tokio::test]
+    async fn mcp_tool_arguments_are_not_checked_against_its_schema() {
+        let mut t = tool("github_search", McpOp::Tool("search".into()));
+        t.schema = json!({"type": "object", "properties": {"query": {"type": "string"}}});
+        let mut registry = crate::ToolRegistry::new();
+        registry.register(Arc::new(t));
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let err = registry
+            .execute(
+                "github_search",
+                json!({"query": "crash", "server_only_flag": true}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(
+            !shown.contains("unknown key"),
+            "the call reached the (unreachable) server: {shown}"
+        );
     }
 
     #[test]

@@ -213,16 +213,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   model; and implement the xAI API on the Responses API now, generalising hrdr's
   Codex-only Responses backend, rather than shipping on Chat Completions first
   (2026-12-21).
-- **Models keep sending `timeout_secs` below the default (2026-12-20).**
-  `session-36.jsonl` has 138 `timeout_floor_note` notes ("timeout_secs=N was
-  raised to the 300s default") and 9 calls that used the made-up key
-  `timeout_seconds`, which is silently ignored. The note is meant to stop the
-  next call from repeating the value; with deepseek-v4.1-flash it did not (calls
-  kept passing `timeout_secs: 60`/`120`, and even `300` on `todo` and `read`).
-  Options: reject unknown argument keys such as `timeout_seconds` with an error
-  that names the real key (see the poison-removed-params rule), and word the
-  `timed_parameters` description so it says outright that only values above the
-  default have any effect. Low priority; costs tokens only.
 - **Transcript-mining findings, 2026-12-20** (a read-only pass over all of
   `session-36.jsonl` and its 64 sub-agent transcripts; each cause read in the
   source, items 1, 2 and 7 re-checked on the tree):
@@ -380,8 +370,6 @@ small.
    ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
    duplicate historical events after a hub restart or `Reset`. (The missing
    backfill on connect is fixed by the durable store in tier 2.)
-2. Smaller defects: models keep sending `timeout_secs` below the default (reject
-   unknown argument keys).
 
 **Between tiers 1 and 2 — finish `/usage`** (owner, 2026-12-21):
 [plan 29](plan/29-usage-subscriptions.md) — subscription usage windows for every

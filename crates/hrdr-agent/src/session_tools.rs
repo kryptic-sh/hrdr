@@ -270,7 +270,12 @@ impl hrdr_tools::Tool for SessionListTool {
         true
     }
     async fn execute(&self, args: Value, _ctx: &hrdr_tools::ToolContext) -> Result<String> {
-        if args != json!({}) {
+        // `timeout_secs` is the registry's, offered on every tool with a
+        // deadline; anything else is an argument this tool does not take.
+        if args
+            .as_object()
+            .is_none_or(|m| m.keys().any(|key| key != "timeout_secs"))
+        {
             bail!("session_list accepts no arguments");
         }
         let listing = match self.caller {
@@ -432,6 +437,19 @@ impl hrdr_tools::Tool for SessionMessageTool {
     fn name(&self) -> &'static str {
         "session_message"
     }
+    /// A sub-agent's schema lists only `target` and `message`, but
+    /// `execute_subagent` reads the main agent's fields so it can refuse them
+    /// with the role boundary's own message (and let an empty `attachments`
+    /// through).
+    fn extra_arg_keys(&self) -> Vec<&'static str> {
+        match self.caller {
+            CallerRole::Main => Vec::new(),
+            CallerRole::Subagent { .. } => CROSS_SESSION_FIELDS
+                .into_iter()
+                .chain(["attachments"])
+                .collect(),
+        }
+    }
     fn description(&self) -> &'static str {
         match self.caller {
             CallerRole::Main => {
@@ -507,6 +525,10 @@ impl hrdr_tools::Tool for SessionMessageTool {
         }
     }
 }
+
+/// The `session_message` fields that reach another session, which a sub-agent
+/// may not use.
+const CROSS_SESSION_FIELDS: [&str; 4] = ["session_id", "cwd", "peer", "agent"];
 
 impl SessionMessageTool {
     async fn execute_main(&self, args: Value, ctx: &hrdr_tools::ToolContext) -> Result<String> {
@@ -680,7 +702,7 @@ impl SessionMessageTool {
     }
 
     async fn execute_subagent(&self, key: u64, args: &Value) -> Result<String> {
-        for field in ["session_id", "cwd", "peer", "agent"] {
+        for field in CROSS_SESSION_FIELDS {
             if args.get(field).is_some_and(|v| !v.is_null()) {
                 bail!(
                     "sub-agent session_message cannot use cross-session field `{field}`: a \
@@ -1003,6 +1025,33 @@ mod tests {
             "{listing}"
         );
         assert!(listing.contains("\"subagents\": []"), "{listing}");
+    }
+
+    /// `session_list` takes the `timeout_secs` the registry advertises for it,
+    /// and still refuses anything else.
+    #[tokio::test]
+    async fn session_list_takes_its_advertised_timeout_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = hrdr_tools::ToolRegistry::new();
+        registry.register(std::sync::Arc::new(SessionListTool {
+            live: AgentRegistry::new(),
+            caller: CallerRole::Main,
+        }));
+        let ctx = tool_ctx(dir.path());
+        registry
+            .execute(
+                "session_list",
+                serde_json::json!({"timeout_secs": 900}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let err = registry
+            .execute("session_list", serde_json::json!({"filter": "x"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown key `filter`"), "{err}");
     }
 
     #[tokio::test]

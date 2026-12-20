@@ -30,6 +30,10 @@ struct WriteArgs {
 
 #[async_trait]
 impl Tool for WriteTool {
+    /// The `#[serde(alias)]` names on `WriteArgs`.
+    fn extra_arg_keys(&self) -> Vec<&'static str> {
+        super::read::PATH_ALIASES.to_vec()
+    }
     fn name(&self) -> &'static str {
         "write"
     }

@@ -59,6 +59,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Wire/server/client only; TUI forwarding and PWA child UI follow in plan 21
   Slice 6 and durable child history in Slices 7/8/9. (`crates/hrdr-agent`).
 
+- **A built-in tool call with an unknown argument key is refused instead of
+  having the key silently dropped.** `ToolRegistry::execute`, and the ACP MCP
+  bridge that exposes hrdr's tools to an ACP agent, check each call's top-level
+  keys against the tool's schema before it runs (`hrdr_tools::check_arg_keys`),
+  and refuse one it does not declare, naming the key, the declared key it most
+  likely meant (`timeout_seconds`, `timeout` or `timeout_ms` → `timeout_secs`)
+  and every declared key. A model inventing a key used to get the call run on
+  the default it thought it was overriding. The aliases a tool forgives
+  (`read`'s `file_path`, `todo_create`'s `todos`) are still accepted, a removed
+  key keeps its own refusal (`shell`'s `timeout_ms`, `replace`'s `regex`), a
+  sub-agent's `session_message` keeps its role-boundary refusals, a key whose
+  value is `null` is let through, and MCP tools are not checked: their schemas
+  belong to their servers. New `Tool::extra_arg_keys` and
+  `Tool::checks_arg_keys` declare those exceptions. `ask`, which has no
+  deadline, now refuses `timeout_secs`; `session_list` now accepts the
+  `timeout_secs` it advertises. The `timeout_secs` descriptions now say outright
+  that only a value above the default has any effect. (`crates/hrdr-tools`,
+  `crates/hrdr-agent`).
+
 ### Added
 
 - **Message seam trust tiers and verified peer framing.** `Origin` now models a

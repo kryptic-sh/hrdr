@@ -2212,6 +2212,13 @@ impl hrdr_tools::Tool for SubagentTool {
         "agent"
     }
 
+    /// `agent`, which the schema lists only when profiles are configured but
+    /// which `execute` reads either way, so a profile name sent with none
+    /// configured is refused by name rather than as an unknown key.
+    fn extra_arg_keys(&self) -> Vec<&'static str> {
+        vec!["agent"]
+    }
+
     /// `cwd` and `model` are the reason this route exists: neither is a constant,
     /// so neither can be declared in the schema.
     ///
@@ -5230,6 +5237,27 @@ mod attachment_tests {
             read_only: true,
             ..Default::default()
         }
+    }
+
+    /// `agent` is in the schema only when profiles are configured, but a
+    /// profile name sent without any still gets the tool's own refusal, not
+    /// the registry's unknown-key one.
+    #[tokio::test]
+    async fn a_profile_name_with_no_profiles_configured_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = hrdr_tools::ToolRegistry::new();
+        registry.register(Arc::new(task_tool(cfg_in(dir.path()))));
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        let err = registry
+            .execute(
+                "agent",
+                serde_json::json!({"prompt": "look around", "agent": "reviewer"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown subagent 'reviewer'"), "{err}");
     }
 
     /// Every way an `attachments` entry can be unusable, refused with a message
@@ -8373,8 +8401,6 @@ mod recorded_default_tests {
     #[tokio::test]
     async fn subagent_session_message_refuses_cross_session_fields_and_attachments_with_role_boundary_errors()
      {
-        use hrdr_tools::Tool;
-
         let dir = tempfile::tempdir().unwrap();
         let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
         let live = AgentRegistry::new();
@@ -8383,11 +8409,14 @@ mod recorded_default_tests {
         let key_b = register_peer_test_entry(&live, 42, "sibling");
         assert!(live.set_peer_access(key_a, true));
 
-        let msg_tool = crate::session_tools::SessionMessageTool {
+        // Through the registry, as a model's call goes: its unknown-key check
+        // must let these through to the role boundary's own refusals.
+        let mut msg_tool = hrdr_tools::ToolRegistry::new();
+        msg_tool.register(Arc::new(crate::session_tools::SessionMessageTool {
             live: live.clone(),
             caller: crate::session_tools::CallerRole::Subagent { key: key_a },
             max_attachment_bytes: None,
-        };
+        }));
 
         for (field, value, message) in [
             ("agent", serde_json::json!("task#42"), "mixed agent"),
@@ -8404,7 +8433,10 @@ mod recorded_default_tests {
                 "message": message,
             });
             args[field] = value;
-            let err = msg_tool.execute(args, &ctx).await.unwrap_err();
+            let err = msg_tool
+                .execute("session_message", args, &ctx)
+                .await
+                .unwrap_err();
             assert!(
                 err.to_string()
                     .contains(&format!("cross-session field `{field}`")),
@@ -8413,6 +8445,7 @@ mod recorded_default_tests {
         }
         let err = msg_tool
             .execute(
+                "session_message",
                 serde_json::json!({
                     "target": "task#42",
                     "attachments": ["/tmp/example.txt"],
@@ -8427,6 +8460,21 @@ mod recorded_default_tests {
             "{err}"
         );
         assert!(live.drain_pending(key_b).is_empty());
+
+        // An empty `attachments` sends nothing extra, so it is not refused.
+        msg_tool
+            .execute(
+                "session_message",
+                serde_json::json!({
+                    "target": "task#42",
+                    "attachments": [],
+                    "message": "no attachment",
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(live.drain_pending(key_b).len(), 1);
     }
 
     #[tokio::test]

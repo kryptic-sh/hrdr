@@ -29,8 +29,18 @@ decisions, and tool designs already declined.
   - _Time is seconds, always_ — `timeout_secs`, `interval_secs`; never `_ms` in
     a model-facing schema (`shell.timeout_ms` renamed 2026-07-27, old name
     poisoned). Removed or renamed params must be **poisoned** with an
-    instructive error: `tool_args` ignores unknown fields workspace-wide, so a
-    silent drop is the default failure mode.
+    instructive error, and the poisoned name listed in the tool's
+    `Tool::extra_arg_keys` so it reaches that error: `ToolRegistry::execute`
+    refuses any other top-level key a built-in tool's schema does not declare
+    (naming the nearest declared key and listing them all), so the generic
+    refusal is the floor and the poison message says what replaced the old name.
+    An alias a tool forgives goes in `extra_arg_keys` too, or the registry
+    refuses it before serde can read it — and so does a key the tool reads but
+    its schema lists only for one caller role or configuration (a sub-agent's
+    `session_message` refusing `peer`, `shell`'s `shell` with one shell
+    installed, `agent`'s `agent` with no profiles). MCP tools opt out
+    (`Tool::checks_arg_keys`), and only top-level keys are checked: a nested
+    object (`todo_create`'s items) still needs its own refusal.
   - _Shared vocabulary across tools_ — one concept keeps one field name and one
     default polarity everywhere: `pattern` + `literal: true` opt-out is the
     matching shape for both `grep` and `replace` (aligned 2026-07-27; their

@@ -13,6 +13,19 @@ use super::{DEFAULT_READ_LIMIT, MAX_LINE, MAX_READ_BYTES};
 
 pub struct ReadTool;
 
+/// The path-name synonyms `read`, `edit` and `write` accept for `path`, as
+/// their [`Tool::extra_arg_keys`]. Keep in step with the `#[serde(alias)]`
+/// lists on `ReadArgs`, `EditArgs` and `WriteArgs`: a synonym missing here is
+/// refused by the registry before serde can read it.
+pub(crate) const PATH_ALIASES: [&str; 6] = [
+    "file_path",
+    "filepath",
+    "file",
+    "filename",
+    "file_name",
+    "path_to_file",
+];
+
 #[derive(Deserialize)]
 struct ReadArgs {
     // Accept the names other agents' read tools use, so a model trained on
@@ -128,6 +141,22 @@ impl WindowScanner {
 
 #[async_trait]
 impl Tool for ReadTool {
+    /// The `#[serde(alias)]` names on `ReadArgs`.
+    fn extra_arg_keys(&self) -> Vec<&'static str> {
+        let paging = [
+            "start",
+            "start_line",
+            "line",
+            "count",
+            "lines",
+            "num_lines",
+            "max_lines",
+            "raw",
+            "whole",
+            "no_clip",
+        ];
+        PATH_ALIASES.into_iter().chain(paging).collect()
+    }
     /// The file itself — in an audit, provenance per byte is the whole point.
     fn output_source(&self, args: &serde_json::Value, unix_style_paths: bool) -> String {
         args.get("path")

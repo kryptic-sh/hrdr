@@ -2293,6 +2293,28 @@ pub trait Tool: Send + Sync {
         Some(DEFAULT_TOOL_TIMEOUT_SECS)
     }
 
+    /// Top-level argument keys this tool reads that its schema does not list:
+    /// the aliases it forgives (`read`'s `file_path`) and the removed names it
+    /// refuses with a message of its own (`shell`'s `timeout_ms`). The registry
+    /// refuses every other unlisted key (see [`Self::checks_arg_keys`]), so a
+    /// key read here and missing from this list is refused before the tool sees
+    /// it.
+    fn extra_arg_keys(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// Whether the registry refuses a call carrying a top-level argument key
+    /// that is neither in this tool's schema nor in [`Self::extra_arg_keys`].
+    ///
+    /// On for every built-in tool: serde drops an unknown field without a
+    /// word, so a misspelt key (`timeout_seconds` for `timeout_secs`) would
+    /// otherwise run the call on a value the model never asked for. Off for an
+    /// MCP tool, whose schema belongs to a third-party server that decides for
+    /// itself what it accepts.
+    fn checks_arg_keys(&self) -> bool {
+        true
+    }
+
     /// Run the tool. A returned `Err` is surfaced to the model as a tool
     /// result, not propagated as a hard failure — the agent keeps going.
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> Result<String>;
@@ -2395,9 +2417,11 @@ pub trait Tool: Send + Sync {
                 "default": secs,
                 "description": format!(
                     "Seconds to let this call run before it is cut off (default {secs}). \
-                     Raise it for something you expect to be slow — a search across a huge \
-                     tree, a git command on a large history — rather than having it killed \
-                     and starting over."
+                     Only a value above the default has any effect: a lower one is raised \
+                     to the default, so leave it out unless you need longer. Raise it for \
+                     something you expect to be slow — a search across a huge tree, a git \
+                     command on a large history — rather than having it killed and \
+                     starting over."
                 ),
             }),
         );
@@ -2677,6 +2701,7 @@ impl ToolRegistry {
             .tools
             .get(name)
             .ok_or_else(|| anyhow!("{}", self.unknown_tool_message(name)))?;
+        check_arg_keys(tool.as_ref(), &tool.timed_parameters(), &args)?;
         // Every tool call runs under a deadline, in one place, so no tool can
         // forget to have one. The model's `timeout_secs` wins over the tool's
         // default; a tool that manages its own deadline (`shell`) reports
@@ -2753,14 +2778,124 @@ impl ToolRegistry {
     /// any — enough to catch `grepp`, `Read`, `mv`-for-`move` typos without
     /// suggesting something unrelated.
     fn nearest_tool(&self, name: &str) -> Option<&'static str> {
-        let lower = name.to_ascii_lowercase();
-        self.order
-            .iter()
-            .map(|n| (*n, edit_distance(&lower, &n.to_ascii_lowercase())))
-            .filter(|(_, d)| *d <= 2)
-            .min_by_key(|(_, d)| *d)
-            .map(|(n, _)| n)
+        nearest_name(name, self.order.iter().copied(), |_, distance| {
+            distance <= 2
+        })
     }
+}
+
+/// The candidate closest to `name` by [`edit_distance`], compared
+/// case-insensitively, among those `close_enough(candidate, distance)` keeps.
+fn nearest_name<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+    close_enough: impl Fn(&str, usize) -> bool,
+) -> Option<&'a str> {
+    let lower = name.to_ascii_lowercase();
+    candidates
+        .into_iter()
+        .map(|n| (n, edit_distance(&lower, &n.to_ascii_lowercase())))
+        .filter(|(n, d)| close_enough(n, *d))
+        .min_by_key(|(_, d)| *d)
+        .map(|(n, _)| n)
+}
+
+/// Keys models invent for a declared key, too far from it by spelling for
+/// [`nearest_key`] to find. Each is suggested only when the tool declares
+/// the key it points at.
+const ARG_KEY_SYNONYMS: &[(&str, &str)] = &[
+    ("timeout", "timeout_secs"),
+    ("timeout_ms", "timeout_secs"),
+    ("timeout_seconds", "timeout_secs"),
+    ("run_in_background", "background"),
+    ("ignore_case", "case_insensitive"),
+];
+
+/// The declared key an unknown `key` most likely meant: a known synonym, else
+/// the closest spelling. A suggestion must be fewer edits away than half the
+/// shorter of the two keys, so a short key (`x`, `cwd`) is not "corrected"
+/// into an unrelated one (`id`).
+fn nearest_key<'a>(
+    key: &str,
+    declared: impl IntoIterator<Item = &'a str> + Clone,
+) -> Option<&'a str> {
+    let synonym = ARG_KEY_SYNONYMS
+        .iter()
+        .find(|(invented, _)| invented.eq_ignore_ascii_case(key))
+        .and_then(|(_, meant)| declared.clone().into_iter().find(|d| d == meant));
+    synonym.or_else(|| {
+        let len = key.chars().count();
+        nearest_name(key, declared, |candidate, distance| {
+            2 * distance < len.min(candidate.chars().count())
+        })
+    })
+}
+
+/// Refuse a call whose arguments carry a top-level key `tool` neither declares
+/// nor reads, naming the key, the declared key it was probably meant to be,
+/// and every declared key.
+///
+/// serde ignores an unknown field, so without this a misspelt or invented key
+/// (`timeout_seconds` for `timeout_secs`) is dropped without a word and the
+/// call runs on a value the model never asked for. The accepted set is the
+/// `properties` of `schema` — the schema the caller advertised for `tool` —
+/// plus [`Tool::extra_arg_keys`].
+///
+/// Let through: a tool that opts out ([`Tool::checks_arg_keys`]), arguments
+/// that are not an object, a schema with no `properties` map, and an unknown
+/// key whose value is `null` — it asks for nothing, which is exactly what
+/// dropping it does.
+///
+/// [`ToolRegistry::execute`] runs it on every call against
+/// [`Tool::timed_parameters`]; code that calls [`Tool::execute`] directly for a
+/// model calls it first, against whatever schema it advertised (the ACP MCP
+/// bridge advertises [`Tool::parameters`] and applies no deadline, so there
+/// `timeout_secs` is refused rather than silently ignored).
+pub fn check_arg_keys(
+    tool: &dyn Tool,
+    schema: &serde_json::Value,
+    args: &serde_json::Value,
+) -> Result<()> {
+    if !tool.checks_arg_keys() {
+        return Ok(());
+    }
+    let Some(args) = args.as_object() else {
+        return Ok(());
+    };
+    let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
+        return Ok(());
+    };
+    let extra = tool.extra_arg_keys();
+    let unknown: Vec<&str> = args
+        .iter()
+        .filter(|(key, value)| {
+            !value.is_null() && !props.contains_key(*key) && !extra.contains(&key.as_str())
+        })
+        .map(|(key, _)| key.as_str())
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let complaints: Vec<String> = unknown
+        .into_iter()
+        .map(
+            |key| match nearest_key(key, props.keys().map(String::as_str)) {
+                Some(near) => format!("unknown key `{key}` — did you mean `{near}`?"),
+                None => format!("unknown key `{key}`"),
+            },
+        )
+        .collect();
+    let valid = if props.is_empty() {
+        "this tool takes no arguments".to_string()
+    } else {
+        let keys: Vec<&str> = props.keys().map(String::as_str).collect();
+        format!("Valid keys: {}", keys.join(", "))
+    };
+    Err(anyhow!(
+        "invalid {} args: {}\n{valid}",
+        tool.name(),
+        complaints.join("; ")
+    ))
 }
 
 /// Levenshtein distance, iterative with one row of state.
@@ -4999,6 +5134,218 @@ b:2:y"
             4,
             "unrelated names are far apart"
         );
+    }
+
+    /// The key `session-36` kept inventing: refused, with the real one named,
+    /// instead of dropped while the call ran on the default.
+    #[tokio::test]
+    async fn a_made_up_timeout_key_on_shell_is_refused_naming_timeout_secs() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let registry = ToolRegistry::with_defaults();
+        let err = registry
+            .execute(
+                "shell",
+                serde_json::json!({"command": "echo ran", "timeout_seconds": 600}),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid shell args"), "{err}");
+        assert!(err.contains("unknown key `timeout_seconds`"), "{err}");
+        assert!(err.contains("did you mean `timeout_secs`?"), "{err}");
+        assert!(!err.contains("ran"), "the command never ran: {err}");
+    }
+
+    /// Any built-in tool, not just `shell`: the unknown key is named and the
+    /// keys the tool does take are listed, with no suggestion when nothing is
+    /// close.
+    #[tokio::test]
+    async fn an_unknown_key_on_a_built_in_tool_is_refused_listing_the_valid_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let registry = ToolRegistry::with_defaults();
+        let err = registry
+            .execute(
+                "read",
+                serde_json::json!({"path": "a.txt", "frobnicate": true}),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid read args"), "{err}");
+        assert!(err.contains("unknown key `frobnicate`"), "{err}");
+        assert!(!err.contains("did you mean"), "no bogus suggestion: {err}");
+        assert!(err.contains("Valid keys:"), "{err}");
+        for key in ["path", "offset", "limit", "full", "timeout_secs"] {
+            assert!(err.contains(key), "lists `{key}`: {err}");
+        }
+    }
+
+    /// The aliases a tool forgives are part of what it accepts, and a `null`
+    /// under an unknown key asks for nothing, so neither is refused.
+    #[tokio::test]
+    async fn a_declared_alias_and_a_null_unknown_key_are_still_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let registry = ToolRegistry::with_defaults();
+        let out = registry
+            .execute(
+                "read",
+                serde_json::json!({"file_path": "a.txt", "start_line": 2, "frobnicate": null}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("two"), "{out}");
+        let out = registry
+            .execute(
+                "todo_create",
+                serde_json::json!({"todos": [{"content": "aliased list"}]}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("aliased list"), "{out}");
+    }
+
+    /// A removed key a tool refuses itself keeps its own, more specific
+    /// message: the registry's check must let it through to the tool.
+    #[tokio::test]
+    async fn a_removed_key_keeps_its_own_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let registry = ToolRegistry::with_defaults();
+        let err = registry
+            .execute(
+                "shell",
+                serde_json::json!({"command": "echo ran", "timeout_ms": 30000}),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`timeout_ms` is gone"), "{err}");
+        assert!(!err.contains("unknown key"), "{err}");
+        for (key, said) in [
+            ("regex", "`regex` is gone"),
+            ("find", "`find` is now `pattern`"),
+        ] {
+            let err = registry
+                .execute(
+                    "replace",
+                    serde_json::json!({"pattern": "a", "replace": "b", key: true}),
+                    &ctx,
+                )
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(said), "{err}");
+        }
+    }
+
+    /// A synonym or a close spelling is suggested; a short key is not
+    /// "corrected" into an unrelated short one.
+    #[test]
+    fn nearest_key_suggests_synonyms_and_close_spellings_but_not_short_strangers() {
+        let shell = ["command", "timeout_secs", "background", "keep_ansi", "type"];
+        assert_eq!(nearest_key("timeout_seconds", shell), Some("timeout_secs"));
+        assert_eq!(nearest_key("timeout", shell), Some("timeout_secs"));
+        assert_eq!(nearest_key("timeout_ms", shell), Some("timeout_secs"));
+        assert_eq!(nearest_key("Timeout_Secs", shell), Some("timeout_secs"));
+        assert_eq!(nearest_key("timout_secs", shell), Some("timeout_secs"));
+        assert_eq!(nearest_key("run_in_background", shell), Some("background"));
+        let grep = ["pattern", "case_insensitive", "no_ignore", "literal"];
+        assert_eq!(nearest_key("ignore_case", grep), Some("case_insensitive"));
+        assert_eq!(
+            nearest_key("timeout_ms", grep),
+            None,
+            "a synonym for a key the tool does not declare suggests nothing"
+        );
+        let cancel = ["id", "timeout_secs"];
+        for short in ["x", "ok", "cwd"] {
+            assert_eq!(nearest_key(short, cancel), None, "`{short}` is not `id`");
+        }
+        assert_eq!(nearest_key("ID", cancel), Some("id"));
+    }
+
+    /// Every alias the built-in tools forgive gets past the registry's key
+    /// check. Listed here rather than read back from `extra_arg_keys`, so an
+    /// alias dropped from a tool's list turns this red.
+    #[tokio::test]
+    async fn every_forgiven_alias_reaches_its_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let registry = ToolRegistry::with_defaults();
+        let paths = [
+            "file_path",
+            "filepath",
+            "file",
+            "filename",
+            "file_name",
+            "path_to_file",
+        ];
+        let mut calls = Vec::new();
+        for alias in paths {
+            calls.push(("read", serde_json::json!({ alias: "a.txt" })));
+            calls.push((
+                "write",
+                serde_json::json!({ alias: format!("{alias}.txt"), "content": "x" }),
+            ));
+        }
+        for alias in [
+            "start",
+            "start_line",
+            "line",
+            "count",
+            "lines",
+            "num_lines",
+            "max_lines",
+        ] {
+            calls.push(("read", serde_json::json!({"path": "a.txt", alias: 1})));
+        }
+        for alias in ["raw", "whole", "no_clip"] {
+            calls.push(("read", serde_json::json!({"path": "a.txt", alias: true})));
+        }
+        for alias in ["todos", "tasks"] {
+            calls.push((
+                "todo_create",
+                serde_json::json!({ alias: [{"content": alias}] }),
+            ));
+        }
+        for (tool, args) in calls {
+            let shown = format!("{tool} {args}");
+            registry
+                .execute(tool, args, &ctx)
+                .await
+                .unwrap_or_else(|e| panic!("{shown}: {e:#}"));
+        }
+        // `todo_update`'s aliases need an item to change.
+        let listed = registry
+            .execute("todo_list", serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        let id: u64 = listed
+            .split('#')
+            .nth(1)
+            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|digits| digits.parse().ok())
+            .unwrap_or_else(|| panic!("an id in {listed}"));
+        for alias in ["items", "todos"] {
+            registry
+                .execute(
+                    "todo_update",
+                    serde_json::json!({ alias: [{"id": id, "content": alias}] }),
+                    &ctx,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("todo_update {alias}: {e:#}"));
+        }
     }
 
     #[test]

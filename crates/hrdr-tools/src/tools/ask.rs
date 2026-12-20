@@ -413,12 +413,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ask_refuses_a_timeout_override() {
+        let mut reg = ToolRegistry::new();
+        reg.register(Arc::new(AskTool::default()));
+        let (ctx, _rx) = ctx_with_queue();
+
+        // With no deadline of its own, `ask` does not advertise `timeout_secs`
+        // either, so an override is refused rather than silently ignored.
+        let err = reg
+            .execute(
+                "ask",
+                json!({
+                    "question": "Take your time?",
+                    "options": ["Alpha", "Beta"],
+                    "timeout_secs": 1
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown key `timeout_secs`"), "{err}");
+    }
+
+    /// `ask` with `timeout_secs` let past the registry's key check, so a test
+    /// can hand the registry a one-second override and see that it installs no
+    /// deadline for a tool whose `timeout_secs()` is `None`.
+    struct TimeoutKeyAllowed(AskTool);
+
+    #[async_trait]
+    impl Tool for TimeoutKeyAllowed {
+        fn name(&self) -> &'static str {
+            self.0.name()
+        }
+        fn description(&self) -> &'static str {
+            self.0.description()
+        }
+        fn parameters(&self) -> Value {
+            self.0.parameters()
+        }
+        fn timeout_secs(&self) -> Option<u64> {
+            self.0.timeout_secs()
+        }
+        fn extra_arg_keys(&self) -> Vec<&'static str> {
+            vec!["timeout_secs"]
+        }
+        async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
+            self.0.execute(args, ctx).await
+        }
+    }
+
+    #[tokio::test]
     async fn ask_has_no_tool_timeout_and_survives_past_deadline() {
         let tool = AskTool::default();
         assert_eq!(tool.timeout_secs(), None);
 
         let mut reg = ToolRegistry::new();
-        reg.register(Arc::new(tool));
+        reg.register(Arc::new(TimeoutKeyAllowed(tool)));
         let (mut ctx, mut rx) = ctx_with_queue();
         // Disable the floor and pass `timeout_secs: 1`: any tool returning
         // `Some(...)` from `timeout_secs()` is cut off by `ToolRegistry::execute`
