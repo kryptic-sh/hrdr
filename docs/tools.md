@@ -1,0 +1,150 @@
+# Tools
+
+How hrdr's tools are shaped and why: the interface taxonomy, tool behaviour
+decisions, and tool designs already declined.
+
+## Tool interface shape
+
+- **A new tool picks its interface shape by rule, not by taste** (taxonomy from
+  the 2026-07-27 survey of all 31 tools). The shape is load-bearing: the
+  cross-cutting layer (read-guard, staleness culprit naming, secret guard,
+  LSP-on-edit, spool nudges) keys on JSON-schema'd fields, so a tool the harness
+  cannot introspect is a tool it cannot protect.
+  - _Default_ — one noun-tool, flat args object: one capability, one required
+    primary arg, the rest optional flags (`read`, `edit`, `grep`).
+  - _`action` enum_ — several **mutating** verbs over one resource sharing one
+    field vocabulary (`memory`: view/write/edit/delete/search over
+    name/description/body/scope).
+  - _`mode` enum_ — **read-only** views of one dataset (`models`:
+    current/providers/models).
+  - _Separate prefix-family tools_ — verbs with distinct schemas or distinct
+    read-only gating (`task` takes description/prompt/model, `session_message`
+    takes a target and a message, `agent_cancel` only an id). One mega-schema
+    would leave most fields meaningless per action — that is the real
+    hallucination trap.
+  - _CLI args-array passthrough_ — reserved for wrapping an **existing,
+    well-known** CLI behind an allowlist (the removed `git` tool was the one
+    case). Never the shape for a bespoke tool. A model that wants raw CLI
+    already has `shell`.
+  - _Time is seconds, always_ — `timeout_secs`, `interval_secs`; never `_ms` in
+    a model-facing schema (`shell.timeout_ms` renamed 2026-07-27, old name
+    poisoned). Removed or renamed params must be **poisoned** with an
+    instructive error: `tool_args` ignores unknown fields workspace-wide, so a
+    silent drop is the default failure mode.
+  - _Shared vocabulary across tools_ — one concept keeps one field name and one
+    default polarity everywhere: `pattern` + `literal: true` opt-out is the
+    matching shape for both `grep` and `replace` (aligned 2026-07-27; their
+    previously inverted regex defaults were a silent trap).
+
+## What read_only means
+
+- **`read_only()` means "does not mutate the working tree", not "touches no
+  state".** Anything holding state only in the agent's own `ToolContext` belongs
+  in the read-only set — and if its calls are order-sensitive, it opts out of
+  `concurrent()` separately, which defaults to `read_only()`.
+
+## Argument tolerance
+
+- **Per-model argument tolerance.** pi repairs tool arguments per model —
+  `prepareEditArguments` re-parses `edits` when it arrives as a JSON string,
+  commented _"Some models (Opus 4.6, GLM-5.1) send edits as a JSON string
+  instead of an array"_. hrdr's tolerance is `serde(alias)` on **path fields
+  only** (`read.rs`, `edit.rs`); the payload fields that cost most when they
+  fail — `old_string`/`new_string`/`content`/`pattern` — have none. The
+  JSON-string case pi repairs is now handled for hrdr's one array argument that
+  a string cannot also mean: `todo`'s `todos` (2026-10-15). `task`'s
+  `attachments` is left refusing a string with the exact form to send, since a
+  bare string there could just as well be one path.
+
+## Edit matching
+
+Deliberately NOT taken: internal space-run collapsing (indentation and
+space-count differences still get the near-match message — a collapse would
+break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
+(unneeded: the span splice replaces only the matched region).
+
+## Memory tool
+
+- **The no-frontmatter path stays.** A file with no `---` block at all (legacy
+  Claude Code / OKF notes) is a different supported input, not malformed YAML,
+  and still reads as `type: reference` with the description inferred from its
+  first non-empty line. Strictness applies only to a block that claims to be
+  YAML and is not.
+- **`recall` says nothing about skipped files**, by decision — it is injected
+  into every turn and is not a place to spend tokens on maintenance chatter. The
+  skip is reported in the `MEMORY.md` index, the scope listing and `search`, all
+  of which a user reads deliberately.
+- **`write` may proceed where `view`/`edit` refuse.** Unparseable content cannot
+  round-trip, so `backup_if_drifted` always copies it aside first; nothing is
+  lost by replacing a file that has been backed up.
+- **Frontmatter is handed to the parser including its opening `---`**, which
+  YAML accepts as a document-start marker. That is what makes the reported
+  `line L column C` count from the top of the file rather than from inside the
+  block — do not "tidy" it by stripping the fence.
+- **`MAX_SLUG_LEN` is 200**, chosen against the 255-byte component cap with
+  headroom for the longer `<slug>.<unix_ts>-<n>.bak` names the tool derives.
+- **Not covered:** exact `recall_score` ordering among several equally-matching
+  memories. The search-ranking test discriminates the shared `Lowered::score`
+  path; a separate ordering test was judged redundant.
+
+## Cron
+
+- **cron vs `/clear` and resume.** `/clear` never wipes `ctx.crons` (only the
+  TUI's todo list is cleared in `clear_all`), so there is no id-reuse-with-a-
+  still-armed-scheduler collision and no silently-unarmed recreate; schedulers
+  surviving `/clear` is deliberate (crons persist to the session file and are
+  re-armed on resume; `cron_armed` + idempotent `arm_crons` make resume
+  double-arm impossible).
+
+## Lessons
+
+- **Removing a tool means auditing what it was the only home for.** `grep`
+  filtered credential files out of its own output; deleting it from every
+  non-jail mode would have left `shell` — the actual search path — with no
+  secret handling at all.
+
+- **"Available and ignored" is the only usage figure worth acting on.** That a
+  tool the model was handed gets called measures availability, not need.
+
+## Declined tool designs
+
+- **Batched `edits[]` on the `edit` tool — declined 2026-07-26.** The design was
+  worked through (flat `edits: [{path, old_string, new_string}]`, anchors
+  resolved against as-read content, two-phase all-or-nothing) and rejected on
+  cost/benefit: single edits are what models handle best; with prompt caching
+  the marginal cost of a second edit call is its own args plus the trimmed
+  result, so the batch's real saving is round-trip latency — not worth the
+  validation/overlap/error-reporting machinery, which is its own bug surface.
+  The failure-retry cost that motivated it was fixed at the root instead
+  (formatter-aware staleness + apply-anyway, `da714e1`). Two constraints on any
+  revival: tool args must be object-rooted, so a bare array can never be the
+  schema; and pi's version is worth reading first (matching against the
+  **original** content, overlaps rejected naming both indices, applied in
+  reverse) because hrdr would feel it more — every mutating call is a
+  serialization barrier, and hrdr serializes **all** mutation globally where pi
+  queues per realpath.
+
+- **A CLI-shaped tool surface — rejected 2026-07-27.** Asked whether every tool
+  should be an args-array like `git`. No: model CLI fluency is with _existing_
+  CLIs (available through `shell`), an invented CLI grammar is less familiar
+  than JSON function-calling, args-arrays give zero field-level schema guidance,
+  and the whole cross-cutting layer (read-guard, staleness culprit, secret
+  guard, LSP-on-edit, spool nudges) keys on knowing which field is the path.
+  `git`'s shape is right **because it wraps a known CLI behind an allowlist**,
+  not because args-arrays are good.
+
+- **Merging the three LSP tools into one `lsp` tool with an operation enum.**
+  Opencode collapsed nine operations into one tool and had to make
+  `line`/`character` **required** even for `workspaceSymbol`, which ignores
+  them. The enum only pays past ~6 operations. **Add ops as new tools if
+  wanted.**
+
+- **Moving hrdr's tool descriptions into `.txt` files.** Opencode does, but it
+  composes at runtime on top of them — `include_str!` would be a lateral move.
+  The change that matters is the return type (`&'static str` → `String`), filed
+  above.
+
+- **`tree.rs` and `replace.rs` build their own walkers.** Genuinely different
+  configuration — variable `max_depth` and no ignore toggles in `tree.rs`;
+  `hidden(false)` with no `.gitignore` handling in `replace.rs` — so they stayed
+  out of the shared `ignore_walker` that `find` and `grep` use.

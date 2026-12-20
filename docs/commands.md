@@ -1,0 +1,106 @@
+# Commands and skills
+
+Slash commands, `:commands` and Agent Skills: discovery behaviour, decisions
+already made, and review records.
+
+## Command discovery
+
+- **A symlink _inside_ a command directory is not walked** — the directory
+  itself being a symlink is fine. `discover_commands` builds its
+  `ignore::WalkBuilder` with the default `follow_links(false)`, which is what
+  makes a symlink cycle a non-issue, but walkdir follows a symlinked _root_
+  regardless (`follow_root_links` defaults on, and `WalkBuilder` leaves it
+  alone), so `~/.config/hrdr/commands -> ~/dotfiles/commands` — the normal
+  dotfiles layout — does contribute its files. What contributes nothing is a
+  link dropped below the root, e.g. `~/.config/hrdr/commands/shared -> …`.
+  Pinned by `a_symlinked_dir_is_walked_but_a_symlink_inside_one_is_not`
+  (`commands.rs`), which asserts both halves; the same shape holds for
+  `discover_skills`. Turning nested links on would be safe as far as hangs go
+  (`ignore` detects cycles and yields an error rather than looping), so if
+  anyone asks for it the change is one call; it is off as the conservative
+  default, not because it cannot work.
+
+- **Nothing warns a user whose commands are still in `.hrdr/skills/` or
+  `~/.config/hrdr/skills/`.** Those two paths now belong to the `SKILL.md`
+  bundles (see the skills entry below), so a stray `review.md` left there is not
+  a bundle, is not a command, and goes quiet. Per the pre-1.0 no-migration rule
+  there is no shim and no bespoke error; the CHANGELOG's Breaking entry is the
+  only notice.
+
+## Agent Skills
+
+- **A symlink _inside_ a skill root is not walked**, same as `discover_commands`
+  and for the same reason (`ignore::WalkBuilder`'s default `follow_links(false)`
+  is what makes a cycle a non-issue). A symlinked _root_ is walked, so
+  `~/.agents/skills -> ~/dotfiles/skills` does contribute its bundles — see the
+  commands entry above for why, and
+  `a_symlinked_root_is_walked_but_a_symlink_inside_one_is_not` (`skills.rs`) for
+  the assertion of both halves. Turning nested links on is one call if anyone
+  asks.
+
+- **No per-skill permission model.** opencode gates skills per agent with
+  `permission.skill` patterns (`internal-*: deny`); hrdr's only lever is a
+  profile's `tools:` allow-list dropping `skill` wholesale, which takes the
+  listing with it. Not built because nothing has asked for per-name gating yet.
+
+- **Considered and declined: warning on a duplicate name across roots.**
+  opencode logs one; hrdr does not, because discovery runs inside the TUI and
+  stderr there corrupts the display (the same reason `discover_commands` is
+  silent at its cap). The visibility went to the `/commands` picker instead —
+  `DiscoveredSkills::shadowed` keeps the losing bundle and the row says which
+  kind of shadowing it is. Revisit only if a non-TUI frontend appears.
+
+- **hrdr ships no built-in skills**, only built-in commands. Deliberate: a
+  built-in belongs in `src/templates/commands/` where it is one file and no
+  directory bundle.
+
+## Which built-ins could become skills
+
+With both mechanisms now shipped, four built-in commands are better as Agent
+Skill bundles, and the rest are not. Assessed against: skills take no arguments,
+skills fire from a description match rather than user intent, and a bundle only
+earns its directory when it has `references/` or `scripts/` to hold.
+
+- **Stay commands, three distinct reasons.** Arguments that genuinely change the
+  procedure: `review`/`audit` (`low`/`high`), `release`
+  (`patch`/`minor`/`major`), `fix`, `plan`, `commit`. Outward-facing
+  irreversible tail, so the model must never fire it: `release` (tag + push).
+  Scoped to session state rather than to a matching description: `todo`,
+  `commit`, `test`, `work`, `sweep`.
+
+- **`perf` and `tidy` are the close call.** Both declare no args and would work
+  as skills, but `sweep` orchestrates review + audit + tidy + perf as one set,
+  and splitting those four across two mechanisms costs more than it buys. Move
+  all four together or none — revisit if `review`/`audit` ever lose their args.
+
+## Left out on purpose
+
+- **Command follow-ups** (the feature shipped 2026-07-27 as "skills" and was
+  renamed 2026-08-09 — `hrdr-agent/src/commands.rs` plus
+  `prompt::commands_section`). Left out on purpose: no `command` usage signal
+  (nothing records whether the model ever loads one, so there is no evidence for
+  or against the listing's wording); no categories, unlike hermes'
+  category→skills grouping, which only pays off past a few dozen entries; and a
+  body still arrives as one tool result, so a procedure over
+  `COMMAND_OUTPUT_MAX_BYTES` spills to a file the model must read.
+
+## dispatch.rs review record
+
+**Checked and fine, so nobody re-derives it:** the `bool` contract is sound —
+every in-arm return is `true`, only the unknown arm and the non-`/` guard return
+`false`, so nothing swallows input or leaks a command. No byte-offset `&str`
+slicing, no indexing, no `unwrap`/`expect` outside tests. `/etc/hosts` correctly
+falls through to the model. `parse_msg_range` rejects the degenerate ranges. The
+`/add` size cap that looks duplicated is not — `read_attach_file` gates on
+`metadata().len()`, which is `0` for procfs, so the post-read check is the real
+backstop. No arm reads state, awaits, then writes back stale. `dispatch` is
+synchronous and holds no lock across an await.
+
+**Not covered by this pass:** no runtime exercise. The concurrency claims are
+reasoned from lock scopes, not from a racing repro. TUI modal/picker key routing
+was judged only at its `begin_*` entry points. `login.rs`,
+`commands/prompt_commands.rs`, `completion.rs` and `sessions.rs` were reviewed
+in full 2026-10-20 (one read-only pass, findings re-traced): `login.rs`'s four
+findings shipped; the other three had one cosmetic finding, since fixed.
+`open_system_handler`'s macOS arm is `#[cfg]`-gated and compiled only on CI; the
+Windows arm compiles locally now.

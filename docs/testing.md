@@ -1,0 +1,234 @@
+# Testing
+
+How to write and run hrdr's tests: pty and test-binary traps, known flakes, CI
+know-how and stated coverage gaps.
+
+## pty tests
+
+- **A pty test drains through `common::drain_pty`, never a bare read loop.** Two
+  Windows-only traps sit behind that helper, and both are silent on Linux and
+  macOS. A ConPTY asks the terminal where the cursor is (`ESC[6n`) and **blocks
+  until something answers**, so a harness that only reads captures exactly those
+  four bytes and then times out; and a ConPTY master returns `WouldBlock` before
+  the child has written anything, so `while let Ok(n) = read(…)` treats a
+  not-yet as end-of-stream. `tui_pty.rs` carried both fixes and a comment saying
+  they had cost a red run — writing a second harness from scratch cost another
+  one (`c0e22e9`), which is why this is a rule rather than a comment. Likewise
+  **do not assert that output contains no escape byte**: a ConPTY writes its own
+  mode sets, window title and cursor commands regardless of what the child does,
+  so that assertion tests the terminal. Assert on the specific sequence under
+  test — `ESC[38;5;` for a foreground colour.
+
+## Asserting prompt text
+
+Those tests failed because they pinned where a sentence WRAPPED
+(`p.contains("the\n  comment outlives …")`), which is layout, not content.
+`prompt::says` / `prompt::unwrapped` fix that properly: they collapse a soft
+wrap (a single newline plus its indent) to one space on both sides of the
+comparison, so an assertion tracks words rather than columns. Blank lines
+survive, so tests that genuinely assert structure still can. Assert prompt text
+through `says`, never `contains`. Verified by reformatting every template at
+`--print-width 60` and re-running: 631 passed, unchanged — and a real wording
+change still fails, checked by editing one.
+
+Watch for two things prettier normalizes beyond wrapping: `*emphasis*` becomes
+`_emphasis_`, and byte-offset tests (the shared-prefix checks in `prompt.rs`)
+must compare `unwrapped` text or a wrap inside the searched phrase breaks the
+`find`.
+
+## Test-writing know-how
+
+- **Host-keyed backend detection is why the native paths were untestable.**
+  `detect_backend` reads the host, so every mock on `127.0.0.1` is
+  `Backend::OpenAi`, and `Client::chat_stream` never dispatched to
+  `anthropic`/`codex` — leaving both backends' post-loop stream assembly
+  unreachable. A `#[cfg(test)] Client::set_backend_for_test` fixes it for one
+  client instance with no statics to race through. Reach for it rather than
+  re-deriving the problem.
+
+- **The client-warning slot is process-global**, and a test asserting on it will
+  catch foreign writes — `apply_extra_headers` warns once per process when it
+  drops an auth header, which is exactly what made the first run of the
+  no-warning test fail. The stop-reason tests serialize on a mutex and burn that
+  latch first. Anything new asserting on `take_client_warning` needs the same
+  care.
+
+- **A test that models an impossible agent proves nothing about the real one.**
+  The read-only prompt test built a shell-less registry while `config.read_only`
+  deliberately keeps a shell, so it had never covered the agent it was named
+  for. Prefer building a live `Agent` over hand-assembling a registry.
+
+- **A skip that cannot fail is not a skip.** The Seatbelt end-to-end test opened
+  with two silent `return`s, so a run that exercised nothing was
+  indistinguishable from one that passed. Any test gated on a prerequisite must
+  assert where that prerequisite is guaranteed.
+
+- **The hrdr-agent `mock_server` tests stay in-crate** (`src/mock_server.rs`,
+  extracted from the lib.rs monolith 2026-08-30). They call private modules
+  (`transcript`, `turn_loop`, `compaction`, `oauth`) and
+  `#[cfg(test)] pub(crate)` re-exports, so a `tests/` integration module — which
+  sees only the public API — is not a pure move; reaching it needs a deliberate
+  pub-surface decision. The shared helper `assistant_with_calls` lives there as
+  `pub(crate)` and is imported back into `mod tests`.
+
+## Test-binary traps
+
+- **A `-p hrdr` build and a `--workspace` build write the same
+  `target/debug/hrdr.exe`, and the pty tests launch whichever wrote it last.** A
+  workspace build cargo thinks is fresh does not copy its binary back, so after
+  a mutation check run with `cargo test -p hrdr` and a restore, the next
+  `cargo test --workspace` silently runs the MUTATED hrdr. On 2026-10-29 that
+  made three pty messaging tests fail run after run, which read as an
+  intermittent messaging bug until a forced relink made every one of them pass.
+  Mutation-check the pty tests with the same `--workspace` flag the gate uses,
+  or `touch apps/hrdr/src/main.rs` after restoring.
+
+- **`current_exe()` is the test binary inside a unit test.** A backend that
+  re-execs hrdr therefore re-executes libtest and wedges the run; anything
+  exercising the real wrapper belongs in `apps/hrdr/tests/`, where
+  `CARGO_BIN_EXE_hrdr` names it.
+
+## Known flakes
+
+Unattributed flakes: one full-suite run saw `Messaging::start` fail with
+`WouldBlock` under the old 2 s wire retry budget (directory operations now retry
+for `DIRECTORY_DEADLINE`, introduced afterwards,
+`crates/hrdr-agent/src/messaging/mod.rs:35`, the retry at `:561-571`); one later
+full run passed, which does not prove it gone. Session-save timing failures were
+also seen and never attributed. Two further flakes, both unattributed: one
+parallel `local_ipc` run failed
+`native_cross_process_rejects_malformed_truncated_and_stalled_frames` after a 43
+s stall, and four reruns passed in ~5 s; a 2026-10-18 Windows run failed that
+test plus `native_cross_process_sequential_clients` on a `TimedOut` connect,
+while `lsp::tests::pre_warm_spawns_the_server_before_any_edit` and
+`json_rpc_error_responses_are_forwarded_not_discarded` reported "the python3
+language server is not available" — all four passed alone and in the next full
+run.
+
+**Unattributed flake:** `a_real_tool_round_keeps_the_scrolled_up_viewport`
+failed once with `Elapsed(())` and leaked tempdirs into `/tmp`; never
+attributed.
+
+The session-write label slice's default-nextest shell/watch timeout failures
+were not independently attributed, and reduced-concurrency runs passed without
+test changes.
+
+## CI know-how
+
+- **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-02 and
+  2026-12-03.** Repeated `main` runs ended red with macOS jobs `cancelled`
+  rather than failed, with no code failure reported and all non-cancelled jobs
+  green: on 2026-12-02, `Build aarch64-apple-darwin` (runs `46863385241`,
+  `46878169171`) and `no test writes real user state macos-latest`
+  (`46878169171`, after 15 minutes — leaving the macOS leak guard unrun for
+  `6c7ffee`); on 2026-12-03, runs `47121592609` and `47133988659` each ended
+  with only macOS `clippy` and `test` cancelled at exactly 15 minutes, then a
+  rerun had `Build aarch64-apple-darwin` cancelled before passing on the next
+  rerun. Treat a lone cancelled macOS job as infrastructure first, but check
+  whether the job hangs before the cancellation, watch `ci.yml` macOS
+  concurrency, runner capacity/policy, or account spending limits if it recurs,
+  and close any coverage gap with a rerun rather than treating a cancelled job
+  as a pass.
+
+## Coverage gaps
+
+- **Windows behaviour of the custom command is CI-only.** The `cmd /C` arm and
+  the child/pipe/timeout path compile but were never exercised on this machine —
+  Linux is what the slice's tests ran on. The status-line e2e tests are
+  `#[cfg(unix)]` (they assert through a shell script), so a Windows-only
+  regression in the spawn path surfaces only in CI's runner. The hudr render
+  path is platform-neutral (no child, no shell).
+
+- **The warm models.dev catalog path is uncovered, deliberately.**
+  `catalog::load_cached` reads process-global state (`HRDR_MODELS_PATH` / the
+  XDG cache dir), so warming it in a test leaks into every other test in the
+  binary. The cold path and the `ANTHROPIC_MAX_TOKENS` 8192 fallback are pinned;
+  the warm resolution rules are covered separately in `catalog`'s own tests.
+  Recorded so nobody "closes" it with a test that only appears to work.
+
+## Unix-only tests
+
+Unix by nature: the mode-bit tests (`*_owner_only`, `*_0600*`,
+`ensure_private_dir_sets_0700_on_unix`,
+`atomic_write_preserves_mode_and_replaces_content`), the `O_NOFOLLOW` refusals
+(`open_wire_log_rejects_pre_existing_symlink`,
+`open_wire_log_refuses_final_component_symlink_with_o_nofollow`,
+`owner_only_options_no_follow_refuses_a_symlink`; Windows'
+`FILE_FLAG_OPEN_REPARSE_POINT` half is covered on every platform by
+`owner_only_options_no_follow_never_reaches_a_link_target`) and the Landlock
+backend. **Not unix by nature, still gated:** none — so nothing here is
+actionable; each remaining unix-only test checks a unix mechanism (mode bits,
+`O_NOFOLLOW`, Landlock) that has no Windows counterpart to test.
+
+The last, `a_jailed_delegation_requires_a_contained_cwd`'s symlink escape, now
+links to the caller's own parent instead of `/` and fails on Windows when
+containment is checked lexically. What remains is unix by nature: the `hrdr-llm`
+`O_NOFOLLOW`/mode-bit tests, `sandbox.rs`'s `/etc` link, and `lsp.rs`'s
+`within_root` case, which re-spells the path by letter case on Windows instead.
+Also ported 2026-10-15: `a_dangling_symlink_cannot_escape_the_writable_roots`
+(the dangling-link sandbox escape; fails on Windows when dangling links go
+unresolved) and the symlink half of
+`a_writable_root_is_writable_all_the_way_down` — which cannot fail on Windows:
+the policy's roots are `\\?\`-prefixed there, so a raw unresolved path is
+refused anyway. Earlier the same day: `tree_symlink_marks` (its body was
+`cfg(unix)`, so it passed on Windows checking nothing),
+`attachment_presentation_directory_suffixes`' link case, and
+`normalize_path_handles_existing_and_nonexistent_symlink_targets` — rewritten
+2026-10-18 to assert the exact path, which found a unix escape: a trailing `..`
+stopped `canonicalize_nearest`'s walk and fell back to the text, so
+`cwd/link/x/../../y` read as `cwd/y` while a write creating `x` lands beside the
+link's target. Fixed there; the unix arm is verified by CI only (no local cross
+toolchain: `cc` needs `x86_64-linux-gnu-gcc`), and on Windows the test pins the
+textual answer the OS itself uses, which no mutation of the unix arm can move.
+The guards they cover do run on Windows. `hrdr_test_support::symlink_or_skip` is
+the portable helper — file or directory link by target kind, skipping locally
+without the privilege and failing on CI. Ported 2026-10-15, each shown to fail
+on Windows when its guard is broken: `atomic_write_writes_through_a_symlink`,
+`guard_not_swapped_rejects_a_path_repointed_after_open`,
+`a_secret_line_memo_is_a_per_run_snapshot`, the commands/skills discovery and
+trust symlink tests, `open_wire_log_rejects_symlink_placed_after_rename` (the
+wire log's only symlink guard off unix),
+`confinement_resolves_a_symlinked_workspace_root` (which needed `file_uri` in
+place of a hand-built `file://` string). Expect `\\?\` canonical prefixes and
+file-URI formatting in the rest. `a_bang_command_runs_unsandboxed` stays
+unix-only on purpose (its doc says why).
+
+## Windows leak guard
+
+`dirs::home_dir()` ignores `HOME`/`USERPROFILE` there, so a test that writes
+through a `dirs` fallback lands in the runner's real profile, not the sentinel.
+Its temp-dir check does work. Inert today: no workspace crate depends on `dirs`
+directly (only transitively — checked 2026-10-20), and both of hrdr's own
+`home_dir` helpers (`agents_dir`, `sandbox`) read `HOME`/`USERPROFILE`. A
+`clippy.toml` ban was considered and declined: it would name a crate nothing
+here links, and adding `dirs` is already a dependency decision that would
+surface it.
+
+## Path presentation coverage
+
+- **Path presentation verification follow-up.** Config-diagnostic regressions
+  passed Linux/macOS CI in `37912493951`; the bounded consumer audit found no
+  further active gaps, not exhaustive proof. Startup diagnostics recover a typed
+  preference from valid TOML or default to `true`; failed reloads retain the
+  active style. The reload regression exercises manual dispatch and the mtime
+  handler; the watcher-to-loop link is driven by
+  `a_config_save_reaches_the_loop_through_the_watcher` (2026-10-20, red without
+  the `ConfigChanged` arm or the watcher's ping); a successful reload's notice
+  is asserted (`a_successful_config_reload_applies_it_and_says_so`). The failure
+  test takes its whole expected toast from `reload_checked`, but also requires
+  the literal diagnostic in it (`could not parse config file:` after the styled
+  path, or the `sandbox_writable_roots` message), and `reload_message_tests`
+  pins the prefix — rewording the diagnostic fails it (mutation-checked
+  2026-10-18). Only the TOML parser's own excerpt is unpinned, deliberately:
+  that text is the `toml` crate's. Preserve filesystem identities, Unix literal
+  backslashes, parser excerpts, protocol URIs, and captured shell output.
+
+## Completion identity coverage
+
+`indexed_completion_accepts_platform_path_identity` asserts indexing and
+acceptance; that `@d/e/` and `@d\e/` each attach their own directory's listing
+is `util::tests::colliding_directory_mentions_list_their_own_directory`
+(2026-10-18, `cfg(unix)`), whose only run is CI's — it was never seen to fail on
+old code. (The backslash-as-separator ranking regression the equal-length
+fixture could not catch is now pinned on every platform by
+`rank_file_matches_splits_basenames_on_slash_only`.)

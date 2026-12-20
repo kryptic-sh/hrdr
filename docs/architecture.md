@@ -1,0 +1,169 @@
+# Architecture
+
+How hrdr's crates divide the work, the rules that keep them that way, and the
+refactors already weighed and declined.
+
+## Crate ownership
+
+- **hrdr-agent owns ALL agent logic; hrdr-app is only agent↔TUI glue.** Every
+  agent, main or sub, runs the same codepath — no special-casing, no parity
+  forks. Do not ask "how should sub-agents behave"; they behave exactly like the
+  main agent because it is the same code.
+
+## Terminal-only
+
+- **hrdr is terminal-only.** Decided 2026-08-02 by the owner: the web server,
+  the browser SPA and the desktop/mobile shell are removed, not deferred. The
+  TUI (plus `hrdr run` for headless) is the whole frontend surface. Do not
+  reintroduce a second frontend, a wire protocol or a `CommandHost` impl for one
+  without the owner asking for it — `hrdr-app`'s host seam exists to keep the
+  TUI honest, not to hold a place for a client that no longer exists.
+
+## Threading
+
+- **Threading: the TUI stays the root task on the main thread**, blocking tool
+  work belongs on `spawn_blocking`, and the whole-turn agent mutex stays (the UI
+  works around it with `try_lock`).
+
+## The transcript model
+
+- **Only the `AgentEvent` fold persists in a transcript.** User=`Steered`,
+  Assistant=`Text`, `Reasoning` text, tool args+results, agent `Notice`→System.
+  Frontend-pushed _chrome_ is not persisted — slash-command System output,
+  `/diff` output, per-turn Stats, Header, `Reasoning.took_ms` — it is
+  display-only, not context, and not needed to resume.
+
+- **`AgentEvent::Notice` never reaches the model.** The channel that reaches the
+  model is a note appended to the round's last tool result — the shape the
+  round-budget warning, the repeat nudge and the truncation warning all share.
+
+## Turn loop
+
+- `Agent::run`'s round loop (`turn_loop.rs`) — `max_steps` is no longer a hard
+  per-turn cap: every delivered steer resets the round budget, so sustained
+  steering (or a held key) keeps the turn alive indefinitely; the cap only binds
+  once steers stop. Deliberate and test-pinned, but the meaning changed.
+
+## No migration before 1.0
+
+- **No migration or back-compat fallback before 1.0.** Clean breaks; delete
+  old-format fallback code when you find it.
+
+## Seams done right
+
+Seams already done right, worth copying rather than reinventing: `Shell`
+(`tools/shell.rs`), `EditorEngine` (`hrdr-editor`, trait + impls with zero
+call-site branching), `Transport` (`mcp/types.rs`), `ModelRef`, `ChatErrorKind`,
+`proc::ProcessGroup`.
+
+## Declined refactors and dedups
+
+**Dropped as not-tidy:** `agent_dirs`/`command_dirs` and
+`read_dir_profiles`/`discover_commands` shape differences (change for different
+reasons); the `sandbox.rs` `home_dir` copy (wrong dependency direction); the
+`split_whitespace().join(" ")` idiom; `sandbox.rs` `low_integrity_args`'s
+`#[cfg_attr(not(windows), allow(dead_code))]` is a Windows-only backend in real
+use.
+
+- **Slash-command dispatch is mirrored** between `hrdr-tui/src/app/commands.rs`
+  and `hrdr-app/src/commands/dispatch.rs`. Intentional: the TUI handler
+  intercepts TUI-only commands (`edit`, `reload`, `goto`, `find`, `next`/`prev`)
+  then falls through to the shared dispatcher. `CommandHost` is the DRY
+  mechanism; the split is explained at the call site.
+
+- **Two project-dir walks** — `commands.rs::command_dirs` and
+  `prompt.rs::gather_agent_docs` both walk cwd → `/` plus XDG dirs. **Now both
+  in `hrdr-agent`** (they were split across crates when this was first judged),
+  so a shared iterator is cheaper than it was; still ~15 lines each with
+  diverging payloads (command dirs vs `AGENTS.md`), so still judged borderline
+  over-engineering. Re-examine only if a third walk appears.
+
+- **Three `CommandHost` impls** — `TuiHost` and the test hosts `TestHost` and
+  `RouteTestHost`. The trait is the shared mechanism; the test hosts share some
+  trivial no-op bodies, but the login host carries login-specific state. A
+  shared test base would remove a few no-ops for very little gain.
+
+- **Secret-file write/edit guards are tailored, not shared.** `write.rs` and
+  `edit.rs` each `bail!` with their own message ("refusing to write…", "refusing
+  to edit…"). The structure repeats; the wording is deliberately specific and
+  meaningful to the model. The read side (`guard_secret_read`) is already
+  shared.
+
+- **`AgentEvent` is matched in two places** — `transcript.rs`'s shared
+  `apply_event` fold and `transcript_log.rs`'s `Record::from_event` projection —
+  but they build different artifacts (live TUI transcript vs serializable
+  record). Not a fork.
+
+- **`lsp.rs` and `mcp/client.rs` spawn without `proc::spawn_group`.** They hold
+  `Option<ProcessGroup>` in long-lived fields, rely on the guard's `Drop` with
+  documented field ordering, and never kill explicitly — the `GroupKill` handle
+  would be dead weight.
+
+**Deliberate mirrors checked and left alone** (tidy pass 2026-08-06) —
+`render_unfinished_todos` vs `render_todos` (outputs genuinely differ;
+acknowledged in a comment); `unix_millis` vs `unix_now` (different units);
+hand-rolled Levenshtein in `models.rs` (justified as not worth a dependency);
+`usage_key` via `ModelRef`'s Display (would canonicalize providers and change
+store keys — NOT behavior-identical); `cached_body` vs `cached_block` (different
+maps/types, a generic is more machinery than it removes); shell overflow-file
+naming vs `save_overflow` (shell must keep the handle open — a streaming design
+the helper doesn't support); `PlainEngine::paste` override (deliberately more
+efficient than the default); `ProcessGroup`/`GroupKill` two-wrapper design;
+`mcp::parse_sse_for_id` with its explained `#[allow]`.
+
+**Dropped by the 2026-08-05 tidy pass:** the `sandbox.rs` `home_dir` copy (wrong
+dependency direction — already recorded), the `now_ms` one-line delegations in
+`oauth`/`chatgpt_models`/`login` (residual of the already-fixed item 1), the
+`ui.rs` picker-renderer shape (each differs in fields/dimensions; extraction
+speculative).
+
+**Dropped as not-tidy:** `confirm_identity_with`/`Entitlements` re-export
+(deliberate DI seam, same shape as `ask_to_trust`); `split_fence`/
+`discover_agent_profiles` `pub`→`pub(crate)` (marginal, lib.rs is the intended
+surface); `account_digest` thin wrapper (names a domain concept, ~15 call sites
+— DRY not indirection); O_EXCL lock-create loop duplication across
+`try_reserve`/`acquire_open_lock`/`StoreLock::acquire` (already declined —
+different contention/error policies); `digest_hex` (hrdr-agent) vs
+`Attachment::sha256` (hrdr-llm) (different crates — now candidate 4);
+`active_completions` cloning `Completions` (callers need owned;
+`Option<&Completions>` conflicts with the `&mut app` writes in scope);
+`editor.content()` allocating per cache hit (perf/API question, out of tidy
+scope); `spinner_live` vs `in_flight`/`running` (genuinely different
+predicates); platform-gated twin fns (deliberate `#[cfg]` splits, project
+idiom); `chrome_line` vs `chrome_fragment` (differ: newline vs flush);
+`replace_model_choices` inline re-filter (clearer than `refilter()`'s reset);
+retry.rs lowercase copies (one-liners across differing input types);
+`sha256: Arc<str>` field (deliberate O(1)-clone choice).
+
+- **Test-suite dedups — the rest declined 2026-10-14.** `tui_pty.rs` now reads
+  through `common::drain_pty`. Declined: merging `chrome_line`/`chrome_fragment`
+  (`apps/hrdr/src/main.rs`) — they differ in shape (styled head plus unstyled
+  tail plus newline, versus a streamed fragment that flushes), so one function
+  would need a flag per caller.
+
+**Dropped (would change behavior):** `is_env_assignment` in guardrails vs
+verification accept _different_ syntax; `split_shell_words` deliberately
+recovers unterminated quotes where `shell-words` errors; LSP pending-request
+correlation vs MCP's — a subsystem refactor, not a tidy.
+
+**Dropped (not proposed):** merging `render_goals` (goal.rs) with `render_todos`
+(todo.rs) — same `#N mark content` row shape but different item types, status
+sets, marks and an evidence echo; a mark-closure helper for two callers is
+over-abstraction, and the goal.rs doc explicitly keeps the renderer its own. The
+per-backend SSE event loops (the `chat_stream` loops in client.rs, anthropic.rs
+and codex.rs) share a skeleton but diverge per dialect (`[DONE]`/mid-stream
+error objects are OpenAI-only; `map_event` shapes differ); the drain is already
+the shared `sse::next_sse_events`. `BackgroundTask` construction
+(`WatchTool::execute` in watch.rs, `deliver` in cron.rs) differs in every field;
+a 10-arg factory is not a win. The todo/goal turn-end nudge blocks (in
+turn_loop.rs's `Agent::run`, the ones rendering `render_unfinished_todos` vs
+`render_pending_goals`) are documented sister backstops with divergent messages
+and the todo watch. The session-id threading that mirrors `prompt_cache_key`
+(agent_impl.rs: `Agent::new_inner`, `clear`, `set_session_id`, `adopt_resolved`)
+is explicitly documented parallel state — same class as 08-30 #5; left alone.
+
+## Dependency gotchas
+
+`toml` 1.0 changed `Value`'s `FromStr` to parse a single VALUE rather than a
+document, so `text.parse::<toml::Value>()` fails on any real config with
+`unexpected content, expected nothing`; parse a `toml::Table` for a document.

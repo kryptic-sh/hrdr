@@ -26,8 +26,38 @@ below when it is added; `plan/` holds one file per phase, listed in
 
 ## Reference
 
+- [architecture.md](architecture.md): crate ownership, the terminal-only
+  frontend, threading, the transcript model, no migration before 1.0, and the
+  refactors and dedups already declined.
+- [agents.md](agents.md): sub-agents, delegation and run retention.
+- [audits.md](audits.md): what each dated correctness, security, tidy and
+  performance review traced and cleared, and what it covered.
+- [commands.md](commands.md): slash commands, `:commands` and Agent Skills.
+- [compaction.md](compaction.md): the constraints and decisions behind context
+  compaction.
+- [hub.md](hub.md): `hrdr hub` and its PWA: stack, API behaviour and known
+  limitations.
 - [messaging.md](messaging.md): session messaging, covering discovery, local and
   cross-machine delivery, signing and trust tiers, and the harnesses it bridges.
+- [peer-comparison.md](peer-comparison.md): hrdr against codex, hermes-agent,
+  opencode and pi: outliers, gated ideas, leads to keep and declined features.
+- [performance.md](performance.md): measurements, optimizations in place and
+  optimizations declined.
+- [prompt.md](prompt.md): decisions and observations about the system prompt.
+- [providers.md](providers.md): provider behaviour: streaming, retries, caching,
+  attachments and vendor-doc facts.
+- [release.md](release.md): the CI and release pipeline and how it is protected.
+- [sandbox.md](sandbox.md): what the sandbox confines, its backends, lessons and
+  accepted risks.
+- [security.md](security.md): hardening notes, the trust gate, guardrails and
+  instruction surfaces.
+- [sessions.md](sessions.md): session persistence, locks, accounting and naming.
+- [testing.md](testing.md): test-writing rules and traps, known flakes, CI
+  know-how and stated coverage gaps.
+- [tools.md](tools.md): tool interface shapes, tool behaviour decisions and
+  declined tool designs.
+- [tui.md](tui.md): TUI behaviour by design, vim hosting, and terminal-specific
+  diagnoses.
 
 ## Plans and backlog
 

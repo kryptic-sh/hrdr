@@ -1,0 +1,133 @@
+# Terminal UI
+
+How the TUI behaves by design, how it hosts vim, and diagnoses of
+terminal-specific issues.
+
+## Vim mode hosting
+
+The hjkl engine itself is capable — `dw`, counts, `ciw`/`ci"`, `.`, undo/redo,
+visual delete, named registers, `/` search, macros, marks and `R` all worked in
+the probe; `:` is a no-op by design (ex commands are the host's).
+
+## Transcript and frontend chrome
+
+- **The transcript belongs to the conversation; frontend chrome is toast or
+  popup, never an entry.** A slash command's status line toasts and its data
+  output opens a dismissible popup, so nothing a command prints can split a
+  streaming thinking block. (`/diff` keeps its colored transcript block as a
+  deliberate exception.)
+
+## Behaviour by design
+
+- **Input-path unification UX.** Since "every user message is a queued `Steer`",
+  a submitted message renders when its `Steered` event is pumped (a beat after
+  submit) rather than synchronously, matching sub-agent behaviour. Intended and
+  imperceptible with a fast pump; if it ever reads as laggy, pump the opener
+  synchronously.
+
+- **tok/s excludes tool time.** The generating marker divides streamed tokens by
+  _model working time_: `infer_elapsed()` pauses while `tools_running > 0`, and
+  the loader is hidden entirely during a tool call. By design — it reports model
+  speed, not wall-clock throughput. Showing "running tool…" instead of hiding
+  the loader, or tracking wall-clock throughput separately, is a feature, not a
+  fix.
+
+- `agent_names` is "best-effort under lock" (`hrdr-app` `helpers.rs`): empty
+  while a turn holds the agent, so `@name` completion offers no sub-agents
+  mid-turn; the completion memo is invalidated on `TurnMsg::Done`, so the empty
+  answer no longer sticks. (Its `agent_cwd` twin fell back to the process cwd;
+  the TUI now uses `App::tools_cwd`, which falls back to the app's own `dir_cwd`
+  — fixed 2026-10-16.)
+
+## Mid-stream retry partials
+
+`drain_stream` forwards `AgentEvent::Text` to the frontend as it arrives, so a
+stream that fails after emitting some output and is then retried — by
+`RetryBudget` on a transient error, by `recover_context_overflow` on a
+drain-time `context_length_exceeded`, or by `drop_unsupported_param` —
+re-streams the model's reply from the start, and the frontend has no signal to
+discard the first partial. It is not doubled into one block: every retry path
+emits a `Notice` first (the drain retry's "stream interrupted — retrying", the
+overflow's compaction notices, the dropped parameter's queued notice), and
+`transcript::apply_event` starts the restreamed text as a new assistant entry
+after it. So the user sees the partial, the notice, then the whole reply; the
+history the model sees holds only the reply. Pinned for the drain retry by
+`mock_server::a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`
+(mutation-checked 2026-10-19: without the notice the two run together as "Half
+an ansThe whole answer"), and for the overflow by
+`a_mid_stream_overflow_keeps_the_partial_and_the_reply_apart` (2026-10-20:
+without its two notices the same run-together). The dropped parameter's path is
+by reading — a parameter is refused at connect, before any text. Hiding the
+partial outright needs a "discard what I streamed for this round" event, which
+is a protocol change across every `AgentEvent` consumer and the transcript log,
+not a local one — not worth it while the partial is labelled.
+
+## Terminal titles on Windows
+
+- **Terminal titles — Windows report unresolved.** Title shipped
+  (`hrdr-tui::app::title`), and the pty test asserts the OSC title through
+  ConPTY on Windows (`apps/hrdr/tests/tui_pty.rs`). The reported "tab stays
+  PowerShell" never reproduced; the missing datum is which terminal and profile.
+  Keep until it recurs.
+
+## Todo panel cut-off report
+
+- **Todo panel cut off 1 row at the bottom when following — probed on the resume
+  path 2026-08-07, still not reproduced, and the gap is now covered.** The
+  untried variable is driven for real: two e2e probes resume a saved session
+  through `resume_locked_path` (the jsonl rebuild + follow-state re-pin) and
+  render at every height 11–30, with and without a finished sub-agent, asserting
+  the panels' last body rows stay above the transcript area's last row. Both
+  pass; injecting the reported geometry (the transcript area ending a row early)
+  makes them fail in exactly the reported shape, so they are discriminating
+  rather than vacuous. If the report resurfaces, the candidates remain
+  `draw_chunks`' `scroll`/`inner_scroll` off-by-one at the bottom, or the
+  live-panel chunk heights vs the transcript area.
+
+## Cursor flicker
+
+The user sees transcript-to-input cursor flicker in Alacritty and Windows 11
+Terminal. Cause: `cursor_backend::draw_frame` hid the cursor before every frame
+and re-showed it after, while the TUI draws on every key/message and every 120
+ms spinner tick (`SPINNER_FRAME_MS`) — up to ~8 hide/show toggles a second; each
+show restarts the terminal blink phase, and the hide-to-show gap spans the diff
+write. Ratatui's show-before-`set_cursor_position` order was already neutralized
+by the backend's deferred show, so it was not the cause. Two fixes were
+prototyped and reverted: a 250 ms reveal debounce hides the caret for the whole
+duration of an animated turn (a blocker), and a no-toggle model with
+synchronized-output frames fixes it on crossterm but is deferred with the
+migration.
+
+## Idle logo
+
+- **Idle logo verification gaps:** Visual behavior in Windows Terminal/Alacritty
+  was not reproduced. Wide/combining glyph clipping remains unmeasured. The
+  header-visibility pass's cost was measured 2026-10-20 with a throwaway probe
+  (deleted) in `--release` on Windows, 120×40, header on screen: 118.7–120.1 µs
+  per frame with the pass, 114.7–118.8 µs with it disabled — inside run-to-run
+  noise. Overlay coverage intentionally does not affect animation eligibility;
+  only transcript viewport visibility does.
+
+## Clipboard
+
+- **`hjkl-clipboard` Windows backend — reviewed 2026-10-18 (0.42.2).** Read in
+  full, plus one live read-only probe (another process holding the clipboard
+  open); no write was run, since it would wipe the owner's clipboard. Sound:
+  `CloseClipboard` on every path, `GlobalFree` only when `SetClipboardData`
+  fails, FFI types and constants right for x86_64 and aarch64 (by reading).
+  Fixed in hrdr the same day: vim `"+p` kept Windows `\r` (`clipboard_text` in
+  `hrdr-editor/src/host.rs`). **Upstream** (kryptic-sh/hjkl): fixed there
+  2026-10-20 in `99b0d328` — `OpenClipboard` retried, lossy `CF_UNICODETEXT`,
+  `dib_to_png` honouring `biCompression`/masks with all-zero alpha read as
+  opaque and no `i32::MIN` overflow, `cf_hdrop::parse` tolerating a trailing odd
+  byte, and a 256 MiB read cap — on top of `b2e2e257` (allocate before
+  `EmptyClipboard`, 2026-10-18). Each was shown red by reverting it; the ignored
+  real-clipboard round trip was not run (it would replace the owner's
+  clipboard). **hrdr now carries both:** the stack moved to 0.46.0 on
+  2026-12-03, so `b2e2e257` and `99b0d328` are in. Left upstream, by decision or
+  nature: `set_text` stops at an interior NUL (`CF_UNICODETEXT` is
+  NUL-terminated, so the format cannot carry one); line endings are not
+  converted (hjkl's own backlog holds that decision; hrdr strips `\r` in
+  `clipboard_text`); `get_png`/`get_bytes` copy the whole `GlobalSize` block,
+  whose slack past the written bytes the PNG and CF_HTML parsers ignore; 16-bit
+  and palette DIBs are still refused.

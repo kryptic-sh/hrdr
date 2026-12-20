@@ -478,3 +478,33 @@ remote TCP):
 5. **Log hygiene:**
    - Message bodies and secret tokens are omitted from debug and diagnostic
      logging.
+
+## Coverage gaps
+
+Coverage: no test sets `stopped_by`
+(`crates/hrdr-agent/src/messaging/mod.rs:391`, a non-transient accept error;
+only the pty failure output prints it); the rejection mapping and listener
+continuity are covered on Windows by
+`exited_peer_authentication_preserves_listener`, which injects the `OpenProcess`
+failure, asserts `ConnectionAborted` and asserts the listener still serves —
+what is unexercised is a genuine foreign-user / vanishing-client rejection and
+`Messaging::serve`'s skip end to end. Direct coverage is still missing for fork
+write failures, child (sub-agent) snapshot wiring (those callers were inspected)
+and the no-ID TUI save fallbacks in `persist_mid_turn`/`autosave`, while the
+deferred first-write path is covered by
+`reserve_session_id_defers_the_first_write_off_thread`. Linux/macOS runtime is
+CI-only.
+
+**Foreign-user / remote-client `local_ipc` denial is unexercised:** the unix
+test is synthetic, Windows has ACL-validator tests only, and
+`reject_remote_clients(true)` is code, not exercised. Provisioning a second OS
+account or machine is deferred pending plan 03 (2026-12-09), accepting the ACL
+read and the flag in the meantime.
+
+## Declined tests
+
+**Declined by judgment, owner may overrule:** a real `fork` test — forking a
+multithreaded test binary is unsound beyond a bare `_exit`, and the existing
+foreign-PID test `a_foreign_process_dropping_the_guard_keeps_the_lock` reaches
+the same state without it — and unlock-failure injection for the IPC lock
+(unlock injection's only effect is one stderr line).

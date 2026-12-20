@@ -1,0 +1,115 @@
+# Sandbox
+
+What the sandbox confines, how each backend enforces it, and the lessons and
+accepted risks that shaped it.
+
+## The sandbox is a boundary
+
+- **The sandbox is a boundary, not a hint** (the code is
+  `crates/hrdr-tools/src/sandbox.rs`).
+  - _Never confine the hrdr process itself._ No Landlock `restrict_self`, no
+    prctl, outside a child `pre_exec`. hrdr does its own session/config/memory
+    I/O in-process; confining it breaks the app.
+  - _Never silently pretend to sandbox._ Any path that runs a command with less
+    confinement than the mode asks for must set its notice first (each notice at
+    most once per agent, through `SandboxNotices`). `read` degrading to
+    write-confinement under Landlock is decided and allowed — being quiet about
+    it is not.
+  - _The writable set is all of it:_ cwd + `env::temp_dir()` + session scratch +
+    tool-output + in a linked worktree the parent repo's whole git directory +
+    configured extras. Drop temp and compilers die; drop scratch/tool-output and
+    overflow spill breaks; drop the git directory and a commit from a linked
+    worktree fails. Granting all of it, not just objects and branch refs, was
+    the owner's call on 2026-11-29: it is what a plain checkout already has, and
+    what a user opening hrdr in their own worktree expects. The parent's working
+    tree stays out.
+  - _`ToolContext::new` stays unconfined._ Only `Agent::new` installs a real
+    policy; hundreds of tool tests build a bare context against tempdirs.
+  - _Guard model-supplied paths only._ Memory storage, overflow-spill writes and
+    hook/LSP/MCP subprocesses are app infrastructure and bypass
+    `resolve_read`/`resolve_write` by design. The guard's contract is _where
+    writes land_, not _who typed the path_.
+  - _`SECTION_SANDBOX` stays after `SECTION_ENVIRONMENT`_ (its roots name the
+    per-agent cwd, so it belongs in the volatile tail), and the prompt-cache
+    split anchor stays `SECTION_ENVIRONMENT`.
+  - _Broad reads in `write` mode and full env passthrough to the confined shell_
+    are decided v1 tradeoffs, not oversights. Narrowing either is follow-up
+    work, not a bug fix.
+
+## Lessons from the redesign
+
+- **Deleting a mechanism can be the fix.** The escalation ladder existed for one
+  failure — bwrap's user namespace making ssh refuse `/etc/ssh/ssh_config` — and
+  removing bwrap removed the failure. Two large features (a consent gate with an
+  audit trail, a widening ladder) were answering a problem the redesign deleted.
+  Ask what a mechanism is _for_ before improving it.
+
+- **A guard the front door bypasses stops only the honest path.** The `.git`
+  file-tool lock refused `write`/`edit` a path `shell` reached in one step,
+  while refusing legitimate `.git/info/exclude` edits and user-requested hooks.
+  Same reasoning killed the network denial: it bought one hop of latency, not
+  containment, because the sub-agent reports to a parent that has a network.
+
+- **Confinement that a mode's tool set makes unreachable is not confinement.**
+  `web_fetch`/`web_search`/MCP run in the hrdr parent, outside the sandbox, so a
+  "confined" agent holding them had a working network egress. Jail's boundary is
+  its tool set as much as its roots.
+
+## Backends
+
+- Landlock grants full `AccessFs::from_all` (incl. `REFER`) on writable roots —
+  safe only because the `/` rule lacks REFER on the source side of a cross-root
+  rename; the `NotEnforced` → refuse-spawn check is the backstop.
+
+Seatbelt profiles are author-written (`seatbelt_profile`, `sandbox.rs`). The
+`write` profile is validated by the kernel on macOS CI —
+`shell_write_outside_roots_is_denied_under_seatbelt` runs a real `sandbox-exec`
+and passed in run `39411371973` (checked 2026-10-20). The `read` (strict)
+profile and the network allowance are only compared as text.
+
+## Where shell runs unconfined
+
+- **`shell` runs unconfined where no OS backend exists** — Windows in `write`
+  mode (the Low-integrity backend confines `read` mode only), Linux without
+  Landlock. The file tools stay guarded and `NO_OS_SANDBOX_NOTICE` fires, so it
+  is admitted rather than silent.
+
+## The memory tool and the sandbox
+
+**From the 2026-08-06 security audit.** One claim was demoted from a finding to
+hardening, with the trace that disproved the repro: the claim
+"`SandboxMode::Read` does not confine the `memory` tool's writes"
+(`MemoryTool::execute` uses bare `fs::write`/`remove_file`; in `Read` mode
+`SandboxPolicy::writable_roots` is empty by construction). Traced unreachable in
+the default configuration: `effective_sandbox` floors a write-capable session's
+`read` request to `Write` (test-pinned by
+`effective_sandbox_matches_the_decision_table`), so `SandboxMode::Read` is only
+ever entered with `read_only = true` — and the read-only tool scoping withholds
+`memory` (a write tool; `Tool::read_only` defaults false, and `MemoryTool` never
+overrides it). Residual, recorded as hardening below.
+
+- **The `memory` tool writes outside the sandbox roots in every mode**, by
+  design. The one path to it on a read-only agent — an explicit `tools:`
+  allow-list naming it — is closed (2026-10-15): a read-only agent's allow-list
+  can only narrow its read-only set (`Agent::new`; test
+  `a_read_only_allow_list_cannot_add_a_write_tool`).
+
+- **`memory.rs` writing outside the sandbox roots is correct.** That is where
+  memory lives, and routing it through `check_write` would break the feature.
+  The audit framed this as a bypass to plug; it is not one. What was separable
+  was _authority_, and that is handled (`313eb0e`: `memory` is main-agent-only).
+
+## Checked and correct as-is
+
+- `git_metadata_roots` (`sandbox.rs`) serves hrdr **itself** being launched
+  inside a user's linked worktree, where the agent must still commit. Its
+  sibling `enclosing_git_dir` does the same for an agent scoped _below_ a repo
+  root (a `task` with a narrow `cwd`). Both are pinned by tests; neither is dead
+  code left over from the removed sub-agent worktrees.
+
+## Accepted risks
+
+- **Package caches are writable and shared across projects.** Content-addressed
+  and integrity-checked, which is what makes it acceptable, but poisoning
+  `~/.cargo/registry` affects builds the user later runs by hand. Revisit if a
+  per-project cache overlay ever gets cheap.

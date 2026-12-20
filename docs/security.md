@@ -1,0 +1,200 @@
+# Security
+
+Hardening notes, the trust gate, guardrail decisions and instruction surfaces:
+what is protected, how, and what was deliberately left alone.
+
+## Hardening notes
+
+Correct today, fragile — explicitly not vulnerabilities, and each a live
+property of code that still exists. Read before "simplifying" any of them.
+
+**From the 2026-08-05 correctness pass:** `fetch`'s `is_blocked_host` is
+advisory — correctness rests on the connect-time `SsrfGuardResolver`, one
+refactor from being the only guard (`web.rs`).
+
+`atomic_write` write-path TOCTOU (`tools/mutation.rs` — admitted in the comment;
+requires a hostile process racing the agent's own edits);
+
+`/export` writes to any absolute path the user names (`export_conversation` —
+equivalent to the user's own shell redirection, but the transcript contains
+model output).
+
+- The OpenRouter callback server reflects the attacker's own (escaped) state
+  string (`parse_callback`, `oauth.rs`); its comment against echoing
+  `expected_state` should be preserved — a future "echo the expected value"
+  change would leak the CSRF token.
+
+- `trust::trust` opens the trusted-dirs store with `create(true)`: a
+  pre-existing world-readable file keeps its mode. Mitigated (re-checked
+  2026-10-15): the store's directory is forced to `0700` on every trust write
+  (`auth::create_dir_owner_only`, existing directories included), so no other
+  user can reach the file. Low sensitivity (directory paths). A final-component
+  symlink is refused since 2026-10-20 on write and on read
+  (`a_symlinked_store_is_not_written_through`,
+  `a_symlinked_store_is_not_read_through`); a symlinked parent directory is
+  still traversed — `owner_only_options_no_follow` covers the final component
+  only, and the parent is the user's own 0700 cache directory.
+
+- Write-path TOCTOU is documented, not closed: `resolve_write` canonicalizes,
+  then `atomic_write` re-opens the path; a symlink swap between the two could
+  redirect a write. Same-user, no privilege boundary. Closing it is the
+  handle-relative no-follow opens question under Consistency / robustness
+  (deferred to the owner there).
+
+- **`boundary_nonce` uses `DefaultHasher`** (`hrdr-tools/src/lib.rs`) — sound
+  because the final `contains` check makes a collision a redraw, not a boundary
+  failure; keep it that way (never hash the body itself).
+
+## Trust gate decisions
+
+- **The trust gate's three decisions, not to be re-litigated:** **exact paths,
+  never ancestors** (trusting `~/Projects` must not trust a repo just cloned
+  into it); **only the yes is stored**, so declining is asked again rather than
+  sticking; and the **default selection is cancel**, so a reflex Enter opens
+  nothing. A caution-envelope around `AGENTS.md` was built first and reverted in
+  favour of this — do not rebuild it.
+
+## Instruction surfaces
+
+**Instruction surfaces a repo can write.** From the 2026-07-29 sub-agent
+attack-surface audit (traced against codex `81da9de`). The entry point is now
+gated: hrdr asks before it trusts a working directory (`hrdr_agent::trust`), an
+untrusted one opens jailed and loads neither file, and `AGENTS.md` is read from
+the working directory only, so nothing is inherited from an ancestor the user
+never answered for. What the gate does **not** answer is what a trusted
+directory's files may then do:
+
+- **Every frontend discovery must take the agent's own
+  `Agent::project_instructions`, never `ProjectInstructions::Load`.** The trust
+  gate's answer lives on the agent, derived once in `Agent::new` from the
+  effective sandbox mode; a frontend that passes `Load` to `discover_commands` /
+  `discover_skills` is a second answer to the same question, and it is the one
+  the user types into. That is what the `:` completion popup, the `/commands`
+  picker and `prepare_outgoing_tracked` all used to do, so a declined
+  directory's commands and skills were offered and expanded into the sent
+  message anyway. The seam now is: `Agent::project_instructions()`,
+  `App::project_instructions` (read once at construction — the send path cannot
+  take the agent's lock, since a running turn holds it, which is exactly when a
+  steer is typed), and `CommandHost::project_instructions()`, which is
+  deliberately required rather than defaulted so a new host cannot forget to
+  answer.
+
+  Coverage: `a_jailed_session_neither_offers_nor_expands_the_projects_own_names`
+  (`hrdr-tui/src/app/e2e.rs`) drives `/reload`, the `/commands` picker and a
+  `:name` submit under a jailed harness, and
+  `a_skipped_project_expands_neither_its_commands_nor_its_skills`
+  (`hrdr-app/src/util.rs`) covers the send-path seam directly.
+  `a_jailed_session_moved_by_a_resume_reads_no_project_names` (2026-10-18)
+  covers `App::apply_cwd`, reached from `apply_session` when a resumed session
+  names a different cwd — the path that moves a jailed session without asking
+  the trust store, and `a_jailed_session_moved_by_cwd_reads_no_project_names`
+  (2026-10-20) covers `TuiHost::cwd_changed` (`/cwd` into a directory the user
+  _has_ trusted); both go through `App::rediscover`.
+
+- **A jailed session cannot `/cwd` into another untrusted directory.** The hole
+  is closed — `/cwd` refuses a directory nobody has answered for, so a trusted
+  session can no longer walk into a fresh checkout and read its `AGENTS.md` with
+  the tool set the first directory earned. The refusal is unconditional, which
+  is stricter than it needs to be for a session that is _already_ jailed: it
+  loads no project instructions wherever it stands, so moving between untrusted
+  repos could safely be allowed for an audit session. Left strict on purpose —
+  one rule is easier to state than one with an exception — but if auditing
+  across repos becomes real work, this is the exception to add.
+
+## AGENTS.md content scanning
+
+- **Content scanning for `AGENTS.md`, if ever wanted.** Largely superseded
+  2026-08-02 by the directory trust gate (`hrdr_agent::trust`): the question
+  "may this checkout's files steer my agent" is now answered by the user before
+  anything is read, an unanswered directory opens jailed and loads neither
+  `AGENTS.md` nor project skills, and the read no longer walks ancestors. What
+  was already there stays — a skipped file surfaces as a notice naming path and
+  size, and the block header states the provenance and the ceiling. What is
+  still unbuilt is hermes' `_scan_context_content` — blocking a file with a
+  `[BLOCKED: …]` placeholder on an injection heuristic — which would now only
+  bite inside a directory the user explicitly vouched for. Deliberately
+  deferred, and more so than before: a regex scanner over project docs
+  false-positives on exactly the repos a coding agent gets pointed at (security
+  tooling, shell-hardening guides, this file), hermes needed three scopes to
+  make it tolerable, and a false positive silently drops conventions the user
+  asked for. **Wants evidence of a real attempt first.**
+
+## Guardrails: deliberate gaps and declined widenings
+
+- **`git stash -p` is still not caught**, and deliberately so — the rest of that
+  gap closed by widening the interactive rule's alternation to `checkout`,
+  `restore` and `reset`. `stash` cannot join them as the rule stands: the flag
+  arm matches anything between the subcommand and the `-p`, so including it also
+  refuses `git stash show -p`, which only prints a diff, with a message claiming
+  it needs a TTY. The regex crate has no lookaround to say "not `show`", and a
+  hung shell hits its own timeout while a false refusal never resolves.
+  `patch_mode_is_interactive_too` asserts `git stash show -p` runs, so whoever
+  widens it lands there. Closing it properly wants the parsed-command work in
+  the peer-comparison section, not a longer regex.
+- **`:(top)`, git's long-form spelling of the `:/` repo-root pathspec, is not in
+  the whole-tree set.** Rare enough that widening the alternation was judged not
+  worth the false-positive surface.
+- **`git rm $FILE` and `npm rm $PKG` trip the delete-by-expansion rule.** The
+  rule requires `rm` in program position (so `docker run --rm $IMAGE` passes),
+  but a leading subcommand word still matches. Refusing them is consistent — it
+  is the same delete built from a variable — and it is a slightly wider blast
+  radius than "the `rm` program". Revisit if it fires on real work.
+- **Considered and declined: extending the whole-tree `rm` list.**
+  `rm -rf ~/Projects/scratch`, `rm -rf ../build` and `rm -rf /home/<user>/x`
+  stay allowed. Deleting a named directory is ordinary cleanup, and refusing
+  every path under home or above the cwd stops far more real work than it saves.
+  The rules catch the shape where the model cannot SEE its target instead. The
+  decision is written on the rule in `default_guardrails()` so it is not
+  re-"fixed" later.
+- **Considered and declined: catching `rm -rf "$DIR"/*`.** A variable as a path
+  prefix is legitimate (`rm -rf "$TMPDIR"/*` is ordinary cleanup), and no rail
+  separates the two. Recorded as a `PromptOnly` row with that reason.
+- **The sub-agent restore ban is kept deliberately**, now with its reason in
+  `subagent_write.md`: a sub-agent shares the parent's tree and cannot tell the
+  parent's uncommitted work from its own, so the look-at-the-diff-first
+  procedure `write_main.md` gives the main agent is one it cannot actually run.
+
+## Guardrails: prompt and rail duplication
+
+- **Guardrail rules live in two places** — and now a test says so when they
+  drift. The rule set is still encoded both in `hrdr-tools/src/guardrails.rs`
+  (mechanical enforcement) and in the prompt fragments (guidance telling the
+  model not to attempt them), which is deliberate: the prompt phrasing is more
+  nuanced than the terse guardrail message, so it is written, not derived. What
+  shipped 2026-07-27 (`37edba4`) is the drift check —
+  `every_guardrail_is_explained_in_the_prompt` pairs each rule with the token(s)
+  the rendered write+shell prompt must contain, positionally, so a new guardrail
+  fails the test until whoever added it writes the guidance too (or records that
+  the rule needs none). Two notes from building it: the guidance is spread
+  across `base.md` (pipe-to-shell) and `shell.md` (interactive git), not only
+  `write.md`; and the two pipe rules share one identical message string, so the
+  table is keyed positionally rather than by message. Eliminating the
+  duplication itself still wants runtime-composed descriptions.
+
+## Guardrails that are generic on purpose
+
+- The `git worktree remove --force` and `git branch -D` guardrails protect a
+  _user's_ own worktrees and branches generically — they were never about
+  sub-agent worktrees.
+
+- The `git rebase HEAD` guardrail is a generic `-C <dir>` footgun rule, not
+  task-specific.
+
+## Endpoint checks
+
+- **Two "is this the ChatGPT/Codex endpoint" checks, on purpose.**
+  `hrdr_llm::detect_backend` uses a permissive host+substring test to pick a
+  wire protocol (a mirror or gateway still needs the Responses-API body shape);
+  `config::is_codex_oauth` uses strict equality against one constant to gate
+  OAuth credential injection. Unifying them would weaken a security boundary
+  documented at its call site.
+
+## Declined findings
+
+- **`gate.rs` parses untrusted CI YAML** (`serde_yaml_ng::from_str` over up to
+  16 × 512 KiB workflow files). Investigated 2026-08-14: `serde_yaml_ng`'s
+  deserializer has an inherent 128-level recursion limit (`de.rs`), and the
+  input is size-capped — the residual surface (alias expansion within those
+  bounds) is a one-turn CPU blip on a repo the user chose to open, and the crate
+  exposes no knob to tighten. Declined; revisit only with evidence of a real
+  attempt.

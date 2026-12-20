@@ -1,0 +1,105 @@
+# Compaction
+
+The constraints and decisions that govern context compaction.
+
+## Compaction overrides no request parameter
+
+**From Anthropic's prompt-caching docs, read 2026-08-04.** The summarization
+call must be byte-identical to an ordinary turn in its parameters as well as its
+prompt, or the prefix cache that compacting in place exists to hit is gone.
+
+- `output_config.effort` and the `thinking` config sit in the same invalidation
+  class as `tool_choice`: each _"always invalidates message blocks"_, and on
+  models that render the config ahead of them, `tools` and `system` too. An
+  effort or thinking override on the compaction path would undo the whole
+  in-place-compaction win on **every** model.
+- `max_tokens` is not on that table itself, but it is not neutral either.
+  `thinking_budget` in `hrdr-llm/src/anthropic.rs` derives
+  `thinking.budget_tokens` from it, so on the MANUAL thinking dialect — per
+  `classify`, Claude 3.x and Claude 4 below 4.6, with an effort configured —
+  capping the output rewrites the thinking block and costs the cache. (4.6 and
+  later send an adaptive block with no budget, as does every model `classify`
+  does not recognize; with no effort set the shape is `Off` and no thinking
+  block is sent.)
+
+The compaction-only output cap that used to exist was **removed** for that
+reason: the summarizer now runs with the session's own `max_tokens`. Two things
+replaced what it guarded — `first_viable_compact_stage` sizes its headroom off
+the session's real allowance (falling back to `COMPACT_ASSUMED_OUTPUT_TOKENS`
+only when the endpoint reports none), and a summary that runs to the limit is
+still refused rather than accepted truncated. What is gone is the spend ceiling:
+a pathological summarizer can now produce up to the session's full output
+allowance. Revisit only if that is observed in practice, and not by
+reintroducing a compaction-only cap.
+
+Guarded by `the_compaction_request_keeps_the_live_prefix_byte_for_byte`, which
+asserts the two requests' `max_tokens` match, and by the comment in
+`Agent::plain_completion`.
+
+## Binding decisions
+
+These constrain any future compaction work; the plan file is deleted, so they
+live here:
+
+- Compact **in place**, request shape unchanged (no separate summarization
+  endpoint, no `tool_choice` — rejected 2026-08-04).
+- The reinjected summary is a **distinguished message** (a `MessageOrigin` of
+  its own), never a user turn; prose framing is guaranteed by instruction plus a
+  hard guard.
+- Keep hrdr's **whole-turn tail** and the **local shrink ladder** (the staged
+  fallback when the full history won't fit the window).
+- The `MessageOrigin` serialized names changed — a **clean break** on session
+  files, decided 2026-08-04.
+- Compaction **overrides no request parameter** (see the standing constraint
+  above).
+
+## Deliberate deviations from the plan
+
+**The tool-call retry does not go through `RetryBudget`.** The plan's letter
+says it should; `compact` counts its own `tool_call_attempts` instead.
+Deliberate — `RetryBudget::retry` only retries transient network and server
+failures and refuses everything else, so a model answering with a tool call
+would fall straight through it and abort the compaction on the first offence.
+The separate counter is bounded by `COMPACT_TOOL_CALL_ATTEMPTS` and is now
+covered by `compaction_gives_up_on_a_model_that_only_ever_calls_tools`.
+
+**"Logged AND persisted" has no log to write to.** `hrdr-agent` takes no
+`tracing` or `log` dependency at all, and adding one for a single line is not
+worth a dependency the project has otherwise done without. The transcript is the
+log: every compaction emits `AgentEvent::Notice(report.notice())`, and the
+trigger is persisted with the summary itself as
+`MessageOrigin::Summary(reason)`, so a resumed session still knows why its
+history was replaced.
+
+## Declined
+
+**Nightly live prompt-cache CI job — declined 2026-12-09.** The counters
+`AgentUsage::cache_hit_rate` feeds are reported, tested and readable, but every
+test drives them from mocked usage figures — nothing in CI proves a real
+provider serves a real hit (`CompactionReport`'s own doc notes that proving it
+needs a live key and two sequential requests). Adding a provider API key as a CI
+secret and a nightly job running an `#[ignore]`d live integration test was
+declined by the owner on 2026-12-09: the owner will verify cached token counts
+locally against their own `hrdr` setup (with DeepSeek logged in). Until a live
+automated check exists, local verification and the session rate in `/cost` are
+what catch a prompt-cache regression.
+
+## Wrap-up overflow
+
+Giving the wrap-up its own once-only flag was tried and declined 2026-10-20: the
+first compaction already summarized everything before the current turn, which
+compaction keeps verbatim, so the second one has nothing to shrink and the turn
+errors anyway ("too large to compact … nothing left to shrink"). Only a mid-turn
+steer adds a turn a second compaction could fold.
+
+## Behaviour by design
+
+- `context_after` (`compaction.rs`) is a ~4-bytes/token local estimate, not a
+  provider reading; the post-compaction gauge drifts from the provider's real
+  `prompt_tokens` (the estimator deliberately under-counts).
+
+- **Auto-compaction delays the reply, not the message.** When a session opens a
+  turn against a near-full context, the designed auto-compaction runs before the
+  first request, so the submitted message appears immediately and the model's
+  answer waits on the summarization call. Intended; noted because it reads as a
+  hang.
