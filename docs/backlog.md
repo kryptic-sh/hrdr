@@ -194,22 +194,18 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   advertises `xai.api_key`, `cached_token`, `grok.com` and `oidc`; invoke a
   non-interactive allowlist (`["xai.api_key", "cached_token"]`) with headless
   `_meta`, set `GROK_DISABLE_AUTOUPDATER=1`, and fail clearly if none is
-  advertised. Do not auto-forward hrdr's stored `xai` key into the child env
-  without a decision. Deferred/follow-ups: upstream marks Chat Completions
-  deprecated in favour of `/v1/responses`, while hrdr's Responses backend is
-  currently ChatGPT/Codex-gated — track an xAI Responses migration; note Grok
-  ACP's `_meta.grokShell.availableCommands` and unverified live-binary
-  capabilities/platform behavior (Windows via PowerShell/WSL). Open decisions
-  for the owner: canonical provider name `xai` with `grok` alias vs canonical
-  `grok`; `api.grok.com` vs `api.x.ai`; stay API-key + ACP vs mirror CLI client
-  id; ACP credential plumbing (env/`grok login` vs forwarding saved key); enable
-  `prompt_cache_key` for xAI; accept Chat Completions deprecation vs implement
-  Responses now; no hardcoded model vs fallback model. Owner decision
-  (2026-12-20): implement Grok like Antigravity/Claude — API-key provider for
-  full API usage and the `grok-acp` preset for subscription usage.
-  Implementation is queued; remaining choices above (canonical name, endpoint,
-  credential plumbing, `prompt_cache_key`, Chat Completions vs Responses,
-  fallback model) still need to be settled as part of that slice.
+  advertised. Do not forward hrdr's stored `xai` key into the child env.
+  Follow-ups: note Grok ACP's `_meta.grokShell.availableCommands` and unverified
+  live-binary capabilities/platform behavior (Windows via PowerShell/WSL). Owner
+  decisions: implement Grok like Antigravity/Claude — API-key provider for full
+  API usage and the `grok-acp` preset for subscription usage (2026-12-20);
+  canonical provider name `xai` with alias `grok`; endpoint
+  `https://api.x.ai/v1`; `grok-acp` uses its own login (`grok login` / device
+  auth, or `XAI_API_KEY` already in the environment) and hrdr never forwards its
+  saved `xai` key; send `prompt_cache_key` on xAI requests; no hardcoded default
+  model; and implement the xAI API on the Responses API now, generalising hrdr's
+  Codex-only Responses backend, rather than shipping on Chat Completions first
+  (2026-12-21).
 - **Context-window/auto-compaction mismatch on a 1M model (2026-12-20).**
   `session-36` ran `go://deepseek-v4.1-flash` (1M window) yet compacted for the
   launch model `zen://deepseek-v4-flash-free` at the threshold of its 200k
@@ -562,6 +558,10 @@ of four ([Peer comparison](peer-comparison.md#ideas-gated-on-a-trigger)).
 - **First after the release** (owner, 2026-12-21): full ACP support for every
   ACP provider, and the planned Grok support over both ACP (`grok-acp`) and the
   API (`xai` provider) — see the Grok (xAI) entry under Queued follow-ups.
+- **Then a full review of the provider seams** (owner, 2026-12-21): once Grok
+  lands, review every provider path (API-key, OAuth/subscription, ACP presets,
+  and providers planned but not yet supported) for duplicated code and for a
+  structure every current and planned provider fits; larger changes get a plan.
 - Vim mode UX ([details](#vim-mode--proper-support-requested-2026-10-18)).
 - Durable session-scoped error/warning panel (`F2` + `/errors`)
   ([details](#older-open-items)).
