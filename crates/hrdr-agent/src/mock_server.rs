@@ -4720,6 +4720,198 @@ async fn compaction_rereads_the_project_instructions_from_disk() {
     );
 }
 
+/// The history a carried-lists compaction test summarizes: eight full turns,
+/// with the tail budget out of the way so only the last turn stays verbatim.
+fn agent_with_history_to_compact(base_url: String, cwd: &std::path::Path) -> Agent {
+    let mut agent = Agent::new(test_cfg(base_url, cwd)).unwrap();
+    for i in 0..8 {
+        Arc::make_mut(&mut agent.messages)
+            .push(ChatMessage::user(format!("turn {i} {}", "x".repeat(400))));
+        Arc::make_mut(&mut agent.messages).push(ChatMessage::assistant(format!(
+            "reply {i} {}",
+            "x".repeat(400)
+        )));
+    }
+    agent.compaction_tail_turns = 1;
+    agent.preserve_recent_tokens = 0;
+    agent
+}
+
+/// After a compaction the model's view of its todo list and goals came only
+/// from the summary, so it rebuilt the list from memory and the replacing call
+/// dropped every open item the summary left out. The continuation message now
+/// carries the live lists from the store — here through a shrunk (elided)
+/// stage, since every stage installs the same continuation.
+#[tokio::test]
+async fn a_compaction_carries_the_open_todos_and_goals_into_the_continuation() {
+    let server = MockServer::start(vec![
+        MockResp::HttpErrorBody(
+            400,
+            json!({
+                "error": {
+                    "code": "context_length_exceeded",
+                    "message": "context_length_exceeded"
+                }
+            })
+            .to_string(),
+        ),
+        MockResp::Sse(vec![
+            text_chunk("s1", "Summary that mentions no todo at all."),
+            stop_chunk("s1"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = agent_with_history_to_compact(server.base_url(), dir.path());
+    // An unknown window starts the ladder at Full, so the overflow above moves
+    // it to Elided rather than pre-sizing past it.
+    agent.set_context_window(None);
+    *agent.todos().lock().unwrap() = vec![
+        TodoItem {
+            content: "OPEN_TODO_IN_PROGRESS".to_string(),
+            id: 41,
+            status: "in_progress".to_string(),
+            evidence: None,
+            waits_on: Some(40),
+            waits_on_todo: None,
+        },
+        TodoItem {
+            content: "DONE_TODO".to_string(),
+            id: 42,
+            status: "completed".to_string(),
+            evidence: Some("cargo test: ok".to_string()),
+            waits_on: None,
+            waits_on_todo: None,
+        },
+    ];
+    *agent.goals().lock().unwrap() = vec![GoalItem {
+        content: "PENDING_GOAL".to_string(),
+        id: 43,
+        status: "pending".to_string(),
+    }];
+
+    let report = agent
+        .compact(crate::CompactionReason::ContextOverflow, None, &mut |_| {})
+        .await
+        .expect("the elided request succeeds");
+    assert_eq!(report.stage, crate::ShrinkStage::Elided);
+
+    let continuation = &agent.messages[1];
+    assert_eq!(
+        continuation.origin,
+        MessageOrigin::Summary(crate::CompactionReason::ContextOverflow)
+    );
+    let text = continuation.content.as_deref().unwrap_or_default();
+    let summary_at = text
+        .find("Summary that mentions no todo at all.")
+        .expect("the summary is carried");
+    let lists_at = text.find("<session_lists>").expect("the lists are carried");
+    assert!(
+        summary_at < lists_at,
+        "the lists follow the summary: {text}"
+    );
+    assert!(
+        text.contains("- #41 [in_progress] OPEN_TODO_IN_PROGRESS (waits on task #40)\n"),
+        "{text}"
+    );
+    assert!(!text.contains("DONE_TODO"), "{text}");
+    assert!(
+        text.contains("1 completed or cancelled todo is not shown."),
+        "{text}"
+    );
+    assert!(text.contains("- #43 [pending] PENDING_GOAL\n"), "{text}");
+    assert!(text.contains("authoritative"), "{text}");
+}
+
+/// The frontend's `/goal pause|resume|clear` writes the shared goal list while
+/// a turn runs, so a goal cleared while the summary was being written must not
+/// come back in the continuation. The request hook clears it as the summarizer
+/// call arrives, before the summary is answered, so the order is fixed.
+#[tokio::test]
+async fn a_goal_cleared_during_the_summary_is_not_carried() {
+    let dir = tempfile::tempdir().unwrap();
+    let goals: Arc<std::sync::Mutex<Vec<GoalItem>>> = Default::default();
+    let cleared = Arc::clone(&goals);
+    let server = MockServer::start_with_body_hook(
+        vec![MockResp::Sse(vec![
+            text_chunk("s1", "Summary of the conversation so far."),
+            stop_chunk("s1"),
+            "[DONE]".to_string(),
+        ])],
+        move |_, _| cleared.lock().unwrap().clear(),
+    )
+    .await;
+    let mut agent = agent_with_history_to_compact(server.base_url(), dir.path());
+    agent.ctx.goals = Arc::clone(&goals);
+    *goals.lock().unwrap() = vec![GoalItem {
+        content: "CLEARED_GOAL".to_string(),
+        id: 5,
+        status: "pending".to_string(),
+    }];
+    agent
+        .compact(crate::CompactionReason::UserRequested, None, &mut |_| {})
+        .await
+        .expect("the summarizer succeeds");
+    assert!(goals.lock().unwrap().is_empty(), "control: the hook ran");
+    let text = agent.messages[1].content.as_deref().unwrap_or_default();
+    assert!(!text.contains("CLEARED_GOAL"), "{text}");
+    assert!(!text.contains("<session_lists>"), "{text}");
+}
+
+/// The gate that decides whether a proactive compaction is worth a model call
+/// charges the continuation for the lists it will carry, or a long todo list
+/// would make a pass look cheaper than it is.
+#[tokio::test]
+async fn the_proactive_projection_is_charged_for_the_carried_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = agent_with_history_to_compact("http://127.0.0.1:9".to_string(), dir.path());
+    let tail_start = agent.messages.len() - 2;
+    let bare = agent.projected_prompt_tokens(crate::CompactionReason::ContextFilling, tail_start);
+    *agent.todos().lock().unwrap() = (1..=20)
+        .map(|id| TodoItem {
+            content: format!("open item {id} {}", "y".repeat(200)),
+            id,
+            status: "pending".to_string(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        })
+        .collect();
+    let with_lists =
+        agent.projected_prompt_tokens(crate::CompactionReason::ContextFilling, tail_start);
+    assert!(
+        with_lists > bare + 500,
+        "twenty 200-char todos are charged: {bare} → {with_lists}"
+    );
+}
+
+/// With nothing open and no goal set, the continuation is the framing and the
+/// summary alone — no empty lists section.
+#[tokio::test]
+async fn a_compaction_with_no_open_todos_or_goals_carries_no_lists_section() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("s1", "Summary of the conversation so far."),
+        stop_chunk("s1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = agent_with_history_to_compact(server.base_url(), dir.path());
+
+    let report = agent
+        .compact(crate::CompactionReason::UserRequested, None, &mut |_| {})
+        .await
+        .expect("the summarizer succeeds");
+    assert!(report.shrank());
+    let text = agent.messages[1].content.as_deref().unwrap_or_default();
+    assert!(
+        text.ends_with("Summary of the conversation so far."),
+        "the summary ends the continuation: {text}"
+    );
+    assert!(!text.contains("<session_lists>"), "{text}");
+}
+
 /// A delegated sub-agent inherits its parent's memory roots while its own cwd is
 /// narrower (`delegation.rs`). Compaction rebuilds the prompt like a fresh
 /// session, and must keep those explicit roots: re-deriving them from the narrow

@@ -166,6 +166,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Compaction keeps the todo list and goals in view.** After a compaction the
+  model saw its todo list and goals only through the summary, so it could
+  rebuild the list from memory and drop every open item the summary left out;
+  the stored list survived, the model's view of it did not. The message that
+  replaces the history now ends with a `<session_lists>` section read from the
+  session as the compaction finishes: every open todo (`pending`, `in_progress`)
+  with its id, status and wait links, a count of completed and cancelled ones,
+  and every goal still set (`pending`, or `paused` and on hold until resumed).
+  It says the list is authoritative, never to be rebuilt from the summary, and
+  that the `todo` tool replaces the whole list, so every update sends back every
+  open todo shown and drops the ones only counted. Each list shows whole items,
+  on one line each and never cut, until `CARRIED_LIST_MAX_ITEMS` items or
+  `CARRIED_LIST_MAX_CHARS` characters, and counts the rest; with nothing open
+  and no goal set there is no section. Every shrink stage and every agent,
+  sub-agents included, compacts through the same path. (`crates/hrdr-agent`).
 - **The session cost includes sub-agents as their calls land.** Every agent in a
   session already added its spend to one shared counter (the one `max_cost` is
   enforced against), but the figure the status line (`cost_usd`,

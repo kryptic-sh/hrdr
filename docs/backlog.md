@@ -236,25 +236,16 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   `startup_checks_wait_for_auto_resume_and_the_hook_sees_the_resumed_model`.
   Cause: they set only `AgentConfig.base_url`, and a switch re-resolves the
   provider (`resolve_in`) onto the built-in `http://localhost:8080/v1`.
-- **The todo list is lost when the model replaces it after a compaction
-  (2026-12-20).** In `session-36` the stored list survived every compaction
-  (`session-36.json` `todos` is intact), but the model's _view_ of it did not:
-  the compaction at `session-36.jsonl` line 48703 (elided-history stage) was
-  followed at line 48871 by a `todo` call rebuilt from the summary, which
-  dropped every open item the list held before it — Slice 6a-2 TUI child
-  forwarding, Slice 6a-3 PWA child views, and the follow-ups queued for the next
-  cut (context-window/startup-ordering fix, BCTP release, steer-variant removal,
-  `paru` update of the local install). Later the owner asked for "the fixes
-  planned for the next cut" and the model could not find them; it eventually
-  recovered them by grepping its own transcript. Mechanism: `TodoTool` is
-  replace-only ("The full task list, replacing whatever was there before") and
-  has no read form, and neither `continuation_framing` nor `Agent::compact` puts
-  the live `todos()` (or `active_goals()`) into the post-compaction context, so
-  the model only has whatever the summary happened to carry. The turn-end
-  nudge's "do not replace, collapse, or drop items" text never fires here: it
-  only lists items still in the list, and replaced items are gone. Owner
-  decision (2026-12-20): make a wipe impossible by the tools' shape. Replace
-  `todo` (pre-1.0, no compatibility with the replace form) with three tools:
+- **The replace-only `todo` tool can wipe open items (2026-12-20).** In
+  `session-36` a `todo` call made right after a compaction rebuilt the list from
+  the summary and dropped every open item the list held; the stored list was
+  intact, but `TodoTool` is replace-only ("The full task list, replacing
+  whatever was there before") and has no read form, so one replacing call can
+  still drop items, and the turn-end nudge's "do not replace, collapse, or drop
+  items" text cannot catch it, since it only lists items still in the list.
+  Owner decision (2026-12-20): make a wipe impossible by the tools' shape.
+  Replace `todo` (pre-1.0, no compatibility with the replace form) with three
+  tools:
   - `todo_list` — no arguments; returns the current list (`#id`, status,
     content, `waits_on`). Read-only.
   - `todo_create` — `items: [{content, status?, waits_on?}]`, always a list (one
@@ -278,13 +269,23 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   `"#N"` and `"task#N"` through one shared parser (see "Id arguments given as
   strings are refused" below). Out of scope: identities nothing outside the code
   refers to (transcript `EntryId`, deliberately not persisted; render-cache ids;
-  temp/spool sequences; nonces). Also: the compaction continuation message
-  carries the current todos and goals (a model cannot ask for a list it does not
-  know exists); the turn-end nudge text in `turn_loop.rs` ("send the full list
-  back") is rewritten around `todo_update`; `TodoUpdated` events and the TUI/hub
+  temp/spool sequences; nonces). Also: the turn-end nudge text in `turn_loop.rs`
+  ("send the full list back") is rewritten around `todo_update`, and so is
+  `CARRIED_TODO_UPDATE_RULE` (`compaction.rs`), which tells a compacted model
+  the `todo` tool replaces the whole list; `TodoUpdated` events and the TUI/hub
   todo views keep receiving the whole list. Regression tests: a `todo_update`
-  leaves every item it does not name as it was; no two kinds ever share an id;
-  compacting with open todos carries them into the continuation message.
+  leaves every item it does not name as it was; an update that leaves out
+  `content` keeps the stored text; no two kinds ever share an id.
+
+  Open loss until this lands: after a compaction, `render_carried_lists`
+  (`compaction.rs`) shows open todos only within `CARRIED_LIST_MAX_ITEMS` and
+  `CARRIED_LIST_MAX_CHARS` and only counts the rest, and counts `completed` /
+  `cancelled` todos without showing them. `CARRIED_TODO_UPDATE_RULE` tells the
+  model so, but its next replacing `todo` call still drops every todo the
+  section only counts: open items past either bound, and finished items with
+  their `evidence`. An item it does resend stores the newlines and tabs in its
+  content back as spaces, since `carried_content` shows control characters as
+  spaces.
 
 - **Models keep sending `timeout_secs` below the default (2026-12-20).**
   `session-36.jsonl` has 138 `timeout_floor_note` notes ("timeout_secs=N was
@@ -474,10 +475,9 @@ small.
 
 1. Context-window/auto-compaction mismatch on a 1M model — re-derive a restored
    session's window before falling back to the saved one.
-2. [Plan 25](plan/25-session-ids-and-todo-tools.md): the todo list is lost when
-   the model replaces it after a compaction — the `todo_list` / `todo_create` /
-   `todo_update` rework with one session id space (approved 2026-12-20) plus
-   carrying todos and goals into the compaction continuation message.
+2. [Plan 25](plan/25-session-ids-and-todo-tools.md): the replace-only `todo`
+   tool can wipe open items — the `todo_list` / `todo_create` / `todo_update`
+   rework with one session id space (approved 2026-12-20).
 3. Hub live defects
    ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
    tool calls do not render in the hub PWA; duplicate historical events after a

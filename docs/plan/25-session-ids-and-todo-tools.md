@@ -1,8 +1,8 @@
 # 25 — One session id space and the todo tools
 
 Status: **in progress** — Slice 1 (`SessionIds` for background tasks and agents)
-shipped; Slices 2–4 next. Tier 1 in the [backlog priority order](../backlog.md).
-Decisions recorded 2026-12-20.
+and Slice 4 (compaction carries todos and goals) shipped; Slices 2–3 next. Tier
+1 in the [backlog priority order](../backlog.md). Decisions recorded 2026-12-20.
 
 Two owner decisions in one phase, because the second depends on the first:
 
@@ -38,10 +38,10 @@ Two owner decisions in one phase, because the second depends on the first:
   (`delegation.rs`) and refuse `"26"`; the todo tool's `parse_link` accepts
   `"3"` and `"#3"`.
 - **The todo list is lost through the model, not the store.** `TodoTool` is
-  replace-only with no read form, and neither `continuation_framing` nor
-  `Agent::compact` (`compaction.rs`) carries the live `todos()` or
-  `active_goals()` into the post-compaction context; in `session-36` a replacing
-  call right after a compaction dropped every open item.
+  replace-only with no read form; in `session-36` a replacing call right after a
+  compaction dropped every open item. Slice 4 put the live lists into the
+  continuation message (`render_carried_lists`, `compaction.rs`); one replacing
+  call can still drop items until Slice 3.
 - **Stale links refuse whole calls.** `invalid_watch_links` rejects a todo call
   over one `waits_on` pointing at a finished task (4 of 9 rejected calls in
   `session-36`); 5 more used a list position as `waits_on_todo`.
@@ -92,11 +92,14 @@ sequences, nonces.
    every id argument. Tests: no two kinds share an id; `"26"` and `"#26"` work
    everywhere.
 3. **`todo_list` / `todo_create` / `todo_update`** replacing `todo`; prompt
-   templates and tool descriptions updated; nudge text reworded. Tests: an
-   update leaves unnamed items unchanged; whole-or-nothing; stale link dropped
-   with a note.
-4. **Compaction carries todos and goals.** Test: compacting with open todos puts
-   them in the continuation message.
+   templates and tool descriptions updated; nudge text and the compaction
+   continuation's `CARRIED_TODO_UPDATE_RULE` (`compaction.rs`) reworded. Tests:
+   an update leaves unnamed items unchanged; an update that leaves out `content`
+   keeps the stored text; whole-or-nothing; stale link dropped with a note.
+4. **Compaction carries todos and goals** — shipped. The continuation message
+   ends with a `<session_lists>` section (open todos, a finished count, live
+   goals), whole items within `CARRIED_LIST_MAX_ITEMS` and
+   `CARRIED_LIST_MAX_CHARS`, the rest counted.
 
 ## Open decisions
 
