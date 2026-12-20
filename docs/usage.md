@@ -12,9 +12,18 @@ Verified against the tree on 2026-12-21.
 - **Types** live in `crates/hrdr-agent/src/provider_usage.rs` and are
   re-exported from `hrdr-app`. `ProviderUsageSnapshot` holds `provider`,
   `auth_kind` (`ProviderAuthKind`: `OAuth`, `ApiKey`, `Acp`, `Local`),
-  `billing`, weekly and monthly `PeriodTotals`, `source`, `fetched_at` and
-  `error`. `ProviderBilling` is `Subscription { tier, pools }`,
-  `Prepaid { balances }`, `Metered` or `Acp { tier, pools }`.
+  `billing`, weekly and monthly `PeriodTotals`, `source`, `fetched_at`, `error`,
+  `today_cost_usd` (OpenRouter's `usage_daily`: this API key's spend so far in
+  the current UTC day, not the account's), `console_url` and `usage_route`.
+  `source` is the remote source hrdr reads for the provider whether or not
+  anything has arrived from it (`fetched_at` is `None` until something has), and
+  `none` for a provider hrdr reads no remote source from. `usage_route`
+  (`UsageRoute`) is what is known of the provider's usage route beside that:
+  `unread { url, note }`, a documented route hrdr does not read yet (reading it
+  later replaces both), or `none_documented`; absent, nothing is known, and the
+  card claims nothing either way. `ProviderBilling` is
+  `Subscription { tier, pools }`, `Prepaid { balances }`, `Metered` or
+  `Acp { tier, pools }`.
 - **Pools and meters** follow the ACP quota RFD's shape (below), in hrdr's
   names, and live in `crates/hrdr-llm/src/quota.rs` (re-exported from
   `hrdr-agent` and `hrdr-app`) because a backend fills them. A `QuotaPool` is
@@ -48,11 +57,18 @@ Verified against the tree on 2026-12-21.
   reports quota or the request for it failed; the ChatGPT OAuth login becomes
   `Subscription` with the tier and pools of the live Codex `QuotaReport` passed
   in, if any, its `source` and `fetched_at` the report's own (`response_headers`
-  or `stream_event`, and when it arrived), nothing fetched; `deepseek` calls
+  or `stream_event`, and when it arrived), nothing fetched (before the first
+  response, source `response_headers` and no `fetched_at`); `deepseek` calls
   `fetch_deepseek_balance` (`/user/balance`); `openrouter` calls
   `fetch_openrouter_key_usage` (`/api/v1/key`, `Prepaid` when `limit_remaining`
   is set, else `Metered`, with remote weekly/monthly USD used when larger than
-  the ledger's); everything else is `Metered`. Fetches run at most
+  the ledger's and `usage_daily` as `today_cost_usd`); either without an API key
+  keeps source `http_fetch` with the error `USAGE_NO_API_KEY_ERROR`, or with a
+  key and no `base_url`, `USAGE_NO_BASE_URL_ERROR`; everything else is `Metered`
+  with source `none`. A built-in preset's `console_url` and `usage_route` come
+  from the table behind `builtin_provider` (`BuiltinUsageFacts`, read with
+  `builtin_usage_facts` in `config.rs`), only for the preset itself, not a
+  `[providers.<name>]` entry that replaces it. Fetches run at most
   `PROVIDER_USAGE_MAX_CONCURRENCY` at once under `PROVIDER_USAGE_HTTP_TIMEOUT`.
 - **Live rate limits** come only from `RateLimits::from_headers`
   (`crates/hrdr-llm/src/ratelimit.rs`), which reads Anthropic's
@@ -95,7 +111,13 @@ Verified against the tree on 2026-12-21.
   show as `primary`, `secondary`, `codex_other/primary` and
   `codex_other/secondary`; a report whose meter ids are distinct keeps bare ids.
   hudr orders such buckets by key, not by pool. `render_usage_page` lists every
-  pool and meter.
+  pool and meter, and gives every card a `remote usage:` row from its `source`
+  (`usage_source_line`): the source it reads; for source `none`, "not read yet;
+  local ledger only" for an `unread` route, "none documented; local ledger only"
+  for `none_documented`, else the neutral "none read by hrdr; local ledger
+  only", or for an ACP agent without quota "none; tier and ledger only (the
+  agent reports no quota)"; then the unread route (with its note) and the
+  `console:` link when the card has them, and OpenRouter's `today (UTC):` spend.
 
 ### Gaps in today's behaviour
 
@@ -114,19 +136,19 @@ Verified against the tree on 2026-12-21.
 
 ## Sources by provider
 
-| Provider                          | Billing                            | Source that exists                                                                             | hrdr reads it                       |
-| --------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------- |
-| `claude` (API key)                | metered                            | `anthropic-ratelimit-*` headers (API rate limits, not plan windows)                            | yes                                 |
-| Claude Pro/Max                    | subscription                       | `claude-acp` over ACP `quota/status` (below)                                                   | yes                                 |
-| `openai` (API key)                | metered                            | none for plan windows                                                                          | ledger only                         |
-| `openai` on ChatGPT OAuth (Codex) | subscription                       | `x-codex-*` response headers and the `codex.rate_limits` SSE event (below)                     | yes                                 |
-| `go` (OpenCode Go)                | subscription (5h, weekly, monthly) | no usage route; a 429 `GoUsageLimitError` when a limit is exhausted (below)                    | no                                  |
-| `zen` (OpenCode Zen)              | not verified                       | none known                                                                                     | ledger only                         |
-| `command-code`                    | credits                            | none (below)                                                                                   | ledger only                         |
-| `deepseek`                        | prepaid                            | `GET /user/balance`                                                                            | yes                                 |
-| `openrouter`                      | prepaid or metered                 | `GET /api/v1/key` (`usage_daily` is fetched but not shown)                                     | yes                                 |
-| `local`                           | none                               | none                                                                                           | ledger only                         |
-| ACP presets and `kind = "acp"`    | per agent                          | ACP `usage_update` (context size, cost) and, where the agent advertises it, ACP `quota/status` | context size, token usage and quota |
+| Provider                          | Billing                            | Source that exists                                                                                                              | hrdr reads it                                    |
+| --------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `claude` (API key)                | metered                            | `anthropic-ratelimit-*` headers (API rate limits, not plan windows); an organization usage and cost API that needs an admin key | headers yes; usage API no, card neutral          |
+| Claude Pro/Max                    | subscription                       | `claude-acp` over ACP `quota/status` (below)                                                                                    | yes                                              |
+| `openai` (API key)                | metered                            | no plan windows; an organization usage API that needs an admin key                                                              | ledger only, card neutral                        |
+| `openai` on ChatGPT OAuth (Codex) | subscription                       | `x-codex-*` response headers and the `codex.rate_limits` SSE event (below)                                                      | yes                                              |
+| `go` (OpenCode Go)                | subscription (5h, weekly, monthly) | `GET /inference/go/v1/usage` (below); a 429 `GoUsageLimitError`                                                                 | not yet; route and console shown                 |
+| `zen` (OpenCode Zen)              | prepaid credits (console)          | workspace CSV usage export (below)                                                                                              | not yet; route and console shown                 |
+| `command-code`                    | credits, 5h and weekly caps        | none documented (below)                                                                                                         | ledger only; "none documented", console linked   |
+| `deepseek`                        | prepaid                            | `GET /user/balance`                                                                                                             | yes                                              |
+| `openrouter`                      | prepaid or metered                 | `GET /api/v1/key`                                                                                                               | yes, `usage_daily` as today's spend (this key's) |
+| `local`                           | none                               | none                                                                                                                            | ledger only                                      |
+| ACP presets and `kind = "acp"`    | per agent                          | ACP `usage_update` (context size, cost) and, where the agent advertises it, ACP `quota/status`                                  | context size, token usage and quota              |
 
 ### ChatGPT OAuth (Codex)
 
@@ -174,13 +196,50 @@ flags. The event's limit id is `metered_limit_name`, else `limit_name`, else
 The 5-hour, weekly and monthly windows are computed by OpenCode's console from
 `LiteTable` via `queryLiteSubscription`
 (`packages/console/core/src/subscription.ts`), behind the console's session
-cookie. The model API `/zen/go/v1/*` exposes no usage route, only a 429
-`GoUsageLimitError` carrying `Retry-After` and `metadata.limitName`.
+cookie. The model API offers two more sources: a documented usage route (below),
+and a 429 `GoUsageLimitError` carrying `Retry-After` and `metadata.limitName`
+when a limit is used up. The usage route is documented (read 2026-12-21 in
+`anomalyco/opencode` `services/site/src/docs/content/console/go.mdx` at
+`8ae63be1fb`, the live [Go docs](https://opencode.ai/docs/console/go/) § Usage):
+`GET https://opencode.ai/inference/go/v1/usage` with the Go API key as a bearer
+token returns `usage.rolling` (5h), `usage.weekly` and `usage.monthly`, each
+`status` (`ok` or `rate-limited`), `percent` (whole number, 0–100) and
+`resetsAt` (ISO 8601); `401` without a valid key, `403` `EntitlementError`
+without a Go subscription. The same page names
+`https://opencode.ai/inference/go` as the API base, where hrdr's preset uses
+`https://opencode.ai/zen/go/v1`; the same route under that base,
+`https://opencode.ai/zen/go/v1/usage`, answers `401` `AuthError` without a key
+(probed 2026-12-21), so it exists there too. hrdr does not read it yet (whether
+to is the owner's call, in the
+[backlog](backlog.md#behaviour-decisions-waiting-on-the-owner)): the card says
+"not read yet", names the documented `/inference/go/v1/usage` URL
+(`usage_route`) and links the console, where the docs say usage is tracked under
+**Go subscription**: `https://opencode.ai/console`.
+
+### OpenCode Zen
+
+Zen is paid from the console's prepaid credits
+([billing docs](https://opencode.ai/docs/console/billing/): "To check your own
+spending, open **Usage › My usage**" in the console). No balance route is
+documented. A workspace usage export,
+`GET https://opencode.ai/console/api/v2/usage/export?range=7d|30d|90d`
+([usage export docs](https://opencode.ai/docs/console/api/usage-export/), read
+2026-12-21), returns CSV rows per UTC day, member, provider and model; it takes
+a console API key (`oc_sk_…`) with **Usage › Read**, which a Full-access or
+Read-only key has, held by a workspace owner or admin or a service account (a
+member's key gets `403`). hrdr does not read it: the card says "not read yet",
+names the route with that key note (`usage_route`) and links
+`https://opencode.ai/console`.
 
 ### Command Code
 
-Command Code bills credits in its Studio console and exposes no usage route, so
-`/usage` shows local ledger totals only.
+Command Code bills monthly credits paced by a 5-hour and a weekly cap
+([usage limits docs](https://commandcode.ai/docs/resources/usage-limits), read
+2026-12-21). Its own CLI's `/usage` shows those meters through a route Command
+Code does not document (`/provider/v1/usage` answers `404`, probed 2026-12-21),
+so the card says "none documented" (`usage_route`), shows local ledger totals
+only and links the Studio usage page, `https://commandcode.ai/settings/usage`
+(billing is `https://commandcode.ai/settings/billing`).
 
 ### ACP agents
 
@@ -270,6 +329,8 @@ Command Code bills credits in its Studio console and exposes no usage route, so
   the `codex.rate_limits` event. See the declined poll below.
 - **OpenCode Go** records the 429 `GoUsageLimitError` (the limit exhausted and
   its reset time) and is otherwise labelled as having no remote usage source.
+  Reopened: Go documents a usage route, and whether to read it is
+  [in the backlog](backlog.md#behaviour-decisions-waiting-on-the-owner).
 - **Claude Pro/Max subscription use, and its usage, stay ACP-only**, through
   `claude-acp`; hrdr has no native Anthropic subscription sign-in. hrdr's only
   OAuth provider kind is `ResolvedProviderKind::ChatGptOAuth`, and subscription

@@ -128,6 +128,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Option<&RateLimits>`. (`crates/hrdr-llm`, `crates/hrdr-agent`,
   `crates/hrdr-app`).
 
+- **Every `/usage` card says where its remote figures come from.** A
+  `remote usage:` row names the source (model responses, the agent's ACP quota
+  reports, the provider's usage API) or says hrdr reads none, in place of a card
+  that showed ledger totals with no word on whether more exists. Where nothing
+  more is known (`openai`, `claude`, any `[providers.<name>]` entry) it says
+  "none read by hrdr; local ledger only". `go` and `zen` say "not read yet" and
+  name the usage route they document
+  (`https://opencode.ai/inference/go/v1/usage`; for `zen` the console usage
+  export, with the key it needs); `command-code` says "none documented"; each
+  links its console (`https://opencode.ai/console`,
+  `https://commandcode.ai/settings/usage`). An ACP agent that reports no quota
+  says "tier and ledger only"; a ChatGPT login before its first response says
+  none has arrived yet; and DeepSeek or OpenRouter that cannot be called keep
+  their usage API as the source with the error "no API key to read remote usage
+  with" or "no base_url to read remote usage from". OpenRouter's card shows
+  today's spend for its API key (`usage_daily`, UTC), which was fetched and
+  dropped. `ProviderUsageSnapshot` gains `today_cost_usd`, `console_url` and
+  `usage_route` (`UsageRoute`: `unread { url, note }` or `none_documented`), and
+  its `source` is the provider's remote source whether or not anything has
+  arrived from it, `none` only for a provider hrdr reads none from.
+  (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`).
+
 - **Provider usage is modelled as quota pools and meters.** `QuotaWindow` is
   gone: `ProviderBilling::Subscription` and `ProviderBilling::Acp` carry
   `QuotaPool`s of `QuotaMeter`s, shaped like ACP's quota RFD (pool state
@@ -141,9 +163,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   meter (state, description, URL, bar, used/limit and a `warning` or `exceeded`
   status), the status bar's badge adds the worst trouble to its first two
   meters, the meters of an unavailable pool are hidden from the bar, and a
-  subscription card with no quota says "no quota pools reported". The
-  status-line `quota` map keys each meter by its meter id, or by `pool/meter`
-  when an earlier pool already used that id (a ChatGPT account's
+  subscription card whose source reported no quota says "no quota pools
+  reported". The status-line `quota` map keys each meter by its meter id, or by
+  `pool/meter` when an earlier pool already used that id (a ChatGPT account's
   `codex_other/primary`), so pools sharing meter ids, such as
   `claude-agent-acp`'s per-model weekly pools, each reach the bar
   (`hrdr_app::quota_from_pools`). (`crates/hrdr-llm`, `crates/hrdr-agent`,

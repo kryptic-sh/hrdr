@@ -459,10 +459,20 @@ impl super::App {
                     header.push_str(&format!(" · {tier}"));
                 }
                 lines.push(header);
+                lines.push(format!("    {}", usage_source_line(snap)));
+                if let Some(hrdr_app::UsageRoute::Unread { url, note }) = &snap.usage_route {
+                    lines.push(format!("    usage route (not read yet): {url}"));
+                    if let Some(note) = note {
+                        lines.push(format!("      {note}"));
+                    }
+                }
+                if let Some(url) = snap.console_url.as_deref() {
+                    lines.push(format!("    console: {url}"));
+                }
 
                 match &snap.billing {
                     hrdr_app::ProviderBilling::Subscription { pools, .. } => {
-                        if pools.is_empty() && snap.error.is_none() {
+                        if pools.is_empty() && snap.error.is_none() && snap.fetched_at.is_some() {
                             lines.push("    no quota pools reported".to_string());
                         }
                         push_quota_pools(&mut lines, pools, ascii, now);
@@ -488,6 +498,12 @@ impl super::App {
                         ));
                     }
                     hrdr_app::ProviderBilling::Acp { pools, .. } => {
+                        if pools.is_empty()
+                            && snap.error.is_none()
+                            && snap.source == hrdr_app::UsageSource::Acp
+                        {
+                            lines.push("    no quota pools reported".to_string());
+                        }
                         push_quota_pools(&mut lines, pools, ascii, now);
                         lines.push(format!("    {}", format_period_totals("7d", &snap.weekly)));
                         lines.push(format!(
@@ -504,6 +520,9 @@ impl super::App {
                     }
                 }
 
+                if let Some(today) = snap.today_cost_usd {
+                    lines.push(format!("    today (UTC): ${today:.2}"));
+                }
                 if let Some(err) = snap.error.as_deref().filter(|e| !e.trim().is_empty()) {
                     lines.push(format!("    error: {err}"));
                 }
@@ -1214,6 +1233,37 @@ fn format_context_line(u: &hrdr_app::SessionUsage) -> String {
             )
         }
         _ => format!("context: {}", hrdr_app::fmt_count(u.ctx_used())),
+    }
+}
+
+/// The `/usage` card line saying where a provider's remote figures come from,
+/// or that hrdr reads none for it, so no card is a bare ledger.
+fn usage_source_line(snap: &hrdr_app::ProviderUsageSnapshot) -> &'static str {
+    use hrdr_app::UsageSource;
+    match snap.source {
+        UsageSource::ResponseHeaders | UsageSource::StreamEvent if snap.fetched_at.is_none() => {
+            "remote usage: read off model responses; none has arrived yet"
+        }
+        UsageSource::ResponseHeaders | UsageSource::StreamEvent => {
+            "remote usage: read off model responses"
+        }
+        UsageSource::Acp => "remote usage: the agent's ACP quota reports",
+        UsageSource::HttpFetch => "remote usage: the provider's usage API",
+        UsageSource::TooManyRequests => {
+            "remote usage: only a limit a 429 named as used up; local ledger otherwise"
+        }
+        UsageSource::None if matches!(snap.billing, hrdr_app::ProviderBilling::Acp { .. }) => {
+            "remote usage: none; tier and ledger only (the agent reports no quota)"
+        }
+        UsageSource::None => match snap.usage_route {
+            Some(hrdr_app::UsageRoute::Unread { .. }) => {
+                "remote usage: not read yet; local ledger only"
+            }
+            Some(hrdr_app::UsageRoute::NoneDocumented) => {
+                "remote usage: none documented; local ledger only"
+            }
+            None => "remote usage: none read by hrdr; local ledger only",
+        },
     }
 }
 

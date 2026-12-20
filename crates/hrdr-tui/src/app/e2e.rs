@@ -27,6 +27,7 @@ mod ask;
 mod messaging;
 mod statusline;
 mod title;
+mod usage;
 
 /// Stand-in for the binary's `art.txt` (the TUI takes the art from its caller).
 const TEST_LOGO: &str = "██   ██ ██████  ██████  ██████\n██   ██ ██   ██ ██   ██ ██   ██\n███████ ██████  ██   ██ ██████\n██   ██ ██   ██ ██   ██ ██   ██\n██   ██ ██   ██ ██████  ██   ██";
@@ -20795,6 +20796,9 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             source: hrdr_app::UsageSource::ResponseHeaders,
             fetched_at: Some(future_reset.saturating_sub(7_500)),
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
         hrdr_app::ProviderUsageSnapshot {
             provider: "deepseek".to_string(),
@@ -20825,6 +20829,9 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             source: hrdr_app::UsageSource::HttpFetch,
             fetched_at: Some(future_reset.saturating_sub(7_500)),
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
         hrdr_app::ProviderUsageSnapshot {
             provider: "openai".to_string(),
@@ -20847,6 +20854,9 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
         hrdr_app::ProviderUsageSnapshot {
             provider: "agy".to_string(),
@@ -20872,6 +20882,9 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
         hrdr_app::ProviderUsageSnapshot {
             provider: "openrouter".to_string(),
@@ -20884,6 +20897,9 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: Some("OpenRouter key request failed with HTTP 503".to_string()),
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
     ];
     h.app
@@ -21129,6 +21145,9 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
             source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
         hrdr_app::ProviderUsageSnapshot {
             provider: "deepseek".to_string(),
@@ -21147,6 +21166,9 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
             source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
         hrdr_app::ProviderUsageSnapshot {
             provider: "agy".to_string(),
@@ -21160,6 +21182,9 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
             source: hrdr_app::UsageSource::None,
             fetched_at: None,
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
     ]));
     h.app.sync_panes();
@@ -21359,6 +21384,9 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
             source: hrdr_app::UsageSource::Acp,
             fetched_at: Some(future_reset.saturating_sub(7_500)),
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
     ]));
     let page = h.app.popup.as_ref().expect("usage popup").text.clone();

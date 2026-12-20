@@ -59,9 +59,16 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
   [usage.md](../usage.md#acp-agents)).
 - ACP turns send `cost_usd: None` and `rate_limits: None`, and
   `SessionUpdate::UsageUpdate` ignores `cost`.
-- `go`, `zen` and `command-code` render as `Metered` with ledger totals and no
-  word that no remote source exists. OpenRouter's `usage_daily` is fetched and
-  not shown.
+- Every `/usage` card has a `remote usage:` row naming its source or saying hrdr
+  reads none, in neutral words unless a fact says more: `go` and `zen` "not read
+  yet", naming the usage route each documents; `command-code` "none documented";
+  each linking its console. An ACP agent without quota says "tier and ledger
+  only", and OpenRouter's card shows `usage_daily` (this key's spend) as
+  today's.
+- OpenCode now documents a Go usage route (`GET /inference/go/v1/usage`;
+  [usage.md](../usage.md#opencode-go)), found after decision 3 was made; hrdr
+  does not read it
+  ([owner decision in the backlog](../backlog.md#behaviour-decisions-waiting-on-the-owner)).
 - The status bar renders with hudr 0.5, whose `[segments.quota] gauge` is set
   through hrdr's `[hudr]` table, and the status-line `quota` map keys a meter by
   its id, or by `pool/meter` when an earlier pool took the id
@@ -69,9 +76,9 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
 
 ## Slices
 
-Each slice is one coder/reviewer slice, testable offline. Order: S0, S5, S7, S6,
-S9. (S3, the `wham/usage` poll, is declined — decision 2; S10, hub carriage,
-lives in [plan 21](21-hub-tui-parity.md).)
+Each slice is one coder/reviewer slice, testable offline. Order: S0, S5, S6, S9.
+(S3, the `wham/usage` poll, is declined — decision 2; S10, hub carriage, lives
+in [plan 21](21-hub-tui-parity.md).)
 
 ### S0 — Docs own the usage topic
 
@@ -167,23 +174,14 @@ lives in [plan 21](21-hub-tui-parity.md).)
   and the ledger, `subscription` costs reach none of them (all asserted), and
   the open questions above are decided or still listed here.
 
-### S7 — Honest labels where no source exists
-
-- `go` (until S6), `zen` and `command-code` say "no remote usage source" with
-  their console URL, instead of a silent `Metered`; ACP agents without `quota`
-  say tier and ledger only.
-- Show OpenRouter's `usage_daily`.
-- Test: render unit tests for each label and the OpenRouter daily figure.
-- Done when: no card renders as bare `Metered` without saying whether a remote
-  source exists.
-
 ### S6 — OpenCode Go 429 capture
 
 - On a 429 from `go` whose body is `GoUsageLimitError`, record the limit named
   by `metadata.limitName` as an `exhausted` pool with `resets_at` from
   `Retry-After`, on the `go` snapshot only (`go` stays distinct from `zen`
-  despite the shared `opencode` auth store). The label from S7 stays for the
-  windows that are not exhausted.
+  despite the shared `opencode` auth store). The card's `remote usage:` row for
+  source `too_many_requests` (`usage_source_line`) and its console link stay for
+  the windows that are not exhausted.
 - Test: a mock 429 response through the client error path, plus an unrelated 429
   that must not mark a limit.
 - Done when: a `GoUsageLimitError` 429 shows the named limit as exhausted with
@@ -209,11 +207,10 @@ Every usage-related backlog entry and plan item, re-verified 2026-12-21.
 
 | Backlog entry or plan item                                                                                                              | Covered by                                                                                                                     |
 | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| "OpenCode Go usage limits are missing from `/usage`"                                                                                    | S6, with S7's label until then                                                                                                 |
+| "OpenCode Go usage limits are missing from `/usage`"                                                                                    | S6                                                                                                                             |
 | "`agent_usage` tool: expose `/usage` data to the orchestrator/main agent"                                                               | S9                                                                                                                             |
-| "Command Code cache-auto and usage gaps", usage half                                                                                    | S7                                                                                                                             |
-| Same entry, cache-auto half                                                                                                             | Out of scope: prompt-cache detection, not usage; stays in the backlog                                                          |
-| Tier-3 lines "`agent_usage` tool; OpenCode Go usage limits and Command Code … usage in `/usage`" and "hudr 0.5 quota gauge integration" | S9, S6, S7; moved into the "Between tiers 1 and 2" block                                                                       |
+| "Command Code cache-auto"                                                                                                               | Out of scope: prompt-cache detection, not usage; stays in the backlog                                                          |
+| Tier-3 lines "`agent_usage` tool; OpenCode Go usage limits and Command Code … usage in `/usage`" and "hudr 0.5 quota gauge integration" | S9, S6; moved into the "Between tiers 1 and 2" block                                                                           |
 | "OpenAI OAuth usage-dashboard parity" (Older open items, and its Questions-for-the-owner index line)                                    | Out of scope: how hrdr's traffic appears in OpenAI's dashboard, not usage hrdr shows; blocked on a subscription                |
 | "hudr status-line leftovers": flat keys, `wrap` layout, hudr config refresh                                                             | Out of scope: status-row rendering, not usage data                                                                             |
 | "TUI hub forwarding drops event kinds and sub-agent events" (`Usage` drops cache, reasoning, `cost_partial`, `rate_limits`)             | [Plan 21](21-hub-tui-parity.md) Slice 3 (tier 2), carrying the quota-pool snapshot rather than `RateLimits`                    |

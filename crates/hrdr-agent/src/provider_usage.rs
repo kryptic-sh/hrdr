@@ -6,6 +6,7 @@
 //! totals are aggregated from `<data_dir>/usage-ledger.jsonl`, an owner-only
 //! append-only JSONL file written at the end of every completed model turn.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -17,8 +18,8 @@ use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    AgentConfig, BUILTIN_PROVIDERS, ProviderAuthState, ResolvedProviderKind,
-    provider_auth_state_with, resolve_api_key, resolve_provider_in,
+    AgentConfig, BUILTIN_PROVIDERS, BuiltinUsageFacts, ProviderAuthState, ResolvedProviderKind,
+    builtin_usage_facts, provider_auth_state_with, resolve_api_key, resolve_provider_in,
 };
 use crate::model_ref::ProviderName;
 
@@ -31,6 +32,14 @@ pub const PROVIDER_USAGE_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum number of concurrent remote provider balance/usage requests.
 const PROVIDER_USAGE_MAX_CONCURRENCY: usize = 4;
+
+/// A provider with a usage or balance endpoint that has no API key to call it
+/// with: the card's error, beside its local ledger totals.
+const USAGE_NO_API_KEY_ERROR: &str = "no API key to read remote usage with";
+
+/// A provider with a usage or balance endpoint and a key but no `base_url` to
+/// call it at: the card's error, beside its local ledger totals.
+const USAGE_NO_BASE_URL_ERROR: &str = "no base_url to read remote usage from";
 
 /// Rolling 7-day window in seconds for weekly usage aggregation.
 pub const WEEK_WINDOW_SECS: u64 = 7 * 86_400;
@@ -156,8 +165,11 @@ pub struct ProviderUsageSnapshot {
     pub weekly: PeriodTotals,
     #[serde(default)]
     pub monthly: PeriodTotals,
-    /// The remote source consulted for quota/balance figures. Set even when
-    /// consulting it failed; [`Self::error`] says so.
+    /// The remote source hrdr reads this provider's quota/balance figures
+    /// from, whether or not anything has arrived from it yet ([`Self::fetched_at`]
+    /// is `None` until it has) and even when reading it failed ([`Self::error`]
+    /// says so). [`UsageSource::None`] means hrdr reads no remote source for
+    /// this provider: the card is the local ledger only.
     pub source: UsageSource,
     /// Unix epoch seconds when remote quota/balance data was last fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +177,36 @@ pub struct ProviderUsageSnapshot {
     /// Non-fatal fetch error message, if the last refresh failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Spend so far in the current UTC day in USD, as the provider reports it
+    /// (OpenRouter's `usage_daily`, this API key's spend, not the account's);
+    /// `None` when it reports none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub today_cost_usd: Option<f64>,
+    /// Where the provider's own console shows this account's usage, for a
+    /// provider hrdr reads no remote usage from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_url: Option<String>,
+    /// What is known about the provider's usage route when hrdr reads none;
+    /// `None` when nothing is (a `[providers.<name>]` entry, say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_route: Option<UsageRoute>,
+}
+
+/// What is known about a provider's remote usage route, for a card whose
+/// figures hrdr does not read from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UsageRoute {
+    /// The provider documents a usage route hrdr does not read yet; reading it
+    /// replaces this with a source.
+    Unread {
+        url: Cow<'static, str>,
+        /// What the route needs that hrdr may not hold.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<Cow<'static, str>>,
+    },
+    /// The provider documents no usage route.
+    NoneDocumented,
 }
 
 /// What one live ACP connection reports for its provider's `/usage` card.
@@ -634,6 +676,7 @@ struct ProviderCollectCandidate {
     weekly: PeriodTotals,
     monthly: PeriodTotals,
     acp: Option<AcpLiveQuota>,
+    usage_facts: BuiltinUsageFacts,
 }
 
 async fn collect_connected_provider_usage_with(
@@ -708,6 +751,13 @@ async fn collect_connected_provider_usage_with(
             } else {
                 ProviderAuthKind::ApiKey
             };
+            // A user's own `[providers.<name>]` entry may point anywhere, so
+            // only the built-in preset's console and routes are the account's.
+            let usage_facts = resolved
+                .as_ref()
+                .filter(|r| r.kind == ResolvedProviderKind::BuiltIn)
+                .map(|_| builtin_usage_facts(&provider))
+                .unwrap_or_default();
             let base_url = resolved
                 .map(|r| r.base_url)
                 .filter(|u| !u.trim().is_empty());
@@ -721,6 +771,7 @@ async fn collect_connected_provider_usage_with(
                 weekly,
                 monthly,
                 acp,
+                usage_facts,
             }
         })
         .collect();
@@ -735,11 +786,18 @@ async fn collect_connected_provider_usage_with(
                 mut weekly,
                 mut monthly,
                 acp,
+                usage_facts,
             } = cand;
+            // Why a provider with a usage API was not asked, when it was not.
+            let unfetched_error = if api_key.is_none() {
+                USAGE_NO_API_KEY_ERROR
+            } else {
+                USAGE_NO_BASE_URL_ERROR
+            };
 
-            match auth_kind {
+            let mut snapshot = match auth_kind {
                 ProviderAuthKind::Acp => {
-                    let mut snapshot = ProviderUsageSnapshot {
+                    let mut acp_snapshot = ProviderUsageSnapshot {
                         provider,
                         auth_kind,
                         billing: ProviderBilling::Metered,
@@ -748,14 +806,19 @@ async fn collect_connected_provider_usage_with(
                         source: UsageSource::None,
                         fetched_at: None,
                         error: None,
+                        today_cost_usd: None,
+                        console_url: None,
+                        usage_route: None,
                     };
-                    snapshot.apply_acp_live(acp.unwrap_or_default());
-                    snapshot
+                    acp_snapshot.apply_acp_live(acp.unwrap_or_default());
+                    acp_snapshot
                 }
                 ProviderAuthKind::OAuth => {
                     // The report the last response carried, as it arrived: its
                     // source and its time, not this refresh's. Nothing is
                     // fetched here (no `wham/usage` poll; see `docs/usage.md`).
+                    // Before any response the source is still the headers, with
+                    // nothing arrived from them.
                     let (tier, pools, source, fetched_at) = match live_oauth_quota {
                         Some(report) => (
                             report.tier.clone(),
@@ -763,7 +826,7 @@ async fn collect_connected_provider_usage_with(
                             report.source,
                             Some(report.received_at),
                         ),
-                        None => (None, Vec::new(), UsageSource::None, None),
+                        None => (None, Vec::new(), UsageSource::ResponseHeaders, None),
                     };
                     ProviderUsageSnapshot {
                         provider,
@@ -774,6 +837,9 @@ async fn collect_connected_provider_usage_with(
                         source,
                         fetched_at,
                         error: None,
+                        today_cost_usd: None,
+                        console_url: None,
+                        usage_route: None,
                     }
                 }
                 ProviderAuthKind::ApiKey if provider == "deepseek" => {
@@ -788,6 +854,9 @@ async fn collect_connected_provider_usage_with(
                                 source: UsageSource::HttpFetch,
                                 fetched_at: Some(now_unix_secs),
                                 error: None,
+                                today_cost_usd: None,
+                                console_url: None,
+                                usage_route: None,
                             },
                             Err(err) => ProviderUsageSnapshot {
                                 provider,
@@ -800,6 +869,9 @@ async fn collect_connected_provider_usage_with(
                                 source: UsageSource::HttpFetch,
                                 fetched_at: None,
                                 error: Some(err),
+                                today_cost_usd: None,
+                                console_url: None,
+                                usage_route: None,
                             },
                         }
                     } else {
@@ -811,9 +883,12 @@ async fn collect_connected_provider_usage_with(
                             },
                             weekly,
                             monthly,
-                            source: UsageSource::None,
+                            source: UsageSource::HttpFetch,
                             fetched_at: None,
-                            error: None,
+                            error: Some(unfetched_error.to_string()),
+                            today_cost_usd: None,
+                            console_url: None,
+                            usage_route: None,
                         }
                     }
                 }
@@ -857,6 +932,11 @@ async fn collect_connected_provider_usage_with(
                                     source: UsageSource::HttpFetch,
                                     fetched_at: Some(now_unix_secs),
                                     error: None,
+                                    today_cost_usd: usage
+                                        .usage_daily
+                                        .filter(|v| v.is_finite() && *v >= 0.0),
+                                    console_url: None,
+                                    usage_route: None,
                                 }
                             }
                             Err(err) => ProviderUsageSnapshot {
@@ -868,6 +948,9 @@ async fn collect_connected_provider_usage_with(
                                 source: UsageSource::HttpFetch,
                                 fetched_at: None,
                                 error: Some(err),
+                                today_cost_usd: None,
+                                console_url: None,
+                                usage_route: None,
                             },
                         }
                     } else {
@@ -877,9 +960,12 @@ async fn collect_connected_provider_usage_with(
                             billing: ProviderBilling::Metered,
                             weekly,
                             monthly,
-                            source: UsageSource::None,
+                            source: UsageSource::HttpFetch,
                             fetched_at: None,
-                            error: None,
+                            error: Some(unfetched_error.to_string()),
+                            today_cost_usd: None,
+                            console_url: None,
+                            usage_route: None,
                         }
                     }
                 }
@@ -892,8 +978,14 @@ async fn collect_connected_provider_usage_with(
                     source: UsageSource::None,
                     fetched_at: None,
                     error: None,
+                    today_cost_usd: None,
+                    console_url: None,
+                    usage_route: None,
                 },
-            }
+            };
+            snapshot.console_url = usage_facts.console_url.map(str::to_string);
+            snapshot.usage_route = usage_facts.route;
+            snapshot
         })
         .buffer_unordered(PROVIDER_USAGE_MAX_CONCURRENCY)
         .collect()
@@ -1143,6 +1235,9 @@ mod tests {
                 source: UsageSource::StreamEvent,
                 fetched_at: Some(1_800_000_000),
                 error: None,
+                today_cost_usd: None,
+                console_url: None,
+                usage_route: None,
             },
             ProviderUsageSnapshot {
                 provider: "deepseek".into(),
@@ -1161,6 +1256,9 @@ mod tests {
                 source: UsageSource::HttpFetch,
                 fetched_at: Some(1_800_000_000),
                 error: None,
+                today_cost_usd: None,
+                console_url: None,
+                usage_route: None,
             },
             ProviderUsageSnapshot {
                 provider: "openai".into(),
@@ -1171,6 +1269,9 @@ mod tests {
                 source: UsageSource::None,
                 fetched_at: None,
                 error: Some("temporary network error".into()),
+                today_cost_usd: None,
+                console_url: None,
+                usage_route: None,
             },
             ProviderUsageSnapshot {
                 provider: "agy".into(),
@@ -1196,6 +1297,9 @@ mod tests {
                 source: UsageSource::Acp,
                 fetched_at: Some(1_800_000_100),
                 error: None,
+                today_cost_usd: None,
+                console_url: None,
+                usage_route: None,
             },
             ProviderUsageSnapshot {
                 provider: "ollama".into(),
@@ -1206,6 +1310,9 @@ mod tests {
                 source: UsageSource::None,
                 fetched_at: None,
                 error: None,
+                today_cost_usd: None,
+                console_url: None,
+                usage_route: None,
             },
         ];
 
@@ -2050,5 +2157,236 @@ mod tests {
                 pools: Vec::new(),
             }
         );
+    }
+
+    /// Every built-in provider and ACP preset gets a card that names where its
+    /// remote usage comes from, or that hrdr reads none, and the providers with
+    /// none link their own console and say what is known of their usage route.
+    /// A new built-in lands in the panic arm until it is given its row here.
+    #[tokio::test]
+    async fn every_built_in_providers_card_names_its_usage_source() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ledger = tmp.path().join("usage-ledger.jsonl");
+        let now: u64 = 1_800_000_000;
+        let acp_presets: Vec<String> = crate::acp::builtin_acp_presets()
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert!(!acp_presets.is_empty(), "the ACP presets are iterated");
+        let names: Vec<String> = BUILTIN_PROVIDERS
+            .iter()
+            .map(|name| name.to_string())
+            .chain(acp_presets.iter().cloned())
+            .collect();
+        for name in &names {
+            record_usage_ledger_entry_at(
+                &ledger,
+                &UsageLedgerEntry {
+                    ts: now - 60,
+                    provider: name.clone(),
+                    model: "m".into(),
+                    cost_usd: 0.0,
+                    input_tokens: 10,
+                    output_tokens: 1,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                },
+            );
+        }
+
+        // The two providers with a usage API are served by the mock, so the
+        // test needs no network and no key from the environment.
+        let origin = spawn_mock_http_server(2, |path, _auth| match path {
+            "/user/balance" => (
+                200,
+                r#"{"is_available": true, "balance_infos": [{"currency": "USD", "total_balance": "5.00"}]}"#
+                    .to_string(),
+            ),
+            "/api/v1/key" => (
+                200,
+                r#"{"data": {"limit": null, "usage_daily": 0.5, "usage_weekly": 1.0}}"#.to_string(),
+            ),
+            other => (404, format!(r#"{{"error":"unexpected {other}"}}"#)),
+        })
+        .await;
+        let mut cfg = AgentConfig::default();
+        for (name, base) in [("deepseek", "/v1"), ("openrouter", "/api/v1")] {
+            cfg.providers.insert(
+                name.into(),
+                crate::ProviderConfig {
+                    base_url: format!("{origin}{base}"),
+                    api_key: Some("key".into()),
+                    ..Default::default()
+                },
+            );
+        }
+
+        let client = test_http_client();
+        let snapshots = collect_connected_provider_usage_with(
+            &cfg,
+            None,
+            &BTreeMap::new(),
+            &ledger,
+            now,
+            &client,
+            false,
+        )
+        .await;
+        let by_name: BTreeMap<&str, &ProviderUsageSnapshot> =
+            snapshots.iter().map(|s| (s.provider.as_str(), s)).collect();
+
+        for name in &names {
+            let card = by_name
+                .get(name.as_str())
+                .unwrap_or_else(|| panic!("{name} has a card"));
+            let unread = |url: &'static str, note: Option<&'static str>| {
+                Some(UsageRoute::Unread {
+                    url: Cow::Borrowed(url),
+                    note: note.map(Cow::Borrowed),
+                })
+            };
+            let (source, console_url, route) = match name.as_str() {
+                "go" => (
+                    UsageSource::None,
+                    Some("https://opencode.ai/console"),
+                    unread("https://opencode.ai/inference/go/v1/usage", None),
+                ),
+                "zen" => (
+                    UsageSource::None,
+                    Some("https://opencode.ai/console"),
+                    unread(
+                        "https://opencode.ai/console/api/v2/usage/export",
+                        Some("needs a key with Usage › Read (owner, admin or service account)"),
+                    ),
+                ),
+                "command-code" => (
+                    UsageSource::None,
+                    Some("https://commandcode.ai/settings/usage"),
+                    Some(UsageRoute::NoneDocumented),
+                ),
+                "openai" | "claude" | "local" => (UsageSource::None, None, None),
+                "deepseek" | "openrouter" => (UsageSource::HttpFetch, None, None),
+                acp if acp_presets.iter().any(|p| p == acp) => {
+                    assert!(
+                        matches!(card.billing, ProviderBilling::Acp { .. }),
+                        "{name}: {card:?}"
+                    );
+                    (UsageSource::None, None, None)
+                }
+                other => panic!(
+                    "built-in provider {other} has no expected usage source: \
+                     decide its source and console URL (docs/usage.md)"
+                ),
+            };
+            assert_eq!(card.source, source, "{name}: {card:?}");
+            assert_eq!(card.console_url.as_deref(), console_url, "{name}: {card:?}");
+            assert_eq!(card.usage_route, route, "{name}: {card:?}");
+            assert_eq!(card.error, None, "{name}: {card:?}");
+        }
+        assert_eq!(by_name["openrouter"].today_cost_usd, Some(0.5));
+    }
+
+    /// A provider with a usage API that cannot be called, for want of a key or
+    /// of an endpoint, keeps that API as its source and says which is missing.
+    #[tokio::test]
+    async fn a_usage_api_that_cannot_be_called_is_named_with_why_it_was_not_read() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ledger = tmp.path().join("usage-ledger.jsonl");
+        let no_key = crate::ProviderConfig {
+            base_url: "http://127.0.0.1:9/v1".into(),
+            key_env: Some("HRDR_TEST_USAGE_KEY_THAT_IS_NEVER_SET".into()),
+            ..Default::default()
+        };
+        let no_base_url = crate::ProviderConfig {
+            api_key: Some("key".into()),
+            ..Default::default()
+        };
+        for (provider, expected) in [
+            (no_key, USAGE_NO_API_KEY_ERROR),
+            (no_base_url, USAGE_NO_BASE_URL_ERROR),
+        ] {
+            let mut cfg = AgentConfig::default();
+            for name in ["deepseek", "openrouter"] {
+                cfg.providers.insert(name.into(), provider.clone());
+            }
+            let snapshots = collect_connected_provider_usage_with(
+                &cfg,
+                None,
+                &BTreeMap::new(),
+                &ledger,
+                1_800_000_000,
+                &test_http_client(),
+                false,
+            )
+            .await;
+            for name in ["deepseek", "openrouter"] {
+                let card = snapshots
+                    .iter()
+                    .find(|s| s.provider == name)
+                    .unwrap_or_else(|| panic!("{name} has a card"));
+                assert_eq!(card.source, UsageSource::HttpFetch, "{card:?}");
+                assert_eq!(card.fetched_at, None, "{card:?}");
+                assert_eq!(card.error.as_deref(), Some(expected), "{card:?}");
+            }
+        }
+    }
+
+    /// A user's own `[providers.go]` entry may point anywhere, so its card
+    /// carries none of the built-in preset's usage facts.
+    #[tokio::test]
+    async fn a_providers_entry_replacing_a_preset_gets_none_of_its_usage_facts() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ledger = tmp.path().join("usage-ledger.jsonl");
+        let mut cfg = AgentConfig::default();
+        cfg.providers.insert(
+            "go".into(),
+            crate::ProviderConfig {
+                base_url: "http://127.0.0.1:9/v1".into(),
+                api_key: Some("key".into()),
+                ..Default::default()
+            },
+        );
+        let snapshots = collect_connected_provider_usage_with(
+            &cfg,
+            None,
+            &BTreeMap::new(),
+            &ledger,
+            1_800_000_000,
+            &test_http_client(),
+            false,
+        )
+        .await;
+        let go = snapshots
+            .iter()
+            .find(|s| s.provider == "go")
+            .expect("go has a card");
+        assert_eq!(go.source, UsageSource::None, "{go:?}");
+        assert_eq!(go.console_url, None, "{go:?}");
+        assert_eq!(go.usage_route, None, "{go:?}");
+    }
+
+    /// Before the first model response a ChatGPT login's card still names the
+    /// response headers as its source, with nothing arrived from them.
+    #[tokio::test]
+    async fn a_chatgpt_login_before_any_response_names_the_response_headers() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ledger = tmp.path().join("usage-ledger.jsonl");
+        let snapshots = collect_connected_provider_usage_with(
+            &AgentConfig::default(),
+            None,
+            &BTreeMap::new(),
+            &ledger,
+            1_800_000_000,
+            &test_http_client(),
+            true,
+        )
+        .await;
+        let oauth = snapshots
+            .iter()
+            .find(|s| s.auth_kind == ProviderAuthKind::OAuth)
+            .expect("the ChatGPT login has a card");
+        assert_eq!(oauth.source, UsageSource::ResponseHeaders);
+        assert_eq!(oauth.fetched_at, None);
     }
 }

@@ -927,8 +927,8 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   Slice 15) rather than being text-only. Not implemented.
 
 - **OpenCode Go usage limits are missing from `/usage`.** Requested 2026-12-18.
-  [Plan 29](plan/29-usage-subscriptions.md) S7 (label) and S6 (429 capture);
-  sources in [usage.md](usage.md#opencode-go).
+  [Plan 29](plan/29-usage-subscriptions.md) S6 (429 capture); sources in
+  [usage.md](usage.md#opencode-go).
 
 - **Main-agent tool to switch the model on a sub-agent.** Requested 2026-12-18:
   the main agent needs a tool to change the model/provider of an existing
@@ -963,13 +963,22 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 - **`agent_usage` tool: expose `/usage` data to the orchestrator/main agent.**
   Requested 2026-12-18. [Plan 29](plan/29-usage-subscriptions.md) S9.
 
-- **Command Code cache-auto and usage gaps.**
-  `resolve_cache_mode`/`is_anthropic_native` detect Anthropic by host only, so
-  Command Code's Claude models (`detect_backend_for_model` →
-  `Backend::Anthropic`) do **not** auto-enable prompt caching; explicit
-  `prompt_cache = "on"` works. Decide whether auto caching should follow the
-  backend rather than the host. Not fixed. The usage half (no Command Code usage
-  route) is [plan 29](plan/29-usage-subscriptions.md) S7.
+- **OpenRouter's weekly and monthly spend are calendar periods shown as rolling
+  ones.** `collect_connected_provider_usage_with` replaces the card's ledger
+  `weekly` / `monthly` `cost_usd` with `/api/v1/key`'s `usage_weekly` /
+  `usage_monthly` when larger, and `render_usage_page` labels them `7d` / `30d`.
+  OpenRouter defines them as the current UTC week (from Monday) and the current
+  UTC month ([limits docs](https://openrouter.ai/docs/api-reference/limits)),
+  and as this key's spend, so the figure and its label disagree (and the token
+  counts beside it stay the ledger's rolling ones). Options: show them as their
+  own "this week (UTC)" / "this month (UTC)" rows beside the ledger's rolling
+  totals, as `today_cost_usd` is, or drop them. Not fixed.
+
+- **Command Code cache-auto.** `resolve_cache_mode`/`is_anthropic_native` detect
+  Anthropic by host only, so Command Code's Claude models
+  (`detect_backend_for_model` → `Backend::Anthropic`) do **not** auto-enable
+  prompt caching; explicit `prompt_cache = "on"` works. Decide whether auto
+  caching should follow the backend rather than the host. Not fixed.
 
 - **Config + slash command to show generation performance stats without verbose
   mode.** Requested 2026-12-18: the live generation stats (tok/s, output tokens,

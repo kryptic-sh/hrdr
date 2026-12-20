@@ -2598,6 +2598,9 @@ mod tests {
             source: crate::UsageSource::None,
             fetched_at: None,
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         };
         let mut snapshots = vec![card("a"), card("b")];
         quota::apply_acp_refresh(&mut snapshots, refreshed);

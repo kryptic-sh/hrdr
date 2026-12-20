@@ -2272,54 +2272,145 @@ pub fn is_chatgpt_provider_name(name: &str) -> bool {
 /// `openai` has no resolvable API key but a stored OpenAI OAuth credential.
 pub fn builtin_provider(name: &str) -> Option<ResolvedProvider> {
     let lowered = name.trim().to_ascii_lowercase();
-    let (base_url, key_env, remote) = match lowered.as_str() {
-        "zen" | "opencode" | "opencode-zen" => {
-            ("https://opencode.ai/zen/v1", "OPENCODE_API_KEY", true)
-        }
-        "go" | "opencode-go" => ("https://opencode.ai/zen/go/v1", "OPENCODE_API_KEY", true),
-        "openai" | "chatgpt" | "codex" | "openai-oauth" => {
-            ("https://api.openai.com/v1", "OPENAI_API_KEY", true)
-        }
-        "openrouter" => ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", true),
-        // Anthropic's own host → hrdr uses the native Messages API (`x-api-key`),
-        // which unlocks prompt caching (the OpenAI-compat endpoint can't cache).
-        "claude" | "anthropic" => ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", true),
-        "deepseek" => ("https://api.deepseek.com", "DEEPSEEK_API_KEY", true),
-        "command-code" => (
-            "https://api.commandcode.ai/provider/v1",
-            "COMMAND_CODE_API_KEY",
-            true,
-        ),
-        "local" | "infr" => ("http://localhost:8080/v1", "HRDR_API_KEY", false),
-        _ => {
-            let spec = crate::acp::builtin_acp_presets()
-                .into_iter()
-                .find(|s| s.name == lowered)?;
-            return Some(ResolvedProvider {
-                base_url: String::new(),
-                key_env: None,
-                api_key: None,
-                model: None,
-                remote: false,
-                context_window: None,
-                headers: HashMap::new(),
-                api_version: None,
-                kind: ResolvedProviderKind::BuiltIn,
-                acp: Some(spec),
-            });
-        }
+    let Some(endpoint) = builtin_endpoint(&lowered) else {
+        let spec = crate::acp::builtin_acp_presets()
+            .into_iter()
+            .find(|s| s.name == lowered)?;
+        return Some(ResolvedProvider {
+            base_url: String::new(),
+            key_env: None,
+            api_key: None,
+            model: None,
+            remote: false,
+            context_window: None,
+            headers: HashMap::new(),
+            api_version: None,
+            kind: ResolvedProviderKind::BuiltIn,
+            acp: Some(spec),
+        });
     };
     Some(ResolvedProvider {
-        base_url: base_url.to_string(),
-        key_env: Some(key_env.to_string()),
+        base_url: endpoint.base_url.to_string(),
+        key_env: Some(endpoint.key_env.to_string()),
         api_key: None,
         model: None,
-        remote,
+        remote: endpoint.remote,
         context_window: None,
         headers: HashMap::new(),
         api_version: None,
         kind: ResolvedProviderKind::BuiltIn,
         acp: None,
+    })
+}
+
+/// What `/usage` knows about a built-in provider hrdr reads no remote usage
+/// from (sources in `docs/usage.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BuiltinUsageFacts {
+    /// Where the provider's own console shows the account's usage.
+    pub console_url: Option<&'static str>,
+    /// What the provider documents about a usage route hrdr does not read.
+    pub route: Option<crate::provider_usage::UsageRoute>,
+}
+
+/// [`BuiltinUsageFacts`] for a built-in name or alias; the default (nothing
+/// known) for every other name, an ACP preset included.
+pub(crate) fn builtin_usage_facts(name: &str) -> BuiltinUsageFacts {
+    builtin_endpoint(&name.trim().to_ascii_lowercase())
+        .map(|endpoint| endpoint.usage)
+        .unwrap_or_default()
+}
+
+/// The fixed facts of one built-in HTTP provider: the table behind
+/// [`builtin_provider`] and [`builtin_usage_facts`].
+struct BuiltinEndpoint {
+    base_url: &'static str,
+    key_env: &'static str,
+    remote: bool,
+    usage: BuiltinUsageFacts,
+}
+
+/// [`BuiltinEndpoint`] for a lowercased built-in name or alias; `None` for an
+/// ACP preset or an unknown name.
+fn builtin_endpoint(lowered: &str) -> Option<BuiltinEndpoint> {
+    use crate::provider_usage::UsageRoute;
+    use std::borrow::Cow;
+    const OPENCODE_CONSOLE_URL: &str = "https://opencode.ai/console";
+    let (base_url, key_env, remote, usage) = match lowered {
+        "zen" | "opencode" | "opencode-zen" => (
+            "https://opencode.ai/zen/v1",
+            "OPENCODE_API_KEY",
+            true,
+            BuiltinUsageFacts {
+                console_url: Some(OPENCODE_CONSOLE_URL),
+                route: Some(UsageRoute::Unread {
+                    url: Cow::Borrowed("https://opencode.ai/console/api/v2/usage/export"),
+                    note: Some(Cow::Borrowed(
+                        "needs a key with Usage › Read (owner, admin or service account)",
+                    )),
+                }),
+            },
+        ),
+        "go" | "opencode-go" => (
+            "https://opencode.ai/zen/go/v1",
+            "OPENCODE_API_KEY",
+            true,
+            BuiltinUsageFacts {
+                console_url: Some(OPENCODE_CONSOLE_URL),
+                route: Some(UsageRoute::Unread {
+                    url: Cow::Borrowed("https://opencode.ai/inference/go/v1/usage"),
+                    note: None,
+                }),
+            },
+        ),
+        "openai" | "chatgpt" | "codex" | "openai-oauth" => (
+            "https://api.openai.com/v1",
+            "OPENAI_API_KEY",
+            true,
+            BuiltinUsageFacts::default(),
+        ),
+        "openrouter" => (
+            "https://openrouter.ai/api/v1",
+            "OPENROUTER_API_KEY",
+            true,
+            BuiltinUsageFacts::default(),
+        ),
+        // Anthropic's own host → hrdr uses the native Messages API (`x-api-key`),
+        // which unlocks prompt caching (the OpenAI-compat endpoint can't cache).
+        "claude" | "anthropic" => (
+            "https://api.anthropic.com/v1",
+            "ANTHROPIC_API_KEY",
+            true,
+            BuiltinUsageFacts::default(),
+        ),
+        "deepseek" => (
+            "https://api.deepseek.com",
+            "DEEPSEEK_API_KEY",
+            true,
+            BuiltinUsageFacts::default(),
+        ),
+        "command-code" => (
+            "https://api.commandcode.ai/provider/v1",
+            "COMMAND_CODE_API_KEY",
+            true,
+            BuiltinUsageFacts {
+                console_url: Some("https://commandcode.ai/settings/usage"),
+                route: Some(UsageRoute::NoneDocumented),
+            },
+        ),
+        "local" | "infr" => (
+            "http://localhost:8080/v1",
+            "HRDR_API_KEY",
+            false,
+            BuiltinUsageFacts::default(),
+        ),
+        _ => return None,
+    };
+    Some(BuiltinEndpoint {
+        base_url,
+        key_env,
+        remote,
+        usage,
     })
 }
 

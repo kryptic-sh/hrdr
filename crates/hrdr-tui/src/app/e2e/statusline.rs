@@ -1044,6 +1044,9 @@ async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
             source: hrdr_app::UsageSource::ResponseHeaders,
             fetched_at: Some(now - 600),
             error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
         },
     ]));
     h.app.sync_panes();
