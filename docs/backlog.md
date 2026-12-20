@@ -413,7 +413,11 @@ Conventions:
   `hrdr-agent`, the messaging seam (plan 01), cross-machine and cross-harness
   peers (plans 03/10), ACP providers (plans 13/15), the hub (plans 12/20/21),
   the sandbox redesign and the session id-space and todo reworks queued above —
-  so seams designed before them may now be out of date. Review each and turn
+  so seams designed before them may now be out of date. The model case is input:
+  user messages and slash commands grew separate paths (the `Steer` mailbox,
+  `pending_compaction`, `held_startup_input`, ad-hoc busy refusals) and now have
+  to share one typed queue — look for every seam that drifted the same way,
+  where one concept grew parallel paths that should be one. Review each and turn
   what is stale into refactor slices in this backlog: `CommandHost` and its
   impls (`hrdr-app` glue), the `AgentEvent` fold and transcript persistence
   (overlaps plan 24), the messaging seam (`seam.rs`: `Mailbox`, `Envelope`,
