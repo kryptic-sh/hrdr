@@ -32,7 +32,7 @@ use crate::messaging::network::{
 use crate::messaging::outbox::is_valid_request_id;
 
 /// Current hub wire protocol version.
-pub const HUB_PROTOCOL_VERSION: u32 = 4;
+pub const HUB_PROTOCOL_VERSION: u32 = 5;
 
 /// Maximum logical JSON frame size (in bytes) carried over a hub Noise link.
 pub const HUB_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -96,10 +96,10 @@ const HUB_EVENT_TRUNCATION_MARKER: &str = "…[truncated]";
 
 /// Handshake prologue binding the Noise IK transcript to the hub wire protocol
 /// (domain-separated from peer messaging's `hrdr-net-v1`).
-const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v4";
+const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v5";
 
 /// Domain separation prefix for [`SignedHubCommand`] Ed25519 signatures.
-const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v4\0";
+const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v5\0";
 
 /// Execution state of a hub session or child session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,9 +575,6 @@ pub enum HubCommand {
     Prompt {
         text: String,
     },
-    Steer {
-        text: String,
-    },
     Cancel,
     AskReply {
         request_id: String,
@@ -767,10 +764,8 @@ fn hub_command_signing_bytes_for_domain(cmd: &SignedHubCommand, domain: &[u8]) -
             out.push(1);
             push_len_prefixed(&mut out, text.as_bytes());
         }
-        HubCommand::Steer { text } => {
-            out.push(2);
-            push_len_prefixed(&mut out, text.as_bytes());
-        }
+        // Tag 2 signed the removed `steer` command; it stays unused so no
+        // later command signs the same bytes under a different meaning.
         HubCommand::Cancel => {
             out.push(3);
         }
@@ -1192,21 +1187,21 @@ mod tests {
     }
 
     #[test]
-    fn protocol_v4_rejects_version_three_and_v3_signing_domain() {
+    fn protocol_v5_rejects_version_four_and_v4_signing_domain() {
         let hub_key = InstallKey::generate();
         let now = 1_700_000_000u64;
         let cmd = SignedHubCommand::new_signed(
             &hub_key,
             "0123456789abcdef0123456789abcdef",
             now,
-            "sess-v4",
+            "sess-v5",
             HubCommand::Cancel,
         );
-        assert_eq!(cmd.version, 4);
+        assert_eq!(cmd.version, 5);
         cmd.verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
-            .expect("current v4 command verifies");
+            .expect("current v5 command verifies");
 
-        for old_version in [2, 3] {
+        for old_version in [2, 3, 4] {
             let mut old = cmd.clone();
             old.version = old_version;
             assert_eq!(
@@ -1216,16 +1211,16 @@ mod tests {
             );
         }
 
-        let mut v3_domain = cmd.clone();
-        let v3_bytes = hub_command_signing_bytes_for_domain(&v3_domain, b"hrdr-hub-command-v3\0");
+        let mut v4_domain = cmd.clone();
+        let v4_bytes = hub_command_signing_bytes_for_domain(&v4_domain, b"hrdr-hub-command-v4\0");
         assert_ne!(
-            hub_command_signing_bytes(&v3_domain),
-            v3_bytes,
-            "v4 signing bytes must differ from the v3 domain"
+            hub_command_signing_bytes(&v4_domain),
+            v4_bytes,
+            "v5 signing bytes must differ from the v4 domain"
         );
-        v3_domain.signature = STANDARD.encode(hub_key.sign_bytes(&v3_bytes));
+        v4_domain.signature = STANDARD.encode(hub_key.sign_bytes(&v4_bytes));
         assert_eq!(
-            v3_domain
+            v4_domain
                 .verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
                 .unwrap_err(),
             HubCommandError::SignatureVerificationFailed
@@ -1233,12 +1228,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn noise_handshake_with_v3_prologue_is_rejected() {
+    async fn noise_handshake_with_an_old_prologue_is_rejected() {
         use std::time::Duration;
 
         use tokio::net::TcpListener;
 
-        for old_prologue in [b"hrdr-hub-v2".as_slice(), b"hrdr-hub-v3".as_slice()] {
+        for old_prologue in [
+            b"hrdr-hub-v2".as_slice(),
+            b"hrdr-hub-v3".as_slice(),
+            b"hrdr-hub-v4".as_slice(),
+        ] {
             let hub_key = InstallKey::generate();
             let node_key = InstallKey::generate();
             let hub_noise_pk = hub_key.noise_keypair().public;
@@ -1280,13 +1279,13 @@ mod tests {
             let accepted = server.await.unwrap();
             assert!(
                 accepted.is_err(),
-                "an old Noise prologue {old_prologue:?} must be rejected by the v4 hub"
+                "an old Noise prologue {old_prologue:?} must be rejected by the v5 hub"
             );
         }
     }
 
     #[tokio::test]
-    async fn noise_handshake_with_v4_prologue_is_accepted() {
+    async fn noise_handshake_with_v5_prologue_is_accepted() {
         use std::time::Duration;
 
         use tokio::net::TcpListener;
@@ -1316,11 +1315,11 @@ mod tests {
             Duration::from_secs(2),
         )
         .await
-        .expect("v4 prologue handshake succeeds");
+        .expect("v5 prologue handshake succeeds");
         let (_, remote_static) = server
             .await
             .unwrap()
-            .expect("hub accepts v4 prologue handshake");
+            .expect("hub accepts v5 prologue handshake");
         assert_eq!(remote_static, node_key.noise_keypair().public);
         drop(stream);
     }

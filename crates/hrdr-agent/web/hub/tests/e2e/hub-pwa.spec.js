@@ -164,12 +164,12 @@ test("renders live transcript, tool cards, ask replies, prompts and cancel", asy
   await expect(page.locator(".interactive-status")).toHaveText("Selected option #1");
   expect(posts.ask).toEqual([{ option: 0, chat_about_it: false }]);
   await expect(page.locator("#cancel-btn")).toBeVisible();
-  await expect(page.locator("#steer-toggle")).toBeChecked();
+  await expect(page.locator("#steer-toggle")).toHaveCount(0);
 
   await page.locator("#prompt-input").fill("follow up");
-  await page.getByRole("button", { name: "Steer" }).click();
-  await expect(page.getByText("[steer] follow up")).toBeVisible();
-  expect(posts.prompt).toEqual([{ text: "follow up", steer: true }]);
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("follow up", { exact: true })).toBeVisible();
+  expect(posts.prompt).toEqual([{ text: "follow up" }]);
   await expect(page.locator("#prompt-input")).toHaveValue("");
 
   await page.locator("#cancel-btn").click();

@@ -53,8 +53,6 @@
   let sessions = $state([]);
   let selectedHubSessionId = $state(null);
   let drawerOpen = $state(false);
-  let steerManual = $state(false);
-  let steerChecked = $state(false);
   let prompt = $state("");
   let sending = $state(false);
   let canceling = $state(false);
@@ -136,12 +134,6 @@
         ? "This hub uses Tailscale header auth through tailscale serve or a trusted local proxy. Sign in with the allowed Tailscale account; bearer tokens are not used. To switch accounts, sign out through Tailscale."
         : "Unable to determine this hub's authentication mode. Retry, or check the hub connection.",
   );
-
-  $effect(() => {
-    if (!steerManual) {
-      steerChecked = isRunning;
-    }
-  });
 
   function showToast(msg) {
     toastMessage = msg || "";
@@ -1193,7 +1185,6 @@
       stopStream();
       clearStreamHalt();
       selectedHubSessionId = plan.selectedId;
-      steerManual = false;
       resetTranscript();
     }
     if (plan.action === "clear") {
@@ -1243,7 +1234,6 @@
     }
     stopStream();
     selectedHubSessionId = hubSessionId;
-    steerManual = false;
     showToast("");
     resetTranscript();
     syncSelectedSession();
@@ -1266,7 +1256,6 @@
 
     showToast("");
     sending = true;
-    const steer = steerChecked;
 
     try {
       const resp = await apiFetch(
@@ -1274,7 +1263,7 @@
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, steer }),
+          body: JSON.stringify({ text }),
         },
       );
       const data = await resp.json().catch(() => ({}));
@@ -1282,7 +1271,7 @@
         throw new Error(data.error || "HTTP " + resp.status);
       }
       prompt = "";
-      addItem({ type: "user", text: (steer ? "[steer] " : "") + text });
+      addItem({ type: "user", text });
       scheduleStickToBottom();
       void refreshSessions();
     } catch (err) {
@@ -1579,8 +1568,8 @@
         <div class="placeholder">
           <h2>hrdr hub</h2>
           <p>
-            Select a connected session from the sidebar to stream live turns, send prompts or steers,
-            and answer questions.
+            Select a connected session from the sidebar to stream live turns, send prompts and answer
+            questions.
           </p>
         </div>
       {/if}
@@ -1620,17 +1609,6 @@
         ></textarea>
         <div class="composer-footer">
           <div class="composer-left">
-            <label class="steer-label">
-              <input
-                id="steer-toggle"
-                type="checkbox"
-                bind:checked={steerChecked}
-                onchange={() => {
-                  steerManual = true;
-                }}
-              />
-              <span>Steer active turn</span>
-            </label>
             <span class="shortcut-hint">Ctrl/Cmd+Enter to send</span>
           </div>
           <div class="composer-right">
@@ -1639,7 +1617,7 @@
               class="btn btn-primary"
               type="submit"
               disabled={promptDisabled || sending}
-            >{steerChecked ? "Steer" : "Send"}</button>
+            >Send</button>
           </div>
         </div>
       </form>

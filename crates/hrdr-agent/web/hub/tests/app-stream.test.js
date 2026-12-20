@@ -110,8 +110,8 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       expect(document.querySelector("#active-sub")).toHaveTextContent("running"),
     );
     expect(document.querySelector("#cancel-btn")).not.toHaveAttribute("hidden");
-    expect(document.querySelector("#steer-toggle")).toBeChecked();
-    expect(screen.getByRole("button", { name: "Steer" })).toBeInTheDocument();
+    expect(document.querySelector("#steer-toggle")).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
     expect(document.querySelector(".session-state-pill")).toHaveTextContent("running");
   });
 
@@ -185,7 +185,7 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     expect(document.querySelector("#cancel-btn")).toHaveAttribute("hidden");
   });
 
-  it("sends prompts, steers running turns, clears input and reports cancel failures", async () => {
+  it("sends a plain prompt to a running turn, clears input and reports cancel failures", async () => {
     const requests = [];
     installFetch((path, init) => {
       requests.push({ path, init });
@@ -205,20 +205,15 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     await waitFor(() =>
       expect(document.querySelector("#cancel-btn")).not.toHaveAttribute("hidden"),
     );
-    expect(document.querySelector("#steer-toggle")).toBeChecked();
+    expect(document.querySelector("#steer-toggle")).toBeNull();
     const promptInput = document.querySelector("#prompt-input");
-    await fireEvent.input(promptInput, { target: { value: "steer me" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Steer" }));
-    await waitFor(() =>
-      expect(screen.getByText("[steer] steer me")).toBeInTheDocument(),
-    );
+    await fireEvent.input(promptInput, { target: { value: "while running" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(screen.getByText("while running")).toBeInTheDocument());
     const promptRequest = requests.find((r) => r.path === "/api/sessions/hs_a/prompt");
     expect(promptRequest.init.method).toBe("POST");
     expect(promptRequest.init.headers["Content-Type"]).toBe("application/json");
-    expect(JSON.parse(promptRequest.init.body)).toEqual({
-      text: "steer me",
-      steer: true,
-    });
+    expect(JSON.parse(promptRequest.init.body)).toEqual({ text: "while running" });
     expect(promptInput.value).toBe("");
 
     await fireEvent.click(document.querySelector("#cancel-btn"));

@@ -511,11 +511,11 @@ Keep that coverage green rather than duplicating tests.
 
 - Audit state owners for live state that still has no published snapshot:
   background tasks and `!`/`:!` command state (running/finished, task
-  count/ids), queued prompts/steering state, user-shell cancellation and any
-  other state the v4 live-state payload needs beyond the shipped metadata and
-  run-state fields. Currently `HubSessionRegistration` carries only session
-  metadata/run state/capabilities; background/`!`/queued state is not in the
-  protocol or registration yet. Emit snapshots from the state owners (using
+  count/ids), queued-prompt state, user-shell cancellation and any other state
+  the v4 live-state payload needs beyond the shipped metadata and run-state
+  fields. Currently `HubSessionRegistration` carries only session metadata/run
+  state/capabilities; background/`!`/queued state is not in the protocol or
+  registration yet. Emit snapshots from the state owners (using
   `sync_hub_registration`/the new live-state path) without duplicating an
   unchanged Register/StatusUpdate.
 - Ensure session-specific capability accuracy: `build_hub_registration`
@@ -548,7 +548,7 @@ shape.
 
 **Status: partially implemented / not done (2026-12-20).** Owner decision 4
 resolved 2026-12-20: minimal live **view-only** child sessions now, with no
-prompt/steer/cancel and with restored/finished durable child history deferred to
+prompt/cancel and with restored/finished durable child history deferred to
 Slices 7/8/9. The implementation is split:
 
 - **6a-1 (landed 2026-12-20):** protocol v4 minimal child wire
@@ -591,9 +591,9 @@ forwarded to the hub today.
 identity, parent linkage and retention, and appears in the PWA alongside the
 main transcript.
 
-**Open decisions:** remote prompt/steer/cancel control of sub-agents is deferred
-(Open decision 4 resolved 2026-12-20 as view-only); restored/finished child
-history and backfill remain in Slices 7/8/9.
+**Open decisions:** remote prompt/cancel control of sub-agents is deferred (Open
+decision 4 resolved 2026-12-20 as view-only); restored/finished child history
+and backfill remain in Slices 7/8/9.
 
 ### Slice 7 — Durable hub store (`hrdr hub --state-dir`)
 
@@ -847,12 +847,12 @@ decisions).
 ### Slice 14 — PWA composer and action parity
 
 - Bring the PWA composer/actions to behaviour parity with the TUI’s remote
-  surface: multiline input, send/queue behaviour when a turn runs (aligned with
-  the backlog’s decision to collapse the separate `Steer` variant into one
-  prompt route with clear idle-vs-running semantics; do not build a new
-  steer-specific UI if that change lands first), cancel/stop feedback, ask reply
-  controls and pending-ask state, slash-command discoverability/completion or
-  help, `!command` execution feedback, and clear offline/unauthorized errors.
+  surface: multiline input, send/queue behaviour when a turn runs (the hub has
+  one prompt route: a prompt to an idle session starts a turn, one to a running
+  session is queued for its next round boundary; there is no steer option),
+  cancel/stop feedback, ask reply controls and pending-ask state, slash-command
+  discoverability/completion or help, `!command` execution feedback, and clear
+  offline/unauthorized errors.
 - Reflect live state accurately: queued prompts, running/idle/waiting-ask/
   offline status, compacting, model/provider/cwd/name changes, and session-list
   push updates. Keep local UI state consistent when a command is rejected or
@@ -985,12 +985,12 @@ trade-off so the owner can answer without re-deriving the research.
    snapshots. Trade-off: history continuity vs simple immutable identities.
 4. **Sub-agent control (Slice 6) — resolved 2026-12-20.** Owner chose minimal
    live **view-only** child sessions now: child sessions/transcripts stream and
-   list under their parent with view-only capabilities and no prompt/steer/
-   cancel (hub command routes return `403 Forbidden`). Sub-agent prompt/steer/
-   cancel control is deferred, as is restored/finished durable child history/
-   backfill (Slices 7/8/9). Sub-agents appear as child sessions in the API/PWA
-   (grouped by `parent_hub_session_id`); 6a-1 wire/server/client landed
-   2026-12-20, with 6a-2 TUI forwarding and 6a-3 PWA UI still pending.
+   list under their parent with view-only capabilities and no prompt/cancel (hub
+   command routes return `403 Forbidden`). Sub-agent prompt/cancel control is
+   deferred, as is restored/finished durable child history/backfill (Slices
+   7/8/9). Sub-agents appear as child sessions in the API/PWA (grouped by
+   `parent_hub_session_id`); 6a-1 wire/server/client landed 2026-12-20, with
+   6a-2 TUI forwarding and 6a-3 PWA UI still pending.
 5. **Reasoning stats semantics (Slice 11).** `AgentEvent::Usage.decode_ms` is
    whole-round generation time from the first streamed byte of any kind to the
    end of the stream (`crates/hrdr-agent/src/events.rs`), NOT reasoning

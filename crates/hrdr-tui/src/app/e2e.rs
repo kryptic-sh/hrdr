@@ -22609,7 +22609,7 @@ async fn hub_prompt_routes_like_local_input_and_preserves_draft_and_attachments(
 }
 
 #[tokio::test]
-async fn hub_prompt_while_running_queues_and_runs_as_next_turn() {
+async fn hub_prompt_while_running_is_delivered_at_the_next_round_boundary() {
     use hrdr_agent::hub::HubCommand;
     use std::time::Duration;
 
@@ -22655,29 +22655,41 @@ async fn hub_prompt_while_running_queues_and_runs_as_next_turn() {
     );
     h.pump().await;
     let bodies = h._mock.bodies();
-    assert!(bodies.len() >= 2);
+    assert_eq!(
+        bodies.len(),
+        2,
+        "the queued prompt joined the running turn instead of starting its own"
+    );
+    let tool_result = bodies[1]
+        .find("wrote the marker")
+        .expect("second request carries the tool round's result");
+    let prompt = bodies[1]
+        .find("queued from hub")
+        .expect("second request carries the queued prompt");
     assert!(
-        bodies[1].contains("queued from hub"),
-        "next model request carried the queued prompt: {}",
+        tool_result < prompt,
+        "the prompt went in after the tool round, at the round boundary: {}",
         bodies[1]
     );
     assert!(h.render().contains("queued reply"));
 }
 
 #[tokio::test]
-async fn hub_steer_reaches_active_turn_only_and_never_runs_commands_or_touches_composer() {
+async fn hub_prompt_starts_an_idle_turn_and_queues_while_busy_without_touching_composer() {
     use hrdr_agent::hub::HubCommand;
     use std::time::Duration;
 
     let mut h = Harness::new(vec![
+        MockReply::Text("idle reply".to_string()),
+        MockReply::Text("after compaction reply".to_string()),
         MockReply::ToolCall {
             name: "slow_marker".to_string(),
             args: "{}".to_string(),
         },
-        MockReply::Text("steered reply".to_string()),
+        MockReply::Text("queued reply".to_string()),
     ])
     .await;
-    let marker = h._tmp.path().join("hub-steer-marker");
+    let marker = h._tmp.path().join("hub-prompt-marker");
     assert!(
         h.app
             .agent
@@ -22691,73 +22703,116 @@ async fn hub_steer_reaches_active_turn_only_and_never_runs_commands_or_touches_c
     let mut hub = TestHub::start().await;
     connect_to_test_hub(&mut h, &mut hub).await;
 
-    // Idle steer is rejected without touching the draft/attachments.
+    // Idle: the prompt starts a turn, leaving the local draft/attachments alone.
     install_png_clipboard(&mut h);
     h.app.editor.set_content("local draft");
     h.ctrl(']');
     assert_eq!(h.app.pending_attachments.len(), 1);
-    let req = hub.send(HubCommand::Steer {
-        text: "idle steer".to_string(),
+    let req = hub.send(HubCommand::Prompt {
+        text: "idle prompt".to_string(),
     });
     let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
-    assert!(!ok, "idle steer must be rejected");
-    assert!(err.unwrap_or_default().contains("no active model turn"));
+    assert!(ok, "idle prompt accepted: {err:?}");
+    h.pump().await;
     assert!(!h.app.running());
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 1, "the idle prompt ran one turn");
+    assert!(
+        bodies[0].contains("idle prompt"),
+        "idle prompt started a turn: {}",
+        bodies[0]
+    );
+    assert!(h.render().contains("idle reply"));
     assert_eq!(h.app.editor.content().trim(), "local draft");
     assert_eq!(h.app.pending_attachments.len(), 1);
 
-    // Compacting rejects steer even while the registry reports a turn running.
-    h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
-        entry.running = true;
-        entry.compacting = true;
-    });
-    let req = hub.send(HubCommand::Steer {
-        text: "compacting steer".to_string(),
+    // Compacting: the prompt waits on the mailbox rather than being refused, and
+    // the real `TurnMsg::Compacted` handler relaunches it once the pass lands.
+    // The pass itself is simulated with the registry state a `/compact` holds
+    // (`spawn_compaction_for`'s `begin_turn`, `CompactingGuard`'s flag); the
+    // handler and the relaunched turn are the production paths.
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.app
+        .registry
+        .update(hrdr_agent::MAIN_KEY, |entry| entry.compacting = true);
+    let req = hub.send(HubCommand::Prompt {
+        text: "compacting prompt".to_string(),
     });
     let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
-    assert!(!ok, "steer while compacting must be rejected");
-    assert!(err.unwrap_or_default().contains("compacting"));
-    assert!(h.app.pending().is_empty());
+    assert!(ok, "prompt while compacting accepted: {err:?}");
+    assert!(
+        h.app
+            .pending()
+            .iter()
+            .any(|msg| msg.contains("compacting prompt")),
+        "prompt while compacting waits on the mailbox: {:?}",
+        h.app.pending()
+    );
+    assert_eq!(
+        h._mock.bodies().len(),
+        1,
+        "nothing is sent while compacting"
+    );
     assert_eq!(h.app.editor.content().trim(), "local draft");
     assert_eq!(h.app.pending_attachments.len(), 1);
-    h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
-        entry.running = false;
-        entry.compacting = false;
-    });
+    // The guard drops before the task reports, as in `run_compaction`.
+    h.app
+        .registry
+        .update(hrdr_agent::MAIN_KEY, |entry| entry.compacting = false);
+    h.app.on_turn_msg(TurnMsg::Compacted(
+        hrdr_app::PaneId::MAIN,
+        Ok(hrdr_agent::CompactionReport {
+            reason: hrdr_agent::CompactionReason::UserRequested,
+            before: 3,
+            after: 3,
+            context_after: 0,
+            prompt_tokens: 0,
+            cached_prompt_tokens: None,
+            output_tokens: 0,
+            cost_usd: None,
+            stage: hrdr_agent::ShrinkStage::Full,
+            attempts: 0,
+        }),
+    ));
+    assert!(h.app.running(), "the queued prompt relaunched a turn");
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 2, "one turn ran for the queued prompt");
+    assert!(
+        bodies[1].contains("compacting prompt"),
+        "the prompt queued during compaction opened the relaunched turn: {}",
+        bodies[1]
+    );
+    assert!(h.render().contains("after compaction reply"));
+    assert!(!h.app.running());
 
-    // Clear the local draft so the local turn starts clean.
+    // A local turn that runs a slow tool, for the running case below.
     h.app.editor.set_content("");
     h.app.pending_attachments.clear();
     h.type_str("start slow");
     h.press(KeyCode::Enter);
     h.await_tool_start("slow_marker").await;
 
-    // A local draft and attachment placed while the turn runs must survive.
+    // Running: a local draft and attachment placed mid-turn survive the prompt.
     h.app.editor.set_content("keep draft");
     h.ctrl(']');
     assert_eq!(h.app.pending_attachments.len(), 1);
-    assert_eq!(h.app.editor.content().trim(), "keep draft");
-
-    let req = hub.send(HubCommand::Steer {
-        text: "!echo steer-not-shell /help".to_string(),
+    let req = hub.send(HubCommand::Prompt {
+        text: "while running".to_string(),
     });
     let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
-    assert!(ok, "active steer accepted: {err:?}");
-    assert!(
-        h.app.user_shell.is_none(),
-        "steer must never execute a ! command"
-    );
+    assert!(ok, "prompt while running accepted: {err:?}");
     h.pump().await;
     let bodies = h._mock.bodies();
-    assert!(bodies.len() >= 2);
+    assert!(bodies.len() >= 4);
     assert!(
-        bodies[1].contains("!echo steer-not-shell /help"),
-        "steer text reached the next model request literally: {}",
-        bodies[1]
+        bodies[3].contains("while running"),
+        "the running prompt reached the next model request: {}",
+        bodies[3]
     );
     assert_eq!(h.app.editor.content().trim(), "keep draft");
     assert_eq!(h.app.pending_attachments.len(), 1);
-    assert!(h.render().contains("steered reply"));
+    assert!(h.render().contains("queued reply"));
 }
 
 #[tokio::test]

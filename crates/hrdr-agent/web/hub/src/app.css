@@ -765,14 +765,6 @@
       color: var(--text-muted);
     }
 
-    .steer-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      cursor: pointer;
-      user-select: none;
-    }
-
     .composer-right {
       display: flex;
       align-items: center;

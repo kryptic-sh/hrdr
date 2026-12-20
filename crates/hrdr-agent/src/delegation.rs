@@ -2731,7 +2731,7 @@ pub(crate) fn send_subagent_instruction(
     // the user's path rather than a parallel one.
     let message = Steer::plain(prompt).with_labelled_attachments(attachments);
     match live.send_prompt(key, crate::Envelope::orchestrator(message)) {
-        Some(PromptDelivery::Steered) => {
+        Some(PromptDelivery::Delivered) => {
             Ok(format!("Queued instruction for background task #{id}."))
         }
         // The message alone is over the queue's whole budget: waiting for the

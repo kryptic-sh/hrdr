@@ -829,12 +829,12 @@ async fn hub_guardrail_approval_is_an_ask_prompt_deny_fails_closed_and_allow_onc
 }
 
 #[tokio::test]
-async fn hub_steer_queued_while_ask_is_open_delivers_after_the_ask_is_answered() {
+async fn hub_prompt_queued_while_ask_is_open_delivers_after_the_ask_is_answered() {
     use hrdr_agent::hub::HubCommand;
 
     let mut h = Harness::new(vec![
         ask_call("Continue?", &["Yes", "No"]),
-        MockReply::Text("steered after ask".to_string()),
+        MockReply::Text("reply after ask".to_string()),
     ])
     .await;
     let mut hub = TestHub::start().await;
@@ -844,18 +844,18 @@ async fn hub_steer_queued_while_ask_is_open_delivers_after_the_ask_is_answered()
     h.press(KeyCode::Enter);
     h.await_ask().await;
 
-    let req = hub.send(HubCommand::Steer {
-        text: "steer after ask".to_string(),
+    let req = hub.send(HubCommand::Prompt {
+        text: "prompt after ask".to_string(),
     });
     let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
-    assert!(ok, "steer while ask is open accepted: {err:?}");
+    assert!(ok, "prompt while ask is open accepted: {err:?}");
     assert!(h.app.ask_open(), "ask remains open");
     assert!(
         h.app
             .pending()
             .iter()
-            .any(|msg| msg.contains("steer after ask")),
-        "steer waits on the mailbox until the ask settles: {:?}",
+            .any(|msg| msg.contains("prompt after ask")),
+        "prompt waits on the mailbox until the ask settles: {:?}",
         h.app.pending()
     );
 
@@ -864,16 +864,16 @@ async fn hub_steer_queued_while_ask_is_open_delivers_after_the_ask_is_answered()
     let bodies = h._mock.bodies();
     assert!(bodies.len() >= 2);
     assert!(
-        bodies[1].contains("steer after ask"),
-        "queued steer reached the next request after the ask: {}",
+        bodies[1].contains("prompt after ask"),
+        "queued prompt reached the next request after the ask: {}",
         bodies[1]
     );
     assert!(
         bodies[1].contains("the user chose option 1 of 2"),
-        "ask answer and steer both reached the model: {}",
+        "ask answer and prompt both reached the model: {}",
         bodies[1]
     );
-    assert!(h.render().contains("steered after ask"));
+    assert!(h.render().contains("reply after ask"));
 }
 
 #[tokio::test]

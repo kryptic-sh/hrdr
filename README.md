@@ -1221,16 +1221,19 @@ carrying `Authorization` or `Tailscale-User-Login` headers. The PWA CSP is
 `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
 (no inline script/style, zero external origins).
 
-Hub protocol v4: nodes and hubs speak `HUB_PROTOCOL_VERSION = 4`, the Noise IK
-prologue `hrdr-hub-v4`, and the Ed25519 command signing domain
-`hrdr-hub-command-v4`; v3 and older nodes and hubs are incompatible. Each node
-handle uploads events with a random `producer_epoch` and a `seq` starting at
-`1`, and the hub deduplicates replayed `(producer_epoch, seq)` uploads, detects
-producer gaps (inserting a hub `Notice` `"N event(s) did not reach the hub"`
-before the accepted event), and assigns each accepted event its own contiguous
-per-session log `seq` (starting at `1`) and random 32-hex `stream_epoch`. The
-hub keeps bounded producer epoch cursors per session so a reconnecting node
-reusing an old epoch/seq cannot reset the stream.
+Hub protocol v5: nodes and hubs speak `HUB_PROTOCOL_VERSION = 5`, the Noise IK
+prologue `hrdr-hub-v5`, and the Ed25519 command signing domain
+`hrdr-hub-command-v5`; nodes and hubs of every older version, v4 builds from
+main included, are incompatible and are refused at the handshake. v5 differs
+from v4 only in its commands: `prompt`, `cancel` and `ask_reply`, with no
+`steer`. Each node handle uploads events with a random `producer_epoch` and a
+`seq` starting at `1`, and the hub deduplicates replayed `(producer_epoch, seq)`
+uploads, detects producer gaps (inserting a hub `Notice`
+`"N event(s) did not reach the hub"` before the accepted event), and assigns
+each accepted event its own contiguous per-session log `seq` (starting at `1`)
+and random 32-hex `stream_epoch`. The hub keeps bounded producer epoch cursors
+per session so a reconnecting node reusing an old epoch/seq cannot reset the
+stream.
 
 Protocol v4 adds minimal view-only child (sub-agent) sessions. Nodes send
 `HubFrame::ChildRegister(HubChildRegistration)` (`child_id`, `label`,
@@ -1413,11 +1416,14 @@ starts a new `stream_epoch` that resets clients with a full replay.
 
 Remote command semantics:
 
-- **`POST .../prompt`** routes through the same input path as a local Enter:
-  slash commands, `!command` shell escapes, and queueing behind an active turn
-  all work. It never consumes or edits the local composer draft, pending
-  attachments, or history; recognized slash commands run their normal local
-  behavior, hub-originated composer-mutating commands such as `/paste` are
+- **`POST .../prompt`** (body `{ "text": … }`, no other field) routes through
+  the same input path as a local Enter: slash commands and `!command` shell
+  escapes run, a message to an idle session starts a turn, and a message to a
+  running one is queued and reaches the model at the turn's next round boundary
+  (after the current response and its tool round), or starts the next turn if
+  that response ends it. It never consumes or edits the local composer draft,
+  pending attachments, or history; recognized slash commands run their normal
+  local behavior, hub-originated composer-mutating commands such as `/paste` are
   rejected, and command paths that launch turns (including `/acp` and quit/new
   commands) use the non-consuming path. A malformed or empty request body
   returns `400`. Session rejections (a busy or invalid slash command such as
@@ -1425,16 +1431,12 @@ Remote command semantics:
   refused `!command`, full mailbox, rejected composer-editing slash command,
   etc.) acknowledge failure and return `409` with an error JSON body, so `200`
   means the session accepted and handled the command.
-- **`POST .../prompt` with `"steer": true`** injects a literal model steering
-  message into the active model turn only; it is rejected with `409` when no
-  turn is active or while compacting. It never executes slash or `!` commands
-  and never touches the local editor, history, or pending attachments.
 - **`POST .../cancel`** stops the active model turn and any running user
-  `!command`, discards queued prompts/steers without restoring them into the
-  local composer, and emits a transcript summary plus a hub `Notice`. An idle
-  cancel is an `ok` no-op only when nothing is active, queued, or awaiting
-  delivery; a finished `!command` whose output was still undelivered is
-  discarded and reported.
+  `!command`, discards queued prompts without restoring them into the local
+  composer, and emits a transcript summary plus a hub `Notice`. An idle cancel
+  is an `ok` no-op only when nothing is active, queued, or awaiting delivery; a
+  finished `!command` whose output was still undelivered is discarded and
+  reported.
 - **`POST .../ask/:request_id`** answers an open `ask` prompt. Send
   `{"option": <0-based index>}`, `{"chat_about_it": true}`, or neither to
   cancel; sending both `option` and `chat_about_it: true` returns `400`.
@@ -1450,8 +1452,8 @@ Remote command semantics:
   whose node disconnects before answering fails as `409`; a live node that does
   not acknowledge within `HUB_COMMAND_ACK_TIMEOUT` (`10` seconds) returns `504`.
   The hub enforces advertised capabilities before signing or dispatching:
-  `cancel` requires `interrupt`, and ask replies require `ask`; `prompt`/`steer`
-  are baseline. Missing capabilities return `409` and send no command.
+  `cancel` requires `interrupt`, and ask replies require `ask`; `prompt` is
+  baseline. Missing capabilities return `409` and send no command.
 - **Token warning:** the bearer token (and Tailscale identity) is
   shell-equivalent local control of connected sessions — remote `prompt` routes
   slash commands and `!command` shell escapes exactly like local input. Keep

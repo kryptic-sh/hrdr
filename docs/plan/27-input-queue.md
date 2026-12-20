@@ -28,9 +28,6 @@ already reaches the model at the earliest point it can.
   (`CommandHost::is_busy`). `TurnMsg::Done` launches a queued turn before
   `drain_pending_compaction`, so a queued `/compact` can run after messages
   queued behind it.
-- **Steer surfaces:** `HubCommand::Steer`, the hub prompt route's `steer` flag,
-  `hub_steer`, the PWA "Steer active turn" checkbox, and the steer split in the
-  TUI queue path.
 - **Merge rule.** `Mailbox::send` (`seam.rs`) merges adjacent user messages;
   commands must never merge into them.
 - **The queue lives in a frontend.** Ordering logic sits in the TUI `App`, so
@@ -58,19 +55,15 @@ already reaches the model at the earliest point it can.
 
 ## Slice order
 
-1. **Remove the steer variant** (backlog: "Remove the steer variant from
-   queued-message handling"; runs ahead of the rest of this plan; it no longer
-   waits for a release, which is on hold): one prompt route in hub and TUI;
-   protocol, PWA, tests and changelog.
-2. **`InputQueue` in `hrdr-agent`** carrying messages only, replacing the TUI's
+1. **`InputQueue` in `hrdr-agent`** carrying messages only, replacing the TUI's
    message path, with the merge rule preserved. Tests: order, merge, idle start,
    delivery at round boundaries.
-3. **Queued commands: `/compact`** moves into the queue (retiring
+2. **Queued commands: `/compact`** moves into the queue (retiring
    `pending_compaction`), with scenarios (a) and (b) as tests.
-4. **The command audit and the rest of the queued commands** (`/model` switches,
+3. **The command audit and the rest of the queued commands** (`/model` switches,
    `/new`, `/clear`, `/resume`, `/init`, `/goal`, `/rename`, startup held
    input), retiring the ad-hoc busy refusals; the classification test.
-5. **The hub uses the same queue** through the agent seam.
+4. **The hub uses the same queue** through the agent seam.
 
 ## Open decisions
 

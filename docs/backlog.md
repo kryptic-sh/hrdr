@@ -59,22 +59,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   into small, coherent slices and commits limited in scope and easy to review,
   and land each verified slice promptly instead of accumulating a large
   uncommitted diff. Add or update prompt tests as needed.
-- **Remove the steer variant from queued-message handling.** The mailbox queue
-  already delivers an envelope as a steer when the turn allows it (drained
-  before the next model request) and starts a turn when idle, so the separate
-  steer branch is leftover from an older implementation. Every queued message
-  already goes in at the earliest point one can: `drain_steering` runs at the
-  top of each round in `Agent::run` (`turn_loop.rs`), so it reaches the model as
-  soon as the current response and its tool round finish (a streamed response
-  cannot take input mid-stream), and a message queued while idle, or after a
-  response that ends the turn, starts the next turn. "Steer" therefore names no
-  behaviour a plain queued message lacks (owner, 2026-12-20). Collapse
-  `HubCommand::Steer`, the hub prompt route's `steer` flag, the PWA "Steer
-  active turn" checkbox, `hub_steer`, and any prompt/steer split in the TUI
-  queue path into one prompt route with clear idle-vs-running semantics, and
-  update protocol, PWA, TUI, tests, and changelog. Ordered by the owner to
-  follow the next BCTP release; that release is on hold (2026-12-20), so this no
-  longer waits for it.
 - **Hub PWA transcript initial load/render must be bounded by size, not turn
   count.** Load and render only the newest transcript entries within a
   transcript size budget (define the exact payload/render byte budget in Slice
@@ -96,7 +80,7 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   wire/server/client: 6a-2 TUI forwarding of sub-agent registration/events/
   retire, 6a-3 PWA child transcript/selector UI showing sub-agent transcripts
   and status, restored/finished durable child history and backfill (plan 21
-  Slices 7/8/9), and deferred sub-agent prompt/steer/cancel control (currently
+  Slices 7/8/9), and deferred sub-agent prompt/cancel control (currently
   view-only). Key each forwarded child by its session id, so the pane key and
   `task#N` are one number: `HubChildRegistration::child_id` is an opaque string
   the caller picks, and nothing outside `hub/` registers a child yet. The
@@ -327,9 +311,22 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
 - **`HubEvent::UserMessage` is dead.** Emitted only in `client.rs` tests; the
   PWA's `switch (ev.kind)` has no case and the TUI drops `Steered`. Goes with
   the canonical event above.
-- **Steer naming outlives the steer variant.**
-  `registry::PromptDelivery::Steered` and `PaneStatus::Running`'s "mid-turn
-  steering" doc; rename in the steer removal slice (plan 27 Slice 1).
+- **Steer naming outlives the steer variant.** Internal names still call a
+  queued user message a steer: the `hrdr_agent::Steer` type, `into_steer`,
+  `AgentEvent::Steered` and `Agent::drain_steering`. Two formats carry it:
+  `hrdr run --json`'s `{"type":"steer"}` event (`event_json`) and the sub-agent
+  transcript record `{"t":"steered"}` (`Record::Steered`). Waits on the owner:
+  rename the two formats as a clean pre-1.0 break (old sub-agent transcripts
+  stop loading) or keep them and rename only the code.
+- **A message sent during an idle cache-expiry compaction waits for the next
+  input.** `spawn_cache_expiry_compaction` marks the main agent running, so a
+  local or hub message sent meanwhile is queued on the mailbox, but the
+  `TurnMsg::CacheExpiryCompacted` handler (`crates/hrdr-tui/src/app.rs`) ends
+  the turn without the `launch_turn` that `TurnMsg::Compacted` does for a
+  non-empty mailbox, so it sits until something else starts a turn. Fix:
+  relaunch queued input there the way `Compacted` does, with an e2e test that
+  sends a message mid-pass. Found by reading the handlers; not reproduced in a
+  test.
 - **Provider-named replay fields in session JSON.** `persisted_messages` writes
   `anthropic_thinking_blocks` and `responses_reasoning_items`; fold into one
   tagged `provider_replay` enum, one variant per dialect (so cross-provider
@@ -380,53 +377,50 @@ plan item that touches the usage page (its coverage table). It builds on tier
 
 **Tier 2 — refactors, in this order:**
 
-1. Remove the steer variant from queued-message handling (first slice of
-   [plan 27](plan/27-input-queue.md); it was ordered to follow the release,
-   which is now on hold, so it no longer waits for one).
-2. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
+1. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
    transport-agnostic in fact: one address router, in-session routes on
    `InProcess`, attachments on every transport.
-3. [Plan 27](plan/27-input-queue.md) — slash commands that interact with the
+2. [Plan 27](plan/27-input-queue.md) — slash commands that interact with the
    model or transcript go through one typed input queue with regular messages
    (entry: "Slash commands that interact with the model or transcript bypass the
    message queue…").
-4. [Plan 28](plan/28-agent-seam.md) — the agent seam is transport-agnostic: one
+3. [Plan 28](plan/28-agent-seam.md) — the agent seam is transport-agnostic: one
    agent interface over an in-memory transport locally and the hub protocol
    remotely (sized by the seam review; goes with the typed input queue).
-5. Shared transcript core across TUI, hub PWA and future hub renderers —
+4. Shared transcript core across TUI, hub PWA and future hub renderers —
    [plan 24](plan/24-transcript-core.md), including the hub writing durable
    transcripts in the TUI's session format. This is what fixes the missing hub
    backfill on connect, offline cold selection and the dropped event kinds in
    TUI hub forwarding.
-6. Group thinking and tool calls into transcript sections — built on the plan 24
+5. Group thinking and tool calls into transcript sections — built on the plan 24
    core, not as separate TUI/PWA logic.
-7. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
+6. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
    child views, durable child history), aligned with the plan 24 core and
    storage slices.
-8. Terminal migration to `ttyr 0.3`
+7. Terminal migration to `ttyr 0.3`
    ([details](#terminal-migration-to-ttyr--requested-2026-12-11)); it also fixes
    the Windows cursor flicker.
-9. Prompt edits (`crates/hrdr-agent/src/templates/`, could go any time, each a
+8. Prompt edits (`crates/hrdr-agent/src/templates/`, could go any time, each a
    small slice): a small-slices / small-commits rule; commit and push docs-only
    backlog/plan edits on their own while slice code is uncommitted; explain the
    user-message timestamp prefix; and the backlog/docs rules below, replacing
    `committing_main.md`'s current instruction to keep "something considered and
    declined" in the backlog (owner, 2026-12-20).
-10. Sub-agent visibility for the parent: current tool, elapsed time and last
-    output in `running_tasks_hint` and the steer reply.
-11. Delete the back-compat paths that break "no migration before 1.0" (one slice
+9. Sub-agent visibility for the parent: current tool, elapsed time and last
+   output in `running_tasks_hint` and the steer reply.
+10. Delete the back-compat paths that break "no migration before 1.0" (one slice
     per path; entry under "Seam review findings").
-12. `AgentEntry.model: ModelRef` and one model string on the hub wire; ACP tool
+11. `AgentEntry.model: ModelRef` and one model string on the hub wire; ACP tool
     calls mapped to canonical tool categories at the ACP boundary.
 
 Larger refactors that stay below these until one of them is chosen: parse shell
 commands instead of regex-matching them, and one permission evaluator in place
 of four ([Peer comparison](peer-comparison.md#ideas-gated-on-a-trigger)).
 
-13. **Backlog and docs follow infr's rules** (owner, 2026-12-20; source:
+12. **Backlog and docs follow infr's rules** (owner, 2026-12-20; source:
     `kryptic-sh/infr` `AGENTS.md` "How the docs are organized"). The rules are
     in hrdr's `AGENTS.md` and `docs/README.md`; left: the same rules in the hrdr
-    system prompt (item 9), and deleting plans 04 and 05, which are shipped and
+    system prompt (item 8), and deleting plans 04 and 05, which are shipped and
     still on disk (leftovers to the backlog, what they established to the owning
     doc). **Then the release** (owner, 2026-12-20). The next BCTP cut waits
     until tiers 1 and 2 have all landed — the owner confirmed that includes the

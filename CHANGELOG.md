@@ -8,6 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **The hub's steer option is removed; `prompt` is its one message route.** A
+  queued message already reaches the model at the earliest point one can, so
+  steering added no behaviour. `POST /api/sessions/:hub_session_id/prompt` takes
+  `{ "text": … }` only. A client that sent `"steer": true` now gets `400` for an
+  unknown field and should send a plain prompt, which behaves as it always has:
+  like a line typed into the session's own input box, whether or not a turn is
+  running. It starts a turn on an idle session, is queued on a running one and
+  reaches the model at the turn's next round boundary (or starts the next turn
+  if the current response ends it), is queued while the session compacts, and
+  runs a `/command` or `!command` shell escape rather than sending it to the
+  model. Where a steer was refused (no turn running, compacting) the prompt is
+  accepted, and where a steer sent a `/command` or `!command` line to the model
+  as literal text the prompt runs it, so the hub has no way left to send such a
+  line verbatim. `HubCommand::Steer` is gone from the wire protocol (see the
+  protocol v5 entry below). The PWA's "Steer active turn" checkbox and `[steer]`
+  transcript prefix are removed (the button always reads Send), and
+  `hrdr_agent::PromptDelivery::Steered` is renamed `Delivered`.
+
 - **`todo_list`, `todo_create` and `todo_update` replace the `todo` tool.** The
   old tool replaced the whole list on every call, so one call that left items
   out (a model rebuilding the list after a compaction, say) dropped them. Now
@@ -33,17 +51,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deleting nudged items is gone, since no call can delete one.
   (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
 
-- **Hub protocol v4 with view-only child sessions.** `HUB_PROTOCOL_VERSION` is
-  now `4`, the Noise IK prologue is `hrdr-hub-v4`, and the Ed25519 command
-  signing domain is `hrdr-hub-command-v4`; v3 and older nodes and hubs are
-  incompatible. `HubFrame` adds `ChildRegister(HubChildRegistration)`
-  (`child_id`, `label`, `provider`, `model`, `run_state`),
-  `ChildRetire { child_id }` and `ChildSyncComplete`; `HubRunState` adds
-  `Finished` (`"finished"`), which a child reports once its run has finished.
-  `HubEvent` adds bounded `UserMessage { text }`, and `HubEventUpload` adds
-  optional `child_id` for child uploads sharing the parent producer
-  epoch/sequence stream. Hub server child records derive `hc_<64 hex>` ids,
-  inherit parent session metadata, advertise view-only capabilities,
+- **Hub protocol v5 with view-only child sessions and no steer command.**
+  `HUB_PROTOCOL_VERSION` is now `5`, the Noise IK prologue is `hrdr-hub-v5`, and
+  the Ed25519 command signing domain is `hrdr-hub-command-v5`; nodes and hubs of
+  every older version, v4 builds from main included, are incompatible and are
+  refused at the handshake, so upgrade the hub and every node together.
+  `HubCommand` loses `Steer` (above). `HubFrame` adds
+  `ChildRegister(HubChildRegistration)` (`child_id`, `label`, `provider`,
+  `model`, `run_state`), `ChildRetire { child_id }` and `ChildSyncComplete`;
+  `HubRunState` adds `Finished` (`"finished"`), which a child reports once its
+  run has finished. `HubEvent` adds bounded `UserMessage { text }`, and
+  `HubEventUpload` adds optional `child_id` for child uploads sharing the parent
+  producer epoch/sequence stream. Hub server child records derive `hc_<64 hex>`
+  ids, inherit parent session metadata, advertise view-only capabilities,
   stream/replay with child caps and isolate transcripts; parent
   takeover/reconnect preserves child records detached until reattached (keeping
   epoch/replay/cursor across reconnect), protects them from reclaim until the

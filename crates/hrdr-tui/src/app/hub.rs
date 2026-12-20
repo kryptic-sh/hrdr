@@ -379,7 +379,6 @@ impl App {
     pub(super) fn handle_hub_command(&mut self, verified: VerifiedHubCommand) {
         let result = match &verified.command {
             HubCommand::Prompt { text } => self.route_hub_prompt(text.clone()),
-            HubCommand::Steer { text } => self.hub_steer(text.clone()),
             HubCommand::Cancel => {
                 self.cancel_from_hub();
                 Ok(())
@@ -432,22 +431,6 @@ impl App {
                 verified.ack(false, Some(error));
             }
         }
-    }
-
-    /// Steer the active main model turn only: never runs slash/`!` commands,
-    /// never touches the local editor, history, or pending attachments.
-    fn hub_steer(&mut self, text: String) -> Result<(), String> {
-        if text.trim().is_empty() {
-            return Err("steer text must not be empty".to_string());
-        }
-        if self.compacting() {
-            return Err("cannot steer while context is compacting".to_string());
-        }
-        if !self.running() {
-            return Err("no active model turn to steer".to_string());
-        }
-        let (steer, inlined) = self.prepare_main_steer(&text, false);
-        self.queue_main_ex(steer, &inlined, false)
     }
 
     /// Remote Cancel: stop an active model turn (discarding queued prompts

@@ -50,7 +50,7 @@ the TUI or the hub must be interchangeable and readable by both.
   activity grouping. `stream-core.js` and `presentation.js` are PWA-only helpers
   for stream retry/auth/session listing, not transcript semantics. This is the
   duplicate seam that currently allows the two UIs to drift.
-- **Wire gap and timing.** `HubEvent` (protocol v4 in the current tree) has
+- **Wire gap and timing.** `HubEvent` (protocol v5 in the current tree) has
   `ReasoningDelta { text }`, `ToolStart { id, name, args }`, `ToolOutput`,
   `ToolEnd { id, name, result, ok }`, `TextDelta` and other live events, but no
   reasoning duration/end metadata or canonical transcript-entry shape yet.

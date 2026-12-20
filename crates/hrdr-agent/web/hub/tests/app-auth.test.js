@@ -87,8 +87,8 @@ describe("Svelte hub PWA auth and selection", () => {
     await fireEvent.click(buttons[1]);
     await waitFor(() => expect(buttons[1]).toHaveClass("active"));
     expect(document.querySelector("#cancel-btn")).not.toHaveAttribute("hidden");
-    expect(document.querySelector("#steer-toggle")).toBeChecked();
-    expect(screen.getByRole("button", { name: "Steer" })).toBeInTheDocument();
+    expect(document.querySelector("#steer-toggle")).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
     expect(document.querySelector("#prompt-input")).not.toBeDisabled();
 
     await fireEvent.click(buttons[2]);

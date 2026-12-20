@@ -2297,8 +2297,6 @@ async fn http_accept_loop(
 #[serde(deny_unknown_fields)]
 struct PromptRequest {
     text: String,
-    #[serde(default)]
-    steer: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2992,11 +2990,7 @@ async fn handle_http_connection(
                 )
                 .await;
             }
-            let cmd = if req.steer {
-                HubCommand::Steer { text: req.text }
-            } else {
-                HubCommand::Prompt { text: req.text }
-            };
+            let cmd = HubCommand::Prompt { text: req.text };
             dispatch_http_command(
                 &mut stream,
                 &mut access,
@@ -3334,7 +3328,6 @@ fn command_capability_error(
 fn hub_command_kind(command: &HubCommand) -> &'static str {
     match command {
         HubCommand::Prompt { .. } => "prompt",
-        HubCommand::Steer { .. } => "steer",
         HubCommand::Cancel => "cancel",
         HubCommand::AskReply { .. } => "ask_reply",
     }
@@ -4358,7 +4351,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{hub_session_id}/prompt"),
             &token,
-            Some(json!({ "text": "run cargo test", "steer": false })),
+            Some(json!({ "text": "run cargo test" })),
         );
         let received_prompt = timeout(Duration::from_secs(5), node.recv_command())
             .await
@@ -4435,7 +4428,7 @@ mod tests {
         let conflict_resp = http
             .post(format!("{base_url}/api/sessions/{hub_session_id}/prompt"))
             .header("Authorization", format!("Bearer {token}"))
-            .json(&json!({ "text": "still there?", "steer": false }))
+            .json(&json!({ "text": "still there?" }))
             .send()
             .await
             .expect("POST prompt to offline session");
@@ -5965,7 +5958,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{hub_a}/prompt"),
             &token,
-            Some(json!({ "text": "for node a", "steer": false })),
+            Some(json!({ "text": "for node a" })),
         );
         let cmd_a = timeout(Duration::from_secs(5), node_a.recv_command())
             .await
@@ -6108,7 +6101,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{expected_hub_id}/prompt"),
             &token,
-            Some(json!({ "text": "after reconnect", "steer": false })),
+            Some(json!({ "text": "after reconnect" })),
         );
         let cmd = timeout(Duration::from_secs(5), reconnected.recv_command())
             .await
@@ -6138,7 +6131,7 @@ mod tests {
                 &http,
                 format!("{base_url}/api/sessions/{expected_hub_id}/prompt"),
                 &token,
-                Some(json!({ "text": "takeover", "steer": false })),
+                Some(json!({ "text": "takeover" })),
             );
             let mut on_replacement = false;
             tokio::select! {
@@ -6187,7 +6180,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{expected_hub_id}/prompt"),
             &token,
-            Some(json!({ "text": "after old drop", "steer": false })),
+            Some(json!({ "text": "after old drop" })),
         );
         let cmd = timeout(Duration::from_secs(5), replacement.recv_command())
             .await
@@ -7946,7 +7939,7 @@ mod tests {
                 &http,
                 format!("{base_url}/api/sessions/{hub_id}/prompt"),
                 &token,
-                Some(json!({ "text": "ordered prompt", "steer": false })),
+                Some(json!({ "text": "ordered prompt" })),
             );
             let first = timeout(
                 Duration::from_secs(5),
@@ -8407,7 +8400,7 @@ mod tests {
             prompt_http
                 .post(prompt_url)
                 .header("Authorization", format!("Bearer {prompt_token}"))
-                .json(&json!({ "text": "still replacement", "steer": false }))
+                .json(&json!({ "text": "still replacement" }))
                 .send()
                 .await
                 .expect("POST prompt after stale frames")
@@ -8541,12 +8534,12 @@ mod tests {
             .expect("POST approval");
         assert_eq!(approval_resp.status().as_u16(), 404);
 
-        // Prompt and Steer are baseline: still delivered and acknowledged.
+        // Prompt is baseline: still delivered and acknowledged.
         let prompt_task = spawn_post_command(
             &http,
             format!("{base_url}/api/sessions/{hub_id}/prompt"),
             &token,
-            Some(json!({ "text": "baseline prompt", "steer": false })),
+            Some(json!({ "text": "baseline prompt" })),
         );
         let prompt_cmd = timeout(Duration::from_secs(5), node.recv_command())
             .await
@@ -8564,24 +8557,22 @@ mod tests {
             200
         );
 
-        let steer_task = spawn_post_command(
-            &http,
-            format!("{base_url}/api/sessions/{hub_id}/prompt"),
-            &token,
-            Some(json!({ "text": "baseline steer", "steer": true })),
-        );
-        let steer_cmd = timeout(Duration::from_secs(5), node.recv_command())
+        // The removed `steer` flag is an unknown field now: refused with 400
+        // before dispatch, never quietly read as a plain prompt.
+        let steer_resp = http
+            .post(format!("{base_url}/api/sessions/{hub_id}/prompt"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "removed flag", "steer": true }))
+            .send()
             .await
-            .expect("steer delivered")
-            .expect("command channel open");
-        assert_eq!(
-            steer_cmd.command,
-            HubCommand::Steer {
-                text: "baseline steer".to_string()
-            }
+            .expect("POST prompt with steer");
+        assert_eq!(steer_resp.status().as_u16(), 400);
+        assert!(
+            timeout(Duration::from_millis(200), node.recv_command())
+                .await
+                .is_err(),
+            "a prompt carrying the removed steer flag must not reach the node"
         );
-        steer_cmd.ack(true, None);
-        assert_eq!(steer_task.await.expect("steer task").status().as_u16(), 200);
     }
 
     #[tokio::test]
@@ -8617,7 +8608,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{hub_id}/prompt"),
             &token,
-            Some(json!({ "text": "will fail", "steer": false })),
+            Some(json!({ "text": "will fail" })),
         );
         let cmd = timeout(Duration::from_secs(5), node.recv_command())
             .await
@@ -8911,7 +8902,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{hub_id}/prompt"),
             &token,
-            Some(json!({ "text": "never acked", "steer": false })),
+            Some(json!({ "text": "never acked" })),
         );
         let delivered = timeout(
             Duration::from_secs(5),
@@ -8969,7 +8960,7 @@ mod tests {
         let resp = http
             .post(format!("{base_url}/api/sessions/{hub_id}/prompt"))
             .header("Authorization", format!("Bearer {token}"))
-            .json(&json!({ "text": "hello", "steer": false }))
+            .json(&json!({ "text": "hello" }))
             .send()
             .await
             .expect("POST prompt");
@@ -9083,7 +9074,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{hub_id}/prompt"),
             &token,
-            Some(json!({ "text": "never acked", "steer": false })),
+            Some(json!({ "text": "never acked" })),
         );
         let delivered = timeout(
             Duration::from_secs(5),
@@ -9296,7 +9287,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{hub_id}/prompt"),
             &token,
-            Some(json!({ "text": "no ack coming", "steer": false })),
+            Some(json!({ "text": "no ack coming" })),
         );
         let delivered = timeout(
             Duration::from_secs(5),
@@ -9361,10 +9352,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{expected_hub_id}/prompt"),
             &token,
-            Some(json!({
-                "text": "TOP-SECRET-PROMPT",
-                "steer": false
-            })),
+            Some(json!({ "text": "TOP-SECRET-PROMPT" })),
         );
         let received = timeout(Duration::from_secs(5), node.recv_command())
             .await
@@ -9542,7 +9530,7 @@ mod tests {
             &http,
             format!("{base_url}/api/sessions/{hub_id}/prompt"),
             &token,
-            Some(json!({ "text": "pending prompt", "steer": false })),
+            Some(json!({ "text": "pending prompt" })),
         );
         let pending_command = timeout(Duration::from_secs(5), node.recv_command())
             .await
@@ -9629,10 +9617,6 @@ mod tests {
         assert_eq!(
             hub_command_kind(&HubCommand::Prompt { text: "x".into() }),
             "prompt"
-        );
-        assert_eq!(
-            hub_command_kind(&HubCommand::Steer { text: "x".into() }),
-            "steer"
         );
         assert_eq!(hub_command_kind(&HubCommand::Cancel), "cancel");
         assert_eq!(

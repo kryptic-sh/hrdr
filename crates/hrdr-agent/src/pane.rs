@@ -44,11 +44,12 @@ impl PaneId {
     }
 }
 
-/// What a pane is doing — drives the panel's marker and whether input steers an
+/// What a pane is doing — drives the panel's marker and whether input joins an
 /// in-flight turn or starts a new one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneStatus {
-    /// A turn is in flight. Input is delivered as mid-turn steering.
+    /// A turn is in flight. Input is queued and delivered at its next round
+    /// boundary.
     Running,
     /// Idle and ready. Input starts a new turn.
     Idle,

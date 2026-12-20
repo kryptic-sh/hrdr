@@ -212,10 +212,10 @@ pub fn event_log() -> EventLog {
 /// What happened to a prompt handed to an agent — see [`AgentRegistry::send_prompt`].
 #[derive(Debug)]
 pub enum PromptDelivery {
-    /// A turn was already in flight, so the prompt was injected into it — or the
-    /// agent had finished and was still retained, so it starts another turn on the
-    /// same agent with its context intact.
-    Steered,
+    /// The message was queued on the agent's mailbox: a turn in flight takes it
+    /// at its next round boundary, and an agent that had finished and is still
+    /// retained starts another turn over it with its context intact.
+    Delivered,
     /// The message did not reach the agent: it was idle or gone (released,
     /// cancelled, never started), so **nothing was delivered** and no turn was
     /// started.
@@ -568,7 +568,7 @@ impl AgentEntry {
     /// the task is what would run a further prompt, and the wait ends only by
     /// accepting one or by the same window closing — see
     /// [`AgentRegistry::await_steer`]. Pruning it here would drop the agent out
-    /// from under a `send_prompt` that already reported `Steered`.
+    /// from under a `send_prompt` that already reported `Delivered`.
     fn retention_passed(&self, window: std::time::Duration) -> bool {
         self.bg_id.is_none()
             || (self.retention.linger.is_none()
@@ -2058,7 +2058,7 @@ impl AgentRegistry {
     /// * the agent is **finished but retained** — its report delivered or still
     ///   owed, its own task still waiting inside the configured sub-agent
     ///   retention window (`retention_subagent_purge_after`) counted from the
-    ///   settle → the prompt is `Steered` too: it lands on that agent's queue and
+    ///   settle → the prompt is `Delivered` too: it lands on that agent's queue and
     ///   the waiting task runs it as another turn **on the same agent**, with its
     ///   context intact, waking over the marker [`Self::continue_or_finish`]
     ///   installed.
@@ -2079,7 +2079,7 @@ impl AgentRegistry {
         // Decide and enqueue under the SAME entry lock the worker takes in
         // `continue_or_finish`, so a steer can't be pushed into the queue
         // *after* the worker has read it empty and marked the turn finished (a
-        // lost message wrongly reported as `Steered`).
+        // lost message wrongly reported as `Delivered`).
         self.with(move |v| {
             let e = v.iter().find(|e| e.key == key)?;
             // A finished run retains the marker only while its own task is waiting;
@@ -2112,7 +2112,7 @@ impl AgentRegistry {
             if let Some(linger) = linger {
                 linger.notify_one();
             }
-            Some(PromptDelivery::Steered)
+            Some(PromptDelivery::Delivered)
         })
     }
 
@@ -3191,7 +3191,7 @@ mod tests {
             1,
             crate::Envelope::user(crate::Steer::plain("look at auth too")),
         );
-        assert!(matches!(delivery, Some(PromptDelivery::Steered)));
+        assert!(matches!(delivery, Some(PromptDelivery::Delivered)));
         assert_eq!(
             mailbox
                 .snapshot()
@@ -3309,7 +3309,7 @@ mod tests {
         };
         let delivery = live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("more work")));
         assert!(
-            matches!(delivery, Some(PromptDelivery::Steered)),
+            matches!(delivery, Some(PromptDelivery::Delivered)),
             "a retained run accepts the prompt"
         );
         assert!(
@@ -3745,7 +3745,7 @@ mod tests {
     }
 
     /// The other half of the boundary: a prompt accepted while the run still waits
-    /// is the run's own next turn — `send_prompt` says `Steered` and the wait says
+    /// is the run's own next turn — `send_prompt` says `Delivered` and the wait says
     /// it has work, never one without the other.
     #[tokio::test]
     async fn a_prompt_inside_the_boundary_is_accepted_by_both_sides() {
@@ -3760,7 +3760,7 @@ mod tests {
 
         assert!(matches!(
             live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("more work"))),
-            Some(PromptDelivery::Steered)
+            Some(PromptDelivery::Delivered)
         ));
         assert!(
             live.await_steer(1, &notify, live.retention_window()).await,
@@ -5039,7 +5039,7 @@ mod tests {
         assert!(
             matches!(
                 live.send_prompt(2, Envelope::user(crate::Steer::plain("follow up"))),
-                Some(PromptDelivery::Steered)
+                Some(PromptDelivery::Delivered)
             ),
             "retained sub-agent accepts a follow-up steer"
         );
@@ -5153,7 +5153,7 @@ mod tests {
         live.update(1, |e| e.delivered = true);
         assert!(matches!(
             live.send_prompt(1, Envelope::user(crate::Steer::plain("follow up"))),
-            Some(PromptDelivery::Steered)
+            Some(PromptDelivery::Delivered)
         ));
         assert_eq!(
             live.release(1, false),

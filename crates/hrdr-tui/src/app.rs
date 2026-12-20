@@ -3654,7 +3654,7 @@ impl App {
             // It is the sub-agent's message now, so the transcript says what it
             // carried — after the send, because a row naming an image the agent
             // never received would be a claim about state that is not true.
-            Some(hrdr_agent::PromptDelivery::Steered) => {
+            Some(hrdr_agent::PromptDelivery::Delivered) => {
                 self.note_attachments(&carried);
             }
             // The message alone is over the queue's whole budget: no drain can

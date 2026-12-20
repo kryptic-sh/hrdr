@@ -141,8 +141,8 @@ phase file says what is intended, in what order, and what is still open; the
   and the network transport, policy checks applied once, attachments on every
   route
 - [27 — One typed input queue for messages and commands](27-input-queue.md) —
-  planned (tier 2) — steer variant removed, then one `hrdr-agent` queue for
-  messages and model/transcript slash commands in submission order
+  planned (tier 2) — one `hrdr-agent` queue for messages and model/transcript
+  slash commands in submission order
 - [28 — A transport-agnostic agent seam](28-agent-seam.md) — planned (tier 2) —
   one agent interface (commands in, events out) over an in-memory transport
   locally and the hub protocol remotely; the TUI and hub become two clients and
