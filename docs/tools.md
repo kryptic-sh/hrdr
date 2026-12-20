@@ -55,6 +55,18 @@ decisions, and tool designs already declined.
   a string cannot also mean: `todo`'s `todos` (2026-10-15). `task`'s
   `attachments` is left refusing a string with the exact form to send, since a
   bare string there could just as well be one path.
+- **Id arguments take a number or a string holding one.** Every argument that
+  names a session id (`agent_cancel`/`agent_release`/`agent_peer_access` `id`,
+  `goal` and `cron` `id`, a `todo` item's `id`/`waits_on`/`waits_on_todo`, a
+  sub-agent's `session_message` `target`) reads `26`, `"26"`, `"#26"` and
+  `"task#26"` through `hrdr_tools::parse_id`, because models copy `#26` and
+  `task#26` straight out of tool output. The integer schemas stay
+  `"type": "integer"`; `target` stays `"type": "string"`, and a bare number is
+  accepted there too. Nothing validates arguments against the schema before
+  `execute`, and no tool schema in the tree uses a type union
+  (`["integer", "string"]`, `oneOf`, `anyOf`), so a first one would go to every
+  provider untried; the tolerance lives in the parser, not the schema. A value
+  that is not an id is refused with its JSON type and value echoed (`id_arg`).
 
 ## Shell selection
 

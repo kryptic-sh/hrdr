@@ -290,8 +290,9 @@ pub enum BackgroundKind {
 }
 
 /// A session's id counter: the one source of every id the model or the user
-/// refers to across kinds — background `shell` commands, sub-agent `task#N`,
-/// detached tool calls and cron deliveries — so an id names exactly one thing.
+/// refers to across kinds — todos, goals, crons, background `shell` commands,
+/// sub-agent `task#N`, detached tool calls and cron deliveries — so an id names
+/// exactly one thing.
 ///
 /// A cheap clonable handle: every clone mints from the same counter. The
 /// session's agent registry in `hrdr-agent` owns the instance for a session
@@ -2781,10 +2782,67 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// The next id for a list-backed registry: max existing + 1, so ids start at 1
-/// and never collide while entries are only appended or removed wholesale.
-pub fn next_id(ids: impl Iterator<Item = u64>) -> u64 {
-    ids.max().unwrap_or(0) + 1
+/// Read an id argument: a number (`26`), or a string holding one, bare or
+/// prefixed (`"26"`, `"#26"`, `"task#26"`). Every tool argument that names a
+/// session id — a todo, goal, cron, background command or sub-agent — reads it
+/// here, so the spelling the model sees in one tool's output works in every
+/// other tool. `None` for anything else, including a sign, a fraction or an
+/// empty string.
+pub fn parse_id(value: &serde_json::Value) -> Option<u64> {
+    match value {
+        serde_json::Value::Number(n) => n.as_u64(),
+        serde_json::Value::String(s) => {
+            let s = s.trim();
+            let digits = s
+                .strip_prefix("task#")
+                .or_else(|| s.strip_prefix('#'))
+                .unwrap_or(s)
+                .trim();
+            // `u64::from_str` takes a leading `+`; an id never has one.
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// [`parse_id`] for the argument `field`, with an error that echoes what was
+/// received — its JSON type and value — and the spellings that work, so a
+/// refused call says what to change rather than only that it was wrong.
+pub fn id_arg(field: &str, value: &serde_json::Value) -> Result<u64> {
+    parse_id(value).ok_or_else(|| anyhow!("`{field}`: {}", expected_id(value)))
+}
+
+/// The complaint about a value [`parse_id`] refused, naming its JSON type and
+/// echoing it.
+fn expected_id(value: &serde_json::Value) -> String {
+    let kind = match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "a boolean",
+        serde_json::Value::Number(_) => "a number",
+        serde_json::Value::String(_) => "a string",
+        serde_json::Value::Array(_) => "an array",
+        serde_json::Value::Object(_) => "an object",
+    };
+    format!("expected an id such as 26, \"26\" or \"#26\", got {kind}: {value}")
+}
+
+/// `deserialize_with` for an optional id field of a tool's argument struct:
+/// absent or `null` is `None`, anything else goes through [`parse_id`].
+/// [`tool_args`] puts the field's name in front of the error.
+pub fn de_optional_id<'de, D>(d: D) -> std::result::Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    match Option::<serde_json::Value>::deserialize(d)? {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => parse_id(&value)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom(expected_id(&value))),
+    }
 }
 
 /// Deserialize a tool's arguments, naming the offending field when it fails.
@@ -3343,6 +3401,84 @@ mod tests {
         assert_ne!(a, 0, "an id is never the main agent's key");
         assert!(b > a, "ids keep increasing: {a} then {b}");
         assert_eq!(a, SESSION_ID_SEED_MAX + 1, "the seed is clamped");
+    }
+
+    /// Every kind mints from the one session counter, so an id argument names
+    /// exactly one thing: a todo, goal, cron and background command started in
+    /// one session never share an id.
+    #[tokio::test]
+    async fn no_two_kinds_share_an_id_within_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        // A background command's row, minted as `shell` mints one.
+        let command = ctx.ids.next();
+        TodoTool
+            .execute(
+                serde_json::json!({"todos": [
+                    {"content": "first", "status": "in_progress"},
+                    {"content": "second", "status": "pending"}
+                ]}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        GoalTool
+            .execute(serde_json::json!({"op": "add", "content": "ship it"}), &ctx)
+            .await
+            .unwrap();
+        CronTool
+            .execute(
+                serde_json::json!({"op": "create", "schedule": "0 9 * * *", "content": "standup"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+
+        let mut ids = vec![command];
+        ids.extend(ctx.todos.lock().unwrap().iter().map(|t| t.id));
+        ids.extend(ctx.goals.lock().unwrap().iter().map(|g| g.id));
+        ids.extend(ctx.crons.lock().unwrap().iter().map(|c| c.id));
+        let distinct: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        assert_eq!(
+            distinct.len(),
+            ids.len(),
+            "every id names one thing: {ids:?}"
+        );
+    }
+
+    /// The shared id parser takes the spellings a model copies out of tool
+    /// output — `26`, `"26"`, `"#26"`, `"task#26"` — and refuses anything that
+    /// is not an id, echoing what it got.
+    #[test]
+    fn an_id_argument_reads_a_number_or_a_string_holding_one() {
+        for value in [
+            serde_json::json!(26),
+            serde_json::json!("26"),
+            serde_json::json!("#26"),
+            serde_json::json!("task#26"),
+            serde_json::json!(" # 26 "),
+        ] {
+            assert_eq!(parse_id(&value), Some(26), "{value}");
+        }
+        for value in [
+            serde_json::json!(-26),
+            serde_json::json!(2.5),
+            serde_json::json!("+26"),
+            serde_json::json!("soon"),
+            serde_json::json!(""),
+            serde_json::json!("#"),
+            serde_json::json!(true),
+            serde_json::json!([26]),
+        ] {
+            assert_eq!(parse_id(&value), None, "{value}");
+        }
+        let error = id_arg("id", &serde_json::json!("soon"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("`id`: expected an id") && error.contains("a string: \"soon\""),
+            "the error names the field and echoes the type and value received: {error}"
+        );
     }
 
     /// A cancel takes away what is still there: a running process, or a report

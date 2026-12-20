@@ -91,7 +91,7 @@ impl Tool for GoalTool {
                 // One current goal: a new intention replaces whatever was set
                 // before, so the nudge and the popup never carry a stale one.
                 let replaced = goals.len();
-                let id = crate::next_id(goals.iter().map(|g| g.id));
+                let id = ctx.ids.next();
                 goals.clear();
                 goals.push(GoalItem {
                     content,
@@ -201,7 +201,7 @@ struct GoalArgs {
     op: String,
     #[serde(default)]
     content: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_optional_id")]
     id: Option<u64>,
 }
 
@@ -252,6 +252,43 @@ mod tests {
         assert_eq!(goals[0].id, 2);
         assert_eq!(goals[0].content, "fix the CI");
         assert_eq!(goals[0].status, "pending");
+    }
+
+    /// `"26"`, `"#26"` and `26` all name goal 26 for `pause`, `resume` and
+    /// `cancel`.
+    #[tokio::test]
+    async fn a_goal_id_is_a_number_or_a_string_holding_one() {
+        for form in [json!(26), json!("26"), json!("#26")] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = ToolContext::new(dir.path());
+            ctx.goals.lock().unwrap().push(GoalItem {
+                content: "ship the release".to_string(),
+                id: 26,
+                status: "pending".to_string(),
+            });
+            for op in ["pause", "resume", "cancel"] {
+                let out = tool()
+                    .execute(json!({"op": op, "id": form}), &ctx)
+                    .await
+                    .unwrap_or_else(|e| panic!("{op} {form}: {e:#}"));
+                assert!(out.starts_with("goal #26 "), "{op} {form}: {out}");
+            }
+            assert!(ctx.goals.lock().unwrap().is_empty(), "{form}: cancelled");
+        }
+        let error = format!(
+            "{:#}",
+            tool()
+                .execute(
+                    json!({"op": "cancel", "id": "soon"}),
+                    &ToolContext::new(".")
+                )
+                .await
+                .unwrap_err()
+        );
+        assert!(
+            error.contains("args: id:") && error.contains("a string: \"soon\""),
+            "a value that is not an id is echoed back: {error}"
+        );
     }
 
     #[tokio::test]

@@ -74,15 +74,17 @@ impl Tool for TodoTool {
             if let Some(err) = invalid_watch_links(ctx, &items) {
                 bail!(err);
             }
-            // Ids must be settled before a link is validated: the model rarely
-            // echoes them, so `assign_ids` re-derives them from the prior list,
-            // and a link may legitimately name an id that only appears there.
-            if let Some(err) = assign_ids(&prior, &mut items) {
-                bail!(err);
-            }
+            // Duplicates are judged on the ids the model sent, before
+            // `assign_ids` replaces the made-up ones.
             if let Some(err) = invalid_todo_ids(&items) {
                 bail!(err);
             }
+            // Ids must be settled before a link is validated: the model rarely
+            // echoes them, so `assign_ids` re-derives them from the prior list,
+            // and a link may legitimately name an id that only appears there.
+            // Minting from the session's counter means a refused call below
+            // spends ids, which is harmless: ids only need to be unique.
+            assign_ids(&ctx.ids, &prior, &mut items);
             if let Some(err) = invalid_todo_links(&items) {
                 bail!(err);
             }
@@ -157,7 +159,7 @@ fn parse_item(v: serde_json::Value) -> Result<TodoItem> {
         .or_else(|| m.remove("state"))
         .and_then(|s| s.as_str().map(normalize_status))
         .unwrap_or_else(|| "pending".to_string());
-    let id = m.remove("id").and_then(|v| v.as_u64()).unwrap_or(0);
+    let id = optional_id(&mut m, "id")?.unwrap_or(0);
     let evidence = m
         .remove("evidence")
         .or_else(|| m.remove("verified_by"))
@@ -171,13 +173,8 @@ fn parse_item(v: serde_json::Value) -> Result<TodoItem> {
         })
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let waits_on = m.remove("waits_on").and_then(|w| w.as_u64());
-    let waits_on_todo = match m.remove("waits_on_todo") {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(parse_link(&value).ok_or_else(|| {
-            anyhow!("`waits_on_todo` must be the target item's #N — an integer or a \"#N\" string")
-        })?),
-    };
+    let waits_on = optional_id(&mut m, "waits_on")?;
+    let waits_on_todo = optional_id(&mut m, "waits_on_todo")?;
     Ok(TodoItem {
         content,
         id,
@@ -383,14 +380,14 @@ fn todo_cycle(items: &[TodoItem]) -> Option<Vec<u64>> {
     None
 }
 
-/// Parse a `waits_on_todo` value: an integer id, or a string like `"3"` or
-/// `"#3"`. Anything else is an error at the call site rather than a silently
-/// dropped link — a model that writes `"#3"` has said something checkable.
-fn parse_link(value: &Value) -> Option<u64> {
-    match value {
-        Value::Number(n) => n.as_u64(),
-        Value::String(s) => s.trim().trim_start_matches('#').trim().parse().ok(),
-        _ => None,
+/// Take the id field `field` out of a todo item: `None` when absent or `null`,
+/// otherwise read by [`crate::id_arg`]. Anything that is not an id is an error
+/// rather than a silently dropped id or link — a model that writes `"#3"` has
+/// said something checkable.
+fn optional_id(item: &mut serde_json::Map<String, Value>, field: &str) -> Result<Option<u64>> {
+    match item.remove(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => crate::id_arg(field, &value).map(Some),
     }
 }
 
@@ -433,35 +430,44 @@ pub fn watch_dependents_note(todos: &[TodoItem], id: u64) -> Option<String> {
     })
 }
 
-/// Give every incoming item with `id == 0` a stable reference id.
+/// Give every incoming item a stable reference id from the session's counter.
 ///
 /// The model replaces the whole list on every call and rarely echoes the ids
-/// back, so the prior list is the source of truth: an item whose content
-/// already carried a nonzero id reuses it (ids survive a full-list
-/// replacement), and everything else — new items and legacy id-0 items from
-/// sessions saved before the field existed — gets a freshly minted id, starting
-/// one past the largest id seen across prior ∪ incoming so an echoed new id
-/// never collides with a minted one.
-fn assign_ids(prior: &[TodoItem], items: &mut [TodoItem]) -> Option<String> {
-    let highest = prior
+/// back, so the prior list is the source of truth: an item that echoes a prior
+/// id keeps it, and an item without one reuses the id of the prior item with
+/// the same content (ids survive a full-list replacement). Everything else — a
+/// new item, a legacy id-0 item from a session saved before the field existed,
+/// or an item carrying an id the list never gave out — gets an id minted from
+/// `ids`, so no todo ever shares an id with a goal, cron, background command or
+/// sub-agent. A `waits_on_todo` naming an id the call made up follows that item
+/// to its minted id.
+fn assign_ids(ids: &crate::SessionIds, prior: &[TodoItem], items: &mut [TodoItem]) {
+    let known: std::collections::HashSet<u64> =
+        prior.iter().map(|p| p.id).filter(|id| *id != 0).collect();
+    // Every number the call itself wrote. A minted id skips them, so a link to
+    // an id no item carries can never come to name an item by coincidence: it
+    // stays dangling and is refused as one.
+    let written: std::collections::HashSet<u64> = items
         .iter()
-        .chain(items.iter())
-        .filter(|t| t.id != 0)
+        .flat_map(|t| [t.id, t.waits_on_todo.unwrap_or(0)])
+        .collect();
+    let mint = || loop {
+        let id = ids.next();
+        if !written.contains(&id) {
+            break id;
+        }
+    };
+    let mut used: std::collections::HashSet<u64> = items
+        .iter()
         .map(|t| t.id)
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    // `id` comes from untrusted tool arguments. `next` is `None` only when the
-    // list already carries `u64::MAX`, which is an error only if an id must be
-    // minted; echoing that id with nothing new is fine, and `MAX` itself is
-    // mintable when the list stops one below it.
-    let mut next = highest.checked_add(1);
-    let mut used: std::collections::HashSet<u64> =
-        items.iter().filter(|t| t.id != 0).map(|t| t.id).collect();
+        .filter(|id| known.contains(id))
+        .collect();
+    let mut minted_for: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
     for t in items.iter_mut() {
-        if t.id != 0 {
+        if known.contains(&t.id) {
             continue;
         }
+        let made_up = t.id;
         // A prior identity is reusable only once: two items with the same
         // content in the incoming list must not both inherit one id, or the
         // duplicate would look like an echoed id the model never sent.
@@ -469,22 +475,17 @@ fn assign_ids(prior: &[TodoItem], items: &mut [TodoItem]) -> Option<String> {
             .iter()
             .find(|p| p.content == t.content && p.id != 0 && !used.contains(&p.id))
             .map(|p| p.id);
-        t.id = match reused {
-            Some(id) => id,
-            None => {
-                let Some(id) = next else {
-                    return Some(format!(
-                        "invalid TODO ids: no id can be minted past #{highest}; \
-                         reset the list with lower ids"
-                    ));
-                };
-                next = id.checked_add(1);
-                id
-            }
-        };
+        t.id = reused.unwrap_or_else(mint);
         used.insert(t.id);
+        if made_up != 0 {
+            minted_for.insert(made_up, t.id);
+        }
     }
-    None
+    for t in items.iter_mut() {
+        if let Some(target) = t.waits_on_todo.filter(|target| !known.contains(target)) {
+            t.waits_on_todo = Some(minted_for.get(&target).copied().unwrap_or(target));
+        }
+    }
 }
 
 /// Map a free-form status string onto one of `pending | in_progress | completed | cancelled`.
@@ -668,37 +669,54 @@ mod tests {
     }
 
     #[test]
-    fn an_echoed_id_is_kept() {
-        let prior: [TodoItem; 0] = [];
-        let mut next = vec![item_with_id("fix it", "pending", None, 42)];
-        assert!(assign_ids(&prior, &mut next).is_none());
+    fn an_echoed_prior_id_is_kept() {
+        let ids = crate::SessionIds::new();
+        let prior = [item_with_id("fix it", "pending", None, 42)];
+        let mut next = vec![item_with_id("fix it, renamed", "in_progress", None, 42)];
+        assign_ids(&ids, &prior, &mut next);
         assert_eq!(next[0].id, 42, "a model that echoes an id keeps it");
+        assert_eq!(ids.last(), 0, "nothing was minted");
     }
 
     #[test]
-    fn the_highest_id_is_refused_only_when_a_new_id_must_be_minted() {
-        let prior: [TodoItem; 0] = [];
-        let mut echoed = vec![item_with_id("keep", "pending", None, u64::MAX)];
-        assert!(
-            assign_ids(&prior, &mut echoed).is_none(),
-            "echoing the highest id with nothing new is fine"
-        );
-
-        let mut overflow = vec![
-            item_with_id("keep", "pending", None, u64::MAX),
-            item("new", "pending", None),
+    fn an_id_the_list_never_gave_out_is_replaced_from_the_session_counter() {
+        // The model makes up an id for a new item. Kept, it could name a
+        // background command or sub-agent the counter already handed out.
+        let ids = crate::SessionIds::new();
+        ids.seed_above(9);
+        let mut next = vec![
+            item_with_id("first", "pending", None, 3),
+            TodoItem {
+                waits_on_todo: Some(3),
+                ..item_with_id("second", "pending", None, 4)
+            },
         ];
-        assert!(
-            assign_ids(&prior, &mut overflow).is_some(),
-            "no id can be minted past the highest"
+        assign_ids(&ids, &[], &mut next);
+        assert_eq!((next[0].id, next[1].id), (10, 11), "both minted");
+        assert_eq!(
+            next[1].waits_on_todo,
+            Some(10),
+            "a link to a made-up id follows its item"
         );
+    }
 
-        let mut last = vec![
-            item_with_id("keep", "pending", None, u64::MAX - 1),
-            item("new", "pending", None),
-        ];
-        assert!(assign_ids(&prior, &mut last).is_none());
-        assert_eq!(last[1].id, u64::MAX, "MAX itself is mintable");
+    #[test]
+    fn a_minted_id_never_lands_on_a_number_the_call_wrote() {
+        // `waits_on_todo: 2` names no item; were 2 minted for the new item, the
+        // dangling link would silently come to name it.
+        let ids = crate::SessionIds::new();
+        let mut next = vec![TodoItem {
+            waits_on_todo: Some(2),
+            ..item("new", "pending", None)
+        }];
+        ids.seed_above(1);
+        assign_ids(&ids, &[], &mut next);
+        assert_eq!(next[0].id, 3, "2 is skipped");
+        assert_eq!(
+            next[0].waits_on_todo,
+            Some(2),
+            "the dangling link stays dangling"
+        );
     }
 
     #[test]
@@ -707,6 +725,8 @@ mod tests {
         // ids: an item whose content already had an id reuses it, a brand-new
         // item is minted, and a legacy id-0 item (saved before the field
         // existed) is minted on the first call after upgrade.
+        let ids = crate::SessionIds::new();
+        ids.seed_above(20);
         let prior = [
             item_with_id("keep me", "pending", None, 7),
             item_with_id("legacy", "pending", None, 0),
@@ -716,29 +736,16 @@ mod tests {
             item("brand new", "pending", None),
             item("legacy", "completed", Some("ran it")),
         ];
-        assert!(assign_ids(&prior, &mut next).is_none());
+        assign_ids(&ids, &prior, &mut next);
         assert_eq!(next[0].id, 7, "same content reuses the prior id");
-        assert_eq!(next[1].id, 8, "a new item gets the next minted id");
-        assert_eq!(next[2].id, 9, "a legacy id-0 item is minted too");
-        // Minting stays clear of an echoed nonzero id, whatever the order.
-        let mut next = vec![
-            item("new a", "pending", None),
-            item_with_id("echoed", "pending", None, 100),
-            item("new b", "pending", None),
-        ];
-        assert!(assign_ids(&prior, &mut next).is_none());
-        assert_eq!(next[1].id, 100, "the echoed id is untouched");
-        assert_eq!(
-            next[0].id, 101,
-            "minting starts past the largest id seen, echoed ones included"
-        );
-        assert_eq!(next[2].id, 102, "minting continues in order");
+        assert_eq!(next[1].id, 21, "a new item gets the session's next id");
+        assert_eq!(next[2].id, 22, "a legacy id-0 item is minted too");
         // Two items with the same content as one prior id: the first reuses it,
         // the second is minted rather than sharing it.
         let prior = [item_with_id("dup", "pending", None, 5)];
         let mut next = vec![item("dup", "pending", None), item("dup", "pending", None)];
-        assert!(assign_ids(&prior, &mut next).is_none());
-        assert_eq!((next[0].id, next[1].id), (5, 6));
+        assign_ids(&ids, &prior, &mut next);
+        assert_eq!((next[0].id, next[1].id), (5, 23));
     }
 
     fn watch(id: u64, done: bool) -> crate::BackgroundTask {
@@ -748,6 +755,34 @@ mod tests {
             command_type: crate::ShellCommandType::Watch,
             done,
             ..Default::default()
+        }
+    }
+
+    /// `"26"`, `"#26"` and `26` all name item or task 26, in every todo field
+    /// that takes an id: the item's own `id`, `waits_on` and `waits_on_todo`.
+    #[tokio::test]
+    async fn every_todo_id_field_takes_a_number_or_a_string_holding_one() {
+        for form in [json!(26), json!("26"), json!("#26")] {
+            let ctx = ToolContext::new(".");
+            ctx.background_tasks.lock().unwrap().push(watch(26, false));
+            *ctx.todos.lock().unwrap() = vec![item_with_id("write the fix", "pending", None, 26)];
+            ctx.ids.seed_above(26);
+
+            TodoTool
+                .execute(
+                    json!({"todos": [
+                        {"content": "write the fix, renamed", "status": "in_progress", "id": form},
+                        {"content": "watch CI", "status": "pending", "waits_on": form},
+                        {"content": "add a test", "status": "pending", "waits_on_todo": form}
+                    ]}),
+                    &ctx,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{form}: {e:#}"));
+            let todos = ctx.todos.lock().unwrap();
+            assert_eq!(todos[0].id, 26, "{form} echoes the prior id");
+            assert_eq!(todos[1].waits_on, Some(26), "{form} links the task");
+            assert_eq!(todos[2].waits_on_todo, Some(26), "{form} links the item");
         }
     }
 
@@ -908,10 +943,15 @@ mod tests {
         ]))
         .await
         .unwrap();
-        assert!(listed.contains("add a test (waits on #3)"), "{listed}");
-
         let todos = ctx.todos.lock().unwrap().clone();
-        assert_eq!(todos[1].waits_on_todo, Some(3));
+        // The made-up ids were replaced from the session counter; the link
+        // followed its target.
+        let target = todos[0].id;
+        assert!(
+            listed.contains(&format!("add a test (waits on #{target})")),
+            "{listed}"
+        );
+        assert_eq!(todos[1].waits_on_todo, Some(target));
         assert!(
             todo_is_blocked(&todos[1], &[], &todos),
             "an item waiting on an open item is blocked"
@@ -1045,5 +1085,27 @@ mod tests {
                 .unwrap_err()
         );
         assert!(error.contains("`waits_on_todo`"), "{error}");
+    }
+
+    /// A `waits_on` that is not an id is refused, echoing what was sent, rather
+    /// than dropped — a dropped link would leave the item looking neglected.
+    #[tokio::test]
+    async fn a_waits_on_that_is_not_an_id_is_refused_with_what_was_sent() {
+        let ctx = ToolContext::new(".");
+        let error = format!(
+            "{:#}",
+            TodoTool
+                .execute(
+                    json!({"todos": [{"content": "a", "status": "pending", "waits_on": "soon"}]}),
+                    &ctx,
+                )
+                .await
+                .unwrap_err()
+        );
+        assert!(
+            error.contains("`waits_on`: expected an id") && error.contains("a string: \"soon\""),
+            "{error}"
+        );
+        assert!(ctx.todos.lock().unwrap().is_empty(), "nothing was stored");
     }
 }

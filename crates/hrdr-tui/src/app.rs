@@ -7159,6 +7159,106 @@ mod tests {
         );
     }
 
+    /// Todos, goals and crons mint from the session's counter, which a resume
+    /// seeds above every persisted id, so a new one never takes an id the file
+    /// already gave to something else — of its own kind or another.
+    #[tokio::test]
+    async fn after_a_resume_a_new_todo_goal_or_cron_shares_no_id_with_anything_on_record() {
+        let (mut app, _key, tmp) = app_viewing_a_sub_agent();
+        // Ids of every kind from one session's counter, each list's own highest
+        // below the file's highest (a background command's), so minting from
+        // any one list would reuse an id on record.
+        let state = hrdr_app::SessionState {
+            model: app.state().model.clone(),
+            messages: vec![hrdr_agent::Message::user("resumed")],
+            todos: vec![hrdr_tools::TodoItem {
+                content: "carry on".to_string(),
+                id: 5,
+                status: "pending".to_string(),
+                evidence: None,
+                waits_on: None,
+                waits_on_todo: None,
+            }],
+            subagent_runs: vec![hrdr_agent::PersistedSubagentRun {
+                spawn_bg_id: 8,
+                ..Default::default()
+            }],
+            crons: vec![hrdr_tools::CronItem {
+                id: 7,
+                schedule: "*/30 * * * *".to_string(),
+                content: "check CI".to_string(),
+            }],
+            active_background_tasks: vec![hrdr_agent::PersistedBackgroundTask {
+                id: 10,
+                kind: "command".to_string(),
+                label: "ci".to_string(),
+                command_type: None,
+                last_log: None,
+            }],
+            goals: vec![hrdr_tools::GoalItem {
+                content: "ship it".to_string(),
+                id: 6,
+                status: "pending".to_string(),
+            }],
+            ..Default::default()
+        };
+        app.adopt_state_inner(state, None, false, false);
+
+        // The main agent's own lists, minting from the session's counter as its
+        // tools do (`Agent::new` points the agent's context at its registry's).
+        let (todos, goals, crons) = app
+            .with_agent(|a| (a.todos(), a.goals(), a.crons()))
+            .expect("the agent is free");
+        let ctx = hrdr_tools::ToolContext {
+            ids: app.registry.ids(),
+            todos,
+            goals,
+            crons,
+            ..hrdr_tools::ToolContext::new(tmp.path())
+        };
+        use hrdr_tools::Tool;
+        hrdr_tools::TodoTool
+            .execute(
+                serde_json::json!({"todos": [
+                    {"content": "carry on", "status": "in_progress"},
+                    {"content": "a new step", "status": "pending"}
+                ]}),
+                &ctx,
+            )
+            .await
+            .expect("the todo call lands");
+        hrdr_tools::GoalTool
+            .execute(
+                serde_json::json!({"op": "add", "content": "ship it, for real"}),
+                &ctx,
+            )
+            .await
+            .expect("the goal is set");
+        hrdr_tools::CronTool
+            .execute(
+                serde_json::json!({"op": "create", "schedule": "0 9 * * *", "content": "standup"}),
+                &ctx,
+            )
+            .await
+            .expect("the cron is set");
+
+        let todo_ids: Vec<u64> = ctx.todos.lock().unwrap().iter().map(|t| t.id).collect();
+        assert_eq!(todo_ids[0], 5, "the resumed todo keeps its id");
+        let fresh = [
+            todo_ids[1],
+            ctx.goals.lock().unwrap()[0].id,
+            ctx.crons.lock().unwrap().last().unwrap().id,
+        ];
+        assert!(
+            fresh.iter().all(|id| *id > 10),
+            "a new todo, goal and cron each mint above every persisted id: {fresh:?}"
+        );
+        assert!(
+            fresh[0] != fresh[1] && fresh[1] != fresh[2] && fresh[0] != fresh[2],
+            "and never share one with each other: {fresh:?}"
+        );
+    }
+
     /// **A cancel reply is worded for what the cancel actually did.** The TUI
     /// built this choice inline and nothing pinned it, so the difference
     /// between a stopped process, a result the cancel took away, and an output

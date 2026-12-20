@@ -141,19 +141,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refusal semantics) is kept as `send_subagent_instruction` and delivered as
   `Origin::Orchestrator` / `MessageOrigin::User`. (`crates/hrdr-agent`).
 
-- **Background and sub-agent ids are session-scoped and survive a resume.**
-  Background `shell` commands, sub-agent `task#N`, detached tool calls, cron
-  deliveries and every agent's pane key now mint from one per-session counter
-  (`SessionIds`, owned by the session's `AgentRegistry` and shared by its
-  sub-agents) instead of three process-global ones, so a new sub-agent's
-  `task#N`, its pane key and its `NNN-<slug>` transcript file carry the same
-  number. The session file records the counter's high-water mark (`last_id`),
-  and a resume seeds the counter above every persisted id (todos, goals, crons,
-  sub-agent runs, running background tasks), so an id from before a restart
-  never names something new. `BackgroundTask::next_id` and
-  `AgentRegistry::next_key` are replaced by `ToolContext::ids` and
-  `AgentRegistry::next_id`. (`crates/hrdr-tools`, `crates/hrdr-agent`,
-  `crates/hrdr-tui`).
+- **Every id is session-scoped, one counter for all kinds, and survives a
+  resume.** Todos, goals, crons, background `shell` commands, sub-agent
+  `task#N`, detached tool calls, cron deliveries and every agent's pane key now
+  mint from one per-session counter (`SessionIds`, owned by the session's
+  `AgentRegistry` and shared by its sub-agents) instead of three process-global
+  counters and a highest-in-list-plus-one per todo, goal and cron list, so an id
+  names exactly one thing: a todo can no longer share its number with a
+  background command or a goal. A new sub-agent's `task#N`, its pane key and its
+  `NNN-<slug>` transcript file carry the same number. The session file records
+  the counter's high-water mark (`last_id`), and a resume seeds the counter
+  above every persisted id (todos, goals, crons, sub-agent runs, running
+  background tasks), so an id from before a restart never names something new. A
+  `todo` item sent with an id the list never gave out gets a fresh one from the
+  counter (a `waits_on_todo` naming that made-up id follows it), rather than
+  keeping a number another kind may hold. `BackgroundTask::next_id`,
+  `AgentRegistry::next_key` and `hrdr_tools::next_id` are replaced by
+  `ToolContext::ids` and `AgentRegistry::next_id`. (`crates/hrdr-tools`,
+  `crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Removed
 
@@ -181,6 +186,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CARRIED_LIST_MAX_CHARS` characters, and counts the rest; with nothing open
   and no goal set there is no section. Every shrink stage and every agent,
   sub-agents included, compacts through the same path. (`crates/hrdr-agent`).
+- **Id arguments given as strings are accepted.** `agent_cancel`,
+  `agent_release` and `agent_peer_access` refused `"26"` with "needs an integer
+  `id`", so a model copying `#26` or `task#26` out of tool output got stuck, and
+  a finished run it failed to release stayed retained. Every argument that names
+  an id — those three, `goal` and `cron`'s `id`, a `todo` item's `id`,
+  `waits_on` and `waits_on_todo`, and a sub-agent's `session_message` `target` —
+  now reads `26`, `"26"`, `"#26"` and `"task#26"` through one parser
+  (`hrdr_tools::parse_id`), and refuses anything else with the JSON type and
+  value it received. A `todo` `waits_on` that is not an id is refused instead of
+  silently dropped. (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
 - **The session cost includes sub-agents as their calls land.** Every agent in a
   session already added its spend to one shared counter (the one `max_cost` is
   enforced against), but the figure the status line (`cost_usd`,

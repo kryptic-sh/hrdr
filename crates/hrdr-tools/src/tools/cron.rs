@@ -121,7 +121,7 @@ impl Tool for CronTool {
                     .crons
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let id = crate::next_id(crons.iter().map(|c| c.id));
+                let id = ctx.ids.next();
                 crons.push(CronItem {
                     id,
                     schedule: schedule.trim().to_string(),
@@ -189,7 +189,7 @@ struct CronArgs {
     schedule: Option<String>,
     #[serde(default)]
     content: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_optional_id")]
     id: Option<u64>,
 }
 
@@ -1019,6 +1019,26 @@ mod tests {
             v[0].cancelled,
             "the pending delivery was cancelled with the cron"
         );
+    }
+
+    /// `"26"`, `"#26"` and `26` all name cron 26 for `cancel`.
+    #[tokio::test]
+    async fn a_cron_id_is_a_number_or_a_string_holding_one() {
+        for form in [json!(26), json!("26"), json!("#26")] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = ToolContext::new(dir.path());
+            ctx.crons.lock().unwrap().push(CronItem {
+                id: 26,
+                schedule: "0 9 * * *".to_string(),
+                content: "standup".to_string(),
+            });
+            let out = CronTool
+                .execute(json!({"op": "cancel", "id": form}), &ctx)
+                .await
+                .unwrap_or_else(|e| panic!("{form}: {e:#}"));
+            assert!(out.starts_with("cron #26 cancelled"), "{form}: {out}");
+            assert!(ctx.crons.lock().unwrap().is_empty(), "{form}");
+        }
     }
 
     #[tokio::test]

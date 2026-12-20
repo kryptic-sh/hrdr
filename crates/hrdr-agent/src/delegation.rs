@@ -2826,6 +2826,26 @@ pub(crate) fn send_subagent_instruction(
 /// view-only have no task id and cannot be steered.
 const RESTORED_RUNS_ARE_VIEW_ONLY: &str = "Restored runs that rebuilt live receive a fresh task id; any run that stayed view-only has no task id.";
 
+/// The required `id` argument of the agent tool `tool`, read by
+/// [`hrdr_tools::id_arg`]. A missing or unreadable one is refused with the ids
+/// that would work ([`running_tasks_hint`]).
+fn required_id_arg(
+    tool: &str,
+    args: &serde_json::Value,
+    live: &AgentRegistry,
+) -> anyhow::Result<u64> {
+    let refused = match args.get("id") {
+        None | Some(serde_json::Value::Null) => {
+            format!("{tool} needs an `id` — the one `agent` returned when it started the run")
+        }
+        Some(value) => match hrdr_tools::id_arg("id", value) {
+            Ok(id) => return Ok(id),
+            Err(e) => format!("{tool} {e}"),
+        },
+    };
+    anyhow::bail!("{refused}. {}", running_tasks_hint(live))
+}
+
 /// What is still running or still steerable, for an error path that has to answer
 /// "then which id?".
 ///
@@ -2986,13 +3006,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
         args: serde_json::Value,
         ctx: &hrdr_tools::ToolContext,
     ) -> anyhow::Result<String> {
-        let id = args.get("id").and_then(|v| v.as_u64()).ok_or_else(|| {
-            anyhow::anyhow!(
-                "agent_cancel needs an integer `id` — the one `agent` returned when it started the \
-                 run. {}",
-                running_tasks_hint(&self.live)
-            )
-        })?;
+        let id = required_id_arg("agent_cancel", &args, &self.live)?;
         // **Snapshot the classification BEFORE aborting.** This is the state the
         // caller asked to stop, and the abort below races the worker's own settle:
         // aborting drops the worker's future, and `RunGuard::drop` stamps
@@ -3447,20 +3461,20 @@ impl hrdr_tools::Tool for TaskReleaseTool {
         let all = match args.get("all") {
             None | Some(serde_json::Value::Null) => false,
             Some(v) => v.as_bool().ok_or_else(|| {
-                anyhow::anyhow!("agent_release expects boolean `all` or an integer `id`.")
+                anyhow::anyhow!("agent_release expects boolean `all` or an `id`.")
             })?,
         };
         let id = match args.get("id") {
             None | Some(serde_json::Value::Null) => None,
-            Some(v) => Some(v.as_u64().ok_or_else(|| {
-                anyhow::anyhow!("agent_release needs either an integer `id` or `all: true`.")
+            Some(v) => Some(hrdr_tools::id_arg("id", v).map_err(|e| {
+                anyhow::anyhow!("agent_release {e}. {}", running_tasks_hint(&self.live))
             })?),
         };
         if all && id.is_some() {
             anyhow::bail!("agent_release takes either `id` or `all: true`, not both.");
         }
         if !all && id.is_none() {
-            anyhow::bail!("agent_release needs either an integer `id` or `all: true`.");
+            anyhow::bail!("agent_release needs either an `id` or `all: true`.");
         }
 
         if let Some(id) = id {
@@ -3633,13 +3647,7 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
         args: serde_json::Value,
         ctx: &hrdr_tools::ToolContext,
     ) -> anyhow::Result<String> {
-        let id = args.get("id").and_then(|v| v.as_u64()).ok_or_else(|| {
-            anyhow::anyhow!(
-                "agent_peer_access needs an integer `id` — the one `agent` returned when it started \
-                 the run. {}",
-                running_tasks_hint(&self.live)
-            )
-        })?;
+        let id = required_id_arg("agent_peer_access", &args, &self.live)?;
         let grant = args.get("grant").and_then(|v| v.as_bool()).ok_or_else(|| {
             anyhow::anyhow!("agent_peer_access needs a boolean `grant` (true or false)")
         })?;
@@ -3740,27 +3748,6 @@ fn register_subagent_peer_tools(sub: &mut Agent, live: AgentRegistry, caller_key
             max_attachment_bytes: None,
         }));
     sub.refresh_system_prompt_in_place();
-}
-
-/// Parse a sibling target identifier: accepts an integer (`2`) or a string
-/// (`"task#2"`, `"#2"`, or `"2"`).
-pub(crate) fn parse_sibling_target(value: &serde_json::Value) -> anyhow::Result<u64> {
-    if let Some(id) = value.as_u64() {
-        return Ok(id);
-    }
-    if let Some(raw) = value.as_str() {
-        let trimmed = raw.trim();
-        let digits = trimmed
-            .strip_prefix("task#")
-            .or_else(|| trimmed.strip_prefix('#'))
-            .unwrap_or(trimmed);
-        if let Ok(id) = digits.parse::<u64>() {
-            return Ok(id);
-        }
-    }
-    anyhow::bail!(
-        "session_message needs a sibling `target` such as \"task#2\" (from `session_list`)"
-    )
 }
 
 /// The full agent-profile set for `config`, layered by precedence — each source
@@ -4887,6 +4874,85 @@ mod run_pointer_tests {
             live.subagent_runs()[0].finished_at,
             None,
             "the sub-agent record is not the command that ended"
+        );
+    }
+
+    /// `"26"`, `"#26"`, `"task#26"` and `26` all name task 26 for
+    /// `agent_cancel` and `agent_release` — the spellings a model copies out of
+    /// `task#26` and `#26` in tool output.
+    #[tokio::test]
+    async fn agent_cancel_and_agent_release_take_a_number_or_a_string_holding_one() {
+        for form in [
+            serde_json::json!(26),
+            serde_json::json!("26"),
+            serde_json::json!("#26"),
+            serde_json::json!("task#26"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = hrdr_tools::ToolContext::new(dir.path());
+            ctx.background_tasks
+                .lock()
+                .unwrap()
+                .push(hrdr_tools::BackgroundTask {
+                    id: 26,
+                    kind: hrdr_tools::BackgroundKind::Command,
+                    label: "shell: sleep 600".to_string(),
+                    cancel_notify: Some(Arc::new(tokio::sync::Notify::new())),
+                    ..Default::default()
+                });
+            let out = TaskCancelTool {
+                bg_handles: bg_handles(),
+                live: AgentRegistry::new(),
+            }
+            .execute(serde_json::json!({"id": form}), &ctx)
+            .await
+            .unwrap_or_else(|e| panic!("agent_cancel {form}: {e:#}"));
+            assert!(
+                out.starts_with("Cancelled background command #26."),
+                "agent_cancel {form}: {out}"
+            );
+
+            let ctx = hrdr_tools::ToolContext::new(dir.path());
+            ctx.background_tasks
+                .lock()
+                .unwrap()
+                .push(hrdr_tools::BackgroundTask {
+                    id: 26,
+                    kind: hrdr_tools::BackgroundKind::Task,
+                    label: "sub-task".to_string(),
+                    done: true,
+                    delivered: true,
+                    result: Some("the report".to_string()),
+                    ..Default::default()
+                });
+            let out = TaskReleaseTool {
+                bg_handles: bg_handles(),
+                live: AgentRegistry::new(),
+            }
+            .execute(serde_json::json!({"id": form}), &ctx)
+            .await
+            .unwrap_or_else(|e| panic!("agent_release {form}: {e:#}"));
+            assert!(
+                ctx.background_tasks.lock().unwrap().is_empty(),
+                "agent_release {form} released the run: {out}"
+            );
+        }
+
+        // Not an id: refused with what was received, and the ids that work.
+        let ctx = hrdr_tools::ToolContext::new(".");
+        let error = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: AgentRegistry::new(),
+        }
+        .execute(serde_json::json!({"id": "the build"}), &ctx)
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("agent_cancel `id`: expected an id")
+                && error.contains("a string: \"the build\"")
+                && error.contains("no id will work"),
+            "{error}"
         );
     }
 
@@ -7781,6 +7847,81 @@ mod recorded_default_tests {
             other => panic!("expected subagent-to-main Origin::Peer, got {other:?}"),
         }
         assert_eq!(main_msg.body.sent, "progress update");
+    }
+
+    /// `"26"`, `"#26"`, `"task#26"` and `26` all name sub-agent 26 for
+    /// `agent_peer_access`, and a sub-agent's `session_message` takes a sibling
+    /// `target` given as a bare number too.
+    #[tokio::test]
+    async fn agent_peer_access_and_a_sibling_target_take_a_number_or_a_string_holding_one() {
+        use hrdr_tools::Tool;
+
+        for form in [
+            serde_json::json!(26),
+            serde_json::json!("26"),
+            serde_json::json!("#26"),
+            serde_json::json!("task#26"),
+        ] {
+            let ctx = hrdr_tools::ToolContext::new(".");
+            let live = AgentRegistry::new();
+            register_main_for_peer_test(&live);
+            let key = register_peer_test_entry(&live, 26, "researcher");
+            register_peer_test_entry(&live, 27, "coder");
+            TaskPeerAccessTool { live: live.clone() }
+                .execute(serde_json::json!({"id": form, "grant": true}), &ctx)
+                .await
+                .unwrap_or_else(|e| panic!("agent_peer_access {form}: {e:#}"));
+            assert!(live.has_peer_access(key), "{form}");
+
+            crate::session_tools::SessionMessageTool {
+                live: live.clone(),
+                caller: crate::session_tools::CallerRole::Subagent { key },
+                max_attachment_bytes: None,
+            }
+            .execute(
+                serde_json::json!({"target": 27, "message": "hi coder"}),
+                &ctx,
+            )
+            .await
+            .expect("a sibling target given as a number is delivered");
+        }
+    }
+
+    /// A `session_message` `target` that is not an id is refused with its JSON
+    /// type and value echoed, from the main agent and from a sub-agent alike.
+    #[tokio::test]
+    async fn a_session_message_target_that_is_not_an_id_is_refused_with_what_was_sent() {
+        use hrdr_tools::Tool;
+
+        let ctx = hrdr_tools::ToolContext::new(".");
+        let live = AgentRegistry::new();
+        register_main_for_peer_test(&live);
+        let key = register_peer_test_entry(&live, 26, "researcher");
+        for (caller, why) in [
+            (crate::session_tools::CallerRole::Main, "main"),
+            (
+                crate::session_tools::CallerRole::Subagent { key },
+                "sub-agent",
+            ),
+        ] {
+            let error = crate::session_tools::SessionMessageTool {
+                live: live.clone(),
+                caller,
+                max_attachment_bytes: None,
+            }
+            .execute(
+                serde_json::json!({"target": "the coder", "message": "hi"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("`target`: expected an id")
+                    && error.contains("a string: \"the coder\""),
+                "{why}: {error}"
+            );
+        }
     }
 
     #[tokio::test]

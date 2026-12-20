@@ -1,8 +1,9 @@
 # 25 — One session id space and the todo tools
 
-Status: **in progress** — Slice 1 (`SessionIds` for background tasks and agents)
-and Slice 4 (compaction carries todos and goals) shipped; Slices 2–3 next. Tier
-1 in the [backlog priority order](../backlog.md). Decisions recorded 2026-12-20.
+Status: **in progress** — Slice 1 (`SessionIds` for background tasks and
+agents), Slice 2 (todos, goals and crons on `SessionIds`, one id parser) and
+Slice 4 (compaction carries todos and goals) shipped; Slice 3 next. Tier 1 in
+the [backlog priority order](../backlog.md). Decisions recorded 2026-12-20.
 
 Two owner decisions in one phase, because the second depends on the first:
 
@@ -16,13 +17,11 @@ Two owner decisions in one phase, because the second depends on the first:
 
 ## Current-tree findings (verified 2026-12-20)
 
-- **Per-list minting is what is left.** Slice 1 replaced the three
-  process-global counters (`BG_SEQ`, `LIVE_SEQ`, `SUBAGENT_SEQ`) with
-  `SessionIds`, so background shells, sub-agent `task#N`, detached tool calls,
-  cron deliveries, agent pane keys and transcript numbers share one persisted,
-  resume-seeded counter. Todos (`assign_ids`,
-  `crates/hrdr-tools/src/tools/todo.rs`), goals and crons (`next_id`, `goal.rs`
-  / `cron.rs`) still mint highest-in-list plus one.
+- **One counter for every kind.** Slices 1–2 replaced the three process-global
+  counters (`BG_SEQ`, `LIVE_SEQ`, `SUBAGENT_SEQ`) and the per-list
+  highest-plus-one minting of todos, goals and crons with `SessionIds`, so every
+  kind shares one persisted, resume-seeded counter. A `todo` item sent with an
+  id the list never gave out is re-minted (`assign_ids`, `todo.rs`).
 - **Hub child sessions.** `HubChildRegistration::child_id` is an opaque string
   the caller picks, and nothing outside `hub/` registers a child today; the TUI
   forwarding slice should key children by the session id (one number for pane
@@ -33,10 +32,9 @@ Two owner decisions in one phase, because the second depends on the first:
   (`AgentRegistry::finish_subagent_run` then fell back to an adopted record).
   Fixed in Slice 1; what it leaves is the backlog entry "A run still lingering
   when its process exits is never stamped `finished_at`".
-- **Id arguments are parsed per tool.** `agent_release`, `agent_cancel` and
-  `agent_peer_access` read `args.get("id").and_then(|v| v.as_u64())`
-  (`delegation.rs`) and refuse `"26"`; the todo tool's `parse_link` accepts
-  `"3"` and `"#3"`.
+- **One id parser.** Every id argument reads `N`, `"N"`, `"#N"` and `"task#N"`
+  through `hrdr_tools::parse_id` / `id_arg`; the JSON schemas keep
+  `"type": "integer"`, and the string forms are tolerated at parse time.
 - **The todo list is lost through the model, not the store.** `TodoTool` is
   replace-only with no read form; in `session-36` a replacing call right after a
   compaction dropped every open item. Slice 4 put the live lists into the

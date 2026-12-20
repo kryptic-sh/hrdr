@@ -14,7 +14,7 @@ use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use crate::delegation::{parse_sibling_target, send_subagent_instruction};
+use crate::delegation::send_subagent_instruction;
 use crate::messaging::{
     Discovery, MAX_MESSAGE_BYTES, OutboxDeliveryOutcome, OutgoingAttachment,
     PEER_ATTACHMENT_MAX_BYTES, PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
@@ -525,13 +525,12 @@ impl SessionMessageTool {
                 );
             }
             let target_val = args.get("target").expect("checked above");
-            let to_bg_id = match parse_sibling_target(target_val) {
-                Ok(id) => id,
-                Err(_) => bail!(
+            let to_bg_id = hrdr_tools::id_arg("target", target_val).map_err(|e| {
+                anyhow!(
                     "session_message `target` must be your own sub-agent's task id, e.g. \
-                     \"task#2\" (from `session_list` `subagents`)"
-                ),
-            };
+                     \"task#2\" (from `session_list` `subagents`); {e}"
+                )
+            })?;
             return send_subagent_instruction(
                 &self.live,
                 self.max_attachment_bytes,
@@ -701,16 +700,18 @@ impl SessionMessageTool {
         let message = parse_message(args)?;
         let target = args
             .get("target")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
+            .filter(|t| match t {
+                Value::Null => false,
+                Value::String(t) => !t.trim().is_empty(),
+                _ => true,
+            })
             .ok_or_else(|| {
                 anyhow!(
                     "session_message needs a `target`: \"main\" for your own main agent, or a \
                      sibling sub-agent \"task#<id>\" from `session_list`"
                 )
             })?;
-        if target == "main" {
+        if target.as_str().map(str::trim) == Some("main") {
             let status = self
                 .live
                 .relay_subagent_to_main(key, message)
@@ -737,7 +738,12 @@ impl SessionMessageTool {
             })
             .to_string());
         }
-        let to_bg_id = parse_sibling_target(&Value::String(target.to_owned()))?;
+        let to_bg_id = hrdr_tools::id_arg("target", target).map_err(|e| {
+            anyhow!(
+                "session_message needs a sibling `target` such as \"task#2\" (from \
+                 `session_list`); {e}"
+            )
+        })?;
         let status = self
             .live
             .relay_sibling_dm(key, to_bg_id, message)

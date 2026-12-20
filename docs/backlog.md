@@ -259,23 +259,16 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
     current list.
 
   There is no delete and no replace: an item leaves by being marked `cancelled`
-  or `completed`. **One id space per session (owner, 2026-12-20): every id the
-  model or the user refers to comes from one session-scoped counter**, so
-  `waits_on` and every other id argument take any id without ambiguity, and
-  `waits_on_todo` goes. Todos (`assign_ids`, `todo.rs`), goals and crons
-  (`next_id`, `goal.rs` / `cron.rs`) still mint highest-in-list plus one, so
-  they can share an id with each other and with a background task; move them
-  onto the session counter (`SessionIds`). Every id argument accepts `N`, `"N"`,
-  `"#N"` and `"task#N"` through one shared parser (see "Id arguments given as
-  strings are refused" below). Out of scope: identities nothing outside the code
-  refers to (transcript `EntryId`, deliberately not persisted; render-cache ids;
-  temp/spool sequences; nonces). Also: the turn-end nudge text in `turn_loop.rs`
-  ("send the full list back") is rewritten around `todo_update`, and so is
-  `CARRIED_TODO_UPDATE_RULE` (`compaction.rs`), which tells a compacted model
-  the `todo` tool replaces the whole list; `TodoUpdated` events and the TUI/hub
-  todo views keep receiving the whole list. Regression tests: a `todo_update`
-  leaves every item it does not name as it was; an update that leaves out
-  `content` keeps the stored text; no two kinds ever share an id.
+  or `completed`. Every id the model or the user refers to already comes from
+  one session-scoped counter (`SessionIds`) and every id argument reads `N`,
+  `"N"`, `"#N"` and `"task#N"` (`hrdr_tools::parse_id`), so `waits_on` can take
+  any id without ambiguity and `waits_on_todo` goes. Also: the turn-end nudge
+  text in `turn_loop.rs` ("send the full list back") is rewritten around
+  `todo_update`, and so is `CARRIED_TODO_UPDATE_RULE` (`compaction.rs`), which
+  tells a compacted model the `todo` tool replaces the whole list; `TodoUpdated`
+  events and the TUI/hub todo views keep receiving the whole list. Regression
+  tests: a `todo_update` leaves every item it does not name as it was; an update
+  that leaves out `content` keeps the stored text.
 
   Open loss until this lands: after a compaction, `render_carried_lists`
   (`compaction.rs`) shows open todos only within `CARRIED_LIST_MAX_ITEMS` and
@@ -300,15 +293,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
 - **Transcript-mining findings, 2026-12-20** (a read-only pass over all of
   `session-36.jsonl` and its 64 sub-agent transcripts; each cause read in the
   source, items 1, 2 and 7 re-checked on the tree):
-- **Id arguments given as strings are refused, with a misleading error.**
-  `agent_release`, `agent_cancel` and `agent_peer_access` read
-  `args.get("id").and_then(|v| v.as_u64())` (`delegation.rs`), so `"26"` fails
-  ("needs an integer `id` … Running now: #1, #3" while rejecting `"3"`); the
-  todo tool's `parse_link` already accepts `"3"`/`"#3"`. 8 failed
-  `agent_release` calls, 6 never retried, so those finished runs stayed
-  retained; 2 failed `agent_steer`. Fix: one shared id parser for every id
-  argument (`N`, `"N"`, `"#N"`, `"task#N"`), and an error that echoes the value
-  and type received. Belongs with the session id-space rework above.
 - **A run still lingering when its process exits is never stamped
   `finished_at`.** A settled sub-agent waits out its retention window for one
   more prompt, and its worker stamps the persisted record only when that wait
@@ -487,8 +471,7 @@ small.
 5. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
    notifying the agent on exit.
 6. Session cost is not in durable transcript metadata.
-7. A run lingering at process exit is never stamped `finished_at`; id arguments
-   given as strings are refused (shared id parser, with the session id space).
+7. A run lingering at process exit is never stamped `finished_at`.
 8. Smaller defects: a multi-line ANSI string sequence leaks its continuation
    lines; the status-line timeout kills the shell it started but not what that
    shell started; models keep sending `timeout_secs` below the default (reject

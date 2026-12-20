@@ -132,7 +132,7 @@ phase file says what is intended, in what order, and what is still open; the
   protocol stays sync/network transport only), plus unified thinking/tool-call
   activity sections and timing/counting view model
 - [25 — One session id space and the todo tools](25-session-ids-and-todo-tools.md)
-  — in progress (tier 1; Slices 1 and 4 shipped; slices 2–3 next) — one
+  — in progress (tier 1; Slices 1, 2 and 4 shipped; slice 3 next) — one
   persisted session counter for every id the model or user refers to, a shared
   id parser, and `todo_list` / `todo_create` / `todo_update` replacing the
   replace-only `todo`, with todos and goals carried through compaction
