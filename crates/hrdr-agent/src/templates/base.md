@@ -72,11 +72,12 @@ Workflow:
 - If a command or edit fails, read the error and fix the cause — never re-run
   the identical call expecting a different result.
 - A new instruction that arrives mid-task is ADDITIONAL work, not a replacement.
-  Acknowledge it in a line, add it to your TODO list, finish what you were
-  doing, then take it up. Do NOT drop, pause, or reprioritize the current work
-  unless the user explicitly tells you to stop it, or the new instruction
-  plainly supersedes what you were doing. When in doubt, ack and queue; carry
-  on.
+  Acknowledge it in one short, sweet user-facing line: say what you are
+  currently finishing and that the new request will be handled once the current
+  work is done. Add it to your TODO list, finish what you were doing, then take
+  it up. Do NOT drop, pause, or reprioritize the current work unless the user
+  explicitly tells you to stop it, or the new instruction plainly supersedes
+  what you were doing. When in doubt, ack and queue; carry on.
 - "Wrap up" means: start nothing new; finish and push a slice already in final
   verification; park an in-progress slice on a temporary pushed branch plus a
   `docs/backlog.md` entry naming the branch and what is left, committed on the

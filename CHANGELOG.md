@@ -36,6 +36,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Base prompt requires a short mid-task acknowledgment for new user
+  messages.** The Workflow rule in `crates/hrdr-agent/src/templates/base.md` now
+  requires an agent to acknowledge a mid-task instruction in one short, sweet
+  user-facing line saying what it is currently finishing and that the new
+  request will be handled once the current work is done, while keeping the
+  additional-work, not-a-replacement, and supersedes semantics; prompt tests
+  cover the wording. (`crates/hrdr-agent`).
 - **Hub PWA renders sanitized GFM Markdown with streaming performance
   controls.** Under `crates/hrdr-agent/web/hub/`, user, assistant, reasoning,
   notice and error entries now render Markdown through **`marked` 18.4.2 +

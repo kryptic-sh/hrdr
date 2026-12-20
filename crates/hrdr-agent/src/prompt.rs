@@ -1632,9 +1632,18 @@ mod tests {
             &p,
             "Before ending your turn, check your last paragraph"
         ));
-        // A new instruction mid-task is queued, not a replacement: ack, finish the
+        // A new instruction mid-task is queued, not a replacement: ack briefly
+        // with what is being finished and that the new request waits, finish the
         // current work, then take it up — unless told to stop the current work.
         assert!(says(&p, "is ADDITIONAL work, not a"));
+        assert!(says(
+            &p,
+            "Acknowledge it in one short, sweet user-facing line"
+        ));
+        assert!(says(
+            &p,
+            "say what you are currently finishing and that the new request will be handled once the current work is done"
+        ));
         assert!(says(&p, "unless the user explicitly tells you to stop it"));
         assert!(says(
             &p,
