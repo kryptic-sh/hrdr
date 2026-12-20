@@ -160,6 +160,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deferred connect runs once auto-resume settles, including when a pending or
   in-flight auto-resume is cancelled by user input, `/new`, or an explicit
   resume. (`crates/hrdr-tui`).
+- **A resumed session keeps its own context window.** The startup context-window
+  probe asks about the launch model; when startup `auto_resume` swapped a saved
+  session onto a different model (a 1M-window one, say) while that probe was in
+  flight, its late answer overwrote the resumed window on the status bar and on
+  the agent, so auto-compaction fired at the launch model's threshold (around
+  184k tokens on a 1M model) for the rest of the session. A probe answer now
+  names the model it was asked about and is dropped wherever the pane or the
+  agent has moved to another model. (`crates/hrdr-tui`).
 
 ## [0.32.0] - 2026-12-20
 

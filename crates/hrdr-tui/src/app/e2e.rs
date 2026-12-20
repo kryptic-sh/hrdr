@@ -3537,7 +3537,7 @@ async fn the_context_window_is_probed_from_the_endpoint_on_startup() {
         .expect("the probe posts a context window")
         .expect("the channel is open");
     assert!(
-        matches!(msg, TurnMsg::ContextWindow(hrdr_app::PaneId::MAIN, w) if w == MOCK_CONTEXT_WINDOW),
+        matches!(msg, TurnMsg::ContextWindow(hrdr_app::PaneId::MAIN, _, w) if w == MOCK_CONTEXT_WINDOW),
         "the probe posts the endpoint's advertised window"
     );
     h.app.on_turn_msg(msg);
@@ -3558,6 +3558,99 @@ async fn the_context_window_is_probed_from_the_endpoint_on_startup() {
         "a configured window is not re-probed"
     );
     assert_eq!(h.app.state().usage.context_window, Some(1000));
+}
+
+/// Take the startup context probe's answer off the channel without applying it,
+/// so a test can deliver it late.
+async fn take_context_probe_answer(h: &mut Harness) -> TurnMsg {
+    h.app.state_mut().usage.context_window = None;
+    h.app.spawn_context_probe();
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(5), h.rx.recv())
+        .await
+        .expect("the probe posts a context window")
+        .expect("the channel is open");
+    assert!(
+        matches!(&msg, TurnMsg::ContextWindow(hrdr_app::PaneId::MAIN, _, w) if *w == MOCK_CONTEXT_WINDOW),
+        "the probe posts the endpoint's advertised window"
+    );
+    msg
+}
+
+/// Let the task that hands a probed window to the agent run to completion.
+async fn let_the_window_reach_the_agent() {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The answer a probe gives is about the model it asked about: one that lands after
+/// a startup auto-resume swapped a saved session in leaves the resumed window alone,
+/// on the status bar and on the agent.
+///
+/// Regression: a session resumed onto a 1M-window model kept auto-compacting at
+/// the threshold of the launch model's 200k window, because the launch model's
+/// late probe answer overwrote the restored window (and latched the agent as
+/// probed, so nothing corrected it afterwards).
+#[tokio::test]
+async fn a_probe_answer_for_a_model_the_agent_has_left_is_dropped() {
+    let mut h = Harness::new(vec![]).await;
+    let late = take_context_probe_answer(&mut h).await;
+
+    let saved = hrdr_app::SessionState {
+        cwd: h.app.current_cwd(),
+        model: "zen://pro".parse().unwrap(),
+        messages: vec![hrdr_agent::Message::system("saved system")],
+        usage: hrdr_app::SessionUsage {
+            context_window: Some(1_000_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    h.app.auto_resume_state(saved, "resumed-1m".to_string());
+    h.settle_switch().await;
+    h.app.sync_panes();
+    assert_eq!(h.app.state().usage.context_window, Some(1_000_000));
+    assert_eq!(h.app.agent.lock().await.context_window(), Some(1_000_000));
+
+    h.app.on_turn_msg(late);
+    let_the_window_reach_the_agent().await;
+    h.app.sync_panes();
+
+    assert_eq!(
+        h.app.agent.lock().await.context_window(),
+        Some(1_000_000),
+        "the agent keeps the resumed model's window"
+    );
+    assert_eq!(
+        h.app.state().usage.context_window,
+        Some(1_000_000),
+        "the status bar keeps the resumed model's window"
+    );
+}
+
+/// A probe answer for the model the agent is still on reaches both the status bar
+/// and the agent, which compacts against it.
+#[tokio::test]
+async fn a_probe_answer_for_the_current_model_reaches_the_pane_and_the_agent() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.agent.lock().await.set_context_window(None);
+    let answer = take_context_probe_answer(&mut h).await;
+
+    // The status bar takes it on the spot, not by way of the agent's registry
+    // entry once the hand-off below has run.
+    h.app.on_turn_msg(answer);
+    assert_eq!(
+        h.app.state().usage.context_window,
+        Some(MOCK_CONTEXT_WINDOW),
+        "the probed window reaches the status bar"
+    );
+
+    let_the_window_reach_the_agent().await;
+    assert_eq!(
+        h.app.agent.lock().await.context_window(),
+        Some(MOCK_CONTEXT_WINDOW),
+        "the probed window reaches the agent"
+    );
 }
 
 /// While a turn holds the agent lock, the tools' cwd is the one the app last

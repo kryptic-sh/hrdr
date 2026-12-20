@@ -424,10 +424,12 @@ pub(crate) enum TurnMsg {
     /// The idle cache-expiry check finished. `Some` when it actually compacted;
     /// `None` when the agent decided it was not due after all.
     CacheExpiryCompacted(Option<hrdr_agent::CompactionReport>),
-    /// A model/provider switch re-probed the endpoint's advertised context window.
-    /// Carries the pane whose agent was switched: `/model` acts on the agent being
-    /// viewed, so its probe result belongs to that agent and not to the session's.
-    ContextWindow(hrdr_app::PaneId, u32),
+    /// The endpoint's advertised context window, probed on a background task.
+    /// Carries the pane whose agent was probed and the model it was on when it was
+    /// asked: the answer describes that model only, so it is dropped if the agent
+    /// has moved to another one (a startup auto-resume swapping a saved session
+    /// in) by the time it lands.
+    ContextWindow(hrdr_app::PaneId, hrdr_agent::ModelRef, u32),
     /// A `/model` switch was ACCEPTED by the agent: adopt the identity it actually
     /// took — and the endpoint/window that moved with it — onto that pane's chrome.
     /// Sent by the switch task, never by the keystroke: settling a switch can need a
@@ -1718,11 +1720,17 @@ impl App {
         let agent = self.agent.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let window = agent.lock().await.probe_context_window().await;
-            if let Some(w) = window {
+            // Name the model under the same lock as the probe, so the answer says
+            // which model it is about.
+            let probed = {
+                let a = agent.lock().await;
+                let model = a.model_ref().clone();
+                a.probe_context_window().await.map(|w| (model, w))
+            };
+            if let Some((model, w)) = probed {
                 // The startup probe is the *session* agent's, whatever is on screen.
                 let _ = tx
-                    .send(TurnMsg::ContextWindow(hrdr_app::PaneId::MAIN, w))
+                    .send(TurnMsg::ContextWindow(hrdr_app::PaneId::MAIN, model, w))
                     .await;
             }
         });
@@ -3766,8 +3774,8 @@ impl App {
         self.update_chrome(self.panes.active(), f);
     }
 
-    /// Record a freshly-probed context window against the pane whose agent was
-    /// switched (see [`TurnMsg::ContextWindow`]).
+    /// Record the context window a switched agent adopted against its pane (see
+    /// [`TurnMsg::Identity`]).
     fn set_pane_context_window(&mut self, id: hrdr_app::PaneId, tokens: Option<u32>) {
         self.update_chrome(id, |s| s.usage.context_window = tokens);
     }
@@ -5173,10 +5181,13 @@ impl App {
                     self.sync_hub_registration();
                 }
             }
-            TurnMsg::ContextWindow(id, tokens) => {
-                // A model/provider switch re-probed the endpoint; honor the new
-                // advertised max (drives "X of Y" + the auto-compaction trigger)
-                // for the agent that was actually switched.
+            TurnMsg::ContextWindow(id, model, tokens) => {
+                // The endpoint was probed; honor its advertised max (drives
+                // "X of Y" + the auto-compaction trigger) for the agent that was
+                // probed — but only while it is still on the model that was asked
+                // about. A startup auto-resume can swap a saved session (and its
+                // model and window) in while the probe for the launch model is in
+                // flight, and the late answer must not shrink the resumed window.
                 //
                 // A pane with no agent behind it — a run restored from a saved
                 // session — has nothing to hand it to, and its chrome is the saved
@@ -5185,13 +5196,20 @@ impl App {
                 let Some(agent) = self.agent_for(id) else {
                     return;
                 };
-                self.set_pane_context_window(id, Some(tokens));
+                self.update_chrome(id, |s| {
+                    if s.model == model {
+                        s.usage.context_window = Some(tokens);
+                    }
+                });
                 // Hand it to that agent as well. The probe is the only place this
                 // figure exists, and keeping it in frontend state is what left the
                 // agent unable to tell how full it was — so it could never compact
                 // itself, and nor could any sub-agent that inherited from it.
                 tokio::spawn(async move {
-                    agent.lock().await.set_context_window(Some(tokens));
+                    let mut a = agent.lock().await;
+                    if *a.model_ref() == model {
+                        a.set_context_window(Some(tokens));
+                    }
                 });
             }
             TurnMsg::BrowserLogin(outcome) => self.on_browser_login(outcome),

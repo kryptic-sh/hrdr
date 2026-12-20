@@ -211,35 +211,22 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   credential plumbing, `prompt_cache_key`, Chat Completions vs Responses,
   fallback model) still need to be settled as part of that slice.
 - **Context-window/auto-compaction mismatch on a 1M model (2026-12-20).**
-  Session `session-36` ran `go://deepseek-v4.1-flash` (1M catalog/saved window),
-  yet all 10 `ContextFilling` notices in `session-36.jsonl` fired at
-  184.6k–191.4k prompt tokens — the 200k threshold
-  (`200_000 - 16_384 = 183_616`) belonging to the launch model
-  `zen://deepseek-v4-flash-free`. Investigation found a startup race:
-  `spawn_auto_resume` starts before `spawn_context_probe` (run_loop); the probe
-  spawns because the initial pane window is `None`, then its
-  `TurnMsg::ContextWindow` unconditionally sets the pane and the agent's window
-  after auto-resume restored the session provider and its 1M window.
-  `set_context_window` also latches `context_window_probed`, so
-  `ensure_context_window` never corrects it. Related gaps:
-  `adopt_state_inner`/`restore_session_provider`/`apply_reference` trust a saved
-  window over a freshly derived one, `ResolvedModel::context_window` is never
-  refreshed when the catalog changes, and `session.base_url` stayed at the
-  launch endpoint after resume. Fix the probe to wait for auto-resume and carry
-  identity/generation, re-derive the restored model's window before using the
-  saved one as fallback, and add regression coverage for the startup auto-resume
-  probe race and model-catalog refresh. Startup ordering invariant (owner
-  2026-12-20): do not construct the fresh Agent/main-pane session state or start
-  startup probes/hooks until the auto-resume decision says there is no session
-  to resume; currently `App::new_with_options` builds the fresh launch-config
-  agent and pane first, and `run_loop` starts health/context/hooks while
-  `auto_resume_in_flight`. Hub connect deferral (`2f0d3dd`, on `main` but not in
-  installed `0.32.0`) already prevents the provisional session registration, but
-  the fresh in-memory session/probes still start before resume settles. Reported
-  by owner 2026-12-20; queued next after hub Markdown Slice 2. Still live at the
-  end of `session-36`: 20 compactions, every full-stage one at a
-  184.6k–192.7k-token summary prompt on a 1M window; it was then displaced by
-  Slice 6a-1 when the todo list was lost (entry below).
+  `session-36` ran `go://deepseek-v4.1-flash` (1M window) yet compacted for the
+  launch model `zen://deepseek-v4-flash-free` at the threshold of its 200k
+  window (`200_000 - 16_384 = 183_616`; every `ContextFilling` notice at
+  184.6k–191.4k prompt tokens). Two parts remain:
+  - **Slice B, startup ordering invariant (owner 2026-12-20):** build no fresh
+    Agent/main-pane session state and start no startup probes or hooks until the
+    auto-resume decision says there is no session to resume. Today
+    `App::new_with_options` builds the launch-config agent and pane first, and
+    `run_loop` starts the health check, `spawn_context_probe` and
+    `session_start` hooks while `auto_resume_in_flight`.
+  - **Slice C, re-derive a restored window:** `adopt_state_inner`,
+    `restore_session_provider` and `apply_reference` trust a saved window over a
+    freshly derived one, `ResolvedModel::context_window` is never refreshed when
+    the model catalog changes, and `session.base_url` stayed at the launch
+    endpoint after resume. Re-derive the restored model's window first and fall
+    back to the saved one, with regression coverage for a catalog refresh.
 - **The todo list is lost when the model replaces it after a compaction
   (2026-12-20).** In `session-36` the stored list survived every compaction
   (`session-36.json` `todos` is intact), but the model's _view_ of it did not:
@@ -513,11 +500,10 @@ small.
 
 **Tier 1 — bugs, in this order:**
 
-1. Context-window/auto-compaction mismatch on a 1M model — slice A: drop a
-   context probe answer for a model the agent has since left; slice B: the
-   startup ordering invariant (no fresh session, probes or hooks before the
-   auto-resume decision); slice C: re-derive a restored session's window before
-   falling back to the saved one.
+1. Context-window/auto-compaction mismatch on a 1M model — slice B: the startup
+   ordering invariant (no fresh session, probes or hooks before the auto-resume
+   decision); slice C: re-derive a restored session's window before falling back
+   to the saved one.
 2. [Plan 25](plan/25-session-ids-and-todo-tools.md): the todo list is lost when
    the model replaces it after a compaction — the `todo_list` / `todo_create` /
    `todo_update` rework with one session id space (approved 2026-12-20) plus

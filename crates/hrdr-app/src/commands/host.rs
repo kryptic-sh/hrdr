@@ -388,15 +388,6 @@ pub trait CommandHost {
         let _ = tokens;
     }
 
-    /// A `Send`able sink that delivers a freshly-probed context window onto the
-    /// UI thread (the async analogue of [`set_context_window`](Self::set_context_window),
-    /// like [`line_poster`](Self::line_poster)). Default drops the value; a
-    /// frontend overrides it to route through its channel so a model/provider
-    /// switch can honor the new model's advertised max context.
-    fn context_window_poster(&self) -> Box<dyn Fn(u32) + Send> {
-        Box::new(|_| {})
-    }
-
     /// A `Send`able sink that applies an identity the agent has ACTUALLY ADOPTED —
     /// model, and optionally the endpoint and window that moved with it — onto the
     /// chrome, from the background task that adopted it.
@@ -407,7 +398,7 @@ pub trait CommandHost {
     /// the agent stayed — so nothing is displayed until the agent has taken it. The
     /// async analogue of [`set_model_ref`](Self::set_model_ref) +
     /// [`set_base_url`](Self::set_base_url) + [`set_context_window`](Self::set_context_window),
-    /// the way [`context_window_poster`](Self::context_window_poster) is of the last.
+    /// the way [`line_poster`](Self::line_poster) is of a printed line.
     fn identity_poster(&self) -> IdentityPoster {
         Box::new(|_, _, _, _| {})
     }

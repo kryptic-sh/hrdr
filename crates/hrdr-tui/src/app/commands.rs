@@ -1466,17 +1466,6 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             let _ = tx.try_send(msg);
         })
     }
-    fn context_window_poster(&self) -> Box<dyn Fn(u32) + Send> {
-        let tx = self.app.tx.clone();
-        // Bind the pane *now*, when the command is issued: the probe lands later,
-        // by which time the user may be looking at a different agent — and the
-        // window belongs to the agent that was switched, not to whatever is on
-        // screen when the answer arrives.
-        let id = self.app.panes.active();
-        Box::new(move |tokens| {
-            let _ = tx.try_send(TurnMsg::ContextWindow(id, tokens));
-        })
-    }
     fn identity_poster(
         &self,
     ) -> Box<
@@ -1488,7 +1477,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             ) + Send,
     > {
         let tx = self.app.tx.clone();
-        // Bind the pane *now*, as `context_window_poster` does: the switch lands
+        // Bind the pane *now*, when the command is issued: the switch lands
         // later, and the identity belongs to the agent that was switched, not to
         // whatever the reader happens to be looking at when it arrives.
         let id = self.app.panes.active();
