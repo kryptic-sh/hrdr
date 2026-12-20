@@ -115,6 +115,24 @@ The hub server can use the same crate for canonical history/backfill validation
 and server-side projections where useful, but the core itself must remain a pure
 data/state library with no I/O, async runtime, terminal or DOM dependencies.
 
+**Backend-agnostic (owner, 2026-12-20).** The core must not know which backend
+it runs over, on either axis:
+
+- **Storage and transport.** The local session directory (JSON state, JSONL
+  transcript, zstd compression), the hub's durable store and ring, SSE/hub
+  protocol delivery and an in-browser WASM cache are all backends behind one
+  small interface (append records, read a range, read the tail); no file path,
+  compression detail, ring or wire type appears in the core's types.
+- **Model backend.** Native API providers (OpenAI-compatible, Responses,
+  Anthropic, Gemini) and ACP agents feed the core through one canonical event
+  shape; provider- or ACP-specific data (thinking signatures, reasoning items,
+  ACP plans and tool-call shapes) is normalised at the provider boundary, and
+  any opaque replay payload the provider needs travels as an opaque field the
+  core carries but never interprets.
+
+Slice 1's audit lists every current leak on both axes (symbol and file) and the
+change that moves it behind the interface; the plan 21/24 seam review feeds it.
+
 ### Proposed seam contents (names provisional, settle in Slice 1)
 
 - **Canonical entry model:** the shared `Entry`/`EntryKind`-equivalent types
