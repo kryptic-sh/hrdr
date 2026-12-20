@@ -300,40 +300,99 @@ Conventions:
   that names the real key (see the poison-removed-params rule), and word the
   `timed_parameters` description so it says outright that only values above the
   default have any effect. Low priority; costs tokens only.
-- **Order owed around the next cut (owner, 2026-12-20; recovered from the
-  dropped todo list).** After Slice 6a-1 lands: (1) fix the context-window /
-  auto-compaction mismatch and startup ordering invariant (entry above); (2) cut
-  a BCTP release once that fix is on `main`; (3) right after the release, remove
-  the steer variant (entry "Remove the steer variant from queued-message
-  handling"); (4) update the local install with `paru` (`hrdr-bin`, already the
-  only install: 0.32.0-1 on 2026-12-20) without restarting the running session
-  or hub, since the owner restarts it. Not settled: where Slices 6a-2/6a-3 and
-  plan 24 go relative to these. The last full list (`session-36.jsonl`
-  line 47453) put 6a-2/6a-3 first; plan 24 says it starts after 6a-1.
 
-## Next-session priority queue — decided 2026-12-18
+## Priority order — decided 2026-12-20
 
-Work in this order (decisions from the 2026-12-18 `/grill-me` pass; `v0.29.0` is
-tagged on `d6eedc2`):
+**Bug fixes first, then refactors, then features** (owner, 2026-12-20). This
+replaces the 2026-12-18 queue, which put features first; its items are kept in
+tier 3 below. Each line names the entry that holds the detail. Keep every slice
+small.
 
-1. **Core UX & provider features:**
-   - **Vim mode UX:** start and return after submit in Insert mode; draw mode
-     indicator + `showcmd` in the status bar; `Alt+Enter` submits from Insert;
-     `Ctrl+C` in Insert acts as `Esc` (without losing draft); vim-default
-     clipboard (only `"+`/`"*` touch OS clipboard); `Up`/`Down` move inside
-     multiline drafts in Insert and walk history at first/last line
-     ([details](#vim-mode--proper-support-requested-2026-10-18)).
-   - **Durable session-scoped error/warning panel (`F2` + `/errors`):** captures
-     turn/tool/save/config failures, deduped, newest-first, Enter/click jumps to
-     message anchor, persisted bounded 500-entry ring
-     ([details](#session-coordination-and-queued-work--2026-10-08)).
-   - **Native `gemini://` API-key provider** (`crates/hrdr-llm/src/gemini.rs`:
-     SSE, `thoughtSignature`, `thinkingConfig`, `inlineData`) for direct Google
-     AI Studio keys
-     ([details](#session-coordination-and-queued-work--2026-10-08)).
-2. **Major architecture migration:**
-   - **Terminal migration to `ttyr 0.3`**
-     ([details](#terminal-migration-to-ttyr--requested-2026-12-11)).
+**In flight:** plan 21 Slice 6a-1 (hub child-session wire/server/client) — the
+code is reviewed, the full gate is waiting to run, then commit and push.
+
+**Tier 1 — bugs, in this order:**
+
+1. Context-window/auto-compaction mismatch on a 1M model — slice A: drop a
+   context probe answer for a model the agent has since left; slice B: the
+   startup ordering invariant (no fresh session, probes or hooks before the
+   auto-resume decision); slice C: re-derive a restored session's window before
+   falling back to the saved one.
+2. **Cut a BCTP release** once tier-1 item 1 is on `main`, then update the local
+   install with `paru` (`hrdr-bin`, already the only install) without restarting
+   the running session or hub (the owner restarts it).
+3. The todo list is lost when the model replaces it after a compaction — the
+   `todo` tool rework (the tool list is waiting on owner approval) plus carrying
+   todos and goals into the compaction continuation message.
+4. The turn-end goal nudge ignores running background shell tasks.
+5. Hub live defects
+   ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
+   tool calls do not render in the hub PWA; duplicate historical events after a
+   hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
+   missing backfill on connect is fixed by the durable store in tier 2.)
+6. Sub-agent file-change notices/diffs appear in the parent's main transcript.
+7. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
+   notifying the agent on exit.
+8. Sub-agent cost is not aggregated into main session costing; session cost is
+   not in durable transcript metadata.
+9. Running shell-tail preview jiggles on narrow terminals when lines wrap.
+10. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+    lines; the status-line timeout kills the shell it started but not what that
+    shell started; models keep sending `timeout_secs` below the default (reject
+    unknown argument keys).
+
+**Tier 2 — refactors, in this order:**
+
+1. Remove the steer variant from queued-message handling — ordered by the owner
+   to land immediately after the tier-1 release.
+2. Slash commands that interact with the model or transcript go through one
+   typed input queue with regular messages (entry: "Slash commands that interact
+   with the model or transcript bypass the message queue…").
+3. Shared transcript core across TUI, hub PWA and future hub renderers —
+   [plan 24](plan/24-transcript-core.md), including the hub writing durable
+   transcripts in the TUI's session format. This is what fixes the missing hub
+   backfill on connect, offline cold selection and the dropped event kinds in
+   TUI hub forwarding.
+4. Group thinking and tool calls into transcript sections — built on the plan 24
+   core, not as separate TUI/PWA logic.
+5. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
+   child views, durable child history), aligned with the plan 24 core and
+   storage slices.
+6. Terminal migration to `ttyr 0.3`
+   ([details](#terminal-migration-to-ttyr--requested-2026-12-11)); it also fixes
+   the Windows cursor flicker.
+7. Add a small-slices / small-commits rule to the hrdr system prompt, and
+   explain the user-message timestamp prefix there (two small prompt edits,
+   could go any time).
+
+Larger refactors that stay below these until one of them is chosen: parse shell
+commands instead of regex-matching them, and one permission evaluator in place
+of four ([Peer-comparison findings](#peer-comparison-findings-still-open)).
+
+**Tier 3 — features, after tiers 1 and 2** (order inside the tier is still the
+2026-12-18 one where it set one):
+
+- Vim mode UX ([details](#vim-mode--proper-support-requested-2026-10-18)).
+- Durable session-scoped error/warning panel (`F2` + `/errors`)
+  ([details](#session-coordination-and-queued-work--2026-10-08)).
+- Native `gemini://` API-key provider; Grok (xAI) provider and `grok-acp`.
+- Hub remaining parity: bounded-by-size initial transcript with lazy load,
+  remote slash/`!` command output, push session-list stream, reasoning stats
+  without reasoning text, offline non-PWA stream behaviour, headless hub client
+  decision, hub image/document attachments (with plan 18).
+- Image and document input ([plan 18](plan/18-images.md)).
+- Agent identity awareness; main-agent tool to switch a sub-agent's model;
+  `agent_usage` tool; OpenCode Go usage limits and Command Code cache-auto/usage
+  in `/usage`.
+- TUI: hover as a background change with a clickable scrollbar; generation stats
+  without verbose; `/limit` for sub-agent caps; `/memories`; command-agnostic
+  autocomplete; hudr 0.5 quota gauge integration.
+- Parked for owner discussion: speech-to-text / text-to-speech (plans 22/23),
+  `/buddy` (plan 17), image generation.
+
+Not re-ranked: the dated review sections (correctness, security, performance,
+tidy) and the questions-for-the-owner index were checked by title only; their
+open items are decisions or low-priority notes, not queued work.
 
 ## Hub PWA and remote-control gaps — 2026-12-20
 
