@@ -362,7 +362,9 @@ pub(crate) enum TurnMsg {
     /// pane whose agent incurred it.
     SwitchEvent(hrdr_app::PaneId, AgentEvent),
     /// Switch preparation finished after releasing the pane's agent mutex.
-    SwitchComplete(hrdr_app::PaneId, hrdr_app::SwitchCompletion),
+    /// Carries the token the switch was given when it started (see
+    /// [`App::switch_tokens`]), so a completion names the switch it ends.
+    SwitchComplete(hrdr_app::PaneId, u64, hrdr_app::SwitchCompletion),
     /// Turn finished; `Some` carries an error string.
     Done(Option<String>),
     /// An `ask` tool call pushed a request into [`App::pending_asks`]; this
@@ -845,6 +847,19 @@ pub(crate) struct App {
     /// True when startup `auto_resume` was deferred by `defer_startup_io` and
     /// is waiting for [`Self::spawn_auto_resume`] to launch it.
     pub(crate) pending_auto_resume: bool,
+    /// True when the startup checks ([`Self::spawn_startup_checks`]) are waiting
+    /// for startup `auto_resume` to settle (and the identity switch of a session
+    /// it adopted to land), so they run against the session it leaves in place
+    /// rather than the launch config's.
+    pub(crate) deferred_startup_checks: bool,
+    /// The token of the identity switch a session adoption started, until that
+    /// switch reports [`TurnMsg::SwitchComplete`]. The startup checks wait for
+    /// it too: until it lands the agent is still on the launch identity.
+    pub(crate) adoption_switch: Option<u64>,
+    /// The last token handed to an identity switch: each switch's completion
+    /// poster takes the next one, so a [`TurnMsg::SwitchComplete`] names the
+    /// switch it ends even while another is in flight.
+    switch_tokens: AtomicU64,
     /// Last-seen mtime of the config file, for hot-reload polling.
     config_mtime: Option<SystemTime>,
     /// Last-seen byte length of the config file, paired with `config_mtime` so
@@ -1497,6 +1512,9 @@ impl App {
             transcript_backfill_generation: 0,
             auto_resume_in_flight: false,
             pending_auto_resume: auto_resume && defer_startup_io,
+            deferred_startup_checks: false,
+            adoption_switch: None,
+            switch_tokens: AtomicU64::new(0),
             config_mtime,
             config_len,
             clipboard: Clipboard::new().ok(),
@@ -1691,16 +1709,49 @@ impl App {
         }
     }
 
-    /// Probe the endpoint (list its models) on a background task and post a
-    /// warning if it's unreachable or doesn't advertise the configured model.
-    /// Stays silent on success so it doesn't clutter the transcript.
+    /// Start the checks a session opens with — the endpoint health check, the
+    /// context-window probe and the `session_start` hooks — once startup
+    /// `auto_resume` has decided which session this is.
+    ///
+    /// Each one asks about the session in place when it starts: the model, the
+    /// endpoint, the cwd. While the auto-resume lookup is pending or in flight
+    /// that is still the launch config's fresh session, which a resume is about
+    /// to replace, and while the resumed session's identity switch is in flight
+    /// the agent is still on the launch model. So they wait, and
+    /// [`Self::run_deferred_startup_work`] starts them against the session that
+    /// is in place once both have settled.
+    pub(crate) fn spawn_startup_checks(&mut self) {
+        if self.auto_resume_pending() || self.adoption_switch.is_some() {
+            self.deferred_startup_checks = true;
+            return;
+        }
+        self.deferred_startup_checks = false;
+        self.spawn_health_check();
+        self.spawn_context_probe();
+        self.spawn_session_start_hooks();
+    }
+
+    /// Run the startup work held back while startup `auto_resume` was pending or
+    /// in flight — the startup checks and a deferred hub connect. Called wherever
+    /// it settles: the lookup's result was applied or dropped, or user input,
+    /// `/new`, a resume, a fork or a `/cwd` change cancelled it; and when an
+    /// adopted session's identity switch lands. A no-op while either is still
+    /// outstanding, and when nothing was held back.
+    pub(crate) fn run_deferred_startup_work(&mut self) {
+        if self.deferred_startup_checks {
+            self.spawn_startup_checks();
+        }
+        self.maybe_connect_deferred_hub();
+    }
+
+    /// Probe the session agent's endpoint (list its models) on a background task
+    /// and post a warning if it's unreachable or doesn't advertise the agent's
+    /// model. Stays silent on success so it doesn't clutter the transcript.
     pub(crate) fn spawn_health_check(&self) {
         let agent = self.agent.clone();
-        let model = self.state().model.model().to_string();
-        let base_url = self.state().base_url.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            if let Some(warning) = hrdr_app::endpoint_health_warning(agent, model, base_url).await {
+            if let Some(warning) = hrdr_app::endpoint_health_warning(agent).await {
                 let _ = tx.send(TurnMsg::System(warning)).await;
             }
         });
@@ -2252,7 +2303,7 @@ impl App {
         // retention window.
         if !from_hub && !self.panes.active().is_main() {
             self.send_to_subagent(self.panes.active().key(), input);
-            self.maybe_connect_deferred_hub();
+            self.run_deferred_startup_work();
             return Ok(Action::None);
         }
         let result = if self.running() || self.compacting() {
@@ -2267,7 +2318,7 @@ impl App {
         } else {
             self.spawn_turn_ex(input, !from_hub)
         };
-        self.maybe_connect_deferred_hub();
+        self.run_deferred_startup_work();
         result?;
         Ok(Action::None)
     }
@@ -3984,7 +4035,7 @@ impl App {
         self.arm_file_watcher(new);
         self.rediscover(new);
         self.sync_hub_registration();
-        self.maybe_connect_deferred_hub();
+        self.run_deferred_startup_work();
     }
 
     pub(crate) fn unix_style_paths(&self) -> bool {
@@ -4484,7 +4535,7 @@ impl App {
         // in progress and seed its mirror with a message the agent never gets.
         let sent = steer.sent.clone();
         if let Err(err) = self.queue_main_ex(steer, &inlined, take_pending_attachments) {
-            self.maybe_connect_deferred_hub();
+            self.run_deferred_startup_work();
             return Err(err);
         }
         // Reserve the session id from what the user actually sent (seeds the saved
@@ -4494,7 +4545,7 @@ impl App {
         // the transcript here. `launch_turn` is the reservation's only consumer and
         // it runs after both of the steps above.
         self.reserve_session_id_with_turn(&sent, true);
-        self.maybe_connect_deferred_hub();
+        self.run_deferred_startup_work();
         self.launch_turn();
         Ok(())
     }
@@ -4918,7 +4969,11 @@ impl App {
                 self.registry.record(pane.key(), &ev);
                 self.sync_panes();
             }
-            TurnMsg::SwitchComplete(pane, completion) => {
+            TurnMsg::SwitchComplete(pane, token, completion) => {
+                if self.adoption_switch == Some(token) {
+                    self.adoption_switch = None;
+                    self.run_deferred_startup_work();
+                }
                 if pane == hrdr_app::PaneId::MAIN {
                     if completion.usage_emitted || completion.history_changed {
                         self.autosave();
@@ -5123,7 +5178,7 @@ impl App {
                 if self.running() || self.state().id.is_some() || !self.state().messages.is_empty()
                 {
                     drop(loaded);
-                    self.maybe_connect_deferred_hub();
+                    self.run_deferred_startup_work();
                     return;
                 }
                 if let Some(loaded) = loaded {
@@ -5136,7 +5191,7 @@ impl App {
                         self.spawn_transcript_backfill(id, spec);
                     }
                 }
-                self.maybe_connect_deferred_hub();
+                self.run_deferred_startup_work();
             }
             TurnMsg::TranscriptBackfill {
                 generation,
@@ -6505,6 +6560,7 @@ mod tests {
         ));
         app.on_turn_msg(TurnMsg::SwitchComplete(
             PaneId::MAIN,
+            0,
             hrdr_app::SwitchCompletion {
                 succeeded: true,
                 usage_emitted: false,

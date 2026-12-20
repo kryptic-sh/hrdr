@@ -940,7 +940,7 @@ impl super::App {
         self.command_selector = None;
         self.verbose = false;
         self.sync_hub_registration();
-        self.maybe_connect_deferred_hub();
+        self.run_deferred_startup_work();
     }
     /// Route one key to the open notice popup (a slash command's data output):
     /// Esc or Ctrl+C dismisses it, Up/Down and PgUp/PgDn scroll when the text
@@ -1495,8 +1495,9 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     fn switch_completion_poster(&self) -> Box<dyn Fn(hrdr_app::SwitchCompletion) + Send + Sync> {
         let tx = self.app.tx.clone();
         let id = self.app.panes.active();
+        let token = self.app.switch_tokens.fetch_add(1, Ordering::Relaxed) + 1;
         Box::new(move |completion| {
-            let msg = TurnMsg::SwitchComplete(id, completion);
+            let msg = TurnMsg::SwitchComplete(id, token, completion);
             // Fast path: the queue usually has room. A full queue must DELAY the
             // completion, never lose it — `SwitchComplete` is the only thing that
             // releases a launch message held behind the picker, so dropping it

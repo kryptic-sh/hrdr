@@ -61,7 +61,14 @@ record/replay test transport — each one more adapter.
 2. **Event stream through the handle:** the TUI consumes events from the handle
    rather than locking the agent; sub-agent events included.
 3. **Session host owns startup:** auto-resume decision, probes and hooks move
-   out of the TUI (also closes the startup-ordering invariant).
+   out of the TUI. Requirement (owner, 2026-12-21): the session host builds no
+   session agent or main-pane state until the auto-resume decision says there is
+   nothing to resume, and builds the resumed session's agent from that session
+   when there is. Today `App::new_with_options` builds the launch-config agent
+   and main pane first and a resume is adopted into that agent, so a resumed
+   session starts life as the launch identity and has to be switched off it —
+   the shape behind startup work that ran against the launch identity of a
+   session that was about to be resumed.
 4. **Commands through the handle**, following plan 27's command classification;
    `CommandHost` shrinks to TUI-only commands.
 5. **The hub serves `AgentHandle` over the hub protocol**: hub clients attach to

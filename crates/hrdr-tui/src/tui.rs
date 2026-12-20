@@ -215,14 +215,11 @@ pub(crate) async fn run_loop(
     retention_activity: &crate::RetentionActivity,
 ) -> Result<()> {
     if start_runtime {
-        // Probe the endpoint in the background and warn if it's unreachable or
-        // doesn't have the configured model — surfaced before the first turn.
-        app.spawn_health_check();
-        // The endpoint's advertised context window drives the status bar's gauge and
-        // the auto-compaction threshold; probed once, in the background.
-        app.spawn_context_probe();
-        // `session_start` lifecycle hooks, off-thread like the probes.
-        app.spawn_session_start_hooks();
+        // The endpoint health check, the context-window probe (the status bar's
+        // gauge and the auto-compaction threshold) and the `session_start` hooks,
+        // in the background — held until startup auto-resume has settled which
+        // session they are about.
+        app.spawn_startup_checks();
     }
     let mut events = input_events();
     let mut rx = app.rx.take().expect("run_loop called once");

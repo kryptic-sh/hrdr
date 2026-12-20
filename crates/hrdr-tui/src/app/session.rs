@@ -402,11 +402,11 @@ impl super::App {
                     drop(lock);
                     let message = hrdr_app::RESUME_BUSY_MSG.to_string();
                     if from_hub {
-                        self.maybe_connect_deferred_hub();
+                        self.run_deferred_startup_work();
                         return Err(message);
                     }
                     self.system(message);
-                    self.maybe_connect_deferred_hub();
+                    self.run_deferred_startup_work();
                     return Ok(());
                 }
                 self.active_lock = Some(lock); // releases the previous session's lock
@@ -420,24 +420,24 @@ impl super::App {
                      press f to open a copy, or Esc to cancel"
                 );
                 if from_hub {
-                    self.maybe_connect_deferred_hub();
+                    self.run_deferred_startup_work();
                     return Err(message);
                 }
                 // Can't take the session (a live instance owns it) — but the user
                 // can open a forked copy instead. Arm the offer for the next key.
                 self.pending_fork = Some((id.clone(), path.to_path_buf()));
                 self.system(message);
-                self.maybe_connect_deferred_hub();
+                self.run_deferred_startup_work();
                 Ok(())
             }
             Err(hrdr_app::OpenError::Load(e)) => {
                 let message = format!("can't load session {id}: {e}");
                 if from_hub {
-                    self.maybe_connect_deferred_hub();
+                    self.run_deferred_startup_work();
                     return Err(message);
                 }
                 self.system(message);
-                self.maybe_connect_deferred_hub();
+                self.run_deferred_startup_work();
                 Ok(())
             }
         }
@@ -456,7 +456,7 @@ impl super::App {
         self.cancel_pending_auto_resume();
         if self.running() {
             self.system(hrdr_app::RESUME_BUSY_MSG);
-            self.maybe_connect_deferred_hub();
+            self.run_deferred_startup_work();
             return;
         }
         match hrdr_app::Session::fork(&self.current_cwd(), path, self.unix_style_paths()) {
@@ -471,7 +471,7 @@ impl super::App {
                 self.system(format!("couldn't fork session {source_id}: {e:#}"));
             }
         }
-        self.maybe_connect_deferred_hub();
+        self.run_deferred_startup_work();
     }
 
     /// The state-swap half of [`Self::auto_resume_latest`], split out so it can
@@ -1078,7 +1078,7 @@ impl super::App {
             // Defense in depth: the shared dispatcher already guards /resume,
             // but auto-resume/other callers reach this directly.
             self.system(hrdr_app::RESUME_BUSY_MSG);
-            self.maybe_connect_deferred_hub();
+            self.run_deferred_startup_work();
             return;
         }
         let plan = hrdr_app::resume_plan(
@@ -1114,7 +1114,7 @@ impl super::App {
             self.system(line);
         }
         self.sync_hub_registration();
-        self.maybe_connect_deferred_hub();
+        self.run_deferred_startup_work();
     }
 
     /// Swap in a loaded session's state wholesale, pushing the parts whose
@@ -1321,6 +1321,7 @@ impl super::App {
                 .as_ref()
                 .map(|(p, _)| p.clone())
                 .unwrap_or_else(|| in_force.provider().to_string());
+            let tokens_before = self.switch_tokens.load(Ordering::Relaxed);
             let mut host = commands::TuiHost {
                 app: self,
                 from_hub: false,
@@ -1331,18 +1332,29 @@ impl super::App {
                     "this session ran on provider '{name}', which isn't usable here ({e}) — \
                      staying on the current endpoint; /model to switch"
                 ));
-            } else if from != name {
-                // A change of PROVIDER moves the endpoint — the agent's rule, and the
-                // chrome's, so the bar names the endpoint the agent is talking to. (The
-                // switch itself posts no endpoint here: it repoints an identity the
-                // pane already shows.)
-                let now = self
-                    .cfg
-                    .resolve_provider(&name)
-                    .map(|p| p.base_url)
-                    .unwrap_or_default();
-                if !now.is_empty() {
-                    self.set_active_base_url(now);
+            } else {
+                // The switch took the next token when it made its completion
+                // poster; that completion is the one the startup checks wait for.
+                let token = self.switch_tokens.load(Ordering::Relaxed);
+                debug_assert_eq!(
+                    token,
+                    tokens_before + 1,
+                    "a started switch makes exactly one completion poster"
+                );
+                self.adoption_switch = Some(token);
+                if from != name {
+                    // A change of PROVIDER moves the endpoint — the agent's rule, and the
+                    // chrome's, so the bar names the endpoint the agent is talking to. (The
+                    // switch itself posts no endpoint here: it repoints an identity the
+                    // pane already shows.)
+                    let now = self
+                        .cfg
+                        .resolve_provider(&name)
+                        .map(|p| p.base_url)
+                        .unwrap_or_default();
+                    if !now.is_empty() {
+                        self.set_active_base_url(now);
+                    }
                 }
             }
         }

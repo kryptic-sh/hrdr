@@ -678,7 +678,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                         )
                     })
                     .unwrap_or_else(|| "auth: —".to_string());
-                let ep = endpoint_health_warning(agent.clone(), model, base_url).await;
+                let ep = endpoint_health_warning(agent.clone()).await;
                 let mut out = match ep {
                     Some(w) => w,
                     None => "✓ endpoint healthy".to_string(),

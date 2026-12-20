@@ -326,20 +326,21 @@ pub(crate) fn unreachable_guidance(base_url: &str, err: &str) -> String {
     )
 }
 
-/// Probe the endpoint (list its models) and return a warning line when it
-/// looks unreachable, doesn't advertise `model`, or is being addressed with the
-/// `default` placeholder despite serving a model list; `None` when healthy. The
-/// startup health-check core — the caller spawns it and surfaces the warning
-/// as a system line before the first turn.
+/// Probe the endpoint the agent is talking to (list its models) and return a
+/// warning line when it looks unreachable, doesn't advertise the agent's model,
+/// or is being addressed with the `default` placeholder despite serving a model
+/// list; `None` when healthy. The startup health-check core — the caller spawns
+/// it and surfaces the warning as a system line before the first turn.
+///
+/// The model and endpoint are the AGENT's, read under its lock, never the
+/// chrome's: the chrome can name an identity the agent never adopted (a resumed
+/// session whose switch was refused), and a warning about that would describe
+/// an endpoint nothing is talking to.
 ///
 /// The `default` rule rides on THIS probe rather than one of its own: `/v1/models`
 /// is already on the wire here, and its answer is exactly what decides whether
 /// `default` names anything (see [`hrdr_agent::validate_placeholder_model`]).
-pub async fn endpoint_health_warning(
-    agent: Arc<Mutex<Agent>>,
-    model: String,
-    base_url: String,
-) -> Option<String> {
+pub async fn endpoint_health_warning(agent: Arc<Mutex<Agent>>) -> Option<String> {
     let (client, kind, is_acp, has_credential, provider, reference) = {
         let a = agent.lock().await;
         (
@@ -351,6 +352,8 @@ pub async fn endpoint_health_warning(
             a.model_ref().clone(),
         )
     };
+    let model = reference.model();
+    let base_url = client.base_url().to_string();
     // ACP providers communicate over stdio JSON-RPC rather than HTTP `/models`
     // and handle their own auth, so skip the HTTP health probe entirely.
     if is_acp {
@@ -383,7 +386,7 @@ pub async fn endpoint_health_warning(
             }
             if model != hrdr_agent::PLACEHOLDER_MODEL
                 && !models.is_empty()
-                && !models.iter().any(|m| m == &model)
+                && !models.iter().any(|m| m == model)
             {
                 let sample = models
                     .iter()
@@ -457,13 +460,9 @@ mod tests {
             };
             Arc::new(Mutex::new(hrdr_agent::Agent::new(config).unwrap()))
         });
-        let warning = endpoint_health_warning(
-            agent,
-            "gpt-5".to_string(),
-            "https://api.openai.com/v1".to_string(),
-        )
-        .await
-        .expect("an unconfigured provider is still worth a word");
+        let warning = endpoint_health_warning(agent)
+            .await
+            .expect("an unconfigured provider is still worth a word");
 
         assert!(
             warning.contains("no API key configured for openai") && warning.contains("/login"),
@@ -487,7 +486,7 @@ mod tests {
             ..Default::default()
         };
         let agent = Arc::new(Mutex::new(hrdr_agent::Agent::new(config).unwrap()));
-        let warning = endpoint_health_warning(agent, "qwen3".to_string(), base_url)
+        let warning = endpoint_health_warning(agent)
             .await
             .expect("a dead local endpoint is reported");
         assert!(
@@ -526,12 +525,7 @@ mod tests {
             );
             Arc::new(Mutex::new(agent))
         });
-        let warning = endpoint_health_warning(
-            agent,
-            "gpt-5.5".to_string(),
-            hrdr_agent::CHATGPT_CODEX_BASE_URL.to_string(),
-        )
-        .await;
+        let warning = endpoint_health_warning(agent).await;
         assert!(
             warning.is_none(),
             "trusted ChatGPT OAuth must skip the false-401 probe"
@@ -701,12 +695,7 @@ mod tests {
             assert!(a.has_credential());
         }
         assert_eq!(
-            endpoint_health_warning(
-                Arc::clone(&agent),
-                "gemini-4-neon-high".to_string(),
-                String::new(),
-            )
-            .await,
+            endpoint_health_warning(Arc::clone(&agent)).await,
             None,
             "ACP providers skip HTTP health probes and missing-key warnings"
         );

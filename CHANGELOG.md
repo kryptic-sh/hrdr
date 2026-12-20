@@ -195,6 +195,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   184k tokens on a 1M model) for the rest of the session. A probe answer now
   names the model it was asked about and is dropped wherever the pane or the
   agent has moved to another model. (`crates/hrdr-tui`).
+- **Startup checks run for the session that was resumed.** The endpoint health
+  check, the context-window probe and the `session_start` hooks started at
+  launch, against the launch model, while startup `auto_resume` was still
+  looking for a saved session — so a session resumed onto another model was
+  health-checked, probed and announced to its hooks as the launch model. They
+  now wait until auto-resume settles (it finds nothing, adopts a session and
+  that session's model switch lands, or user input, `/new`, `/resume` or `/cwd`
+  cancels it) and run for the session then in place. The health check (and
+  `/doctor`'s endpoint line) now checks the model and endpoint the agent is
+  actually on, so a resumed session whose model switch was refused no longer
+  draws a warning about an endpoint nothing is talking to.
+  `hrdr_app::endpoint_health_warning` takes only the agent. (`crates/hrdr-tui`,
+  `crates/hrdr-app`).
 - **`fetch` keeps the whole page retrievable.** A page longer than the output
   cap (`max_chars` bytes, defaulting to the context's output cap) used to be cut
   and the rest discarded; it is now cut in bytes at a line boundary, the full

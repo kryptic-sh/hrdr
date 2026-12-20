@@ -526,7 +526,7 @@ impl Harness {
         let mut failed = false;
         while let Some(msg) = self.rx.recv().await {
             let completion = match &msg {
-                TurnMsg::SwitchComplete(_, completion) => Some(*completion),
+                TurnMsg::SwitchComplete(_, _, completion) => Some(*completion),
                 _ => None,
             };
             let error = failed && matches!(msg, TurnMsg::System(_));
@@ -3651,6 +3651,402 @@ async fn a_probe_answer_for_the_current_model_reaches_the_pane_and_the_agent() {
         Some(MOCK_CONTEXT_WINDOW),
         "the probed window reaches the agent"
     );
+}
+
+/// Where the `session_start` hook of [`startup_checks_app`] saves its payload,
+/// relative to the session's cwd.
+const SESSION_START_PAYLOAD: &str = "session-start.json";
+
+/// An app launched on `launch` with startup `auto_resume` deferred the way
+/// `hrdr_tui::run` defers it, and one `session_start` hook that saves the payload
+/// it is given to [`SESSION_START_PAYLOAD`].
+fn startup_checks_app(base_url: String, cwd: std::path::PathBuf, launch: &str) -> App {
+    let config = AgentConfig {
+        base_url,
+        model: launch.parse().unwrap(),
+        cwd,
+        sandbox: hrdr_tools::SandboxMode::None,
+        hooks: vec![hrdr_agent::HookConfig {
+            event: Some("session_start".to_string()),
+            on: "*".to_string(),
+            glob: None,
+            run: format!("cat > {SESSION_START_PAYLOAD}"),
+            timeout_secs: None,
+            timeout_ms: None,
+        }],
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: true,
+        ..Default::default()
+    };
+    App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap()
+}
+
+/// The model the `session_start` hook was told about, once it has run.
+fn session_start_model(cwd: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(cwd.join(SESSION_START_PAYLOAD)).ok()?;
+    let payload: serde_json::Value = serde_json::from_str(&text).ok()?;
+    payload["model"].as_str().map(str::to_string)
+}
+
+/// Apply every message `app` is sent, noting the model each context-probe answer
+/// names in `probed`, until `done` holds — or, with `done` never holding, until a
+/// [`TurnMsg::AutoResumeLoaded`] arrives, which is returned unapplied.
+async fn drive_startup(
+    app: &mut App,
+    rx: &mut mpsc::Receiver<TurnMsg>,
+    probed: &mut Vec<hrdr_agent::ModelRef>,
+    what: &str,
+    done: impl Fn(&App, &[hrdr_agent::ModelRef]) -> bool,
+) -> Option<TurnMsg> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done(app, probed) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        // A short wait, so a hook's file is looked for between messages.
+        let Ok(msg) = tokio::time::timeout(std::time::Duration::from_millis(20), rx.recv()).await
+        else {
+            continue;
+        };
+        let msg = msg.expect("the channel is open");
+        match msg {
+            msg @ TurnMsg::AutoResumeLoaded { .. } => return Some(msg),
+            TurnMsg::ContextWindow(pane, model, window) => {
+                probed.push(model.clone());
+                app.on_turn_msg(TurnMsg::ContextWindow(pane, model, window));
+            }
+            other => app.on_turn_msg(other),
+        }
+    }
+    None
+}
+
+/// The startup checks (health check, context probe, `session_start` hooks) wait
+/// for startup auto-resume and for the identity switch of the session it adopted;
+/// then the `session_start` hook is told the resumed model, and no context-probe
+/// answer names the launch model the resume replaced. (Whether a probe answers at
+/// all after the switch is not asserted: the switch repoints the `local` agent at
+/// the provider's own endpoint, which is not this test's mock.)
+///
+/// Regression: they started with the launch config's fresh session while the
+/// auto-resume lookup was in flight, so a session resumed onto another model
+/// was probed, hooked and health-checked as the launch model.
+#[tokio::test]
+async fn startup_checks_wait_for_auto_resume_and_the_hook_sees_the_resumed_model() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let saved_id = save_hub_test_session(&mock.base_url, &cwd.display().to_string(), "Resumed");
+    let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://launch-model");
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+
+    app.spawn_auto_resume();
+    app.spawn_startup_checks();
+    assert!(
+        app.deferred_startup_checks,
+        "the startup checks wait while auto-resume is in flight"
+    );
+
+    let loaded = drive_startup(&mut app, &mut rx, &mut probed, "auto-resume", |_, _| false)
+        .await
+        .expect("auto-resume reports what it found");
+    app.on_turn_msg(loaded);
+    assert_eq!(app.state().id.as_deref(), Some(saved_id.as_str()));
+    assert!(
+        app.deferred_startup_checks,
+        "the startup checks wait for the resumed session's identity switch too"
+    );
+
+    drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the session_start hook",
+        |_, _| session_start_model(&cwd).is_some(),
+    )
+    .await;
+    assert!(!app.deferred_startup_checks);
+    assert_eq!(
+        session_start_model(&cwd).as_deref(),
+        Some("test-model"),
+        "the session_start hook runs for the resumed model"
+    );
+    assert!(
+        probed.iter().all(|m| m.model() == "test-model"),
+        "no context probe asks about the launch model, got {probed:?}"
+    );
+}
+
+/// With no saved session to resume, the startup checks run for the launch model
+/// once auto-resume has found nothing.
+#[tokio::test]
+async fn startup_checks_run_for_the_launch_model_when_there_is_nothing_to_resume() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://test-model");
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+
+    app.spawn_auto_resume();
+    app.spawn_startup_checks();
+    assert!(app.deferred_startup_checks);
+    let loaded = drive_startup(&mut app, &mut rx, &mut probed, "auto-resume", |_, _| false)
+        .await
+        .expect("auto-resume reports what it found");
+    app.on_turn_msg(loaded);
+    assert!(app.state().id.is_none(), "there was nothing to resume");
+    assert!(
+        !app.deferred_startup_checks,
+        "the startup checks start once auto-resume found nothing"
+    );
+
+    drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the context probe and the session_start hook",
+        |_, probed| !probed.is_empty() && session_start_model(&cwd).is_some(),
+    )
+    .await;
+    assert_eq!(
+        probed,
+        vec![
+            "local://test-model"
+                .parse::<hrdr_agent::ModelRef>()
+                .unwrap()
+        ],
+        "the context probe asks about the launch model"
+    );
+    assert_eq!(app.state().usage.context_window, Some(MOCK_CONTEXT_WINDOW));
+    assert_eq!(session_start_model(&cwd).as_deref(), Some("test-model"));
+}
+
+/// `/new` cancelling a startup auto-resume that has not started yet still runs
+/// the startup checks it held back, for the fresh session.
+#[tokio::test]
+async fn startup_checks_run_once_new_cancels_a_pending_auto_resume() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://test-model");
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+
+    assert!(app.pending_auto_resume);
+    app.spawn_startup_checks();
+    assert!(app.deferred_startup_checks);
+
+    app.submit_input("/new".to_string());
+    assert!(!app.pending_auto_resume);
+    assert!(
+        !app.deferred_startup_checks,
+        "/new cancelling auto-resume starts the startup checks"
+    );
+    drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the context probe and the session_start hook",
+        |_, probed| !probed.is_empty() && session_start_model(&cwd).is_some(),
+    )
+    .await;
+    assert_eq!(session_start_model(&cwd).as_deref(), Some("test-model"));
+}
+
+/// A resume whose identity switch is refused still releases the startup checks
+/// it held. The saved session is on `anthropic://default`, which the agent
+/// refuses to adopt (no unnamed model on the native Anthropic backend) without
+/// any network: it is not a ChatGPT identity, so nothing is fetched to confirm
+/// it. The agent stays on the launch model, and the checks run for that.
+#[tokio::test]
+async fn a_refused_resume_switch_still_releases_the_startup_checks() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let saved = hrdr_app::SessionState {
+        name: "Unnamed Anthropic".to_string(),
+        cwd: cwd.display().to_string(),
+        model: "anthropic://default".parse().unwrap(),
+        base_url: mock.base_url.clone(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("earlier prompt"),
+            hrdr_agent::Message::assistant("earlier reply"),
+        ],
+        transcript: vec![Entry::user("earlier prompt")],
+        ..Default::default()
+    };
+    let saved_id = hrdr_app::save_session(&saved, true)
+        .unwrap()
+        .unwrap()
+        .id
+        .clone();
+    let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://test-model");
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+
+    app.spawn_auto_resume();
+    app.spawn_startup_checks();
+    let loaded = drive_startup(&mut app, &mut rx, &mut probed, "auto-resume", |_, _| false)
+        .await
+        .expect("auto-resume reports what it found");
+    app.on_turn_msg(loaded);
+    assert_eq!(app.state().id.as_deref(), Some(saved_id.as_str()));
+    assert!(
+        app.adoption_switch.is_some(),
+        "the resume started a switch onto the saved identity"
+    );
+    assert!(app.deferred_startup_checks);
+
+    drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the session_start hook",
+        |_, _| session_start_model(&cwd).is_some(),
+    )
+    .await;
+    assert!(app.adoption_switch.is_none());
+    assert!(
+        !app.deferred_startup_checks,
+        "the refused switch's completion releases the startup checks"
+    );
+    assert_eq!(
+        app.agent.lock().await.model_ref().to_string(),
+        "local://test-model",
+        "the switch was refused, so the agent stayed on the launch model"
+    );
+    assert_eq!(session_start_model(&cwd).as_deref(), Some("test-model"));
+    // The health check is spawned first of the checks, and with no credential to
+    // look up it answers without touching the network: anything it had to say is
+    // queued by the time the hook has run.
+    while let Ok(msg) = rx.try_recv() {
+        app.on_turn_msg(msg);
+    }
+    let toasts: Vec<String> = app.toasts.history().map(|t| t.display_body()).collect();
+    assert!(
+        !toasts.iter().any(|t| t.contains("no API key")),
+        "the health check is about the endpoint the agent stayed on, got {toasts:?}"
+    );
+}
+
+/// Only the completion carrying the adoption switch's own token releases the
+/// startup checks it held, and it releases them whether the switch succeeded or
+/// failed: the failed one here is `SwitchCompletion::default()`, what
+/// `apply_reference` posts on a refusal. A completion for another switch leaves
+/// them held.
+#[tokio::test]
+async fn only_the_adoption_switch_s_own_completion_releases_the_startup_checks() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://test-model");
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+    app.cancel_pending_auto_resume();
+    app.adoption_switch = Some(7);
+    app.spawn_startup_checks();
+    assert!(app.deferred_startup_checks);
+
+    app.on_turn_msg(TurnMsg::SwitchComplete(
+        hrdr_app::PaneId::MAIN,
+        6,
+        hrdr_app::SwitchCompletion::default(),
+    ));
+    assert!(
+        app.deferred_startup_checks,
+        "another switch's completion leaves the startup checks held"
+    );
+
+    app.on_turn_msg(TurnMsg::SwitchComplete(
+        hrdr_app::PaneId::MAIN,
+        7,
+        hrdr_app::SwitchCompletion::default(),
+    ));
+    assert!(app.adoption_switch.is_none());
+    assert!(
+        !app.deferred_startup_checks,
+        "the adoption switch's failed completion releases the startup checks"
+    );
+    drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the context probe and the session_start hook",
+        |_, probed| !probed.is_empty() && session_start_model(&cwd).is_some(),
+    )
+    .await;
+    assert_eq!(session_start_model(&cwd).as_deref(), Some("test-model"));
+}
+
+/// Typing a prompt while the startup auto-resume lookup is in flight cancels it
+/// and releases the startup checks it held, for the fresh session.
+#[tokio::test]
+async fn startup_checks_run_once_input_cancels_an_in_flight_auto_resume() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![MockReply::Text("fresh reply".into())]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://test-model");
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+
+    app.spawn_auto_resume();
+    app.spawn_startup_checks();
+    assert!(app.auto_resume_in_flight);
+    assert!(app.deferred_startup_checks);
+
+    app.submit_input("fresh prompt".to_string());
+    assert!(!app.auto_resume_in_flight);
+    assert!(
+        !app.deferred_startup_checks,
+        "input cancelling auto-resume starts the startup checks"
+    );
+    // The cancelled lookup still reports; its stale answer is applied (and
+    // dropped) like any other message.
+    while let Some(stale) = drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the context probe and the session_start hook",
+        |_, probed| !probed.is_empty() && session_start_model(&cwd).is_some(),
+    )
+    .await
+    {
+        app.on_turn_msg(stale);
+    }
+    assert_eq!(session_start_model(&cwd).as_deref(), Some("test-model"));
+    if app.running() {
+        app.cancel_turn();
+    }
 }
 
 /// While a turn holds the agent lock, the tools' cwd is the one the app last

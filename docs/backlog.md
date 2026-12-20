@@ -223,19 +223,34 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   `session-36` ran `go://deepseek-v4.1-flash` (1M window) yet compacted for the
   launch model `zen://deepseek-v4-flash-free` at the threshold of its 200k
   window (`200_000 - 16_384 = 183_616`; every `ContextFilling` notice at
-  184.6k–191.4k prompt tokens). Two parts remain:
-  - **Slice B, startup ordering invariant (owner 2026-12-20):** build no fresh
-    Agent/main-pane session state and start no startup probes or hooks until the
-    auto-resume decision says there is no session to resume. Today
-    `App::new_with_options` builds the launch-config agent and pane first, and
-    `run_loop` starts the health check, `spawn_context_probe` and
-    `session_start` hooks while `auto_resume_in_flight`.
-  - **Slice C, re-derive a restored window:** `adopt_state_inner`,
-    `restore_session_provider` and `apply_reference` trust a saved window over a
-    freshly derived one, `ResolvedModel::context_window` is never refreshed when
-    the model catalog changes, and `session.base_url` stayed at the launch
-    endpoint after resume. Re-derive the restored model's window first and fall
-    back to the saved one, with regression coverage for a catalog refresh.
+  184.6k–191.4k prompt tokens). What remains is re-deriving a restored window:
+  `adopt_state_inner`, `restore_session_provider` and `apply_reference` trust a
+  saved window over a freshly derived one, `ResolvedModel::context_window` is
+  never refreshed when the model catalog changes, and `session.base_url` stayed
+  at the launch endpoint after resume. Re-derive the restored model's window
+  first and fall back to the saved one, with regression coverage for a catalog
+  refresh. Building no agent or main pane before the auto-resume decision is a
+  requirement of [plan 28](plan/28-agent-seam.md) (slice 3).
+- **A refused resume switch leaves the chrome on the refused identity
+  (2026-12-21).** `adopt_state_inner` writes the saved session's model into the
+  pane chrome and, on a provider change, `set_active_base_url` with that
+  provider's endpoint before the identity switch runs; when `apply_reference`
+  then refuses it (e.g. `preflight_unnamed_model` on `anthropic://default`) the
+  agent stays on the launch identity but the status bar keeps naming the refused
+  one. The startup context probe's answer names the agent's model, so the
+  model-mismatch filter on `TurnMsg::ContextWindow` drops it and the pane ends
+  with no context window. Seen in
+  `a_refused_resume_switch_still_releases_the_startup_checks` (chrome
+  `claude://default` at `https://api.anthropic.com/v1`, agent on
+  `local://test-model`). Fix: when an adoption switch completes refused, put the
+  pane chrome back on the agent's actual identity (model, endpoint, window)
+  before the held startup checks run, then assert the window in that test.
+- **e2e tests cannot follow a resume switch to the mock endpoint (2026-12-21).**
+  Make the hrdr-tui e2e fixtures that switch models define the mock as
+  `[providers.local]`, then assert the resumed model's probed window in
+  `startup_checks_wait_for_auto_resume_and_the_hook_sees_the_resumed_model`.
+  Cause: they set only `AgentConfig.base_url`, and a switch re-resolves the
+  provider (`resolve_in`) onto the built-in `http://localhost:8080/v1`.
 - **The todo list is lost when the model replaces it after a compaction
   (2026-12-20).** In `session-36` the stored list survived every compaction
   (`session-36.json` `todos` is intact), but the model's _view_ of it did not:
@@ -472,10 +487,8 @@ small.
 
 **Tier 1 — bugs, in this order:**
 
-1. Context-window/auto-compaction mismatch on a 1M model — slice B: the startup
-   ordering invariant (no fresh session, probes or hooks before the auto-resume
-   decision); slice C: re-derive a restored session's window before falling back
-   to the saved one.
+1. Context-window/auto-compaction mismatch on a 1M model — re-derive a restored
+   session's window before falling back to the saved one.
 2. [Plan 25](plan/25-session-ids-and-todo-tools.md): the todo list is lost when
    the model replaces it after a compaction — the `todo_list` / `todo_create` /
    `todo_update` rework with one session id space (approved 2026-12-20) plus
