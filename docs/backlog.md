@@ -440,6 +440,23 @@ Conventions:
   findings land as backlog entries ranked into the priority order, each refactor
   its own small slice. Run it before starting plan 24 and the typed input queue,
   since both depend on these seams.
+- **The agent seam is transport-agnostic (owner, 2026-12-20).** Everything a
+  frontend does with an agent — commands in (prompts, slash commands, cancel,
+  model switch, approvals/`ask` answers) and events out (the `AgentEvent`
+  stream, state and usage) — goes through one agent interface carried by a
+  transport. A local session uses an in-memory transport; the hub uses the hub
+  protocol (TCP over the network with Noise IK + Ed25519 auth). The TUI and the
+  hub PWA are then two clients of the same interface: nothing in the agent knows
+  which one is attached, and nothing in either client reimplements agent logic.
+  Builds on the messaging seam's `Transport` / `InProcess` / `NetworkTransport`
+  (`seam.rs`, plans 01/03) rather than a second mechanism. Today the TUI drives
+  the agent directly (`Arc<Mutex<Agent>>`, `TurnMsg`, `CommandHost`) and the hub
+  reaches it only through the TUI (`App::forward_agent_event_to_hub`, hub
+  commands routed through TUI slash handling), which is why hub parity keeps
+  needing per-event forwarding work. Goes with the typed input queue (both
+  decide what a command is and how it queues), the transcript core and
+  hub-as-network-stack rules in [plan 24](plan/24-transcript-core.md), and the
+  seam review, which should size it into slices.
 
 ## Priority order — decided 2026-12-20
 
@@ -493,27 +510,30 @@ code is reviewed, the full gate is waiting to run, then commit and push.
    to land immediately after the tier-1 release.
 2. Review every seam against today's architecture, and rank the stale ones found
    into this tier as their own small slices.
-3. Slash commands that interact with the model or transcript go through one
+3. The agent seam is transport-agnostic: one agent interface over an in-memory
+   transport locally and the hub protocol remotely (sized by the seam review;
+   goes with the typed input queue).
+4. Slash commands that interact with the model or transcript go through one
    typed input queue with regular messages (entry: "Slash commands that interact
    with the model or transcript bypass the message queue…").
-4. Shared transcript core across TUI, hub PWA and future hub renderers —
+5. Shared transcript core across TUI, hub PWA and future hub renderers —
    [plan 24](plan/24-transcript-core.md), including the hub writing durable
    transcripts in the TUI's session format. This is what fixes the missing hub
    backfill on connect, offline cold selection and the dropped event kinds in
    TUI hub forwarding.
-5. Group thinking and tool calls into transcript sections — built on the plan 24
+6. Group thinking and tool calls into transcript sections — built on the plan 24
    core, not as separate TUI/PWA logic.
-6. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
+7. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
    child views, durable child history), aligned with the plan 24 core and
    storage slices.
-7. Terminal migration to `ttyr 0.3`
+8. Terminal migration to `ttyr 0.3`
    ([details](#terminal-migration-to-ttyr--requested-2026-12-11)); it also fixes
    the Windows cursor flicker.
-8. Prompt edits, could go any time: a small-slices / small-commits rule; commit
+9. Prompt edits, could go any time: a small-slices / small-commits rule; commit
    and push docs-only backlog/plan edits on their own while slice code is
    uncommitted; explain the user-message timestamp prefix.
-9. Sub-agent visibility for the parent: current tool, elapsed time and last
-   output in `running_tasks_hint` and the steer reply.
+10. Sub-agent visibility for the parent: current tool, elapsed time and last
+    output in `running_tasks_hint` and the steer reply.
 
 Larger refactors that stay below these until one of them is chosen: parse shell
 commands instead of regex-matching them, and one permission evaluator in place
