@@ -272,15 +272,38 @@ Conventions:
   the model only has whatever the summary happened to carry. The turn-end
   nudge's "do not replace, collapse, or drop items" text never fires here: it
   only lists items still in the list, and replaced items are gone. Owner
-  direction (2026-12-20): before a replacing call the model must read the
-  current list so nothing is lost. To do: give `todo` a read form (or have every
-  `todo` result echo the full current list with ids), state in its description
-  that the current list is read before it is replaced, re-inject the current
-  todos and goals into the compaction continuation message, and refuse or flag a
-  `todo` call that drops a `pending`/`in_progress` item instead of marking it
-  `completed`/`cancelled`. Regression test: compact with open todos, then check
-  the continuation message carries them and that a replacing call that drops one
-  is refused.
+  decision (2026-12-20): make a wipe impossible by the tools' shape. Replace
+  `todo` (pre-1.0, no compatibility with the replace form) with three tools:
+  - `todo_list` — no arguments; returns the current list (`#id`, status,
+    content, `waits_on`). Read-only.
+  - `todo_create` — `items: [{content, status?, waits_on?}]`, always a list (one
+    todo is a one-item list); appends, returns the new ids and the full current
+    list; cannot touch existing items.
+  - `todo_update` — exactly one todo:
+    `{id, status?, content?, evidence?, waits_on?}`; changes only that item;
+    refuses an unknown id, a `completed` without `evidence`, a second
+    `in_progress` item and a waiting loop between todos; returns the full
+    current list.
+
+  There is no delete and no replace: an item leaves by being marked `cancelled`
+  or `completed`. **One id space per session:** todos, sub-agents, background
+  shells, detached tool calls and cron deliveries all draw ids from one
+  session-scoped counter, so `waits_on` takes any id and `waits_on_todo` goes.
+  Today `BackgroundTask::next_id` (`BG_SEQ`, `crates/hrdr-tools/src/lib.rs`)
+  already shares one counter across the background kinds, but it is
+  process-global and restarts at 1 on every launch, while todo ids are minted
+  per list by `assign_ids` (`todo.rs`) and persisted. The counter has to be
+  persisted in session state and seeded above every persisted id on resume
+  (check while there whether resume already lets a new background id collide
+  with a persisted `PersistedSubagentRun` `spawn_bg_id`). Also: the compaction
+  continuation message carries the current todos and goals (a model cannot ask
+  for a list it does not know exists); the turn-end nudge text in `turn_loop.rs`
+  ("send the full list back") is rewritten around `todo_update`; `TodoUpdated`
+  events and the TUI/hub todo views keep receiving the whole list. Regression
+  tests: a `todo_update` leaves every other item as it was; a resumed session
+  mints ids above every persisted one; compacting with open todos carries them
+  into the continuation message.
+
 - **The turn-end goal nudge ignores running background shell tasks
   (2026-12-20).** In the same session the full gate ran as background task #36
   under `gatr job`, queued for hours behind another session's perf lock. The
@@ -322,8 +345,9 @@ code is reviewed, the full gate is waiting to run, then commit and push.
    install with `paru` (`hrdr-bin`, already the only install) without restarting
    the running session or hub (the owner restarts it).
 3. The todo list is lost when the model replaces it after a compaction — the
-   `todo` tool rework (the tool list is waiting on owner approval) plus carrying
-   todos and goals into the compaction continuation message.
+   `todo_list` / `todo_create` / `todo_update` rework with one session id space
+   (approved 2026-12-20) plus carrying todos and goals into the compaction
+   continuation message.
 4. The turn-end goal nudge ignores running background shell tasks.
 5. Hub live defects
    ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
