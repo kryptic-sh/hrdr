@@ -381,9 +381,8 @@ small.
    tool calls do not render in the hub PWA; duplicate historical events after a
    hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
    missing backfill on connect is fixed by the durable store in tier 2.)
-2. Smaller defects: a multi-line ANSI string sequence leaks its continuation
-   lines; models keep sending `timeout_secs` below the default (reject unknown
-   argument keys).
+2. Smaller defects: models keep sending `timeout_secs` below the default (reject
+   unknown argument keys).
 
 **Between tiers 1 and 2 — finish `/usage`** (owner, 2026-12-21):
 [plan 29](plan/29-usage-subscriptions.md) — subscription usage windows for every
@@ -889,12 +888,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     panicking turn nothing sets `terminal_lost`, so the TUI would keep drawing.
     Nothing in `run` can panic today, so this is a completeness note rather than
     a live bug.
-
-- **A multi-line ANSI string sequence leaks its continuation lines.**
-  `hrdr_tools::ansi::clean` runs per line, so a DCS/OSC payload that spans lines
-  drops only the introducer's line and the rest prints as text. Rare in shell
-  output; fixing it needs the cleaner to run over a chunk before lines are
-  split, or to carry an "inside a string sequence" state between lines.
 
 - **Tracked elsewhere, not here:** the Codex catalog compatibility pin
   (`CODEX_CATALOG_COMPAT_VERSION`) is GitHub issue #2, still open there.

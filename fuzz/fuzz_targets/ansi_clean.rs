@@ -23,4 +23,16 @@ fuzz_target!(|data: &[u8]| {
         assert!(matches!(cleaned, Cow::Borrowed(_)));
         assert_eq!(cleaned.as_ref(), s);
     }
+
+    // The same input read line by line, as the `shell` tool reads it: no line
+    // the cleaner keeps, and no note it closes with, still needs cleaning.
+    let mut lines = hrdr_tools::fuzz::AnsiLineCleaner::default();
+    for line in s.split('\n') {
+        if let Some(kept) = lines.clean_line(line) {
+            assert!(!hrdr_tools::fuzz::ansi_needs_clean(&kept));
+        }
+    }
+    if let Some(note) = lines.close() {
+        assert!(!hrdr_tools::fuzz::ansi_needs_clean(&note));
+    }
 });

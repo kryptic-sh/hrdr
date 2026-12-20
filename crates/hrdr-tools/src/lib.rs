@@ -81,7 +81,9 @@ pub use web::{WebFetchTool, WebSearchTool};
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzz {
-    pub use crate::ansi::{clean as ansi_clean, needs_clean as ansi_needs_clean};
+    pub use crate::ansi::{
+        LineCleaner as AnsiLineCleaner, clean as ansi_clean, needs_clean as ansi_needs_clean,
+    };
 
     pub const MAX_MEMORY_SLUG_LEN: usize = crate::memory::FUZZ_MAX_SLUG_LEN;
 

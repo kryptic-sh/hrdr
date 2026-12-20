@@ -200,6 +200,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now runs in its own process group on Unix and a Job Object on Windows, and the
   whole group is killed; a run that finishes still leaves a child it detached on
   purpose running. (`crates/hrdr-tui`, `crates/hrdr-tools`)
+- **An escape string spanning lines no longer leaks into `shell` output.** The
+  `shell` tool cleaned escape sequences one line at a time, so an OSC, DCS, SOS,
+  PM or APC whose payload ran over several lines lost only its first line, and
+  every line after it, terminator included, reached the model as text. The
+  cleaner now carries an open string sequence from one line to the next (one per
+  stream, so stdout and stderr cannot swallow each other's lines), drops the
+  lines that hold only its payload, and keeps the text after its terminator. A
+  string that is never terminated is given up on at the end of the stream, at a
+  line cut short by the per-line cap (a long OSC 8 link or inline image loses
+  its terminator there), or once its payload passes `STRING_SEQUENCE_MAX_BYTES`
+  (`hrdr_tools::ansi`); the lines it hid are then replaced by one line saying
+  how many were dropped. `keep_ansi` output is unchanged.
 
 - **A sub-agent's file changes stay in its own pane.** While the main agent's
   turn ran, the file watcher put every change on disk down to the main agent,

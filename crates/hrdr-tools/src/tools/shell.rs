@@ -1278,13 +1278,20 @@ pub(crate) async fn run_streamed_command(
     let mut err_buf = Vec::<u8>::new();
     let mut out_over = false;
     let mut err_over = false;
+    // One per stream: a string sequence one stream leaves open must not swallow
+    // the other's lines.
+    let mut out_cleaner = crate::ansi::LineCleaner::default();
+    let mut err_cleaner = crate::ansi::LineCleaner::default();
 
     // Ingest the line read into `$buf`: it is already capped at BASH_LINE_CAP;
     // strip any trailing newline / carriage-return. Stdout's bytes are counted
     // after cleaning: the caps, the spool note and the grep-tail check are all
     // about what the model sees.
     macro_rules! take_line {
-        ($buf:ident, $stdout:expr) => {{
+        ($buf:ident, $cleaner:ident, $stdout:expr) => {{
+            // `read_line_capped` hands back an over-long line cut at the cap
+            // and without its newline.
+            let cut_short = $buf.len() >= BASH_LINE_CAP && $buf.last() != Some(&b'\n');
             if $buf.last() == Some(&b'\n') {
                 $buf.pop();
             }
@@ -1292,16 +1299,46 @@ pub(crate) async fn run_streamed_command(
                 $buf.pop();
             }
             let capped_len = $buf.len().min(BASH_LINE_CAP);
-            let mut line = String::from_utf8_lossy(&$buf[..capped_len]).into_owned();
-            if !keep_ansi && crate::ansi::needs_clean(&line) {
-                line = crate::ansi::clean(&line).into_owned();
+            let raw = String::from_utf8_lossy(&$buf[..capped_len]);
+            // `None`: the line was payload of an escape string spanning lines.
+            let line = if keep_ansi {
+                Some(raw.into_owned())
+            } else {
+                $cleaner.clean_line(&raw).map(std::borrow::Cow::into_owned)
+            };
+            if let Some(mut line) = line {
+                line.push('\n');
+                if $stdout {
+                    stdout_bytes += line.len();
+                }
+                ingest_line!(line);
             }
-            line.push('\n');
-            if $stdout {
-                stdout_bytes += line.len();
+            // A cut line may have lost the terminator of an escape string it
+            // opened (a long OSC 8 link, an inline image): carrying the string
+            // on would hide the real lines after it. The note for lines an
+            // abandoned string hid is hrdr's text, so `stdout_bytes` skips it.
+            let note = if cut_short {
+                $cleaner.close()
+            } else {
+                $cleaner.take_note()
+            };
+            if let Some(note) = note {
+                ingest_line!(note + "\n");
             }
-            ingest_line!(line);
             $buf.clear();
+        }};
+    }
+
+    // At the end of both streams, report what an escape string never
+    // terminated took with it.
+    macro_rules! close_cleaners {
+        () => {{
+            for note in [out_cleaner.close(), err_cleaner.close()]
+                .into_iter()
+                .flatten()
+            {
+                ingest_line!(note + "\n");
+            }
         }};
     }
 
@@ -1317,7 +1354,7 @@ pub(crate) async fn run_streamed_command(
                         match n? {
                             0 => out_done = true,
                             _ => {
-                                take_line!(out_buf, true);
+                                take_line!(out_buf, out_cleaner, true);
                                 out_over = false;
                             }
                         }
@@ -1326,7 +1363,7 @@ pub(crate) async fn run_streamed_command(
                         match n? {
                             0 => err_done = true,
                             _ => {
-                                take_line!(err_buf, false);
+                                take_line!(err_buf, err_cleaner, false);
                                 err_over = false;
                             }
                         }
@@ -1339,6 +1376,7 @@ pub(crate) async fn run_streamed_command(
 
     let collect = async {
         read_to_eof!();
+        close_cleaners!();
         let status = child.wait().await.context("waiting on command")?;
         anyhow::Ok(status)
     };
@@ -1370,13 +1408,14 @@ pub(crate) async fn run_streamed_command(
                 }
                 Err(_) => {
                     if !out_buf.is_empty() {
-                        take_line!(out_buf, true);
+                        take_line!(out_buf, out_cleaner, true);
                     }
                     if !err_buf.is_empty() {
-                        take_line!(err_buf, false);
+                        take_line!(err_buf, err_cleaner, false);
                     }
                 }
             }
+            close_cleaners!();
             let mut msg = format!(
                 "[command timed out after {}s; process killed — raise timeout_secs or \
                  run a narrower command]",
@@ -2223,6 +2262,97 @@ mod tests {
         assert!(
             raw.contains("\x1b[31m"),
             "the escape hatch hands back what the program actually wrote: {raw:?}"
+        );
+    }
+
+    /// **End to end.** An OSC whose payload spans lines is dropped whole: the
+    /// cleaner carries "inside a string sequence" from one line to the next, so
+    /// the continuation line no longer prints as text, and what follows the
+    /// terminator still does.
+    #[tokio::test]
+    async fn a_string_sequence_spanning_lines_is_dropped_whole() {
+        let Some(shell) = test_env::shell() else {
+            return;
+        };
+        let ctx = ToolContext::new(std::path::PathBuf::from("."));
+        let cmd = match shell {
+            Shell::Bash | Shell::Posix => {
+                r#"printf 'before\033]0;first\nsecret payload\nlast\033\\after\n'"#
+            }
+            Shell::PowerShell => {
+                r#"Write-Output "before$([char]27)]0;first"; Write-Output "secret payload"; Write-Output "last$([char]27)\after""#
+            }
+        };
+
+        let out = ShellTool::new(shell)
+            .execute(json!({"command": cmd}), &ctx)
+            .await
+            .expect("the command runs");
+        assert!(
+            out.contains("before") && out.contains("after"),
+            "the text around the sequence survives: {out:?}"
+        );
+        assert!(
+            !out.contains("secret payload") && !out.contains("last") && !out.contains("first"),
+            "no line of the payload leaks: {out:?}"
+        );
+    }
+
+    /// **End to end.** A one-line OSC longer than `BASH_LINE_CAP` loses its
+    /// terminator to the line cap; the open sequence must end with that line,
+    /// not swallow the real output after it.
+    #[tokio::test]
+    async fn an_escape_string_cut_by_the_line_cap_does_not_hide_the_next_line() {
+        let Some(shell) = test_env::shell() else {
+            return;
+        };
+        let ctx = ToolContext::new(std::path::PathBuf::from("."));
+        let payload = BASH_LINE_CAP + 1_000;
+        let cmd = match shell {
+            Shell::Bash | Shell::Posix => {
+                format!(r#"printf '\033]52;c;%0{payload}d\007\nafter\n' 0"#)
+            }
+            Shell::PowerShell => format!(
+                r#"Write-Output ("$([char]27)]52;c;" + ('0' * {payload}) + "$([char]7)"); Write-Output "after""#
+            ),
+        };
+
+        let out = ShellTool::new(shell)
+            .execute(json!({"command": cmd}), &ctx)
+            .await
+            .expect("the command runs");
+        assert!(out.contains("after"), "the next line survives: {out:?}");
+        assert!(!out.contains("0000"), "the payload does not leak: {out:?}");
+        assert!(
+            !out.contains("dropped"),
+            "nothing but the sequence's own line was hidden: {out:?}"
+        );
+    }
+
+    /// **End to end.** A string the program never terminates hides the lines
+    /// after it only until the stream ends, and the output says how many.
+    #[tokio::test]
+    async fn an_unterminated_escape_string_reports_the_lines_it_hid() {
+        let Some(shell) = test_env::shell() else {
+            return;
+        };
+        let ctx = ToolContext::new(std::path::PathBuf::from("."));
+        let cmd = match shell {
+            Shell::Bash | Shell::Posix => r#"printf 'shown\033Pq\nlost one\nlost two\n'"#,
+            Shell::PowerShell => {
+                r#"Write-Output "shown$([char]27)Pq"; Write-Output "lost one"; Write-Output "lost two""#
+            }
+        };
+
+        let out = ShellTool::new(shell)
+            .execute(json!({"command": cmd}), &ctx)
+            .await
+            .expect("the command runs");
+        assert!(out.contains("shown"), "{out:?}");
+        assert!(!out.contains("lost"), "{out:?}");
+        assert!(
+            out.contains(&crate::ansi::dropped_note(2)),
+            "the loss is on the record: {out:?}"
         );
     }
 
