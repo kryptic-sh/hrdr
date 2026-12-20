@@ -35,6 +35,22 @@ pub use model::*;
 pub use prompt_commands::*;
 pub use types::*;
 
+/// Run an async test with private `XDG_DATA_HOME` and `XDG_CONFIG_HOME` for its
+/// whole body: `persist_setting` resolves `config_file_path()`, and
+/// `record_last_model` its store, through the process-wide env, so the swap must
+/// span every await. The runtime is created inside the guard because an async
+/// test cannot block on one.
+#[cfg(test)]
+fn with_isolated_config<R>(future: impl std::future::Future<Output = R>) -> R {
+    hrdr_test_support::with_test_env(|_| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime starts")
+            .block_on(future)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

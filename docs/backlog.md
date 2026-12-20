@@ -809,6 +809,12 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `json_rpc_error_responses_are_forwarded_not_discarded` reported "the python3
   language server is not available"; all four passed alone and in the next full
   run. Needs attribution or a recurrence with a log.
+- **`transcript_log::tests::tail_first_read_plus_prefix_matches_full_transcript_across_chunk_boundaries`
+  failed once.** 1 of 15 runs of the hrdr-agent lib suite at `--test-threads=32`
+  (2026-12-21), on its `assert_eq!` (`left == right`); 0 of 10 at the default
+  thread count. The comparison values were not kept. Waits on a reproduction:
+  loop that test (alone and beside the full lib suite) at high thread counts
+  with the panic output logged, then find what it shares with its siblings.
 - **`a_real_tool_round_keeps_the_scrolled_up_viewport` failed once** with
   `Elapsed(())` and leaked tempdirs into `/tmp`; never attributed.
 - **Default-nextest shell/watch timeouts** seen during the session-write label
@@ -1389,12 +1395,23 @@ What the redesign taught is in
   `detach_transcript` and captured in `ParkSpec`, with ends from an older epoch
   dropped. Described in `docs/sessions.md`.
 
-- **The leak guard intermittently finds a `.tmp*` dir holding only `data/`
-  (2026-12-21).** One of two `no_test_in_the_workspace_writes_real_user_state`
-  runs on the same tree failed on such a dir in the child's private temp dir,
-  with the child suite green. Likely a dropped `TempDir` whose `data/` a
-  background writer re-created. Fix: route that test's dir through
-  `defer_tempdir`, or stop the writer before the drop.
+- **`a_test_that_asks_for_nothing_still_cannot_write_the_real_last_model_store`
+  can flake on a sibling's env swap.** It takes no lock by design and resolves
+  `last_model.json` twice (inside `record_last_model`, then `last_model_path`)
+  through the process-wide `XDG_DATA_HOME`, which a `with_test_env` test in the
+  same binary may swap between the two, so the `path.exists()` check reads a
+  different root than the write went to. Measurement in `docs/testing.md`
+  (Unlocked siblings and `with_test_env`). The decision: keep it fixture-free
+  and accept the rare flake, or have it hold the env lock (a public guard over
+  `with_test_env`'s lock in `hrdr-test-support`), which weakens its "asks for
+  nothing" claim.
+
+- **Empty `hrdr-scratch-<pid>-*` dirs are left in the temp dir.** One appeared
+  in TMPDIR after runs of the hrdr-app lib tests (seen 2026-12-21 in private
+  TMPDIRs of the `with_test_env` subset, empty). The leak guard counts only
+  non-empty `.tmp*` dirs, so it misses them. Not attributed yet: waits on
+  finding which test creates `hrdr-scratch-*` and whether its owner removes it,
+  then on deciding whether the guard should also count `hrdr-scratch-*`.
 - **Overlapping agents' calls: a watched change goes to the call that started
   last.** `FileWatchTracker::attribution_for` cannot observe which running call
   wrote a file, so it credits the change to the latest-started candidate (a call
@@ -1591,7 +1608,10 @@ covered is in [audits.md](audits.md).
   nextest pass. An empty `info_log` means `persist_setting` succeeded, so
   something rewrote `config.toml` mid-test. The test now reports the file's
   contents (or a `NotFound`) when the save unexpectedly succeeds. Next time, run
-  the workspace suite with `--no-fail-fast` into a log file. What was ruled out:
+  the workspace suite with `--no-fail-fast` into a log file, and list the
+  hrdr-app lib tests that write config without taking `with_test_env`'s lock:
+  such a test resolves `config.toml` through whichever `XDG_CONFIG_HOME` is
+  swapped in, so it could rewrite this test's file mid-test. What was ruled out:
   [testing.md](testing.md#config-mutation-flake).
 - **`compaction_tail_start` charges the always-kept newest turn against the
   preserve budget** (`hrdr-agent/src/compaction.rs`). `tokens` accumulates

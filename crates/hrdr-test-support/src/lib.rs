@@ -288,12 +288,13 @@ pub fn ipc_tempdir() -> tempfile::TempDir {
 /// Keep a test's private temp dir alive until the test binary exits.
 ///
 /// The one place a `TempDir` legitimately outlives the test that created it: a
-/// private XDG root that parallel sibling tests resolve paths into (the e2e
-/// harness's `DataHomeGuard`), and the wire-log test's latched log file, both
-/// need the directory to survive until the last sibling thread is done. Handing
-/// the `TempDir` here defers its drop to the exit dtor below instead of leaving
-/// the directory on disk forever — the correctness window is the process, which
-/// is exactly how long the registry holds it.
+/// private XDG root that parallel sibling tests resolve paths into
+/// ([`with_test_env`]'s, and the e2e harness's `DataHomeGuard`), and the
+/// wire-log test's latched log file, all need the directory to survive until
+/// the last sibling thread is done. Handing the `TempDir` here defers its drop
+/// to the exit dtor below instead of leaving the directory on disk forever —
+/// the correctness window is the process, which is exactly how long the
+/// registry holds it.
 pub fn defer_tempdir(tmp: tempfile::TempDir) {
     DEFERRED_TEMP_DIRS
         .get_or_init(|| std::sync::Mutex::new(Vec::new()))
@@ -307,8 +308,21 @@ pub fn defer_tempdir(tmp: tempfile::TempDir) {
 static DEFERRED_TEMP_DIRS: std::sync::OnceLock<std::sync::Mutex<Vec<tempfile::TempDir>>> =
     std::sync::OnceLock::new();
 
+/// Hands a private root to [`defer_tempdir`] when dropped, including while
+/// unwinding from a panicking test.
+struct DeferOnDrop(Option<tempfile::TempDir>);
+
+impl Drop for DeferOnDrop {
+    fn drop(&mut self) {
+        if let Some(tmp) = self.0.take() {
+            defer_tempdir(tmp);
+        }
+    }
+}
+
 /// Restores an environment variable when dropped, including while unwinding from a
-/// panicking test, so the process never keeps a path into a deleted tempdir.
+/// panicking test, so later tests resolve through the ctor's sandbox roots again
+/// rather than a private root that belonged to a finished test.
 struct RestoreEnv {
     name: &'static str,
     previous: Option<std::ffi::OsString>,
@@ -328,22 +342,30 @@ impl Drop for RestoreEnv {
 }
 
 /// Run `f` with private `XDG_DATA_HOME` (`<tmp>/data`) and `XDG_CONFIG_HOME`
-/// (`<tmp>/config`) — separate roots under a `tempfile` tempdir, matching the
-/// ctor's layout — restored afterwards, including when `f` panics. ONE lock for
-/// the whole process: the vars are process-global, so two test modules each
-/// holding their own lock would swap them under each other, which is exactly how
-/// hrdr-app's completion and sessions tests raced and flaked (a sessions test's
-/// root appeared where the completion test's sessions should have been).
-/// `XDG_CONFIG_HOME` isolates the config dir too because `auth_file_path()`
-/// resolves through it: without it, tests in one binary share `auth.json` and
-/// leak malformed or seeded credentials into each other. `std::env::set_var` is
-/// `unsafe` in edition 2024; the lock is held for the whole call so no other
-/// env-swapping helper can race it.
+/// (`<tmp>/config`) — separate roots under a `tempfile` tempdir inside the
+/// sandbox, matching the ctor's layout — restored afterwards, including when
+/// `f` panics. ONE lock for the whole process: the vars are process-global, so
+/// two test modules each holding their own lock would swap them under each
+/// other, which is exactly how hrdr-app's completion and sessions tests raced
+/// and flaked (a sessions test's root appeared where the completion test's
+/// sessions should have been). `XDG_CONFIG_HOME` isolates the config dir too
+/// because `auth_file_path()` resolves through it: without it, tests in one
+/// binary share `auth.json` and leak malformed or seeded credentials into each
+/// other. `std::env::set_var` is `unsafe` in edition 2024; the lock is held for
+/// the whole call so no other env-swapping helper can race it.
 ///
 /// Restored to what it was, never removed: the ctor's sandbox root is what every
 /// later test in the binary relies on, and with the variable unset the data dir
 /// falls back to `$HOME/.local/share` — which on Windows is the developer's real
 /// profile, because `dirs` ignores the sandboxed `HOME` there.
+///
+/// The private root is not deleted when `f` returns: it goes to
+/// [`defer_tempdir`]. The lock only binds tests that take it, and a sibling that
+/// does not (one that records the last-used model, say) resolves its path
+/// through whatever the variables hold at that instant — this root, while `f`
+/// runs. Deleting the root then let that sibling's write re-create
+/// `<tmp>/data/hrdr/…` after the drop, or land mid-`remove_dir_all` and stop it,
+/// and the leak guard found the orphaned `data/` left in the temp dir.
 pub fn with_test_env<R>(f: impl FnOnce(&tempfile::TempDir) -> R) -> R {
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _lock = ENV_LOCK
@@ -352,8 +374,13 @@ pub fn with_test_env<R>(f: impl FnOnce(&tempfile::TempDir) -> R) -> R {
     let data_before = std::env::var_os("XDG_DATA_HOME");
     let config_before = std::env::var_os("XDG_CONFIG_HOME");
     // Declared before the restore guards so the variables are restored before the
-    // tempdir is deleted.
-    let tmp = tempfile::tempdir().unwrap();
+    // root is handed to `defer_tempdir`. From the sandbox, as `defer_tempdir`
+    // asks, so a run whose exit dtors never ran leaves it for the next sweep.
+    let root = DeferOnDrop(Some(tempdir()));
+    let tmp = root
+        .0
+        .as_ref()
+        .expect("the root is held until the call ends");
     let data_dir = tmp.path().join("data");
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&data_dir).expect("a private data root is creatable");
@@ -372,7 +399,7 @@ pub fn with_test_env<R>(f: impl FnOnce(&tempfile::TempDir) -> R) -> R {
         std::env::set_var("XDG_DATA_HOME", &data_dir);
         std::env::set_var("XDG_CONFIG_HOME", &config_dir);
     }
-    f(&tmp)
+    f(tmp)
 }
 
 /// Drop the deferred temp dirs at process exit: `TempDir::drop` removes the
@@ -630,8 +657,8 @@ mod tests {
             Some(sandboxed_config.as_os_str())
         );
 
-        // A panicking closure must not leave either variable pointing into the
-        // deleted private tempdir for every later test in the binary.
+        // A panicking closure must not leave either variable pointing into a
+        // finished test's private root for every later test in the binary.
         let panicked = std::panic::catch_unwind(|| {
             super::with_test_env(|tmp| {
                 let data = tmp.path().join("data");
@@ -655,6 +682,22 @@ mod tests {
         assert_eq!(
             std::env::var_os("XDG_CONFIG_HOME").as_deref(),
             Some(sandboxed_config.as_os_str())
+        );
+    }
+
+    /// The private root outlives the call, inside the sandbox: a sibling test
+    /// that resolved a path through the swapped variables while `f` ran may
+    /// still write there afterwards, and a deleted root would be re-created in
+    /// the temp dir by that write and never removed.
+    #[test]
+    fn with_test_env_keeps_its_root_until_the_binary_exits() {
+        let root = super::with_test_env(|tmp| tmp.path().to_path_buf());
+        assert!(root.is_dir(), "{} was deleted on return", root.display());
+        assert!(
+            root.starts_with(super::sandbox_root()),
+            "{} is outside the sandbox {}",
+            root.display(),
+            super::sandbox_root().display()
         );
     }
 

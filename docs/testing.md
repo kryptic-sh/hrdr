@@ -93,6 +93,33 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
 
 Unattributed flakes are open work: see the backlog (Older open items).
 
+## Unlocked siblings and `with_test_env`
+
+`with_test_env` swaps the process-wide `XDG_DATA_HOME` and `XDG_CONFIG_HOME`
+under a lock, but the lock binds only the tests that take it. A test that does
+not, and writes user state (both `last_model.json` writers did:
+`acp_model_choice_resolves_and_switches_without_api_key` in hrdr-app, and
+`a_test_that_asks_for_nothing_still_cannot_write_the_real_last_model_store` in
+hrdr-agent), resolves its path into whichever root is swapped in at that
+instant. That is why `with_test_env` defers its root to the binary's exit
+instead of deleting it on return: a write landing after the delete re-created
+`.tmpXXXXXX/data/hrdr/last_model.json` in the temp dir, which the leak guard
+reported as a `.tmp*` dir holding only `data/` (2 of about 5 guard runs on
+2026-12-21). The race is microseconds wide and did not reproduce unaided in 7
+full guard runs (with a read-only probe in `with_test_env`) or 250 unamplified
+crate-level runs.
+
+Measured 2026-12-21 with a 100 ms sleep injected into `record_last_model`
+between resolving the path and writing it:
+
+- The hrdr-app `with_test_env` tests plus the ACP test leaked in 30 of 30 runs
+  (52 leftover dirs); the same tests without the ACP test, 0 of 30. With the
+  root deferred and the ACP test under `with_isolated_config`: 0 of 30.
+- The hrdr-agent last-model test beside `session::tests` left 3 dirs in 20 runs
+  and failed `assert_sandboxed`. With the root deferred: no leftovers, but the
+  test's `path.exists()` check failed in 17 of 20 runs, because it resolves the
+  store twice and a swap can fall between the two (open in the backlog).
+
 ## CI know-how
 
 - **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-02 and
@@ -229,27 +256,30 @@ included); `browser_login_completion_line` writes config directly but its only
 test passes `token_saved: false`; `/doctor` and `helpers.rs`'s reload test only
 read the path; no `spawn_blocking` work writes config; leftover async tasks are
 dropped unpolled with each current-thread `#[tokio::test]` runtime; nothing in
-`hrdr-app` sets env vars, and `with_test_env` moves only `XDG_DATA_HOME`.
-`hrdr-agent` writes `config.toml` only through
-`persist_setting`/`remove_setting`, so agent construction (`TestHost::new`) is
-out too. Also ruled out by reading, 2026-10-16: another test binary (the
-test-support ctor's sandbox root is per pid, and `cargo test` runs binaries one
-at a time); the config root moving mid-test (`hjkl_xdg::config_dir` reads
-`XDG_CONFIG_HOME`, which only the ctor sets — `with_test_env` moves
-`XDG_DATA_HOME`, and no runtime code sets either); `persist_setting` resolving a
-different path (it calls `config_file_path` like the test); the login hosts
+`hrdr-app` sets env vars outside `with_test_env`, which moves both
+`XDG_DATA_HOME` and `XDG_CONFIG_HOME`. `hrdr-agent` writes `config.toml` only
+through `persist_setting`/`remove_setting`, so agent construction
+(`TestHost::new`) is out too. Also ruled out by reading, 2026-10-16: another
+test binary (the test-support ctor's sandbox root is per pid, and `cargo test`
+runs binaries one at a time); `persist_setting` resolving a different path (it
+calls `config_file_path` like the test); the login hosts
 (`RouteTestHost::persist_setting` is a no-op, and the direct write in
-`browser_login_completion_line` needs `token_saved: true`). Still unexplained.
-The test now reports the file's contents when the save unexpectedly succeeds, so
-the next failure shows what rewrote it — or, as a `NotFound` read error, that
-the file was deleted, which `read_config_doc` would also let succeed (a missing
-file reads as an empty document). Not reproduced 2026-10-19: 25 back-to-back
-parallel runs of `cargo test -p hrdr-app --lib` on Windows all passed (179 tests
-each), so it likely needs the load of the full workspace suite, like the other
-flakes recorded here. That same day one `cargo test --workspace` run failed 4 of
-the hrdr-app lib tests (175 passed; the binary took 59s against ~5s alone), but
-the output was filtered away before the names were read, so whether this test
-was among them is unknown; the next four workspace runs, logged in full, were
-all green. Next time, run with `--no-fail-fast` into a log file. Four more full
-`--no-fail-fast` workspace runs on 2026-10-20, logged, passed every hrdr-app
-test (one failed only a `watch` test, since fixed).
+`browser_login_completion_line` needs `token_saved: true`). The config root
+moving mid-test is NOT ruled out: `hjkl_xdg::config_dir` reads
+`XDG_CONFIG_HOME`, which `with_test_env` swaps, so a test that writes config
+without taking its lock resolves into whichever root is swapped in — see
+[Unlocked siblings and `with_test_env`](#unlocked-siblings-and-with_test_env).
+Still unexplained. The test now reports the file's contents when the save
+unexpectedly succeeds, so the next failure shows what rewrote it — or, as a
+`NotFound` read error, that the file was deleted, which `read_config_doc` would
+also let succeed (a missing file reads as an empty document). Not reproduced
+2026-10-19: 25 back-to-back parallel runs of `cargo test -p hrdr-app --lib` on
+Windows all passed (179 tests each), so it likely needs the load of the full
+workspace suite, like the other flakes recorded here. That same day one
+`cargo test --workspace` run failed 4 of the hrdr-app lib tests (175 passed; the
+binary took 59s against ~5s alone), but the output was filtered away before the
+names were read, so whether this test was among them is unknown; the next four
+workspace runs, logged in full, were all green. Next time, run with
+`--no-fail-fast` into a log file. Four more full `--no-fail-fast` workspace runs
+on 2026-10-20, logged, passed every hrdr-app test (one failed only a `watch`
+test, since fixed).

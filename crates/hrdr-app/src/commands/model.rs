@@ -452,6 +452,7 @@ pub async fn endpoint_health_warning(agent: Arc<Mutex<Agent>>) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::with_isolated_config;
 
     /// Serializes the two tests in this binary that are sensitive to the built-in
     /// `openai` OAuth store: the merged `openai` provider becomes ChatGptOAuth when a
@@ -625,8 +626,12 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn acp_model_choice_resolves_and_switches_without_api_key() {
+    /// Runs under a private data root: `apply_choice` remembers each pick in
+    /// `last_model.json`, which the switch task resolves through the
+    /// process-wide `XDG_DATA_HOME` — unisolated, whichever root a sibling test
+    /// has swapped in at that moment.
+    #[test]
+    fn acp_model_choice_resolves_and_switches_without_api_key() {
         struct AcpTestHost {
             cfg: hrdr_agent::AgentConfig,
             agent: Arc<Mutex<hrdr_agent::Agent>>,
@@ -701,69 +706,71 @@ mod tests {
             }
         }
 
-        let mut cfg = hrdr_agent::AgentConfig::default();
-        cfg.providers.insert(
-            "my_acp".to_string(),
-            hrdr_agent::ProviderConfig {
-                kind: hrdr_agent::ProviderProtocol::Acp,
-                command: Some("fake-acp".to_string()),
-                args: vec!["--acp".to_string()],
-                ..Default::default()
-            },
-        );
-        let agent = Arc::new(Mutex::new(hrdr_agent::Agent::new(cfg.clone()).unwrap()));
-        let mut host = AcpTestHost {
-            cfg,
-            agent: Arc::clone(&agent),
-            model: "local://default".parse().unwrap(),
-            spawned: std::sync::Mutex::new(Vec::new()),
-        };
+        with_isolated_config(async {
+            let mut cfg = hrdr_agent::AgentConfig::default();
+            cfg.providers.insert(
+                "my_acp".to_string(),
+                hrdr_agent::ProviderConfig {
+                    kind: hrdr_agent::ProviderProtocol::Acp,
+                    command: Some("fake-acp".to_string()),
+                    args: vec!["--acp".to_string()],
+                    ..Default::default()
+                },
+            );
+            let agent = Arc::new(Mutex::new(hrdr_agent::Agent::new(cfg.clone()).unwrap()));
+            let mut host = AcpTestHost {
+                cfg,
+                agent: Arc::clone(&agent),
+                model: "local://default".parse().unwrap(),
+                spawned: std::sync::Mutex::new(Vec::new()),
+            };
 
-        // Built-in `agy` preset switches cleanly without demanding an API key.
-        apply_choice(&mut host, "agy", "gemini-4-neon-high".to_string(), None)
-            .expect("agy://gemini-4-neon-high resolves through apply_choice");
-        let switch_task = host
-            .spawned
-            .lock()
-            .unwrap()
-            .pop()
-            .expect("switch task spawned");
-        let warning = switch_task.await;
-        assert!(
-            warning.is_empty(),
-            "expected no warnings on ACP switch, got: {warning}"
-        );
-        {
+            // Built-in `agy` preset switches cleanly without demanding an API key.
+            apply_choice(&mut host, "agy", "gemini-4-neon-high".to_string(), None)
+                .expect("agy://gemini-4-neon-high resolves through apply_choice");
+            let switch_task = host
+                .spawned
+                .lock()
+                .unwrap()
+                .pop()
+                .expect("switch task spawned");
+            let warning = switch_task.await;
+            assert!(
+                warning.is_empty(),
+                "expected no warnings on ACP switch, got: {warning}"
+            );
+            {
+                let a = agent.lock().await;
+                assert_eq!(a.model_ref().to_string(), "agy://gemini-4-neon-high");
+                assert!(a.resolved().is_acp());
+                assert!(a.has_credential());
+            }
+            assert_eq!(
+                endpoint_health_warning(Arc::clone(&agent)).await,
+                None,
+                "ACP providers skip HTTP health probes and missing-key warnings"
+            );
+
+            // User-defined `[providers.my_acp]` also switches cleanly.
+            apply_choice(&mut host, "my_acp", "custom-model".to_string(), None)
+                .expect("my_acp://custom-model resolves through apply_choice");
+            let switch_task = host
+                .spawned
+                .lock()
+                .unwrap()
+                .pop()
+                .expect("switch task spawned");
+            let warning = switch_task.await;
+            assert!(
+                warning.is_empty(),
+                "expected no warnings on custom ACP switch, got: {warning}"
+            );
             let a = agent.lock().await;
-            assert_eq!(a.model_ref().to_string(), "agy://gemini-4-neon-high");
-            assert!(a.resolved().is_acp());
-            assert!(a.has_credential());
-        }
-        assert_eq!(
-            endpoint_health_warning(Arc::clone(&agent)).await,
-            None,
-            "ACP providers skip HTTP health probes and missing-key warnings"
-        );
-
-        // User-defined `[providers.my_acp]` also switches cleanly.
-        apply_choice(&mut host, "my_acp", "custom-model".to_string(), None)
-            .expect("my_acp://custom-model resolves through apply_choice");
-        let switch_task = host
-            .spawned
-            .lock()
-            .unwrap()
-            .pop()
-            .expect("switch task spawned");
-        let warning = switch_task.await;
-        assert!(
-            warning.is_empty(),
-            "expected no warnings on custom ACP switch, got: {warning}"
-        );
-        let a = agent.lock().await;
-        assert_eq!(a.model_ref().to_string(), "my_acp://custom-model");
-        assert_eq!(
-            a.resolved().acp().map(|s| s.command.as_str()),
-            Some("fake-acp")
-        );
+            assert_eq!(a.model_ref().to_string(), "my_acp://custom-model");
+            assert_eq!(
+                a.resolved().acp().map(|s| s.command.as_str()),
+                Some("fake-acp")
+            );
+        });
     }
 }

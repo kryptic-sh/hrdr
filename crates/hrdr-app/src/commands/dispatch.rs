@@ -867,6 +867,7 @@ mod tests {
     use super::*;
     use crate::Session;
     use crate::commands::types::LineKind;
+    use crate::commands::with_isolated_config;
     use hrdr_agent::{Agent, AgentConfig};
     use std::sync::Arc;
     use tokio::sync::Mutex;
@@ -1065,20 +1066,6 @@ mod tests {
         fn queue_compaction(&mut self, instructions: Option<String>) {
             self.queued_compactions.push(instructions);
         }
-    }
-
-    /// Run an async test with private `XDG_DATA_HOME` and `XDG_CONFIG_HOME` for its
-    /// whole body: `persist_setting` resolves `config_file_path()` through the
-    /// process-wide config env, so the swap must span every await. The runtime is
-    /// created inside the guard because an async test cannot block on one.
-    fn with_isolated_config<R>(future: impl std::future::Future<Output = R>) -> R {
-        hrdr_test_support::with_test_env(|_| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("a test runtime starts")
-                .block_on(future)
-        })
     }
 
     #[test]
