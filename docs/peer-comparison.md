@@ -16,15 +16,15 @@ Grouped by theme. Cross-harness agreement is noted because two harnesses
 reaching the same conclusion independently is the strongest signal in the
 comparison.
 
-| Thing                                | codex      | hermes            | opencode   | pi  | hrdr                    |
-| ------------------------------------ | ---------- | ----------------- | ---------- | --- | ----------------------- |
-| Per-model prompt/behaviour variation | ✅ catalog | ✅ substring list | ✅ 9 files | ✗   | **✗** (verified: none)  |
-| Runtime-composed tool descriptions   | ✅         | ✅                | ✅         | ✅  | **✗** (`&'static str`)  |
-| Shell commands parsed, not regexed   | ✅         | —                 | ✅         | ✗   | **✗** (regexes)         |
-| Ask-the-user affordance              | ✅         | ✅                | ✅         | ✗   | **✗** (verified absent) |
-| Repeated-call / loop detection       | —          | —                 | ✅         | ✗   | ✅ shipped 2026-07-27   |
-| Deferred tool loading                | ✅         | ✅                | —          | ✗   | **✗** (every def sent)  |
-| Model-invocable skills               | ✅         | ✅                | ✅         | ✅  | ✅ shipped 2026-07-27   |
+| Thing                                | codex      | hermes            | opencode   | pi  | hrdr                   |
+| ------------------------------------ | ---------- | ----------------- | ---------- | --- | ---------------------- |
+| Per-model prompt/behaviour variation | ✅ catalog | ✅ substring list | ✅ 9 files | ✗   | **✗** (verified: none) |
+| Runtime-composed tool descriptions   | ✅         | ✅                | ✅         | ✅  | **✗** (`&'static str`) |
+| Shell commands parsed, not regexed   | ✅         | —                 | ✅         | ✗   | **✗** (regexes)        |
+| Ask-the-user affordance              | ✅         | ✅                | ✅         | ✗   | ✅ the `ask` tool      |
+| Repeated-call / loop detection       | —          | —                 | ✅         | ✗   | ✅ shipped 2026-07-27  |
+| Deferred tool loading                | ✅         | ✅                | —          | ✗   | **✗** (every def sent) |
+| Model-invocable skills               | ✅         | ✅                | ✅         | ✅  | ✅ shipped 2026-07-27  |
 
 Rows 1 and 2 are three- and four-of-four against us — the ones where being the
 outlier is most likely to be a mistake rather than a stance.
@@ -49,15 +49,16 @@ outlier is most likely to be a mistake rather than a stance.
 
 - **Runtime-composed tool descriptions.** Verified: `Tool::description()`
   returns `&'static str`. Three live consequences: `task`'s description cannot
-  list the actually-configured models; the guardrail-message duplication (below)
-  could be eliminated by construction; and the sandbox's writable roots cannot
-  appear in the descriptions of the tools they constrain, which is why the
-  positive declaration had to go into `SECTION_SANDBOX` instead. All four peers
-  build descriptions at runtime. _Caveat:_ `&'static str` buys testability and
-  cache stability — interpolating runtime values changes the schema between
-  turns and invalidates the tools cache block. If the only real case is "list
-  configured models in `task`", `parameters()` is already a runtime
-  `serde_json::Value`: cheaper and cache-equivalent.
+  list the actually-configured models; the guardrail-message duplication
+  ([security.md](security.md#guardrails-prompt-and-rail-duplication)) could be
+  eliminated by construction; and the sandbox's writable roots cannot appear in
+  the descriptions of the tools they constrain, which is why the positive
+  declaration had to go into `SECTION_SANDBOX` instead. All four peers build
+  descriptions at runtime. _Caveat:_ `&'static str` buys testability and cache
+  stability — interpolating runtime values changes the schema between turns and
+  invalidates the tools cache block. If the only real case is "list configured
+  models in `task`", `parameters()` is already a runtime `serde_json::Value`:
+  cheaper and cache-equivalent.
 
 - **Per-model behaviour as data, not code.** Codex ships a remote catalog with
   per-model `base_instructions`, `instructions_template`, personality variables
@@ -148,6 +149,13 @@ outlier is most likely to be a mistake rather than a stance.
   answer** — the memory half of it already shipped. If the honest list is
   "memory changed, AGENTS.md changed", one appended `# Context update` developer
   message gets most of the value. Do the cheap version first.
+
+- **Truncation caps are 10×/40× tighter than opencode's.** Verified
+  `DEFAULT_MAX_OUTPUT = 5_120` / `DEFAULT_MAX_OUTPUT_LINES = 50` against
+  opencode's 50 KB / 2000 lines. Both spill to a re-readable file so nothing is
+  lost, but 50 lines means a `cargo test` failure or a 60-line diff costs a
+  second round trip opencode wouldn't pay. **Not measured in hrdr's traces —
+  worth one experiment**, not a change.
 
 ## Session search and prompt introspection
 
@@ -249,20 +257,23 @@ away. Not work; guardrails on work.
   (assert the model answers "Paris"), is scored by plain `vitest` exact-match
   with no judge and no dataset, **is not run in CI**, and its harness disables
   everything pi does (`noTools: "all"`, `noExtensions`, `noSkills`). Against
-  hrdr's ~1,450 in-repo tests that is an aspiration, not an advantage. **If hrdr
+  hrdr's in-repo test suite that is an aspiration, not an advantage. **If hrdr
   builds evals, build them because we want them** — not to close a gap.
 
 - **Cron / scheduled runs.** Hermes' `cron/scheduler.py` is 194 KB around an
   in-process 60-second poll thread inside a long-lived gateway daemon under
   launchd/systemd. It presupposes a resident daemon hrdr does not have and does
-  not want; scheduled work for a coding agent lives in CI, and the intra-session
-  case is `shell` with `background: true, type: "watch"`: start a check, end the
-  turn, get woken when it finishes. Note the second-order cost hermes paid: cron
-  sessions poisoned session-search ranking badly enough to need a demotion tier.
-  The one detail worth stealing if hrdr ever ships anything scheduled is the
-  _posture_ — cron runs get `skip_memory=True` unconditionally because _"cron
-  system prompts would corrupt user representations"_, and approvals fail
-  **closed** there.
+  not want; scheduled work for a coding agent lives in CI. Inside a running
+  session hrdr already has its own answer: the `cron` tool delivers a reminder
+  on a cron schedule, waking the agent between turns
+  ([tools.md](tools.md#cron)), and `shell` with
+  `background: true, type: "watch"` starts a check and wakes the agent when it
+  finishes. What stays declined is the resident daemon. Note the second-order
+  cost hermes paid: cron sessions poisoned session-search ranking badly enough
+  to need a demotion tier. The one detail worth stealing if hrdr ever ships
+  anything scheduled is the _posture_ — cron runs get `skip_memory=True`
+  unconditionally because _"cron system prompts would corrupt user
+  representations"_, and approvals fail **closed** there.
 
 - **Code mode / V8 tool execution.** Codex ships it and makes it mandatory on
   its newest models (`gpt-5.6-{sol,terra,luna}` declare

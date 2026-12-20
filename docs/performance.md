@@ -84,7 +84,7 @@ second holder); compaction linear and rare; oauth round check is a small
 auth-store read per round only for ChatGPT; completion popup memoized per
 content+generation; input pane layout shared between sizing and render. The
 per-frame `sync_panes` lock traffic and per-frame delegation-string clones are
-bounded and disappear if finding 5 lands.
+bounded.
 
 **Checked, not problems (hrdr-llm):** full-history re-serialization per request
 is inherent (each backend needs the whole history; OpenAI fast path already
@@ -96,7 +96,7 @@ never held across `.await`; pdf/image parse runs once at attach then cached as
 moves forward); catalog `cached_read` cold read happens once per mtime. Not
 settled without profiling: how much of per-token CPU the JSON parse dominates;
 true per-request catalog-scan µs; per-attachment base64 wall time. The
-deliberate per-request base64 tradeoff is recorded above.
+deliberate per-request base64 tradeoff is an open question in the backlog.
 
 - SSE-drain refactor is cost-parity with the old loops: per-chunk `drain()`
   Vec + per-event JSON parse are the wire itself; `trim()` and `from_utf8_lossy`
@@ -233,8 +233,8 @@ count is what bounds the output size before the replacement allocates.
 KB per file) and one-shot at submit, while the change would convert the whole
 input path (`on_key` → `submit_input` → `spawn_turn`/`send_to_subagent`) to
 async — a disproportionate ripple for a stall that is imperceptible next to the
-per-round save that slice 3 removed. If the submit-time stall ever shows up, the
-reads in `crates/hrdr-app/src/util.rs`
+per-round save that the threading work removed. If the submit-time stall ever
+shows up, the reads in `crates/hrdr-app/src/util.rs`
 (`read_attach_file`/`read_attach_dir`/`discover_commands`) are the site.
 
 ## Memory cache on Windows

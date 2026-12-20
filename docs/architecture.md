@@ -78,7 +78,7 @@ use.
   diverging payloads (command dirs vs `AGENTS.md`), so still judged borderline
   over-engineering. Re-examine only if a third walk appears.
 
-- **Three `CommandHost` impls** — `TuiHost` and the test hosts `TestHost` and
+- **The `CommandHost` impls** — `TuiHost` and the test hosts `TestHost` and
   `RouteTestHost`. The trait is the shared mechanism; the test hosts share some
   trivial no-op bodies, but the login host carries login-specific state. A
   shared test base would remove a few no-ops for very little gain.
@@ -113,26 +113,24 @@ efficient than the default); `ProcessGroup`/`GroupKill` two-wrapper design;
 
 **Dropped by the 2026-08-05 tidy pass:** the `sandbox.rs` `home_dir` copy (wrong
 dependency direction — already recorded), the `now_ms` one-line delegations in
-`oauth`/`chatgpt_models`/`login` (residual of the already-fixed item 1), the
-`ui.rs` picker-renderer shape (each differs in fields/dimensions; extraction
-speculative).
+`oauth`/`chatgpt_models`/`login`, the `ui.rs` picker-renderer shape (each
+differs in fields/dimensions; extraction speculative).
 
 **Dropped as not-tidy:** `confirm_identity_with`/`Entitlements` re-export
 (deliberate DI seam, same shape as `ask_to_trust`); `split_fence`/
 `discover_agent_profiles` `pub`→`pub(crate)` (marginal, lib.rs is the intended
-surface); `account_digest` thin wrapper (names a domain concept, ~15 call sites
+surface); `account_digest` thin wrapper (names a domain concept, many call sites
 — DRY not indirection); O_EXCL lock-create loop duplication across
 `try_reserve`/`acquire_open_lock`/`StoreLock::acquire` (already declined —
 different contention/error policies); `digest_hex` (hrdr-agent) vs
-`Attachment::sha256` (hrdr-llm) (different crates — now candidate 4);
-`active_completions` cloning `Completions` (callers need owned;
-`Option<&Completions>` conflicts with the `&mut app` writes in scope);
-`editor.content()` allocating per cache hit (perf/API question, out of tidy
-scope); `spinner_live` vs `in_flight`/`running` (genuinely different
-predicates); platform-gated twin fns (deliberate `#[cfg]` splits, project
-idiom); `chrome_line` vs `chrome_fragment` (differ: newline vs flush);
-`replace_model_choices` inline re-filter (clearer than `refilter()`'s reset);
-retry.rs lowercase copies (one-liners across differing input types);
+`Attachment::sha256` (hrdr-llm) (different crates); `active_completions` cloning
+`Completions` (callers need owned; `Option<&Completions>` conflicts with the
+`&mut app` writes in scope); `editor.content()` allocating per cache hit
+(perf/API question, out of tidy scope); `spinner_live` vs `in_flight`/`running`
+(genuinely different predicates); platform-gated twin fns (deliberate `#[cfg]`
+splits, project idiom); `chrome_line` vs `chrome_fragment` (differ: newline vs
+flush); `replace_model_choices` inline re-filter (clearer than `refilter()`'s
+reset); retry.rs lowercase copies (one-liners across differing input types);
 `sha256: Arc<str>` field (deliberate O(1)-clone choice).
 
 - **Test-suite dedups — the rest declined 2026-10-14.** `tui_pty.rs` now reads

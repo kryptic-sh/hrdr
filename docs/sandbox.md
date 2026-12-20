@@ -74,6 +74,23 @@ profile and the network allowance are only compared as text.
   Landlock. The file tools stay guarded and `NO_OS_SANDBOX_NOTICE` fires, so it
   is admitted rather than silent.
 
+## Output redaction
+
+A `write`-mode shell can still read outside the workspace; the guard is on its
+output, not its reads. `shell` output drops lines naming a credential file AND
+redacts the hunk body of a diff touching one (`DiffRedactor`), so the
+_accidental_ leak — a broad `rg`, a `git diff` of `.env` — no longer reaches the
+transcript. Deliberate exfiltration is untouched and admits it.
+
+## Always-readable skill roots
+
+The always-readable grant (`SandboxPolicy::allow_read`) on skill roots is the
+right shape even while a jailed agent holds no `skill` tool: it is what makes
+adding the tool to the jail set a one-line change, and what lets a jailed agent
+open a bundle a user names by path. While the cap stands, a jailed agent sees no
+`skill` listing, so the "listing it cannot open" the grant was asked for cannot
+arise.
+
 ## The memory tool and the sandbox
 
 **From the 2026-08-06 security audit.** One claim was demoted from a finding to

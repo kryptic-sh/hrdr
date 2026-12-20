@@ -498,8 +498,8 @@ CI-only.
 **Foreign-user / remote-client `local_ipc` denial is unexercised:** the unix
 test is synthetic, Windows has ACL-validator tests only, and
 `reject_remote_clients(true)` is code, not exercised. Provisioning a second OS
-account or machine is deferred pending plan 03 (2026-12-09), accepting the ACL
-read and the flag in the meantime.
+account or machine is deferred (2026-12-09), accepting the ACL read and the flag
+in the meantime.
 
 ## Declined tests
 

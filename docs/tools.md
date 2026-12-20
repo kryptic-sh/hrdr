@@ -6,7 +6,7 @@ decisions, and tool designs already declined.
 ## Tool interface shape
 
 - **A new tool picks its interface shape by rule, not by taste** (taxonomy from
-  the 2026-07-27 survey of all 31 tools). The shape is load-bearing: the
+  the 2026-07-27 survey of every tool). The shape is load-bearing: the
   cross-cutting layer (read-guard, staleness culprit naming, secret guard,
   LSP-on-edit, spool nudges) keys on JSON-schema'd fields, so a tool the harness
   cannot introspect is a tool it cannot protect.
@@ -56,6 +56,11 @@ decisions, and tool designs already declined.
   `attachments` is left refusing a string with the exact form to send, since a
   bare string there could just as well be one path.
 
+## Shell selection
+
+The `shell` tool (foreground and `background: true`) offers every installed
+shell; `!command` uses the default shell (decided 2026-12-03).
+
 ## Edit matching
 
 Deliberately NOT taken: internal space-run collapsing (indentation and
@@ -95,6 +100,14 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   surviving `/clear` is deliberate (crons persist to the session file and are
   re-armed on resume; `cron_armed` + idempotent `arm_crons` make resume
   double-arm impossible).
+
+- **A cron fire is not shifted by DST.** `next_fire` resolves the target day's
+  local time with that day's own offset (`to_local_datetime`), so
+  `next - Local::now()` is the true interval across a transition, and the sleep
+  is monotonic. What does shift a fire is the wall clock moving during the sleep
+  (a manual change, an NTP step), or a suspend where the monotonic clock does
+  not count suspended time: the one pending fire is delivered late, never
+  dropped, and the loop recomputes from `Local::now()` after it.
 
 ## Lessons
 
@@ -141,8 +154,8 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 
 - **Moving hrdr's tool descriptions into `.txt` files.** Opencode does, but it
   composes at runtime on top of them — `include_str!` would be a lateral move.
-  The change that matters is the return type (`&'static str` → `String`), filed
-  above.
+  The change that matters is the return type (`&'static str` → `String`),
+  recorded in [peer-comparison.md](peer-comparison.md#ideas-gated-on-a-trigger).
 
 - **`tree.rs` and `replace.rs` build their own walkers.** Genuinely different
   configuration — variable `max_depth` and no ignore toggles in `tree.rs`;

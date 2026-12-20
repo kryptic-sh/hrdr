@@ -131,3 +131,23 @@ migration.
   `clipboard_text`); `get_png`/`get_bytes` copy the whole `GlobalSize` block,
   whose slack past the written bytes the PNG and CF_HTML parsers ignore; 16-bit
   and palette DIBs are still refused.
+
+Clipboard calls stayed on the UI thread (2026-10-18; the open question is in the
+backlog) for two reasons: hjkl's `Host::read_clipboard` is synchronous, so the
+`"+p` read cannot move at all; and a write worker alone opens an ordering trap —
+`"+y` then `"+p` would read the OS clipboard before the worker wrote it and
+paste the old contents, unless the read first waits for the worker to drain.
+(`Clipboard` is `Send + Sync`, and hjkl-clipboard's `MockBackend` records
+writes.) And `clipboard_paste` prefers `Png`, which `WindowsBackend::available`
+reports whenever `CF_DIBV5` is listed — Office puts a bitmap beside its text, so
+Ctrl+] on copied cells likely attaches a picture of them (unverified: no Office
+here). Not verified: delayed-render stall lengths, real PrintScreen/Snipping
+Tool output, aarch64.
+
+## Status line payload
+
+The status-line payload carries the shapes hudr 0.4.x reads — `cost.total_usd`
+(only when a call was priced), `vim.mode` (only when set), `subagents[{status}]`
+(always carried, empty at zero) and `quota` (only when the provider reported
+one) — alongside the canonical flat `cost_usd` / `vim_mode` / `subagents_*`, so
+both paths show the real figures.

@@ -28,8 +28,8 @@ wrap (a single newline plus its indent) to one space on both sides of the
 comparison, so an assertion tracks words rather than columns. Blank lines
 survive, so tests that genuinely assert structure still can. Assert prompt text
 through `says`, never `contains`. Verified by reformatting every template at
-`--print-width 60` and re-running: 631 passed, unchanged — and a real wording
-change still fails, checked by editing one.
+`--print-width 60` and re-running: every test passed, unchanged — and a real
+wording change still fails, checked by editing one.
 
 Watch for two things prettier normalizes beyond wrapping: `*emphasis*` becomes
 `_emphasis_`, and byte-offset tests (the shared-prefix checks in `prompt.rs`)
@@ -146,6 +146,9 @@ test changes.
   the warm resolution rules are covered separately in `catalog`'s own tests.
   Recorded so nobody "closes" it with a test that only appears to work.
 
+CI pins ConPTY, so crossterm's inbox-console reader (multiline paste in a
+classic Windows console) is uncovered.
+
 ## Unix-only tests
 
 Unix by nature: the mode-bit tests (`*_owner_only`, `*_0600*`,
@@ -232,3 +235,37 @@ is `util::tests::colliding_directory_mentions_list_their_own_directory`
 old code. (The backslash-as-separator ranking regression the equal-length
 fixture could not catch is now pinned on every platform by
 `rank_file_matches_splits_basenames_on_slash_only`.)
+
+## Config-mutation flake
+
+`config_mutation_path_style_host_forwarding` failed once in a parallel workspace
+run (the open item is in the backlog). Ruled out by reading: every dispatch test
+that runs a config-writing command holds `CONFIG_LOCK` (the two registry tests
+included); `browser_login_completion_line` writes config directly but its only
+test passes `token_saved: false`; `/doctor` and `helpers.rs`'s reload test only
+read the path; no `spawn_blocking` work writes config; leftover async tasks are
+dropped unpolled with each current-thread `#[tokio::test]` runtime; nothing in
+`hrdr-app` sets env vars, and `with_test_env` moves only `XDG_DATA_HOME`.
+`hrdr-agent` writes `config.toml` only through
+`persist_setting`/`remove_setting`, so agent construction (`TestHost::new`) is
+out too. Also ruled out by reading, 2026-10-16: another test binary (the
+test-support ctor's sandbox root is per pid, and `cargo test` runs binaries one
+at a time); the config root moving mid-test (`hjkl_xdg::config_dir` reads
+`XDG_CONFIG_HOME`, which only the ctor sets — `with_test_env` moves
+`XDG_DATA_HOME`, and no runtime code sets either); `persist_setting` resolving a
+different path (it calls `config_file_path` like the test); the login hosts
+(`RouteTestHost::persist_setting` is a no-op, and the direct write in
+`browser_login_completion_line` needs `token_saved: true`). Still unexplained.
+The test now reports the file's contents when the save unexpectedly succeeds, so
+the next failure shows what rewrote it — or, as a `NotFound` read error, that
+the file was deleted, which `read_config_doc` would also let succeed (a missing
+file reads as an empty document). Not reproduced 2026-10-19: 25 back-to-back
+parallel runs of `cargo test -p hrdr-app --lib` on Windows all passed (179 tests
+each), so it likely needs the load of the full workspace suite, like the other
+flakes recorded here. That same day one `cargo test --workspace` run failed 4 of
+the hrdr-app lib tests (175 passed; the binary took 59s against ~5s alone), but
+the output was filtered away before the names were read, so whether this test
+was among them is unknown; the next four workspace runs, logged in full, were
+all green. Next time, run with `--no-fail-fast` into a log file. Four more full
+`--no-fail-fast` workspace runs on 2026-10-20, logged, passed every hrdr-app
+test (one failed only a `watch` test, since fixed).

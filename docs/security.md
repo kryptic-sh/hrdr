@@ -38,8 +38,8 @@ model output).
 - Write-path TOCTOU is documented, not closed: `resolve_write` canonicalizes,
   then `atomic_write` re-opens the path; a symlink swap between the two could
   redirect a write. Same-user, no privilege boundary. Closing it is the
-  handle-relative no-follow opens question under Consistency / robustness
-  (deferred to the owner there).
+  handle-relative no-follow opens question, an open owner decision in the
+  backlog.
 
 - **`boundary_nonce` uses `DefaultHasher`** (`hrdr-tools/src/lib.rs`) — sound
   because the final `contains` check makes a collision a redraw, not a boundary

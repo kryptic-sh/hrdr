@@ -53,6 +53,16 @@ live here:
 - Compaction **overrides no request parameter** (see the standing constraint
   above).
 
+## Whole-history summarization request
+
+The summarization request sends the whole history, not just the head. So the
+verbatim tail is summarized AND kept, and the model that resumes sees the same
+events at two levels of detail — mitigated, not removed, by
+`continuation_framing` telling it the verbatim tail is authoritative. The reason
+recorded in `Agent::compact` is that truncating at `tail_start` would end the
+request where no earlier request ended and so reach no cached prefix. Whether a
+head-only request would still hit the cache is an open question in the backlog.
+
 ## Deliberate deviations from the plan
 
 **The tool-call retry does not go through `RetryBudget`.** The plan's letter

@@ -22,6 +22,15 @@ into the local transcript through `push_entry` at `:2770-2774`), save failures
 are toasts (`crates/hrdr-tui/src/app/session.rs:27-34`). There is no error store
 and no panel.
 
+Pre-existing turn errors are unrecoverable: `SessionState.transcript` is not
+serialized (`crates/hrdr-agent/src/session.rs:147-159`) and the turn error is
+pushed frontend-only, never recorded as an event. `EntryKind::Notice` is UI and
+message chrome — the startup notices (`app.rs:1018-1032`), the attachment note
+(`:2062-2081`), `/clear`'s reloaded notice and the refused-default notice
+(`crates/hrdr-tui/src/app/commands.rs:108`, `:706`, `:711`), and the
+resume-repair notices (`crates/hrdr-agent/src/session.rs:499`, `:506`) — never
+persisted.
+
 ## Persistence format
 
 - Session and transcript persistence carry no removed fields and neither uses

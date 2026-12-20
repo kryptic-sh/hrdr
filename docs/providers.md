@@ -160,3 +160,26 @@ Bedrock/Google-Cloud number, and hrdr never speaks the Messages API to either).
   is what refuses them; Zen's page describes a gateway to other vendors' models
   and never mentions image or file input. Neither claim comes from a vendor
   sentence about attachments, because neither vendor writes one.
+
+## Usage sources
+
+OpenCode Go's usage windows (5-hour, weekly, monthly) are computed by OpenCode's
+console from `LiteTable` via `queryLiteSubscription`
+(`packages/console/core/src/subscription.ts`); the model API `/zen/go/v1/*`
+exposes no usage route, only a 429 `GoUsageLimitError` carrying `Retry-After`
+and `metadata.limitName`. Command Code bills credits in its Studio/console and
+exposes no usage route under `/zen/go/v1` — `/usage` shows local ledger totals
+only.
+
+## Gemini OAuth policy
+
+Never reuse consumer OAuth (Google Clause 6): the supported Gemini paths are the
+unmodified `agy acp` / `gemini --acp` over ACP, and a native `gemini://`
+provider on direct Google AI Studio API keys.
+
+## Startup identity checks
+
+`startup_checks` (`apps/hrdr/src/main.rs`) recovers only from
+`hrdr_agent::NotEntitled`, the ChatGPT account catalog's refusal. A resumed
+session sitting on the refused model is also asked rather than failed loudly;
+that is deliberate — asking never substitutes a model.
