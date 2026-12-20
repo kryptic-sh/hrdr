@@ -575,32 +575,28 @@ code is reviewed, the full gate is waiting to run, then commit and push.
    startup ordering invariant (no fresh session, probes or hooks before the
    auto-resume decision); slice C: re-derive a restored session's window before
    falling back to the saved one.
-2. **The release is on hold** (owner, 2026-12-20) — no BCTP cut until the owner
-   says so. When it is cut: update the local install with `paru` (`hrdr-bin`,
-   already the only install) without restarting the running session or hub (the
-   owner restarts it).
-3. [Plan 25](plan/25-session-ids-and-todo-tools.md): the todo list is lost when
+2. [Plan 25](plan/25-session-ids-and-todo-tools.md): the todo list is lost when
    the model replaces it after a compaction — the `todo_list` / `todo_create` /
    `todo_update` rework with one session id space (approved 2026-12-20) plus
    carrying todos and goals into the compaction continuation message.
-4. The turn-end goal nudge ignores running background shell tasks.
-5. Hub live defects
+3. The turn-end goal nudge ignores running background shell tasks.
+4. Hub live defects
    ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
    tool calls do not render in the hub PWA; duplicate historical events after a
    hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
    missing backfill on connect is fixed by the durable store in tier 2.)
-6. Sub-agent file-change notices/diffs appear in the parent's main transcript.
-7. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
+5. Sub-agent file-change notices/diffs appear in the parent's main transcript.
+6. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
    notifying the agent on exit.
-8. Sub-agent cost is not aggregated into main session costing; session cost is
+7. Sub-agent cost is not aggregated into main session costing; session cost is
    not in durable transcript metadata.
-9. Running shell-tail preview jiggles on narrow terminals when lines wrap.
-10. Sub-agent run records get a wrong or missing `finished_at`; id arguments
-    given as strings are refused (shared id parser, with the session id space).
-11. `fetch` truncates pages with no spooled copy.
-12. "Changed on disk, modified by X" names the wrong command; a leading `~` in a
+8. Running shell-tail preview jiggles on narrow terminals when lines wrap.
+9. Sub-agent run records get a wrong or missing `finished_at`; id arguments
+   given as strings are refused (shared id parser, with the session id space).
+10. `fetch` truncates pages with no spooled copy.
+11. "Changed on disk, modified by X" names the wrong command; a leading `~` in a
     path is not expanded.
-13. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+12. Smaller defects: a multi-line ANSI string sequence leaks its continuation
     lines; the status-line timeout kills the shell it started but not what that
     shell started; models keep sending `timeout_secs` below the default (reject
     unknown argument keys).
@@ -648,6 +644,13 @@ code is reviewed, the full gate is waiting to run, then commit and push.
 Larger refactors that stay below these until one of them is chosen: parse shell
 commands instead of regex-matching them, and one permission evaluator in place
 of four ([Peer-comparison findings](#peer-comparison-findings-still-open)).
+
+**Then the release** (owner, 2026-12-20). The next BCTP cut waits until tiers 1
+and 2 have all landed, so it carries every bug fix (the context-window fixes,
+the todo rework and the rest of tier 1) and every seam refactor (tier 2, plans
+24–28 and the seam review's slices). After the cut, update the local install
+with `paru` (`hrdr-bin`, already the only install) without restarting the
+running session or hub (the owner restarts it).
 
 **Tier 3 — features, after tiers 1 and 2** (order inside the tier is still the
 2026-12-18 one where it set one):
