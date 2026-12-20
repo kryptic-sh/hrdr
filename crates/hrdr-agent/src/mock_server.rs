@@ -1912,7 +1912,7 @@ async fn agent_run_a_fired_cron_delivers_its_reminder_with_the_cancel_hint() {
         .lock()
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
-            id: hrdr_tools::BackgroundTask::next_id(),
+            id: agent.registry().next_id(),
             kind: hrdr_tools::BackgroundKind::Cron,
             tool_id: None,
             label: "cron #1: check the release CI".to_string(),

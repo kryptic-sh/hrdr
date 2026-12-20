@@ -141,6 +141,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refusal semantics) is kept as `send_subagent_instruction` and delivered as
   `Origin::Orchestrator` / `MessageOrigin::User`. (`crates/hrdr-agent`).
 
+- **Background and sub-agent ids are session-scoped and survive a resume.**
+  Background `shell` commands, sub-agent `task#N`, detached tool calls, cron
+  deliveries and every agent's pane key now mint from one per-session counter
+  (`SessionIds`, owned by the session's `AgentRegistry` and shared by its
+  sub-agents) instead of three process-global ones, so a new sub-agent's
+  `task#N`, its pane key and its `NNN-<slug>` transcript file carry the same
+  number. The session file records the counter's high-water mark (`last_id`),
+  and a resume seeds the counter above every persisted id (todos, goals, crons,
+  sub-agent runs, running background tasks), so an id from before a restart
+  never names something new. `BackgroundTask::next_id` and
+  `AgentRegistry::next_key` are replaced by `ToolContext::ids` and
+  `AgentRegistry::next_id`. (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-tui`).
+
 ### Removed
 
 - **`agent_steer` tool.** `SteerTool` and its registration/ACP bridge entry are
@@ -197,6 +211,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   detached tool call or sub-agent of the agent is still running. An interactive
   session wakes on its delivery and reconsiders the goals then; a headless run
   does not wait for background commands. (`crates/hrdr-agent`).
+- **Sub-agent run records get the right `finished_at`.** Releasing a finished
+  sub-agent (`agent_release`) now stamps its persisted run with the time it
+  settled, instead of leaving it unstamped because the release aborted the
+  worker before its own stamp; cancelling a background command, cron fire or
+  detached call no longer stamps a sub-agent record that carries the same id;
+  and a record adopted from an earlier process is never stamped by this one.
+  (`crates/hrdr-agent`).
 
 ## [0.32.0] - 2026-12-20
 

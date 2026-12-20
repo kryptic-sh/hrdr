@@ -289,9 +289,71 @@ pub enum BackgroundKind {
     Tool,
 }
 
-/// The process-wide background-registry id counter — see
-/// [`BackgroundTask::next_id`].
-static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// A session's id counter: the one source of every id the model or the user
+/// refers to across kinds — background `shell` commands, sub-agent `task#N`,
+/// detached tool calls and cron deliveries — so an id names exactly one thing.
+///
+/// A cheap clonable handle: every clone mints from the same counter. The
+/// session's agent registry in `hrdr-agent` owns the instance for a session
+/// (main agent and every sub-agent mint from it), persists its high-water mark
+/// in the session file and seeds it on resume above every id the file carries.
+/// It lives in this crate only because [`ToolContext`] carries it to the tools
+/// that mint.
+///
+/// [`ToolContext::new`] gives a bare context a counter of its own: that is the
+/// fallback for a context no session owns (unit tests, a tool driven outside an
+/// agent), and ids from it are unique within that context only.
+#[derive(Debug, Clone, Default)]
+pub struct SessionIds(Arc<std::sync::atomic::AtomicU64>);
+
+/// The highest value [`SessionIds::seed_above`] accepts. A session file is
+/// untrusted input, and seeding from an id near `u64::MAX` would leave no room
+/// to mint: the counter would overflow, and in release wrap to `0`, the main
+/// agent's key. Clamped here, the counter keeps half the id space ahead of it,
+/// which no session can spend. Only a corrupted or hand-edited file carries an
+/// id above this, and new ids stay below such an id rather than above it.
+pub const SESSION_ID_SEED_MAX: u64 = u64::MAX / 2;
+
+impl SessionIds {
+    /// A fresh counter whose first id is 1.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Mint the next id. Ids start at 1 and never repeat within the counter.
+    ///
+    /// # Panics
+    ///
+    /// When the id space is spent, rather than wrapping to `0` and repeating
+    /// ids. Unreachable in practice: [`Self::seed_above`] never starts the
+    /// counter above [`SESSION_ID_SEED_MAX`].
+    pub fn next(&self) -> u64 {
+        let previous = self
+            .0
+            .try_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |n| n.checked_add(1),
+            )
+            .expect("the session id space is exhausted");
+        previous + 1
+    }
+
+    /// The highest id minted (or seeded) so far; `0` before the first.
+    pub fn last(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Make every later id larger than `highest`, clamped to
+    /// [`SESSION_ID_SEED_MAX`]. Never lowers the counter, so seeding from an
+    /// older record cannot rewind past ids already handed out.
+    pub fn seed_above(&self, highest: u64) {
+        self.0.fetch_max(
+            highest.min(SESSION_ID_SEED_MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
 
 /// A detached background sub-agent (every `task` runs detached), background
 /// command/cron, or a detached tool call: it runs concurrently with the main
@@ -363,15 +425,6 @@ pub enum BackgroundStatus {
 }
 
 impl BackgroundTask {
-    /// The next background-registry id, shared by every producer so ids never
-    /// collide across kinds: `task` sub-agents, background `shell` commands,
-    /// `cron` deliveries and detached tool calls all register here, and
-    /// `drain_background` / `task_cancel` / the TUI wake all match on `id`
-    /// alone. `fetch_add(1) + 1` so ids start at 1.
-    pub fn next_id() -> u64 {
-        BG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
-    }
-
     /// The task's reportable status.
     pub fn status(&self) -> BackgroundStatus {
         if self.cancelled {
@@ -697,6 +750,10 @@ pub struct ToolContext {
     /// Detached background sub-agents (`task` with `background: true`), shared so
     /// the run loop can deliver their results and the frontend can show progress.
     pub background_tasks: Arc<Mutex<Vec<BackgroundTask>>>,
+    /// The session's id counter ([`SessionIds`]) every background entry's `id`
+    /// is minted from. `Agent::new` and `Agent::attach_live` point it at the
+    /// session's; [`ToolContext::new`] starts a context-local one.
+    pub ids: SessionIds,
     /// What an aborted turn does with the tool calls it has in flight — see
     /// [`ParkIntent`]. Defaults to [`ParkIntent::Kill`]; the frontend that
     /// interrupts a turn stores [`ParkIntent::Park`] just before aborting it,
@@ -774,6 +831,8 @@ impl ToolContext {
             memory_project: None,
             memory_global: None,
             background_tasks: Arc::new(Mutex::new(Vec::new())),
+            // The no-session fallback: unique within this context only.
+            ids: SessionIds::new(),
             park_intent: Arc::new(std::sync::atomic::AtomicU8::new(ParkIntent::Kill.as_u8())),
             park_waitouts: Arc::new(ParkWaitOuts::default()),
             hooks: Arc::new(Vec::new()),
@@ -3143,6 +3202,20 @@ pub fn floor_char_boundary(s: &str, max: usize) -> usize {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// A session file is untrusted: seeding from an id at the top of the range
+    /// must still leave the counter minting fresh ids, never panicking,
+    /// wrapping to `0` (the main agent's key) or repeating one.
+    #[test]
+    fn a_huge_persisted_id_never_makes_the_counter_wrap_or_repeat() {
+        let ids = SessionIds::new();
+        ids.seed_above(u64::MAX);
+        let a = ids.next();
+        let b = ids.next();
+        assert_ne!(a, 0, "an id is never the main agent's key");
+        assert!(b > a, "ids keep increasing: {a} then {b}");
+        assert_eq!(a, SESSION_ID_SEED_MAX + 1, "the seed is clamped");
+    }
 
     /// A cancel takes away what is still there: a running process, or a report
     /// nobody has read. An entry that finished with nothing owed has neither, so

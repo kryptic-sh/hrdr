@@ -1091,7 +1091,7 @@ mod tests {
     async fn subagent_message_requires_a_role_valid_target_and_refuses_cross_session_fields() {
         let dir = tempfile::tempdir().unwrap();
         let live = AgentRegistry::new();
-        let key = AgentRegistry::next_key();
+        let key = live.next_id();
         live.register(crate::AgentEntry {
             key,
             bg_id: Some(3),
@@ -1319,7 +1319,7 @@ mod tests {
             String::new(),
             crate::AgentUsage::default(),
         );
-        let key = AgentRegistry::next_key();
+        let key = live.next_id();
         live.register(crate::AgentEntry {
             key,
             bg_id: Some(7),

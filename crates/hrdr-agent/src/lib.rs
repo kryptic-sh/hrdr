@@ -1654,6 +1654,7 @@ pub use hrdr_tools::GoalItem as Goal;
 pub use hrdr_tools::TodoItem as Todo;
 pub use hrdr_tools::{
     AskQueue, AskReply, AskRequest, DEFAULT_MAX_ASK_OPTIONS, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS,
+    SessionIds,
 };
 
 /// Downgrade `messages` out of the tool-call protocol entirely — no
@@ -6833,7 +6834,7 @@ mod tests {
         // Row #1's task is still retaining its entry (the steered continuation is
         // waiting for a slot); row #2's run was released when its window closed.
         agent.registry.with(|v| {
-            let key = AgentRegistry::next_key();
+            let key = agent.registry.next_id();
             v.push(AgentEntry {
                 key,
                 bg_id: Some(1),
@@ -7378,7 +7379,7 @@ mod tests {
             }
             // Inject a matching live-subagent entry (background kind).
             agent.registry.with(|v| {
-                let entry_key = AgentRegistry::next_key();
+                let entry_key = agent.registry.next_id();
                 v.push(AgentEntry {
                     key: entry_key,
                     bg_id: Some(id),
@@ -7504,7 +7505,7 @@ mod tests {
 
             // Inject background live entries for both.
             let add_bg_live = |v: &mut Vec<AgentEntry>, bg_id: u64| {
-                let key = AgentRegistry::next_key();
+                let key = agent.registry.next_id();
                 v.push(AgentEntry {
                     key,
                     bg_id: Some(bg_id),

@@ -262,33 +262,20 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   or `completed`. **One id space per session (owner, 2026-12-20): every id the
   model or the user refers to comes from one session-scoped counter**, so
   `waits_on` and every other id argument take any id without ambiguity, and
-  `waits_on_todo` goes. Today there are six counters: `BG_SEQ`
-  (`BackgroundTask::next_id`, `crates/hrdr-tools/src/lib.rs`: background shells,
-  sub-agent `task#N`, detached tool calls, cron deliveries; process-global,
-  restarts at 1 each launch), `LIVE_SEQ` (`registry.rs`: the agent key panes and
-  frontends use, separate from `task#N`; process-global), `SUBAGENT_SEQ`
-  (`delegation.rs`: the `NNN-slug` sub-agent transcript file number;
-  process-global), and per-list highest-plus-one minting for todos
-  (`assign_ids`, `todo.rs`), goals and crons (`next_id`, `goal.rs` / `cron.rs`),
-  which are persisted. Fold them into one counter persisted in session state and
-  seeded above every persisted id on resume, so an agent's `task#N`, pane key
-  and transcript number are one id and no todo, goal, cron, command or agent
-  ever shares an id with another. Every id argument accepts `N`, `"N"`, `"#N"`
-  and `"task#N"` through one shared parser (see "Id arguments given as strings
-  are refused" below). Out of scope: identities nothing outside the code refers
-  to (transcript `EntryId`, deliberately not persisted; render-cache ids;
-  temp/spool sequences; nonces). Check while there which id the hub
-  child-session wire (plan 21 Slice 6a-1) keys children by, since it moves with
-  this; and see "Sub-agent run records get a wrong or missing `finished_at`"
-  below for the resume collision this also closes. Also: the compaction
-  continuation message carries the current todos and goals (a model cannot ask
-  for a list it does not know exists); the turn-end nudge text in `turn_loop.rs`
-  ("send the full list back") is rewritten around `todo_update`; `TodoUpdated`
-  events and the TUI/hub todo views keep receiving the whole list. Regression
-  tests: a `todo_update` leaves every item it does not name as it was; a resumed
-  session mints ids above every persisted id of every kind, and no two kinds
-  ever share an id; compacting with open todos carries them into the
-  continuation message.
+  `waits_on_todo` goes. Todos (`assign_ids`, `todo.rs`), goals and crons
+  (`next_id`, `goal.rs` / `cron.rs`) still mint highest-in-list plus one, so
+  they can share an id with each other and with a background task; move them
+  onto the session counter (`SessionIds`). Every id argument accepts `N`, `"N"`,
+  `"#N"` and `"task#N"` through one shared parser (see "Id arguments given as
+  strings are refused" below). Out of scope: identities nothing outside the code
+  refers to (transcript `EntryId`, deliberately not persisted; render-cache ids;
+  temp/spool sequences; nonces). Also: the compaction continuation message
+  carries the current todos and goals (a model cannot ask for a list it does not
+  know exists); the turn-end nudge text in `turn_loop.rs` ("send the full list
+  back") is rewritten around `todo_update`; `TodoUpdated` events and the TUI/hub
+  todo views keep receiving the whole list. Regression tests: a `todo_update`
+  leaves every item it does not name as it was; no two kinds ever share an id;
+  compacting with open todos carries them into the continuation message.
 
 - **Models keep sending `timeout_secs` below the default (2026-12-20).**
   `session-36.jsonl` has 138 `timeout_floor_note` notes ("timeout_secs=N was
@@ -312,19 +299,15 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   retained; 2 failed `agent_steer`. Fix: one shared id parser for every id
   argument (`N`, `"N"`, `"#N"`, `"task#N"`), and an error that echoes the value
   and type received. Belongs with the session id-space rework above.
-- **Sub-agent run records get a wrong or missing `finished_at`.** Only 13 of 64
-  `subagent_runs` in `session-36.json` carry `finished_at`; run #35 from the
-  previous process was stamped at the moment `agent_cancel {"id":35}` cancelled
-  a background _shell_ with the same id in the new process. Causes (read in
-  code): `release_one_locked` aborts the worker before its settle-time
-  `finish_subagent_run` runs, so a released run is never stamped; the cancel
-  path calls `finish_subagent_run` without checking the task kind, and
-  `AgentRegistry::finish_subagent_run` falls back to an adopted record from an
-  earlier process. Inferred, not observed: `restore_subagent_run` treats a
-  missing `finished_at` as "settled now", so released runs can be re-adopted on
-  resume past their retention window. Fix: stamp on release; only `Task` kinds
-  stamp; an adopted record is never stamped by this process. The session id
-  space removes the cross-process id collision itself.
+- **A run still lingering when its process exits is never stamped
+  `finished_at`.** A settled sub-agent waits out its retention window for one
+  more prompt, and its worker stamps the persisted record only when that wait
+  ends, or when `agent_cancel` / `agent_release` stamps it first. A process that
+  exits mid-wait leaves the record with `finished_at: None`, and
+  `restore_subagent_run` reads a missing time as "settled now", so such a run
+  can be re-adopted on resume past its retention window. Inferred from code, not
+  observed. Fix: stamp the record at the first settle (clearing it on a steered
+  continuation), or have the restore treat a missing time as expired.
 - **The parent cannot see what a running sub-agent is doing.** A coder ran
   `gatr job` in the foreground behind another session's perf lock until its 1200
   s timeout; the main agent could only guess from file mtimes and the owner had
@@ -500,7 +483,7 @@ small.
    notifying the agent on exit.
 6. Sub-agent cost is not aggregated into main session costing; session cost is
    not in durable transcript metadata.
-7. Sub-agent run records get a wrong or missing `finished_at`; id arguments
+7. A run lingering at process exit is never stamped `finished_at`; id arguments
    given as strings are refused (shared id parser, with the session id space).
 8. "Changed on disk, modified by X" names the wrong command.
 9. Smaller defects: a multi-line ANSI string sequence leaks its continuation

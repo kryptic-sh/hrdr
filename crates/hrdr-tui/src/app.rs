@@ -2337,6 +2337,10 @@ impl App {
         // `drain_background` all read is the session agent's — not the private
         // one a fresh context starts with.
         ctx.background_tasks = Arc::clone(&self.background_tasks);
+        // Its id comes from the session's counter, like every other entry in
+        // that registry — a fresh context's own counter would hand out ids the
+        // agent's entries already use.
+        ctx.ids = self.registry.ids();
         // The user's own shell is not on a leash. The model's tools time out
         // because a stuck tool call hangs a turn; `!command` is the user sitting
         // at their own prompt, and `!tail -f` or `!npm run dev` must not be
@@ -5615,7 +5619,7 @@ mod tests {
         let mut app = App::new(config.clone(), ui, "logo").unwrap();
 
         let sub = hrdr_agent::Agent::new(config).expect("minimal sub-agent");
-        let key = AgentRegistry::next_key();
+        let key = app.registry.next_id();
         app.registry.register(AgentEntry {
             key,
             bg_id: None,
@@ -6984,8 +6988,8 @@ mod tests {
         );
     }
 
-    /// `/clear` starts a new session, whose sub-agent dir is new and whose runs
-    /// number from `000-` again. Neither the registry's copy of the old runs nor
+    /// `/clear` starts a new session, whose sub-agent dir is new and holds none
+    /// of the old session's runs. Neither the registry's copy of the old runs nor
     /// the session's may survive into it.
     #[tokio::test]
     async fn clear_drops_the_subagent_runs_from_the_registry_and_the_session() {
@@ -7050,6 +7054,45 @@ mod tests {
             app.state().subagent_runs,
             vec![adopted],
             "and the adopted session's own list is what a save would write"
+        );
+    }
+
+    /// Resuming a session seeds its id counter above every id the file
+    /// carries — here a dead background task's, the highest of all kinds — and
+    /// the next save writes the counter back, so ids never repeat across a
+    /// resume.
+    #[tokio::test]
+    async fn a_resumed_session_mints_ids_above_every_persisted_id() {
+        let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+        let state = hrdr_app::SessionState {
+            model: app.state().model.clone(),
+            messages: vec![hrdr_agent::Message::user("resumed")],
+            last_id: 20,
+            subagent_runs: vec![hrdr_agent::PersistedSubagentRun {
+                spawn_bg_id: 35,
+                ..Default::default()
+            }],
+            active_background_tasks: vec![hrdr_agent::PersistedBackgroundTask {
+                id: 3_000,
+                kind: "command".to_string(),
+                label: "ci".to_string(),
+                command_type: None,
+                last_log: None,
+            }],
+            ..Default::default()
+        };
+        app.adopt_state_inner(state, None, false, false);
+
+        let next = app.registry.next_id();
+        assert!(
+            next > 3_000,
+            "the next id is above every persisted one, not a reuse of an old one: {next}"
+        );
+        app.clear_turn_in_progress();
+        assert_eq!(
+            app.state().last_id,
+            next,
+            "the counter's high-water mark is what the next save writes"
         );
     }
 

@@ -335,12 +335,14 @@ impl TranscriptLog {
     ///
     /// **Exclusive.** A run owns its file outright: if `id` is already taken this
     /// returns [`std::io::ErrorKind::AlreadyExists`] so the caller can pick the
-    /// next id (see `open_next` in `lib.rs`). Opening in plain append mode would
-    /// be wrong — the transcript dir is keyed by *session id* and so survives a
-    /// resume, while the id counter restarts at 0 in each process, so a resumed
-    /// session would append a fresh run onto a previous run's file. That yields a
-    /// file with two `Start`s and two `End`s, and makes an orphan check report a
-    /// genuinely orphaned run as complete — defeating the whole point of the log.
+    /// next id (see `mint_subagent_run` in `delegation.rs`). Opening in plain
+    /// append mode would be wrong — the transcript dir is keyed by *session id*
+    /// and so survives a resume, and it can hold a run the session file never
+    /// recorded (a crash before the save), whose number the resumed counter may
+    /// hand out again; appending would put a fresh run onto that run's file.
+    /// That yields a file with two `Start`s and two `End`s, and makes an orphan
+    /// check report a genuinely orphaned run as complete — defeating the whole
+    /// point of the log.
     pub fn create(dir: &Path, id: &str) -> std::io::Result<Self> {
         // The transcript holds the sub-agent's full prompt and output. Keep the
         // directory owner-only; the file inherits protection from it.
@@ -374,10 +376,10 @@ impl TranscriptLog {
     /// **Non-exclusive**, unlike [`create`](Self::create): the main agent's
     /// transcript has a *stable* id across resumes — the file survives with the
     /// session and the process reattaches to it — so a resumed session must
-    /// continue appending to its existing jsonl, not refuse it. (A sub-agent's id
-    /// counter restarts each process, which is exactly why its runs own their
-    /// files outright.) The existing records stay put; new events land after them,
-    /// and a later [`read_transcript`] folds old and new together in order.
+    /// continue appending to its existing jsonl, not refuse it. (A sub-agent's
+    /// run gets a new id per spawn, and owns its file outright.) The existing
+    /// records stay put; new events land after them, and a later
+    /// [`read_transcript`] folds old and new together in order.
     pub fn append(path: &Path) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
             // The transcript holds the agent's full prompt and output; keep its
@@ -1553,8 +1555,8 @@ mod tests {
     }
 
     /// A run owns its file. The dir is keyed by session id and survives a resume,
-    /// but the id counter restarts at 0 each process — so without exclusive
-    /// creation a resumed session's first task would append onto the previous
+    /// and can hold a run the session file never recorded — so without exclusive
+    /// creation a new run handed that number would append onto the earlier
     /// run's log, producing a file with two `Start`s and making an orphaned run
     /// look complete.
     #[test]

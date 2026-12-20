@@ -12,15 +12,6 @@
 
 use super::*;
 
-/// Monotonic id source for background registry entries (`task` background mode,
-/// background `shell` commands, and `cron` reminders), delegated to
-/// [`hrdr_tools::BackgroundTask::next_id`] so every kind shares one counter —
-/// ids are matched by `drain_background`/`task_cancel`/the TUI wake on the same
-/// field, so they must never collide.
-fn bg_seq() -> u64 {
-    hrdr_tools::BackgroundTask::next_id()
-}
-
 /// Shared list of background-task `JoinHandle`s, keyed by task id.
 pub(crate) type BgHandles = Arc<Mutex<Vec<(u64, tokio::task::JoinHandle<()>)>>>;
 
@@ -582,11 +573,6 @@ async fn spawn_background(
     transcript_dir: ChildDirCell,
     live: AgentRegistry,
 ) -> Result<String> {
-    let id = bg_seq();
-    let header = format!("↳ task#{id} ({}): {label}", cfg.model.model());
-    // Identity for the live registry, taken before `tool_id` is moved into the
-    // background-task row below.
-    let live_key = AgentRegistry::next_key();
     let tool_id_for_live = tool_id.clone();
     let label_for_live = label.clone();
     let model_for_live = cfg.model.model().to_string();
@@ -638,19 +624,24 @@ async fn spawn_background(
     sub.cost_total = cost_total;
     sub.cost_partial = cost_partial;
     sub.ctx.lsp = lsp;
+    // Mint the run's id and open its durable transcript under the same number,
+    // so `task#N`, the registry key and the `NNN-` file are one id. The
+    // transcript is opened before anything is registered so a clone can ride on
+    // the live-registry entry (from where `record` writes every event — the
+    // delegated run AND any later steered turn) and its path can go onto the
+    // background-task row as a `task_output` fallback. `None` when it could not
+    // be opened (no session dir yet, or an unwritable one) — best-effort, like
+    // every transcript write.
+    let child_dir = resolve_child_dir(&transcript_dir);
+    let (id, transcript) = mint_subagent_run(&live.ids(), child_dir.as_deref(), &label);
+    let transcript: Option<Arc<Mutex<transcript_log::TranscriptLog>>> =
+        transcript.map(|t| Arc::new(Mutex::new(t)));
+    let header = format!("↳ task#{id} ({model_for_live}): {label}");
+    // The run's registry key is its id: one number for the pane and the model.
+    let live_key = id;
     register_subagent_peer_tools(&mut sub, live.clone(), live_key);
     let mailbox = Mailbox::new();
     let sub = Arc::new(tokio::sync::Mutex::new(sub));
-    // Open the durable transcript first, so a clone can ride on the live-registry
-    // entry (from where `record` writes every event — the delegated run AND any
-    // later steered turn) and its path can go onto the background-task row as a
-    // `task_output` fallback. `None` when it could not be opened (no session dir
-    // yet, or an unwritable one) — best-effort, like every transcript write.
-    let child_dir = resolve_child_dir(&transcript_dir);
-    let transcript: Option<Arc<Mutex<transcript_log::TranscriptLog>>> = child_dir
-        .as_ref()
-        .and_then(|dir| open_next_subagent_transcript(dir, &label))
-        .map(|t| Arc::new(Mutex::new(t)));
     let transcript_path = transcript
         .as_ref()
         .and_then(|ts| ts.lock().ok().map(|g| g.path().to_path_buf()));
@@ -1457,13 +1448,12 @@ impl Agent {
             .map_err(|e| format!("could not open transcript for append: {e}"))?;
         let transcript = Arc::new(Mutex::new(transcript));
 
-        // Mint a fresh bg_id that can never alias `record.spawn_bg_id` or any
-        // newly spawned task.
-        let mut id = bg_seq();
-        if id == record.spawn_bg_id {
-            id = bg_seq();
-        }
-        let live_key = AgentRegistry::next_key();
+        // A fresh id from the session's counter. `record` comes from a session
+        // file that `adopt_state_inner` seeded the counter from, so the id is
+        // above `record.spawn_bg_id`, and the counter never repeats, so no newly
+        // spawned task shares it. It is the run's registry key too.
+        let id = self.registry.next_id();
+        let live_key = id;
         register_subagent_peer_tools(&mut sub, self.registry.clone(), live_key);
         let mailbox = Mailbox::new();
         let sub = Arc::new(tokio::sync::Mutex::new(sub));
@@ -1582,13 +1572,8 @@ impl Agent {
 /// [`AgentConfig::child_transcript_dir`]).
 pub(crate) type ChildDirCell = Option<std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>>;
 
-/// Monotonic counter for sub-agent transcript file ids, shared by the blocking
-/// and background spawn paths so ids are ordered and unique within a session
-/// dir. Separate from `bg_seq`, which numbers background-task registry entries.
-static SUBAGENT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// A transcript file id: `NNN-<slug>`, where `slug` is the sanitized label.
-/// `seq` is the pre-fetched counter value.
+/// `seq` is the run's id from the session's counter.
 pub(crate) fn child_transcript_id(seq: u64, label: &str) -> String {
     let slug = crate::paths::flatten_slug(label);
     let slug: String = if slug.is_empty() {
@@ -1609,55 +1594,42 @@ pub(crate) fn resolve_child_dir(cell: &ChildDirCell) -> Option<std::path::PathBu
 /// must never fail because we could not name its log).
 const SUBAGENT_ID_ATTEMPTS: u64 = 10_000;
 
-/// Open a transcript for one run under `dir`, claiming the next free id.
+/// Mint a new run's id from the session's counter and open its transcript
+/// under `dir` as `NNN-<slug>` with that same number, so the run's `task#N`,
+/// registry key and transcript file agree. `None` for the transcript when there
+/// is no `dir` or it cannot be written — best-effort: a run must never fail
+/// because we could not name its log.
 ///
-/// The id counter restarts at 0 in every process while `dir` is keyed by session
-/// id and survives a resume, so `NNN-<slug>` collides with a previous run's file
-/// on the very first task after `/resume` (the default label is `sub-task`, so
-/// this is the common case, not a corner). [`TranscriptLog::create`] is
-/// exclusive, so a taken id fails and we advance instead of appending a new run
-/// onto an old run's log.
-///
-/// Shared by the blocking and background spawn paths so they cannot drift.
-fn open_next_subagent_transcript(
-    dir: &std::path::Path,
+/// The counter is first seeded past the ids already on disk: a resume seeds it
+/// from the session file, but a dir can hold runs the file never recorded (a
+/// crash before the save). [`TranscriptLog::create`] is exclusive, so a taken
+/// number (a concurrent spawn, or a file the seed could not see) is skipped by
+/// minting the next id rather than appending a new run onto an old run's log.
+pub(crate) fn mint_subagent_run(
+    ids: &hrdr_tools::SessionIds,
+    dir: Option<&std::path::Path>,
     label: &str,
-) -> Option<transcript_log::TranscriptLog> {
-    open_next_subagent_transcript_from(&SUBAGENT_SEQ, dir, label)
-}
-
-/// Core of [`open_next_subagent_transcript`] with the id counter injected, so a
-/// test can drive it from its own counter instead of poking the process-global
-/// one (tests share a process and run in parallel).
-pub(crate) fn open_next_subagent_transcript_from(
-    seq_source: &std::sync::atomic::AtomicU64,
-    dir: &std::path::Path,
-    label: &str,
-) -> Option<transcript_log::TranscriptLog> {
-    // Walk the counter past the ids already on disk before minting: a resumed
-    // session's dir holds the previous process's runs, and a counter starting at
-    // zero would spend its `SUBAGENT_ID_ATTEMPTS` budget walking `000-…` upwards
-    // past ids that are all taken — failing outright once the dir holds more runs
-    // than the budget allows. The read is cheap, and the collision check stays as
-    // the backstop for a concurrent spawn.
-    seq_source.fetch_max(next_subagent_seq(dir), std::sync::atomic::Ordering::Relaxed);
+) -> (u64, Option<transcript_log::TranscriptLog>) {
+    let Some(dir) = dir else {
+        return (ids.next(), None);
+    };
+    ids.seed_above(highest_subagent_seq(dir));
     for _ in 0..SUBAGENT_ID_ATTEMPTS {
-        let seq = seq_source.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let id = child_transcript_id(seq, label);
-        match transcript_log::TranscriptLog::create(dir, &id) {
-            Ok(t) => return Some(t),
+        let id = ids.next();
+        match transcript_log::TranscriptLog::create(dir, &child_transcript_id(id, label)) {
+            Ok(t) => return (id, Some(t)),
             // Taken by a previous run (or a concurrent spawn): try the next id.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             // Anything else (unwritable dir, …) is not going to fix itself.
-            Err(_) => return None,
+            Err(_) => return (id, None),
         }
     }
-    None
+    (ids.next(), None)
 }
 
-/// One past the highest `NNN-` prefix in `dir`: `0` for a missing, empty, or
-/// unnumbered one.
-fn next_subagent_seq(dir: &std::path::Path) -> u64 {
+/// The highest `NNN-` prefix in `dir`: `0` for a missing, empty, or unnumbered
+/// one (ids start at 1, so `0` is below every real one).
+fn highest_subagent_seq(dir: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -1670,7 +1642,7 @@ fn next_subagent_seq(dir: &std::path::Path) -> u64 {
             prefix.parse::<u64>().ok()
         })
         .max()
-        .map_or(0, |highest| highest.saturating_add(1))
+        .unwrap_or(0)
 }
 
 /// The context window a delegated sub-agent should run against, given the window
@@ -3249,8 +3221,11 @@ impl hrdr_tools::Tool for TaskCancelTool {
         });
         // A cancelled run is never stamped by its own settle path — the abort
         // above drops that future — so its persisted pointer records the cancel
-        // as the time it ended.
-        self.live.finish_subagent_run(id, cancelled_at);
+        // as the time it ended. Only a sub-agent has such a pointer: a command,
+        // cron fire or detached call that was cancelled stamps nothing.
+        if kind == hrdr_tools::BackgroundKind::Task {
+            self.live.finish_subagent_run(id, cancelled_at);
+        }
         let dependents = hrdr_tools::watch_dependents_note(
             &ctx.todos
                 .lock()
@@ -3397,6 +3372,12 @@ impl TaskReleaseTool {
                 .find(|e| e.bg_id == Some(id))
                 .map(|e| (e.key, e.label.clone()))
         });
+        // The worker is aborted below, which drops its settle-time stamp, so a
+        // released run's persisted pointer is stamped here: with the time its
+        // row finished, which is when the run settled, or now when it has none.
+        let finished_at = row
+            .and_then(|t| t.finished_at)
+            .unwrap_or_else(std::time::SystemTime::now);
         if let Some((key, entry_label)) = entry_info {
             match self.live.release(key, row_owed) {
                 crate::ReleaseOutcome::Released => {
@@ -3404,6 +3385,7 @@ impl TaskReleaseTool {
                     if let Some(pos) = handles.iter().position(|(hid, _)| *hid == id) {
                         to_abort.push(handles.remove(pos).1);
                     }
+                    self.live.finish_subagent_run(id, finished_at);
                     return SingleRelease::Released {
                         label: row_label.or(Some(entry_label)),
                     };
@@ -3419,6 +3401,7 @@ impl TaskReleaseTool {
             if let Some(pos) = handles.iter().position(|(hid, _)| *hid == id) {
                 to_abort.push(handles.remove(pos).1);
             }
+            self.live.finish_subagent_run(id, finished_at);
             SingleRelease::Released { label: row_label }
         } else {
             SingleRelease::AlreadyGone
@@ -4624,7 +4607,7 @@ mod background_publication_tests {
     #[tokio::test]
     async fn cancelling_a_detached_tool_call_describes_it_as_one() {
         let ctx = hrdr_tools::ToolContext::new(tempfile::tempdir().unwrap().path());
-        let id = hrdr_tools::BackgroundTask::next_id();
+        let id = ctx.ids.next();
         ctx.background_tasks
             .lock()
             .unwrap()
@@ -4667,10 +4650,9 @@ mod run_pointer_tests {
     use super::*;
     use hrdr_tools::Tool;
 
-    /// The id counter restarts at zero in every process while the transcript dir
-    /// survives a resume, so the first task after `/resume` must mint past the
-    /// ids already there rather than `create` onto one and walk forward from a
-    /// collision.
+    /// A transcript dir can hold runs the session file never recorded (a crash
+    /// before the save), so a new run mints past the ids already there rather
+    /// than `create` onto one and walk forward from a collision.
     #[test]
     fn the_file_id_counter_walks_past_the_runs_already_on_disk() {
         let dir = tempfile::tempdir().unwrap();
@@ -4678,14 +4660,15 @@ mod run_pointer_tests {
         std::fs::write(dir.path().join("007-b.jsonl"), "").unwrap();
         std::fs::write(dir.path().join("007-b.json"), "{}").unwrap();
 
-        let seq = std::sync::atomic::AtomicU64::new(0);
-        let log = open_next_subagent_transcript_from(&seq, dir.path(), "next")
-            .expect("a free id in a writable dir");
+        let ids = hrdr_tools::SessionIds::new();
+        let (id, log) = mint_subagent_run(&ids, Some(dir.path()), "next");
+        let log = log.expect("a free id in a writable dir");
         assert_eq!(
             log.path().file_stem().and_then(|s| s.to_str()),
             Some("008-next"),
             "the id after the highest one on disk"
         );
+        assert_eq!(id, 8, "the run's id is its transcript number");
     }
 
     /// A background spawn records the run it just started, naming the very
@@ -4789,6 +4772,166 @@ mod run_pointer_tests {
             runs[0].finished_at.is_some(),
             "the cancel time is on the persisted pointer: {:?}",
             runs[0]
+        );
+    }
+
+    /// A new sub-agent's `task#N`, its registry (pane) key and its transcript
+    /// file number are one id from the session's counter — no matter what that
+    /// counter had already handed out to other kinds.
+    #[tokio::test]
+    async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let subagents = dir.path().join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let live = AgentRegistry::new();
+        // Ids already spent elsewhere in the session (a command, a cron fire).
+        live.next_id();
+        live.next_id();
+        let tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>> = Arc::new(Mutex::new(Vec::new()));
+        let handles = bg_handles();
+        let cfg = AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            // Nothing listens here; the run is cancelled before it matters.
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            read_only: true,
+            sandbox: hrdr_tools::SandboxMode::Read,
+            ..Default::default()
+        };
+        let slots = Arc::new(SubagentSlots::default());
+        let slot = slots.acquire(false, 1).expect("a free read-only slot");
+        let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
+
+        let ack = spawn_background(
+            cfg,
+            "look".to_string(),
+            Vec::new(),
+            "sub-task".to_string(),
+            None,
+            slot,
+            Arc::clone(&slots),
+            1,
+            &tasks,
+            &handles,
+            Arc::new(std::sync::Mutex::new(0.0)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
+            cell,
+            live.clone(),
+        )
+        .await
+        .expect("the spawn returns its acknowledgement");
+
+        assert!(
+            ack.starts_with("Started background task #3 "),
+            "the model is handed task#3, the session's next id: {ack}"
+        );
+        assert_eq!(live.key_for_bg(3), Some(3), "its pane key is the same id");
+        let runs = live.subagent_runs();
+        assert_eq!(runs[0].spawn_bg_id, 3);
+        assert_eq!(
+            runs[0].transcript_stem, "003-sub-task",
+            "its transcript file carries the same number"
+        );
+
+        let ctx = hrdr_tools::ToolContext {
+            background_tasks: Arc::clone(&tasks),
+            ..hrdr_tools::ToolContext::new(dir.path())
+        };
+        TaskCancelTool {
+            bg_handles: Arc::clone(&handles),
+            live: live.clone(),
+        }
+        .execute(serde_json::json!({"id": 3}), &ctx)
+        .await
+        .expect("the run cancels");
+    }
+
+    /// The session-36 collision: cancelling a background shell must never
+    /// stamp a sub-agent record, even one that carries the very same id.
+    #[tokio::test]
+    async fn a_cancelled_background_shell_never_stamps_a_subagent_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        live.record_subagent_run(crate::PersistedSubagentRun {
+            spawn_bg_id: 35,
+            label: "sub-task".to_string(),
+            transcript_dir: dir.path().join("subagents"),
+            transcript_stem: "035-sub-task".to_string(),
+            ..Default::default()
+        });
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 35,
+                kind: hrdr_tools::BackgroundKind::Command,
+                label: "shell: sleep 600".to_string(),
+                cancel_notify: Some(Arc::new(tokio::sync::Notify::new())),
+                ..Default::default()
+            });
+
+        let out = TaskCancelTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        }
+        .execute(serde_json::json!({"id": 35}), &ctx)
+        .await
+        .expect("the command cancels");
+
+        assert!(
+            out.starts_with("Cancelled background command #35."),
+            "it was the command that was cancelled: {out}"
+        );
+        assert_eq!(
+            live.subagent_runs()[0].finished_at,
+            None,
+            "the sub-agent record is not the command that ended"
+        );
+    }
+
+    /// Releasing a finished run aborts its lingering worker, whose settle-time
+    /// stamp never runs — so the release stamps the record, with the time the
+    /// run settled.
+    #[tokio::test]
+    async fn a_released_run_gets_finished_at_from_when_it_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        live.record_subagent_run(crate::PersistedSubagentRun {
+            spawn_bg_id: 12,
+            label: "sub-task".to_string(),
+            transcript_dir: dir.path().join("subagents"),
+            transcript_stem: "012-sub-task".to_string(),
+            ..Default::default()
+        });
+        let settled = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let ctx = hrdr_tools::ToolContext::new(dir.path());
+        ctx.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 12,
+                kind: hrdr_tools::BackgroundKind::Task,
+                label: "sub-task".to_string(),
+                done: true,
+                delivered: true,
+                result: Some("the report".to_string()),
+                finished_at: Some(settled),
+                ..Default::default()
+            });
+
+        TaskReleaseTool {
+            bg_handles: bg_handles(),
+            live: live.clone(),
+        }
+        .execute(serde_json::json!({"id": 12}), &ctx)
+        .await
+        .expect("a finished, delivered run releases");
+
+        assert_eq!(
+            live.subagent_runs()[0].finished_at,
+            Some(settled),
+            "the released run's record says when it settled"
         );
     }
 }
@@ -5261,7 +5404,7 @@ mod attachment_tests {
     /// A registered sub-agent addressable as `task#bg_id`, running or not.
     /// Returns its frontend key.
     fn register_probe(live: &AgentRegistry, bg_id: u64, running: bool) -> u64 {
-        let key = AgentRegistry::next_key();
+        let key = live.next_id();
         live.register(crate::AgentEntry {
             key,
             bg_id: Some(bg_id),
@@ -6682,7 +6825,7 @@ mod recorded_default_tests {
         running: bool,
         delivered: bool,
     ) -> u64 {
-        let key = AgentRegistry::next_key();
+        let key = live.next_id();
         let agent = Agent::new(AgentConfig::default()).unwrap();
         let linger = (!running).then(|| Arc::new(tokio::sync::Notify::new()));
         live.register(crate::AgentEntry {
@@ -7250,7 +7393,7 @@ mod recorded_default_tests {
         let parent = Agent::new(parent_cfg.clone()).unwrap();
 
         // Simulate a newly spawned run that happens to hold bg_id == collided_id.
-        let collided_id = bg_seq();
+        let collided_id = parent.registry.next_id();
         let (record, saved) = write_settled_subagent_fixture(
             &sub_dir,
             "000-explore",
@@ -7455,7 +7598,7 @@ mod recorded_default_tests {
     }
 
     fn register_peer_test_entry(live: &AgentRegistry, bg_id: u64, label: &str) -> u64 {
-        let key = AgentRegistry::next_key();
+        let key = live.next_id();
         live.register(crate::AgentEntry {
             key,
             bg_id: Some(bg_id),

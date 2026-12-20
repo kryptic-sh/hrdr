@@ -571,6 +571,8 @@ struct ParkSpec {
     tool_id: Option<String>,
     /// The registry the collector writes the finished entry into.
     background_tasks: Arc<std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    /// The session's id counter the entry's id is minted from.
+    ids: hrdr_tools::SessionIds,
     /// Whether the tool is [`detachable`](hrdr_tools::Tool::detachable): a
     /// detachable call is parked, one that is not is waited out.
     detachable: bool,
@@ -654,10 +656,11 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
         label,
         tool_id,
         background_tasks,
+        ids,
         cancel,
         ..
     } = spec;
-    let id = hrdr_tools::BackgroundTask::next_id();
+    let id = ids.next();
     {
         let mut v = background_tasks
             .lock()
@@ -745,9 +748,10 @@ fn wait_out_tool_call(
         label,
         tool_id,
         background_tasks,
+        ids,
         ..
     } = spec;
-    let id = hrdr_tools::BackgroundTask::next_id();
+    let id = ids.next();
     {
         let mut v = background_tasks
             .lock()
@@ -2262,6 +2266,7 @@ impl Agent {
                     label,
                     tool_id: ctx.call_id.clone(),
                     background_tasks: Arc::clone(&ctx.background_tasks),
+                    ids: ctx.ids.clone(),
                     detachable,
                     cancel: Arc::new(tokio::sync::Notify::new()),
                 })
@@ -2973,6 +2978,7 @@ mod tests {
                     label: "shell: sleep 1".to_string(),
                     tool_id: Some("call_parked".to_string()),
                     background_tasks: Arc::clone(&registry),
+                    ids: hrdr_tools::SessionIds::new(),
                     detachable: true,
                     cancel: Arc::new(tokio::sync::Notify::new()),
                 }),
@@ -3092,10 +3098,12 @@ mod tests {
             (handle, ran)
         };
         let registry = Arc::new(Mutex::new(Vec::new()));
+        let ids = hrdr_tools::SessionIds::new();
         let park_spec = |label: &str| ParkSpec {
             label: label.to_string(),
             tool_id: Some(label.to_string()),
             background_tasks: Arc::clone(&registry),
+            ids: ids.clone(),
             detachable: true,
             cancel: Arc::new(tokio::sync::Notify::new()),
         };
@@ -3164,6 +3172,7 @@ mod tests {
                     label: "write".to_string(),
                     tool_id: Some("call_write".to_string()),
                     background_tasks: Arc::clone(&registry),
+                    ids: hrdr_tools::SessionIds::new(),
                     detachable: false,
                     cancel: Arc::new(tokio::sync::Notify::new()),
                 }),

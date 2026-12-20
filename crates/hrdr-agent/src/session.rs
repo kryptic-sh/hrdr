@@ -108,14 +108,13 @@ impl PersistedBackgroundTask {
 /// The durable pointer to one delegated sub-agent run: enough to find its
 /// transcript again after the process is gone.
 ///
-/// `(transcript_dir, transcript_stem)` is the identity. Every id this process
-/// hands out — the model-facing `task#N`, the frontend's registry key, the
-/// file-id counter — restarts at zero in the next one, so the on-disk location
-/// is the only handle that still names this run tomorrow; a resumed session must
-/// never reuse an old `task#N` for a different run. The dir is half of it
-/// because the stem alone is not unique: every session numbers its runs from
-/// `000-`, so two sessions' first runs share a stem and only the dir tells them
-/// apart.
+/// `(transcript_dir, transcript_stem)` is the identity on disk. The run's
+/// `task#N`, its registry key and its `NNN-` transcript number are one id from
+/// the session's counter ([`hrdr_tools::SessionIds`]), which a resume seeds above
+/// every id the file carries, so a resumed session never reuses an old `task#N`
+/// for a different run. The dir is half of the identity because the stem alone
+/// is not unique: every session's runs live in a dir of their own, so two
+/// sessions' first runs can share a stem and only the dir tells them apart.
 ///
 /// The snapshot is the run's settled [`Session`] (written once, when it
 /// finishes); the `.jsonl` beside it is the event trail either way, so a run
@@ -132,10 +131,10 @@ impl PersistedBackgroundTask {
 /// `allowed_tools` and `sandbox`, which are recorded exactly and must match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedSubagentRun {
-    /// The `task#N` this process minted at spawn — **this process's id only**.
-    /// The next process numbers its own runs from scratch, so a restored record's
-    /// value names nothing there and must never be used as the dedup key (that is
-    /// the dir + stem) nor mistaken for a live run.
+    /// The `task#N` minted from the session's counter at spawn — also the
+    /// run's `NNN-` transcript number. A resumed session mints above it, so it
+    /// never names a different run there; a restored run is still addressed by
+    /// the fresh id its restore mints, never by this one.
     pub spawn_bg_id: u64,
     pub label: String,
     /// The session's sub-agent dir the transcript lives in — half of the run's
@@ -389,6 +388,13 @@ pub struct SessionState {
     /// the [`Self::active_background_tasks`] notice above is what covers it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagent_runs: Vec<PersistedSubagentRun>,
+    /// The highest id the session's counter ([`hrdr_tools::SessionIds`]) had
+    /// handed out at save time. Persisted because not every id it minted
+    /// leaves a record in the file (a finished command, a delivered cron fire),
+    /// yet the conversation may still name it; a resume seeds the counter above
+    /// this and every persisted id ([`Self::highest_persisted_id`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub last_id: u64,
     /// Persisted remote ACP session binding for this conversation, when it ran
     /// on an ACP-backed provider. Cleared on session fork so a fork never
     /// reattaches to the parent's remote ACP session.
@@ -438,11 +444,18 @@ impl Default for SessionState {
             active_background_tasks: Vec::new(),
             clean_shutdown: false,
             subagent_runs: Vec::new(),
+            last_id: 0,
             acp_session: None,
             attachment_refs: Vec::new(),
             attachment_losses: Vec::new(),
         }
     }
+}
+
+/// `skip_serializing_if` for [`SessionState::last_id`]: a session that minted
+/// no id writes no key.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Reading a session file, v1 and v2 alike.
@@ -502,6 +515,8 @@ impl<'de> Deserialize<'de> for SessionState {
             /// on any file written before runs were persisted.
             #[serde(default)]
             subagent_runs: Vec<PersistedSubagentRun>,
+            #[serde(default)]
+            last_id: u64,
             /// Remote ACP session binding, if this session ran on an ACP
             /// provider.
             #[serde(default)]
@@ -572,6 +587,7 @@ impl<'de> Deserialize<'de> for SessionState {
             active_background_tasks: raw.active_background_tasks,
             clean_shutdown: raw.clean_shutdown,
             subagent_runs: raw.subagent_runs,
+            last_id: raw.last_id,
             acp_session: raw.acp_session,
             attachment_refs: raw.attachments,
             attachment_losses: Vec::new(),
@@ -650,6 +666,24 @@ mod persisted_messages {
 }
 
 impl SessionState {
+    /// The highest id this file carries, of every kind: the saved counter
+    /// ([`Self::last_id`]), todos, goals, crons, sub-agent runs and the
+    /// background tasks that were running. A resume seeds the session's id
+    /// counter above it so no new id names something already on record.
+    pub fn highest_persisted_id(&self) -> u64 {
+        let todos = self.todos.iter().map(|t| t.id);
+        let goals = self.goals.iter().map(|g| g.id);
+        let crons = self.crons.iter().map(|c| c.id);
+        let runs = self.subagent_runs.iter().map(|r| r.spawn_bg_id);
+        let tasks = self.active_background_tasks.iter().map(|t| t.id);
+        todos
+            .chain(goals)
+            .chain(crons)
+            .chain(runs)
+            .chain(tasks)
+            .fold(self.last_id, u64::max)
+    }
+
     /// Refresh the fields whose runtime owners live elsewhere, immediately
     /// before a save. `naming` chooses how an empty `name` is derived.
     #[allow(clippy::too_many_arguments)]
@@ -1923,9 +1957,8 @@ impl Session {
         state.clean_shutdown = false;
         // The fork gets a NEW session id, and with it a new sub-agent dir: the
         // pointers copied from the source name transcripts under the source's
-        // dir, and the fork's own runs will number from `000-` in a dir of their
-        // own. Copying them would leave the fork's `000-…` colliding with a
-        // pointer that is not it.
+        // dir, and the fork's own runs live in a dir of their own. Copying them
+        // would leave the fork holding pointers to runs that are not its own.
         state.subagent_runs.clear();
         // A fork must never reattach to the parent's remote ACP session.
         state.acp_session = None;
@@ -6590,6 +6623,8 @@ mod roundtrip_audit {
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
                 ),
             }],
+            // The id counter's high-water mark: a resume seeds above it.
+            last_id: 41,
             acp_session: Some(PersistedAcpSession {
                 provider: "agy".into(),
                 session_id: "sess-remote-1".into(),
@@ -6616,6 +6651,7 @@ mod roundtrip_audit {
             back.subagent_runs, state.subagent_runs,
             "a finished run's pointer round-trips whole: stem, snapshot, scope and end time"
         );
+        assert_eq!(back.last_id, state.last_id);
         assert_eq!(back.acp_session, state.acp_session);
         assert_eq!(back.todos.len(), 1);
         assert_eq!(back.todos[0].content, "task");
@@ -6632,6 +6668,67 @@ mod roundtrip_audit {
         assert!(
             back.transcript.is_empty(),
             "transcript is not embedded in the .json"
+        );
+    }
+
+    /// A resume seeds the session's id counter from this, so it must see the
+    /// highest id of every kind the file carries — whichever kind holds it.
+    #[test]
+    fn the_highest_persisted_id_covers_every_kind_the_file_carries() {
+        let todo = |id| hrdr_tools::TodoItem {
+            content: "t".into(),
+            id,
+            status: "pending".into(),
+            evidence: None,
+            waits_on: None,
+            waits_on_todo: None,
+        };
+        let base = || SessionState {
+            last_id: 2,
+            todos: vec![todo(3)],
+            goals: vec![hrdr_tools::GoalItem {
+                content: "g".into(),
+                id: 4,
+                status: "pending".into(),
+            }],
+            crons: vec![hrdr_tools::CronItem {
+                id: 5,
+                schedule: "*/30 * * * *".into(),
+                content: "c".into(),
+            }],
+            subagent_runs: vec![PersistedSubagentRun {
+                spawn_bg_id: 6,
+                ..Default::default()
+            }],
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 7,
+                kind: "command".into(),
+                label: "ci".into(),
+                command_type: None,
+                last_log: None,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(base().highest_persisted_id(), 7, "a running task's id");
+        let mut s = base();
+        s.last_id = 90;
+        assert_eq!(s.highest_persisted_id(), 90, "the saved counter");
+        let mut s = base();
+        s.todos.push(todo(91));
+        assert_eq!(s.highest_persisted_id(), 91, "a todo's id");
+        let mut s = base();
+        s.goals[0].id = 92;
+        assert_eq!(s.highest_persisted_id(), 92, "a goal's id");
+        let mut s = base();
+        s.crons[0].id = 93;
+        assert_eq!(s.highest_persisted_id(), 93, "a cron's id");
+        let mut s = base();
+        s.subagent_runs[0].spawn_bg_id = 94;
+        assert_eq!(s.highest_persisted_id(), 94, "a sub-agent run's id");
+        assert_eq!(
+            SessionState::default().highest_persisted_id(),
+            0,
+            "a file with no ids seeds nothing"
         );
     }
 

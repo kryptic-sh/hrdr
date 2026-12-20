@@ -1,7 +1,8 @@
 # 25 — One session id space and the todo tools
 
-Status: **planned** — tier 1 in the [backlog priority order](../backlog.md),
-after the context-window fix and the release. Decisions recorded 2026-12-20.
+Status: **in progress** — Slice 1 (`SessionIds` for background tasks and agents)
+shipped; Slices 2–4 next. Tier 1 in the [backlog priority order](../backlog.md).
+Decisions recorded 2026-12-20.
 
 Two owner decisions in one phase, because the second depends on the first:
 
@@ -15,21 +16,23 @@ Two owner decisions in one phase, because the second depends on the first:
 
 ## Current-tree findings (verified 2026-12-20)
 
-- **Six counters.** `BG_SEQ` (`BackgroundTask::next_id`,
-  `crates/hrdr-tools/src/lib.rs`) numbers background shells, sub-agent `task#N`,
-  detached tool calls and cron deliveries; process-global, restarts at 1 each
-  launch. `LIVE_SEQ` (`crates/hrdr-agent/src/registry.rs`) keys every agent for
-  panes and frontends, separate from `task#N`; process-global. `SUBAGENT_SEQ`
-  (`crates/hrdr-agent/src/delegation.rs`) numbers the `NNN-slug` sub-agent
-  transcript files; process-global. Todos (`assign_ids`,
+- **Per-list minting is what is left.** Slice 1 replaced the three
+  process-global counters (`BG_SEQ`, `LIVE_SEQ`, `SUBAGENT_SEQ`) with
+  `SessionIds`, so background shells, sub-agent `task#N`, detached tool calls,
+  cron deliveries, agent pane keys and transcript numbers share one persisted,
+  resume-seeded counter. Todos (`assign_ids`,
   `crates/hrdr-tools/src/tools/todo.rs`), goals and crons (`next_id`, `goal.rs`
-  / `cron.rs`) mint highest-in-list plus one, and are persisted.
+  / `cron.rs`) still mint highest-in-list plus one.
+- **Hub child sessions.** `HubChildRegistration::child_id` is an opaque string
+  the caller picks, and nothing outside `hub/` registers a child today; the TUI
+  forwarding slice should key children by the session id (one number for pane
+  key and `task#N`).
 - **Collision already seen.** In `session-36` an `agent_cancel {"id":35}` that
   cancelled a background shell in a new process stamped `finished_at` on a
   persisted sub-agent run #35 from the previous process
-  (`AgentRegistry::finish_subagent_run` falls back to an adopted record). See
-  the backlog entry "Sub-agent run records get a wrong or missing
-  `finished_at`".
+  (`AgentRegistry::finish_subagent_run` then fell back to an adopted record).
+  Fixed in Slice 1; what it leaves is the backlog entry "A run still lingering
+  when its process exits is never stamped `finished_at`".
 - **Id arguments are parsed per tool.** `agent_release`, `agent_cancel` and
   `agent_peer_access` read `args.get("id").and_then(|v| v.as_u64())`
   (`delegation.rs`) and refuse `"26"`; the todo tool's `parse_link` accepts
@@ -99,6 +102,3 @@ sequences, nonces.
 
 - Whether goals and crons keep their own tools as they are (only their ids move)
   — proposed yes.
-- Whether the hub child-session wire (plan 21 Slice 6a-1) keys children by the
-  `LIVE_SEQ` key or `task#N`; whichever it is moves to the session id in
-  slice 1.

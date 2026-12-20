@@ -1048,7 +1048,7 @@ mod retention_tests {
 
         // Active (not yet done) sub-agent -> busy; once done -> idle.
         let sub = hrdr_agent::Agent::new(config).expect("minimal sub-agent");
-        let sub_key = AgentRegistry::next_key();
+        let sub_key = app.registry.next_id();
         app.registry.register(AgentEntry {
             key: sub_key,
             bg_id: None,

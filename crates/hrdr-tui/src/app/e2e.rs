@@ -7811,7 +7811,7 @@ async fn prune_scrollback_clears_hits_only_when_main_is_active() {
     assert_eq!(h.app.pending_scroll_entry, None);
 
     // Pruning main while a sub-agent pane is active must preserve the sub-agent's hits.
-    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    let sub_key = h.app.registry.next_id();
     register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "ok");
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
     h.render_h(50);
@@ -7872,7 +7872,7 @@ async fn focus_pane_clears_stale_hits_before_next_draw() {
         .transcript_mut()
         .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
     h.app.push_entry(long_tool_entry("main-call"));
-    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    let sub_key = h.app.registry.next_id();
     register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "sub-out");
 
     h.render_h(50);
@@ -7942,7 +7942,7 @@ async fn sync_panes_clears_stale_hits_when_active_pane_falls_back_to_main() {
     h.app.push_entry(long_tool_entry("main-call"));
     let main_tool_id = h.app.active_tool_entry("main-call");
 
-    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    let sub_key = h.app.registry.next_id();
     register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "sub-out");
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
     h.render_h(50);
@@ -12143,7 +12143,7 @@ async fn ctrl_enter_sends_to_the_focused_subagent_and_leaves_main_alone() {
     h.press(KeyCode::Enter);
     assert_eq!(h.app.pending().len(), 1, "main has a queued message");
 
-    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    let sub_key = h.app.registry.next_id();
     register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "ok");
     h.app.registry.update(sub_key, |e| {
         e.running = true;
@@ -17287,7 +17287,7 @@ async fn subagent_background_commands_appear_session_wide_in_status_panel_list_a
         log: "running 12 tests\n".to_string(),
         ..Default::default()
     }]));
-    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    let sub_key = h.app.registry.next_id();
     h.app.registry.register(hrdr_agent::AgentEntry {
         key: sub_key,
         bg_id: Some(3),
@@ -18168,7 +18168,7 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
     let mut h = Harness::new(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
     let stem = "000-explore";
-    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    let sub_key = h.app.registry.next_id();
 
     let mut entry = finished_subagent_entry(
         sub_key,
@@ -18287,7 +18287,7 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
     .save_to_path(&dir.path().join(format!("{stem}.json")), true)
     .unwrap();
 
-    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    let sub_key = h.app.registry.next_id();
     let mut entry = finished_subagent_entry(
         sub_key,
         hrdr_agent::Retention {
@@ -19901,7 +19901,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
     });
 
     // Register a sub-agent running `deepseek://deepseek-chat` and one running `agy://gemini-4-neon`.
-    let deepseek_key = hrdr_agent::AgentRegistry::next_key();
+    let deepseek_key = h.app.registry.next_id();
     h.app.registry.register(hrdr_agent::AgentEntry {
         key: deepseek_key,
         bg_id: None,
@@ -19944,7 +19944,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         peer_access: false,
     });
 
-    let agy_key = hrdr_agent::AgentRegistry::next_key();
+    let agy_key = h.app.registry.next_id();
     h.app.registry.register(hrdr_agent::AgentEntry {
         key: agy_key,
         bg_id: None,
@@ -21735,7 +21735,7 @@ async fn local_submit_cancels_pending_auto_resume_on_subagent_branch_and_queue_r
     // Sub-agent branch: submitting to a focused sub-agent must cancel pending
     // auto_resume before the branch returns early.
     let mut h = Harness::new(vec![]).await;
-    let sub_key = hrdr_agent::AgentRegistry::next_key();
+    let sub_key = h.app.registry.next_id();
     register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "ok");
     h.app.registry.update(sub_key, |entry| {
         entry.running = true;

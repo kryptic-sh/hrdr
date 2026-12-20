@@ -34,18 +34,12 @@ use tokio::task::JoinHandle;
 use crate::messaging::SendStatus;
 use crate::{Agent, Envelope, Mailbox, Origin};
 
-/// Monotonic key source for delegated agents. Distinct from `BG_SEQ` (which
-/// numbers *background* runs, and which the model sees as `task#N`): this keys
-/// every agent, blocking or background, so a frontend has one identity space
-/// for its panes.
-static LIVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// The session's own agent, in the same registry as every delegated one.
 ///
 /// It is not a different *kind* of thing — it is the agent that happens to have
 /// been there first. Registering it here is what lets a frontend build its view
 /// the same way for all of them: replay the agent's record. Keys from
-/// [`AgentRegistry::next_key`] start at 1, so this never collides.
+/// [`AgentRegistry::next_id`] start at 1, so this never collides.
 pub const MAIN_KEY: u64 = 0;
 
 /// Queue presentation preserves peer provenance without exposing terminal controls.
@@ -580,6 +574,17 @@ pub struct AgentRegistry {
     /// Wakes a frontend waiting on the main agent's mailbox when same-session
     /// ingress (a sub-agent's verified message) is queued there.
     main_wake: Arc<tokio::sync::Notify>,
+    /// The session's id counter: every agent key, sub-agent `task#N`,
+    /// sub-agent transcript number and background entry id in this session is
+    /// minted here, so a sub-agent's `task#N`, its pane key and its `NNN-`
+    /// transcript file are one number. Seeded on resume above every id the
+    /// session file carries ([`crate::SessionState::highest_persisted_id`]).
+    ids: hrdr_tools::SessionIds,
+    /// The `(transcript_dir, transcript_stem)` of every run this process
+    /// spawned ([`Self::record_subagent_run`]). Unlike `runs`, never replaced
+    /// by an adopt: it is what tells a record this process may stamp
+    /// ([`Self::finish_subagent_run`]) from one adopted from an earlier process.
+    spawned_runs: Arc<Mutex<std::collections::HashSet<(std::path::PathBuf, String)>>>,
 }
 
 impl Default for AgentRegistry {
@@ -596,6 +601,8 @@ impl Default for AgentRegistry {
             ))),
             cross_session_messaging: Arc::new(Mutex::new(None)),
             main_wake: Arc::new(tokio::sync::Notify::new()),
+            ids: hrdr_tools::SessionIds::new(),
+            spawned_runs: Default::default(),
         }
     }
 }
@@ -795,9 +802,15 @@ impl AgentRegistry {
         })
     }
 
-    /// Take the next frontend key.
-    pub fn next_key() -> u64 {
-        LIVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    /// Mint the next id from the session's counter — an agent key, a `task#N`,
+    /// a background entry id: one space for all of them.
+    pub fn next_id(&self) -> u64 {
+        self.ids.next()
+    }
+
+    /// The session's id counter, shared: a clone mints from the same space.
+    pub fn ids(&self) -> hrdr_tools::SessionIds {
+        self.ids.clone()
     }
 
     /// Run `f` over the entries under the lock. A poisoned lock is recovered
@@ -945,11 +958,11 @@ impl AgentRegistry {
     ///   at all — until then the row cannot be steered
     ///   ([`Self::send_prompt`] refuses an entry that is not running, and
     ///   [`Self::start_turn`] finds no agent).
-    /// * `bg_id` is `None`. The record's `spawn_bg_id` names a `task#N` in the
-    ///   process that spawned it; this process numbers its own from zero, so
-    ///   writing it here would let an old run answer for a new one — the alias the
-    ///   persisted pointer exists to prevent. The durable id is the transcript's
-    ///   dir + stem, which `record` carries.
+    /// * `bg_id` is `None`. The row has no worker and no background row, so no
+    ///   `task#N` may address it: tools that take an id would find an entry they
+    ///   cannot act on. Its old `spawn_bg_id` stays on `record`, where only the
+    ///   view-only refusal reads it. The durable id is the transcript's dir +
+    ///   stem, which `record` carries.
     /// * `running: false`, `done: true`, `delivered: true` — it is history, not
     ///   work owed to anyone. `delivered: false` would make a main agent that never
     ///   asked for this run owe it a completion.
@@ -996,7 +1009,7 @@ impl AgentRegistry {
         if already_live {
             return None;
         }
-        let key = Self::next_key();
+        let key = self.next_id();
         self.register(AgentEntry {
             key,
             bg_id: None,
@@ -1123,14 +1136,17 @@ impl AgentRegistry {
         bg_ids
     }
 
-    /// Record a spawned run's durable pointer.
+    /// Record the durable pointer of a run this process spawned.
     ///
-    /// Keyed by `(transcript_dir, transcript_stem)`, the run's only identity that
-    /// survives a restart: `spawn_bg_id` restarts at zero in the next process, so
-    /// deduplicating on it would fold two different runs into one entry after a
-    /// resume — and the stem on its own is no better, because every session
-    /// numbers its runs from `000-` in a dir of its own.
+    /// Keyed by `(transcript_dir, transcript_stem)`, the run's identity on disk:
+    /// the stem on its own is not unique, because every session's runs live in
+    /// a dir of its own. The pair is also remembered as spawned here, which is
+    /// what lets [`Self::finish_subagent_run`] stamp it.
     pub fn record_subagent_run(&self, run: crate::PersistedSubagentRun) {
+        self.spawned_runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert((run.transcript_dir.clone(), run.transcript_stem.clone()));
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
         match runs.iter_mut().find(|r| Self::same_run(r, &run)) {
             Some(slot) => *slot = run,
@@ -1146,7 +1162,7 @@ impl AgentRegistry {
     }
 
     /// Drop every recorded run — `/clear` starts a new session, whose sub-agent
-    /// dir is new and whose runs number from `000-` again.
+    /// dir is new and holds none of the old session's runs.
     pub fn clear_subagent_runs(&self) {
         self.set_subagent_runs(Vec::new());
     }
@@ -1158,21 +1174,20 @@ impl AgentRegistry {
     }
 
     /// Stamp a run finished, so what is persisted says when. A run that already
-    /// has a time is left alone: a cancel and a settle can both race here, and
-    /// the first answer is the true one.
+    /// has a time is left alone: a cancel, a release and a settle can race here,
+    /// and the first answer is the true one.
     ///
-    /// `spawn_bg_id` names a run in **this** process only. A record adopted from
-    /// a previous session can carry the same number (both processes number from
-    /// zero), so the newest match wins: anything this process spawned was
-    /// appended after the adopted list, and an adopted record is never what a
-    /// settle here is stamping.
+    /// Only a run this process spawned ([`Self::record_subagent_run`]) is ever
+    /// stamped. A record adopted from an earlier process ended there — or died
+    /// with it — and nothing that happens to an id in this process says when.
     pub fn finish_subagent_run(&self, spawn_bg_id: u64, at: std::time::SystemTime) {
+        let spawned = self.spawned_runs.lock().unwrap_or_else(|p| p.into_inner());
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(run) = runs
-            .iter_mut()
-            .rev()
-            .find(|r| r.spawn_bg_id == spawn_bg_id && r.finished_at.is_none())
-        {
+        if let Some(run) = runs.iter_mut().find(|r| {
+            r.spawn_bg_id == spawn_bg_id
+                && r.finished_at.is_none()
+                && spawned.contains(&(r.transcript_dir.clone(), r.transcript_stem.clone()))
+        }) {
             run.finished_at = Some(at);
         }
     }
@@ -2560,8 +2575,9 @@ mod tests {
 
     #[test]
     fn keys_are_unique_across_runs() {
-        let a = AgentRegistry::next_key();
-        let b = AgentRegistry::next_key();
+        let live = AgentRegistry::new();
+        let a = live.next_id();
+        let b = live.next_id();
         assert_ne!(a, b);
     }
 
@@ -2700,8 +2716,9 @@ mod tests {
         assert_eq!(live.len(), 2);
     }
 
-    /// Every session numbers its sub-agent runs from `000-`, so the same stem in
-    /// two different dirs is two different runs — and both must survive a record.
+    /// Every session keeps its sub-agent runs in a dir of its own, and two
+    /// sessions' runs can share a stem, so the same stem in two different dirs is
+    /// two different runs — and both must survive a record.
     /// The stem alone would fold them into one, losing a transcript pointer.
     #[test]
     fn runs_with_the_same_stem_in_different_dirs_are_both_kept() {
@@ -2739,9 +2756,10 @@ mod tests {
         );
     }
 
-    /// `spawn_bg_id` names a run in this process only, so an adopted record can
-    /// carry the same number as a run spawned now. Finishing must stamp the run
-    /// this process spawned — the adopted one is history, not a live task.
+    /// An adopted record can carry the same number as a run spawned now (a
+    /// session file from before ids were session-scoped, or one adopted without
+    /// seeding). Finishing must stamp the run this process spawned — the adopted
+    /// one is history, not a live task.
     #[test]
     fn finishing_a_run_does_not_stamp_an_adopted_record_with_the_same_id() {
         let live = AgentRegistry::new();
@@ -2769,6 +2787,29 @@ mod tests {
             runs[1].finished_at,
             Some(std::time::SystemTime::UNIX_EPOCH),
             "the run this process spawned is the one stamped"
+        );
+    }
+
+    /// A record adopted from an earlier process is never stamped by this one,
+    /// even when no run spawned here carries its id: whatever ends under that
+    /// id now is something else, and says nothing about when the old run ended.
+    #[test]
+    fn an_adopted_record_is_never_stamped_by_this_process() {
+        let live = AgentRegistry::new();
+        live.set_subagent_runs(vec![crate::PersistedSubagentRun {
+            spawn_bg_id: 35,
+            label: "sub-task".to_string(),
+            transcript_dir: std::path::PathBuf::from("/data/sessions/old/subagents"),
+            transcript_stem: "035-sub-task".to_string(),
+            ..Default::default()
+        }]);
+
+        live.finish_subagent_run(35, std::time::SystemTime::UNIX_EPOCH);
+
+        assert_eq!(
+            live.subagent_runs()[0].finished_at,
+            None,
+            "an adopted record keeps the end its own process recorded"
         );
     }
 

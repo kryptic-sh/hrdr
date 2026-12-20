@@ -1258,7 +1258,7 @@ fn register_subagent_entry(
     label: &str,
     peer_access: bool,
 ) -> (u64, std::sync::Arc<hrdr_agent::Mailbox>) {
-    let key = hrdr_agent::AgentRegistry::next_key();
+    let key = live.next_id();
     let mailbox = hrdr_agent::Mailbox::new();
     let dir = tempfile::tempdir().unwrap();
     let agent = hrdr_agent::Agent::new(AgentConfig {

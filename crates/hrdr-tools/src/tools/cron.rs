@@ -551,7 +551,7 @@ fn deliver(ctx: &ToolContext, cron_id: u64) -> bool {
     let Some(content) = crons.iter().find(|c| c.id == cron_id) else {
         return false;
     };
-    let id = BackgroundTask::next_id();
+    let id = ctx.ids.next();
     let label = format!(
         "cron #{cron_id}: {}",
         crate::truncate(&content.content, 60).replace(['\n', '\r'], " ")

@@ -872,7 +872,7 @@ pub fn start_background_command(
         command_type,
         tool_id,
     } = spec;
-    let id = crate::BackgroundTask::next_id();
+    let id = ctx.ids.next();
     let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
     let preview = command_preview(&command);
     let label = command_label(command_type, &preview);

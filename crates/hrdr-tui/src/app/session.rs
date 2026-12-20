@@ -109,14 +109,17 @@ impl super::App {
     pub(super) fn mark_turn_in_progress(&mut self) {
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let last_id = self.registry.ids().last();
         let state = self.state_mut();
         let changed = !state.turn_in_progress
             || state.active_background_tasks != active_background_tasks
-            || state.subagent_runs != subagent_runs;
+            || state.subagent_runs != subagent_runs
+            || state.last_id != last_id;
         state.turn_in_progress = true;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.last_id = last_id;
         if changed && self.state().id.is_some() {
             self.enqueue_save();
         }
@@ -128,14 +131,17 @@ impl super::App {
     pub(super) fn clear_turn_in_progress(&mut self) {
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let last_id = self.registry.ids().last();
         let state = self.state_mut();
         let changed = state.turn_in_progress
             || state.active_background_tasks != active_background_tasks
-            || state.subagent_runs != subagent_runs;
+            || state.subagent_runs != subagent_runs
+            || state.last_id != last_id;
         state.turn_in_progress = false;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.last_id = last_id;
         if changed && self.state().id.is_some() {
             self.enqueue_save();
         }
@@ -496,6 +502,7 @@ impl super::App {
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let last_id = self.registry.ids().last();
         // `state.cwd` is only synced by the turn-end autosave; on the very
         // first turn it is still empty, which would file the session under the
         // wrong cwd slug.
@@ -503,7 +510,8 @@ impl super::App {
         let state = self.state_mut();
         let in_flight_changed = state.turn_in_progress != turn_in_progress
             || state.active_background_tasks != active_background_tasks
-            || state.subagent_runs != subagent_runs;
+            || state.subagent_runs != subagent_runs
+            || state.last_id != last_id;
         // A round only appends to the history: copy just what it added. A
         // history it rewrote (a compaction) is copied whole.
         let held = state.messages.len();
@@ -523,6 +531,7 @@ impl super::App {
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.last_id = last_id;
         if self.state().id.is_some() {
             // The id (and its open-lock) was minted synchronously — at turn
             // start by `reserve_session_id`, or by the first sync save below.
@@ -603,12 +612,14 @@ impl super::App {
         let turn_in_progress = starting_turn || self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let last_id = self.registry.ids().last();
         let state = self.state_mut();
         state.cwd = cwd;
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.last_id = last_id;
         // `save_session` skips a conversation with no user message, and the agent
         // does not push this one until the turn starts — so seed the mirror. The
         // next autosave replaces it with the agent's own history.
@@ -747,6 +758,7 @@ impl super::App {
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let last_id = self.registry.ids().last();
         let naming = self.cfg.session_naming;
         let state = self.state_mut();
         state.sync_from(messages, todos, goals, crons, cwd, naming, acp_session);
@@ -754,6 +766,7 @@ impl super::App {
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.last_id = last_id;
         if self.state().id.is_none() {
             return false;
         }
@@ -1164,6 +1177,10 @@ impl super::App {
         // launch identity kept when `preserve_model` is set.
         let in_force = self.state().model.clone();
 
+        // Every new id this session mints must name nothing the file already
+        // does — of any kind — so the counter is seeded above all of them. Read
+        // before `restored` takes the dead background tasks out of the state.
+        self.registry.ids().seed_above(state.highest_persisted_id());
         // The state *is* the main pane's — transcript, counters and all — so
         // adopting a session is one assignment. There is nothing left to hand back.
         let mut state = state.restored();
