@@ -84,7 +84,13 @@ Conventions:
 - **Remove the steer variant from queued-message handling.** The mailbox queue
   already delivers an envelope as a steer when the turn allows it (drained
   before the next model request) and starts a turn when idle, so the separate
-  steer branch is leftover from an older implementation. Collapse
+  steer branch is leftover from an older implementation. Every queued message
+  already goes in at the earliest point one can: `drain_steering` runs at the
+  top of each round in `Agent::run` (`turn_loop.rs`), so it reaches the model as
+  soon as the current response and its tool round finish (a streamed response
+  cannot take input mid-stream), and a message queued while idle, or after a
+  response that ends the turn, starts the next turn. "Steer" therefore names no
+  behaviour a plain queued message lacks (owner, 2026-12-20). Collapse
   `HubCommand::Steer`, the hub prompt route's `steer` flag, the PWA "Steer
   active turn" checkbox, `hub_steer`, and any prompt/steer split in the TUI
   queue path into one prompt route with clear idle-vs-running semantics, and
