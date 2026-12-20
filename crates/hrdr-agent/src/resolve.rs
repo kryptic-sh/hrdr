@@ -52,7 +52,9 @@ pub struct AuthContext<'a> {
 ///   resolves `Custom`, so [`is_codex_oauth`](Self::is_codex_oauth) is `false` for
 ///   it however it is spelled;
 /// * the [`context_window`](Self::context_window) is the window derived from
-///   `(endpoint, model)` — NOT the final precedence answer. See that accessor.
+///   `(endpoint, model)` — NOT the final precedence answer. See that accessor. It
+///   is derived on every read, not at resolve time, so a catalog that lands after
+///   the identity was resolved is seen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedModel {
     reference: ModelRef,
@@ -61,7 +63,6 @@ pub struct ResolvedModel {
     api_version: Option<String>,
     headers: Vec<(String, String)>,
     kind: ResolvedProviderKind,
-    context_window: Option<u32>,
     acp: Option<crate::acp::AcpServerSpec>,
 }
 
@@ -113,6 +114,11 @@ impl ResolvedModel {
     /// The context window DERIVED from `(endpoint, model)` — exactly what
     /// [`context_window_for`](crate::context_window_for) returns.
     ///
+    /// Read from the cached catalogs on every call rather than stored at resolve
+    /// time: a session that resolved its identity on a cold cache (the models.dev
+    /// catalog is warmed in the background at startup) would otherwise keep a
+    /// `None` window, or a stale one, for as long as it runs.
+    ///
     /// This is **not** the final precedence answer. A user-configured window
     /// (`context_window` in `config.toml`, or `[providers.<name>].context_window`)
     /// still overrides it, and an endpoint-probed window (a local server's
@@ -123,7 +129,11 @@ impl ResolvedModel {
     /// move it here. A later slice wiring `resolve()` into those call sites must
     /// keep the configured value winning over this one.
     pub fn context_window(&self) -> Option<u32> {
-        self.context_window
+        derived_context_window(
+            Some(self.reference.provider().as_str()),
+            &self.base_url,
+            self.reference.model(),
+        )
     }
 
     /// Whether this is the REAL Codex OAuth endpoint — the double gate, in one
@@ -169,7 +179,6 @@ impl ResolvedModel {
             api_version: cfg.api_version.clone(),
             headers: cfg.headers.clone(),
             kind,
-            context_window: derived_context_window(Some(name), &cfg.base_url, cfg.model.model()),
             acp,
         }
     }
@@ -230,7 +239,6 @@ pub fn resolve_in(
         parent.and_then(|c| c.api_key),
         parent.map(|c| c.base_url),
     );
-    let context_window = derived_context_window(Some(name), &p.base_url, reference.model());
     Ok(ResolvedModel {
         reference: reference.clone(),
         base_url: p.base_url,
@@ -238,7 +246,6 @@ pub fn resolve_in(
         api_version: p.api_version,
         headers: sorted_headers(&p.headers),
         kind: p.kind,
-        context_window,
         acp: p.acp,
     })
 }
@@ -285,15 +292,9 @@ pub(crate) fn oauth_derived_with(resolved: ResolvedModel, oauth_ready: bool) -> 
     if !switch {
         return resolved;
     }
-    let context_window = derived_context_window(
-        Some(name),
-        CHATGPT_CODEX_BASE_URL,
-        resolved.reference.model(),
-    );
     ResolvedModel {
         base_url: CHATGPT_CODEX_BASE_URL.to_string(),
         kind: ResolvedProviderKind::ChatGptOAuth,
-        context_window,
         ..resolved
     }
 }

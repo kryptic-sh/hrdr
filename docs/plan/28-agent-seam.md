@@ -30,8 +30,7 @@ record/replay test transport — each one more adapter.
   parity gap so far has needed per-event forwarding work in the TUI.
 - **Agent logic in frontends:** the input queue and its ordering
   ([plan 27](27-input-queue.md)) and parts of startup (auto-resume, probes,
-  hooks; backlog: "Context-window/auto-compaction mismatch") live in the TUI
-  `App`.
+  hooks) live in the TUI `App`.
 - The messaging seam already has the transport shape (`Transport`, `InProcess`,
   `NetworkTransport` in `seam.rs` / `messaging/`); plan 26 makes it real for
   messages, and this plan reuses it.

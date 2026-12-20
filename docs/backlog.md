@@ -204,18 +204,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   model; and implement the xAI API on the Responses API now, generalising hrdr's
   Codex-only Responses backend, rather than shipping on Chat Completions first
   (2026-12-21).
-- **Context-window/auto-compaction mismatch on a 1M model (2026-12-20).**
-  `session-36` ran `go://deepseek-v4.1-flash` (1M window) yet compacted for the
-  launch model `zen://deepseek-v4-flash-free` at the threshold of its 200k
-  window (`200_000 - 16_384 = 183_616`; every `ContextFilling` notice at
-  184.6k–191.4k prompt tokens). What remains is re-deriving a restored window:
-  `adopt_state_inner`, `restore_session_provider` and `apply_reference` trust a
-  saved window over a freshly derived one, `ResolvedModel::context_window` is
-  never refreshed when the model catalog changes, and `session.base_url` stayed
-  at the launch endpoint after resume. Re-derive the restored model's window
-  first and fall back to the saved one, with regression coverage for a catalog
-  refresh. Building no agent or main pane before the auto-resume decision is a
-  requirement of [plan 28](plan/28-agent-seam.md) (slice 3).
 - **A refused resume switch leaves the chrome on the refused identity
   (2026-12-21).** `adopt_state_inner` writes the saved session's model into the
   pane chrome and, on a provider change, `set_active_base_url` with that
@@ -230,12 +218,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   `local://test-model`). Fix: when an adoption switch completes refused, put the
   pane chrome back on the agent's actual identity (model, endpoint, window)
   before the held startup checks run, then assert the window in that test.
-- **e2e tests cannot follow a resume switch to the mock endpoint (2026-12-21).**
-  Make the hrdr-tui e2e fixtures that switch models define the mock as
-  `[providers.local]`, then assert the resumed model's probed window in
-  `startup_checks_wait_for_auto_resume_and_the_hook_sees_the_resumed_model`.
-  Cause: they set only `AgentConfig.base_url`, and a switch re-resolves the
-  provider (`resolve_in`) onto the built-in `http://localhost:8080/v1`.
 - **The replace-only `todo` tool can wipe open items (2026-12-20).** In
   `session-36` a `todo` call made right after a compaction rebuilt the list from
   the summary and dropped every open item the list held; the stored list was
@@ -457,22 +439,20 @@ small.
 
 **Tier 1 — bugs, in this order:**
 
-1. Context-window/auto-compaction mismatch on a 1M model — re-derive a restored
-   session's window before falling back to the saved one.
-2. [Plan 25](plan/25-session-ids-and-todo-tools.md): the replace-only `todo`
+1. [Plan 25](plan/25-session-ids-and-todo-tools.md): the replace-only `todo`
    tool can wipe open items — the `todo_list` / `todo_create` / `todo_update`
    rework with one session id space (approved 2026-12-20).
-3. Hub live defects
+2. Hub live defects
    ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
    tool calls do not render in the hub PWA; duplicate historical events after a
    hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
    missing backfill on connect is fixed by the durable store in tier 2.)
-4. Sub-agent file-change notices/diffs appear in the parent's main transcript.
-5. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
+3. Sub-agent file-change notices/diffs appear in the parent's main transcript.
+4. Ctrl+Enter flush stops the in-flight tool call instead of parking it and
    notifying the agent on exit.
-6. Session cost is not in durable transcript metadata.
-7. A run lingering at process exit is never stamped `finished_at`.
-8. Smaller defects: a multi-line ANSI string sequence leaks its continuation
+5. Session cost is not in durable transcript metadata.
+6. A run lingering at process exit is never stamped `finished_at`.
+7. Smaller defects: a multi-line ANSI string sequence leaks its continuation
    lines; the status-line timeout kills the shell it started but not what that
    shell started; models keep sending `timeout_secs` below the default (reject
    unknown argument keys).

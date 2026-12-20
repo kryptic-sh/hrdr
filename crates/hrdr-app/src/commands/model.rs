@@ -68,7 +68,15 @@ pub fn apply_provider(
             message: format!("{e:#}"),
         }
     })?;
-    apply_reference(host, agent, reference.clone(), p.context_window, true, true);
+    apply_reference(
+        host,
+        agent,
+        reference.clone(),
+        p.context_window,
+        None,
+        true,
+        true,
+    );
     // Hand the resolved `provider://model` identity back so callers persist it as
     // the default in that single form — never a separate, now-defunct `provider`
     // key (config rejects the old split provider/model layout).
@@ -96,8 +104,13 @@ pub fn apply_provider_or_pick(
 /// describes it — so the two cannot drift apart.
 ///
 /// `window` is a window already known for the target (a picker row's, or the
-/// provider's configured one), which wins over a probe; `remember` records the
-/// identity as last-used (a deliberate choice — a session resume does not).
+/// provider's configured one), which wins over a derived one. Without it the
+/// window is derived: the cached catalog, then a probe of the endpoint (which
+/// falls back to a catalog fetch). `fallback_window` (a resumed session's saved
+/// one) is used only when nothing derives one — a saved figure can describe a
+/// launch model it was recorded under, not the model being restored.
+/// `remember` records the identity as last-used (a deliberate choice — a
+/// session resume does not).
 /// `protect_context` compacts the outgoing conversation before an interactive
 /// switch; administrative resume restoration disables it because the resumed
 /// messages already belong to the incoming provider.
@@ -106,14 +119,10 @@ fn apply_reference(
     agent: Arc<Mutex<Agent>>,
     reference: ModelRef,
     window: Option<u32>,
+    fallback_window: Option<u32>,
     remember: bool,
     protect_context: bool,
 ) {
-    // A change of PROVIDER moves the endpoint; a change of model on the provider you
-    // are already on does not — the endpoint is a property of the provider, so it
-    // cannot have moved. Same rule as the agent's.
-    let moving_provider = host.model_ref().provider() != reference.provider();
-
     let show = host.identity_poster();
     let post_event = host.agent_event_poster();
     let post_completion = host.switch_completion_poster();
@@ -174,10 +183,16 @@ fn apply_reference(
                 post_completion(super::host::SwitchCompletion::default());
                 return format!("{e:#}");
             }
-            a.set_context_window(window);
+            let derived = window.or_else(|| a.resolved().context_window());
+            a.set_context_window(derived);
             None
         };
-        let adopted_endpoint = moving_provider.then(|| a.client().base_url().to_string());
+        // The endpoint the agent adopted goes to the chrome on EVERY switch, not
+        // only when the provider name changes: one provider can move between
+        // endpoints (an OpenAI OAuth login turns `openai` from the API-key endpoint
+        // into the Codex one), and a chrome that drifted from the agent — a resume
+        // writes the saved identity into it before this runs — is put right.
+        let adopted_endpoint = Some(a.client().base_url().to_string());
         // Probe after adoption while the identity transaction still owns the agent.
         // Capture the result now, then release the mutex before posting Identity:
         // handling Identity may autosave through try_lock and must see this history.
@@ -185,6 +200,9 @@ fn apply_reference(
             && let Some(probed) = a.probe_context_window().await
         {
             a.set_context_window(Some(probed));
+        }
+        if a.context_window().is_none() && fallback_window.is_some() {
+            a.set_context_window(fallback_window);
         }
         let adopted_window = a.context_window();
         // The agent pre-flights every identity it adopts and queues what it found for
@@ -231,13 +249,19 @@ fn apply_reference(
 ///
 /// Nothing is remembered as a "last used" combo (unlike [`apply_choice`]): a
 /// resume is restoring a conversation, not choosing a model.
+///
+/// The window is re-derived for the restored model (configured, catalog, probe)
+/// and `saved_window` is used only when none of those answers. Regression: the
+/// saved window won outright, so a stale one — recorded before the model's
+/// catalog entry or endpoint said otherwise — set the restored model's
+/// auto-compaction threshold, and no probe ever ran to correct it.
 pub fn restore_session_provider(
     host: &mut dyn CommandHost,
     provider_name: &str,
     model: String,
     saved_window: Option<u32>,
 ) -> Result<(), String> {
-    repoint(host, provider_name, model, saved_window, false, false)
+    repoint(host, provider_name, model, None, saved_window, false, false)
 }
 
 /// Switch to a specific `(provider, model)` pair chosen in the `/model`
@@ -257,6 +281,7 @@ pub fn apply_choice(
         provider_name,
         model,
         choice_context_window,
+        None,
         true,
         true,
     )
@@ -271,6 +296,7 @@ fn repoint(
     provider_name: &str,
     model: String,
     choice_context_window: Option<u32>,
+    fallback_window: Option<u32>,
     remember: bool,
     protect_context: bool,
 ) -> Result<(), String> {
@@ -291,7 +317,15 @@ fn repoint(
     // Prefer the chosen model's own context window (e.g. an entitled ChatGPT
     // row) over the provider's; probe the endpoint only when neither is known.
     let window = choice_context_window.or(p.context_window);
-    apply_reference(host, agent, reference, window, remember, protect_context);
+    apply_reference(
+        host,
+        agent,
+        reference,
+        window,
+        fallback_window,
+        remember,
+        protect_context,
+    );
     Ok(())
 }
 

@@ -1220,40 +1220,33 @@ impl super::App {
         let state = self.state_mut();
         state.id = id;
         state.base_url = base_url;
-        if preserve_model {
+        // `known` is a window this process derived (configured, catalog or probed)
+        // for the identity the session ends up on; `fallback` is the saved one, which
+        // only stands in until the window is re-derived, and is kept only when
+        // nothing derives one.
+        let (known, fallback) = if preserve_model {
             // Explicit CLI `--model` outranks the saved session's model on
             // startup auto-resume: keep the launch identity and its context
             // window (falling back to the saved window only when the session
             // was already on the same model).
             state.model = in_force.clone();
             state.provider_unset = false;
-            state.usage.context_window = if !saved_provider_unset && saved_model == in_force {
-                active_window.or(saved_window)
-            } else {
-                active_window
-            };
+            let same = !saved_provider_unset && saved_model == in_force;
+            (active_window, saved_window.filter(|_| same))
         } else {
-            // A probe belongs to the identity it measured. It survives a resume only
-            // when that identity survives; otherwise the incoming session's own saved
-            // window is the best known value until its target is resolved or probed.
-            state.usage.context_window = if state.model == in_force {
-                probed_window.or(saved_window)
-            } else {
-                saved_window
-            };
             // A pre-`provider://model` session file: its model, on the provider we are on.
             if state.provider_unset {
                 state.model = hrdr_agent::ModelSpec::ModelOnly(state.model.model().to_string())
                     .apply(&in_force)
                     .expect("a bare model id always resolves");
                 state.provider_unset = false;
-                state.usage.context_window = if state.model == in_force {
-                    probed_window.or(saved_window)
-                } else {
-                    saved_window
-                };
             }
-        }
+            // A probe belongs to the identity it measured. It survives a resume only
+            // when that identity survives.
+            let known = probed_window.filter(|_| state.model == in_force);
+            (known, saved_window)
+        };
+        state.usage.context_window = known.or(fallback);
         // Drop the outgoing session's transcript writer before pointing the dirs
         // at the incoming one: `refresh_subagent_dir` then re-attaches against the
         // adopted id (append mode — a resume continues that session's jsonl).
@@ -1298,10 +1291,7 @@ impl super::App {
         // over here, leaving the agent on the launch endpoint.)
         //
         // One thing stops it: an identity the agent is **already on** needs no switch.
-        let (reference, window) = {
-            let s = self.state();
-            (s.model.clone(), s.usage.context_window)
-        };
+        let reference = self.state().model.clone();
         let current = self.registry.with(|v| {
             v.iter()
                 .find(|e| e.key == hrdr_agent::MAIN_KEY)
@@ -1312,7 +1302,8 @@ impl super::App {
                 reference.provider().to_string(),
                 reference.model().to_string(),
             ));
-        if !preserve_model && !unchanged && !reference.model().is_empty() {
+        let switching = !preserve_model && !unchanged && !reference.model().is_empty();
+        if switching {
             let name = reference.provider().to_string();
             let model = reference.model().to_string();
             // The provider the AGENT is on — the one whose endpoint (relocated or not)
@@ -1327,7 +1318,7 @@ impl super::App {
                 from_hub: false,
                 hub_error: None,
             };
-            if let Err(e) = hrdr_app::restore_session_provider(&mut host, &name, model, window) {
+            if let Err(e) = hrdr_app::restore_session_provider(&mut host, &name, model, fallback) {
                 self.system(format!(
                     "this session ran on provider '{name}', which isn't usable here ({e}) — \
                      staying on the current endpoint; /model to switch"
@@ -1343,10 +1334,12 @@ impl super::App {
                 );
                 self.adoption_switch = Some(token);
                 if from != name {
-                    // A change of PROVIDER moves the endpoint — the agent's rule, and the
-                    // chrome's, so the bar names the endpoint the agent is talking to. (The
-                    // switch itself posts no endpoint here: it repoints an identity the
-                    // pane already shows.)
+                    // A change of PROVIDER moves the endpoint. This is a placeholder
+                    // until the switch's `Identity` posts the endpoint the agent really
+                    // adopted. It is the config's URL, without the OAuth rewrite, so an
+                    // OAuth resume onto `openai` briefly shows the API-key endpoint. On a
+                    // refused switch it is what stays on screen (backlog: "A refused
+                    // resume switch leaves the chrome on the refused identity").
                     let now = self
                         .cfg
                         .resolve_provider(&name)
@@ -1357,6 +1350,12 @@ impl super::App {
                     }
                 }
             }
+        }
+
+        // With no switch to re-derive it, a saved window shown as a stand-in is
+        // re-derived here — the switch does it for the identity it adopts.
+        if !switching && known.is_none() && fallback.is_some() {
+            self.spawn_restored_window_probe(reference, fallback);
         }
 
         // Restore the adopted session's delegated runs AFTER the provider
@@ -1406,6 +1405,37 @@ impl super::App {
             cell.pending = None;
             cell.generation = cell.generation.wrapping_add(1);
         }
+    }
+
+    /// Re-derive the window of a resumed session that kept the agent's identity,
+    /// on a background task: what the agent already knows (configured or
+    /// catalog), else a probe of its endpoint, else `saved` — and hand the answer
+    /// to the pane and the agent as a [`TurnMsg::ContextWindow`] about `reference`,
+    /// which both drop if they have moved on by then.
+    fn spawn_restored_window_probe(&self, reference: hrdr_agent::ModelRef, saved: Option<u32>) {
+        let agent = self.agent.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let window = {
+                let a = agent.lock().await;
+                if *a.model_ref() != reference {
+                    return;
+                }
+                match a.context_window().or_else(|| a.resolved().context_window()) {
+                    Some(known) => Some(known),
+                    None => a.probe_context_window().await.or(saved),
+                }
+            };
+            if let Some(window) = window {
+                let _ = tx
+                    .send(TurnMsg::ContextWindow(
+                        hrdr_app::PaneId::MAIN,
+                        reference,
+                        window,
+                    ))
+                    .await;
+            }
+        });
     }
 }
 

@@ -422,6 +422,19 @@ impl Harness {
         }
     }
 
+    /// A harness on which the hosted `zen` provider is [`offline_zen`]: a test whose
+    /// resume switches onto `zen://` probes nothing on the network.
+    async fn with_offline_zen(replies: Vec<MockReply>) -> Self {
+        Self::build_with(
+            replies,
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            offline_zen,
+        )
+        .await
+    }
+
     /// A harness whose status row is drawn by the built-in section layout.
     /// hudr's embedded bar is the default renderer, so every test that asserts
     /// the native sections, their truncate/wrap modes or the clickable count
@@ -634,6 +647,24 @@ impl Harness {
         term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
         term.backend().buffer().clone()
     }
+}
+
+/// A closed local port: nothing listens on port 1, so a probe of it is refused at
+/// once instead of reaching a hosted provider.
+const OFFLINE_ENDPOINT: &str = "http://127.0.0.1:1/v1";
+
+/// Define `zen` as a `[providers.zen]` table on [`OFFLINE_ENDPOINT`]. A switch onto
+/// a `zen://` model re-derives its window, and with the built-in endpoint that
+/// means a probe of opencode.ai from inside a test.
+fn offline_zen(config: &mut AgentConfig) {
+    config.providers.insert(
+        "zen".to_string(),
+        hrdr_agent::ProviderConfig {
+            base_url: OFFLINE_ENDPOINT.to_string(),
+            remote: Some(false),
+            ..Default::default()
+        },
+    );
 }
 
 /// Click a cell: press *and* release, which is what the transcript's own hit
@@ -3590,7 +3621,7 @@ async fn let_the_window_reach_the_agent() {
 /// probed, so nothing corrected it afterwards).
 #[tokio::test]
 async fn a_probe_answer_for_a_model_the_agent_has_left_is_dropped() {
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::with_offline_zen(vec![]).await;
     let late = take_context_probe_answer(&mut h).await;
 
     let saved = hrdr_app::SessionState {
@@ -3657,9 +3688,23 @@ const SESSION_START_PAYLOAD: &str = "session-start.json";
 /// An app launched on `launch` with startup `auto_resume` deferred the way
 /// `hrdr_tui::run` defers it, and one `session_start` hook that saves the payload
 /// it is given to [`SESSION_START_PAYLOAD`].
+///
+/// `local` is defined as a provider table pointing at `base_url`: a resume onto
+/// another `local://` model switches the agent, and a switch re-resolves the
+/// endpoint from the provider, never from `AgentConfig::base_url`.
 fn startup_checks_app(base_url: String, cwd: std::path::PathBuf, launch: &str) -> App {
-    let config = AgentConfig {
-        base_url,
+    startup_checks_app_with(base_url, cwd, launch, |_| {})
+}
+
+/// [`startup_checks_app`] with the config open to the caller.
+fn startup_checks_app_with(
+    base_url: String,
+    cwd: std::path::PathBuf,
+    launch: &str,
+    configure: impl FnOnce(&mut AgentConfig),
+) -> App {
+    let mut config = AgentConfig {
+        base_url: base_url.clone(),
         model: launch.parse().unwrap(),
         cwd,
         sandbox: hrdr_tools::SandboxMode::None,
@@ -3673,6 +3718,14 @@ fn startup_checks_app(base_url: String, cwd: std::path::PathBuf, launch: &str) -
         }],
         ..Default::default()
     };
+    config.providers.insert(
+        "local".to_string(),
+        hrdr_agent::ProviderConfig {
+            base_url,
+            ..Default::default()
+        },
+    );
+    configure(&mut config);
     let ui = hrdr_app::UiConfig {
         auto_resume: true,
         ..Default::default()
@@ -3723,10 +3776,9 @@ async fn drive_startup(
 
 /// The startup checks (health check, context probe, `session_start` hooks) wait
 /// for startup auto-resume and for the identity switch of the session it adopted;
-/// then the `session_start` hook is told the resumed model, and no context-probe
-/// answer names the launch model the resume replaced. (Whether a probe answers at
-/// all after the switch is not asserted: the switch repoints the `local` agent at
-/// the provider's own endpoint, which is not this test's mock.)
+/// then the `session_start` hook is told the resumed model, no context-probe
+/// answer names the launch model the resume replaced, and the window the agent
+/// and the status bar end with is the one probed for the resumed model.
 ///
 /// Regression: they started with the launch config's fresh session while the
 /// auto-resume lookup was in flight, so a session resumed onto another model
@@ -3779,6 +3831,294 @@ async fn startup_checks_wait_for_auto_resume_and_the_hook_sees_the_resumed_model
     assert!(
         probed.iter().all(|m| m.model() == "test-model"),
         "no context probe asks about the launch model, got {probed:?}"
+    );
+    assert_eq!(
+        app.agent.lock().await.context_window(),
+        Some(MOCK_CONTEXT_WINDOW),
+        "the agent holds the window probed for the resumed model"
+    );
+    assert_eq!(
+        app.state().usage.context_window,
+        Some(MOCK_CONTEXT_WINDOW),
+        "the status bar shows the window probed for the resumed model"
+    );
+}
+
+/// Save a `local://test-model` session for `cwd` that carries a saved context
+/// window of `saved_window`, and return its id.
+fn save_session_with_window(base_url: &str, cwd: &str, saved_window: u32) -> String {
+    let mut saved = hrdr_app::SessionState {
+        name: "Stale window".to_string(),
+        cwd: cwd.to_string(),
+        model: "local://test-model".parse().unwrap(),
+        base_url: base_url.to_string(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("earlier prompt"),
+            hrdr_agent::Message::assistant("earlier reply"),
+        ],
+        transcript: vec![Entry::user("earlier prompt")],
+        ..Default::default()
+    };
+    saved.usage.context_window = Some(saved_window);
+    hrdr_app::save_session(&saved, true)
+        .unwrap()
+        .unwrap()
+        .id
+        .clone()
+}
+
+/// A stale window saved with a session the resume switches onto, far larger than
+/// the one its model's endpoint reports.
+const STALE_SAVED_WINDOW: u32 = 200_000;
+
+/// A session resumed onto another model ends with the window derived for that
+/// model, not the stale one its file saved, on the agent (whose auto-compaction
+/// threshold it sets) and on the status bar alike.
+///
+/// Regression: the saved window outranked a freshly derived one, so the resume
+/// switch adopted it as the agent's window and never probed the endpoint.
+#[tokio::test]
+async fn a_resume_switch_derives_the_resumed_models_window_over_the_saved_one() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let saved_id = save_session_with_window(
+        &mock.base_url,
+        &cwd.display().to_string(),
+        STALE_SAVED_WINDOW,
+    );
+    let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://launch-model");
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+
+    app.spawn_auto_resume();
+    app.spawn_startup_checks();
+    let loaded = drive_startup(&mut app, &mut rx, &mut probed, "auto-resume", |_, _| false)
+        .await
+        .expect("auto-resume reports what it found");
+    app.on_turn_msg(loaded);
+    assert_eq!(app.state().id.as_deref(), Some(saved_id.as_str()));
+    assert!(app.adoption_switch.is_some(), "the resume switches models");
+
+    drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the resume switch to settle",
+        |app, _| app.adoption_switch.is_none(),
+    )
+    .await;
+    assert_eq!(
+        app.agent.lock().await.context_window(),
+        Some(MOCK_CONTEXT_WINDOW),
+        "the agent compacts at the resumed model's own window"
+    );
+    assert_eq!(app.state().usage.context_window, Some(MOCK_CONTEXT_WINDOW));
+}
+
+/// A session resumed onto the model the agent is already on (no switch) also
+/// ends with the window derived for it rather than the stale saved one.
+///
+/// Regression: the saved window became the pane's, which kept the startup probe
+/// from asking, and the agent was never told a window at all.
+#[tokio::test]
+async fn a_resume_without_a_switch_derives_the_window_over_the_saved_one() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let saved_id = save_session_with_window(
+        &mock.base_url,
+        &cwd.display().to_string(),
+        STALE_SAVED_WINDOW,
+    );
+    let mut app = startup_checks_app(mock.base_url.clone(), cwd.clone(), "local://test-model");
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+
+    app.spawn_auto_resume();
+    app.spawn_startup_checks();
+    let loaded = drive_startup(&mut app, &mut rx, &mut probed, "auto-resume", |_, _| false)
+        .await
+        .expect("auto-resume reports what it found");
+    app.on_turn_msg(loaded);
+    assert_eq!(app.state().id.as_deref(), Some(saved_id.as_str()));
+    assert!(app.adoption_switch.is_none(), "the agent is already on it");
+
+    drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the re-derived window",
+        |app, _| app.state().usage.context_window == Some(MOCK_CONTEXT_WINDOW),
+    )
+    .await;
+    // The agent is handed the same answer on a task of its own.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.agent.lock().await.context_window() != Some(MOCK_CONTEXT_WINDOW) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the agent never got the re-derived window"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// A session resumed onto another provider leaves the pane's (and so the saved
+/// session's) endpoint on the resumed provider's, which is also the agent's.
+#[tokio::test]
+async fn a_resume_switch_moves_the_session_endpoint_to_the_resumed_provider() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let launch = MockServer::start(vec![]).await;
+    let resumed = MockServer::start(vec![]).await;
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd = cwd_dir.path().to_path_buf();
+    let mut saved = hrdr_app::SessionState {
+        name: "Other provider".to_string(),
+        cwd: cwd.display().to_string(),
+        model: "other://test-model".parse().unwrap(),
+        base_url: resumed.base_url.clone(),
+        messages: vec![
+            hrdr_agent::Message::system("sys"),
+            hrdr_agent::Message::user("earlier prompt"),
+            hrdr_agent::Message::assistant("earlier reply"),
+        ],
+        transcript: vec![Entry::user("earlier prompt")],
+        ..Default::default()
+    };
+    saved.usage.context_window = Some(STALE_SAVED_WINDOW);
+    hrdr_app::save_session(&saved, true).unwrap().unwrap();
+    let mut app = startup_checks_app_with(
+        launch.base_url.clone(),
+        cwd.clone(),
+        "local://test-model",
+        |config| {
+            config.providers.insert(
+                "other".to_string(),
+                hrdr_agent::ProviderConfig {
+                    base_url: resumed.base_url.clone(),
+                    ..Default::default()
+                },
+            );
+        },
+    );
+    let mut rx = app.rx.take().expect("fresh app has its receiver");
+    let mut probed = Vec::new();
+
+    app.spawn_auto_resume();
+    app.spawn_startup_checks();
+    let loaded = drive_startup(&mut app, &mut rx, &mut probed, "auto-resume", |_, _| false)
+        .await
+        .expect("auto-resume reports what it found");
+    app.on_turn_msg(loaded);
+    drive_startup(
+        &mut app,
+        &mut rx,
+        &mut probed,
+        "the resume switch to settle",
+        |app, _| app.adoption_switch.is_none(),
+    )
+    .await;
+    assert_eq!(
+        app.agent.lock().await.endpoint_base_url(),
+        resumed.base_url,
+        "the agent talks to the resumed provider"
+    );
+    assert_eq!(
+        app.state().base_url,
+        resumed.base_url,
+        "the session records the endpoint the agent talks to"
+    );
+}
+
+/// A resume onto the built-in `openai` with an OpenAI OAuth login (and no key)
+/// leaves the pane on the Codex endpoint the agent is switched to, not on the
+/// provider's API-key endpoint from the config.
+///
+/// Regression: the switch judged "is the provider moving?" against the chrome,
+/// which a resume has already put on the saved identity, so it reported no
+/// endpoint, and the pane kept the config's `api.openai.com` — the endpoint
+/// without the OAuth derivation — while the agent talked to the Codex backend.
+#[tokio::test]
+async fn a_resume_onto_openai_oauth_shows_the_endpoint_the_agent_uses() {
+    let _data_home = isolated_data_home();
+    let creds = hrdr_agent::OAuthCreds {
+        access: "acc".into(),
+        refresh: "ref".into(),
+        expires_ms: u64::MAX / 2,
+        account_id: None,
+    };
+    hrdr_agent::save_oauth("openai", &creds, false).expect("seed openai oauth");
+    let mut h = Harness::new(vec![]).await;
+    let saved = hrdr_app::SessionState {
+        cwd: h.app.current_cwd(),
+        model: "openai://gpt-5.5".parse().unwrap(),
+        messages: vec![hrdr_agent::Message::system("sys")],
+        usage: hrdr_app::SessionUsage {
+            context_window: Some(STALE_SAVED_WINDOW),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    h.app.auto_resume_state(saved, "old".to_string());
+    h.settle_switch().await;
+    h.app.sync_panes();
+
+    let endpoint = h.app.agent.lock().await.endpoint_base_url();
+    assert_eq!(endpoint, hrdr_agent::CHATGPT_CODEX_BASE_URL);
+    assert_eq!(
+        h.app.state().base_url,
+        endpoint,
+        "the pane names the endpoint the agent talks to"
+    );
+}
+
+/// A `/model` switch that stays on one provider still moves the pane to the
+/// endpoint the agent adopts: here an OpenAI OAuth login appears between the
+/// launch and the switch, so `openai` moves from the endpoint it launched on to the
+/// Codex backend without its name changing.
+///
+/// Regression: the switch posted an endpoint only when the provider name changed,
+/// so the pane went on naming the old endpoint.
+#[tokio::test]
+async fn a_same_provider_switch_shows_the_endpoint_the_agent_moves_to() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |config| {
+        config.model = "openai://gpt-5".parse().unwrap()
+    })
+    .await;
+    let launched = h.app.state().base_url.clone();
+    assert_ne!(launched, hrdr_agent::CHATGPT_CODEX_BASE_URL);
+    let creds = hrdr_agent::OAuthCreds {
+        access: "acc".into(),
+        refresh: "ref".into(),
+        expires_ms: u64::MAX / 2,
+        account_id: None,
+    };
+    hrdr_agent::save_oauth("openai", &creds, false).expect("seed openai oauth");
+
+    h.app
+        .apply_model_choice_for_test("openai", "gpt-5.5", Some(400_000));
+    h.settle_switch().await;
+    h.app.sync_panes();
+
+    let endpoint = h.app.agent.lock().await.endpoint_base_url();
+    assert_eq!(endpoint, hrdr_agent::CHATGPT_CODEX_BASE_URL);
+    assert_eq!(
+        h.app.state().base_url,
+        endpoint,
+        "the pane names the endpoint the agent moved to"
     );
 }
 
@@ -4684,7 +5024,7 @@ async fn a_narrow_viewport_drops_the_header_details() {
 #[tokio::test]
 async fn a_resumed_session_keeps_its_own_model_over_a_launch_flag() {
     for explicit_resume in [false, true] {
-        let mut h = Harness::new(vec![]).await;
+        let mut h = Harness::with_offline_zen(vec![]).await;
         h.app.state_mut().usage.context_window = Some(u32::MAX);
         // As if `$HRDR_MODEL` or `config.toml` set the default (`explicit_model = false`).
         h.app.state_mut().model = "chatgpt://gpt-5.5".parse().unwrap();
@@ -4722,9 +5062,9 @@ async fn a_resumed_session_keeps_its_own_model_over_a_launch_flag() {
             (a.provider_name().to_string(), a.endpoint_base_url())
         };
         assert_eq!(provider, "zen", "the agent is on the session's provider");
-        assert!(
-            endpoint.contains("opencode.ai"),
-            "pointed at that provider's endpoint, not the launch one: {endpoint}"
+        assert_eq!(
+            endpoint, OFFLINE_ENDPOINT,
+            "pointed at that provider's endpoint, not the launch one"
         );
         assert_eq!(
             h.app.state().base_url,
@@ -4750,7 +5090,7 @@ async fn a_model_pick_is_what_a_later_resume_restores() {
     // A pick is REMEMBERED (`apply_choice` → `record_last_model`), so it writes the
     // interactive last-used store — keep it away from the developer's real one.
     let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::with_offline_zen(vec![]).await;
     h.app
         .apply_model_choice_for_test("zen", "kimi-k2", Some(200_000));
     h.settle_switch().await;
@@ -4770,7 +5110,7 @@ async fn a_model_pick_is_what_a_later_resume_restores() {
     };
 
     // A LATER process, with a different config/`$HRDR_MODEL` default (`explicit_model = false`), resumes it.
-    let mut h2 = Harness::new(vec![]).await;
+    let mut h2 = Harness::with_offline_zen(vec![]).await;
     h2.app.state_mut().model = "chatgpt://gpt-5.5".parse().unwrap();
     h2.app.auto_resume_state(saved, "old".to_string());
     h2.settle_switch().await;
@@ -4801,6 +5141,7 @@ async fn auto_resume_without_explicit_model_adopts_the_resumed_sessions_saved_mo
             ..Default::default()
         },
     );
+    offline_zen(&mut config);
     let ui = hrdr_app::UiConfig {
         auto_resume: false,
         ..Default::default()
@@ -4876,6 +5217,7 @@ async fn auto_resume_with_explicit_model_keeps_the_cli_model_while_resuming_mess
             ..Default::default()
         },
     );
+    offline_zen(&mut config);
     let ui = hrdr_app::UiConfig {
         auto_resume: false,
         ..Default::default()
@@ -5046,7 +5388,7 @@ async fn a_session_on_an_unusable_provider_stays_put_and_says_so() {
 /// means: on the provider in force — which, at a resume, is still the launch identity's.
 #[tokio::test]
 async fn a_legacy_session_lands_its_model_on_the_provider_in_force() {
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::with_offline_zen(vec![]).await;
     // As if `hrdr --model zen://kimi-k2` — the provider in force at the resume.
     h.app.state_mut().model = "zen://kimi-k2".parse().unwrap();
 
@@ -5079,7 +5421,7 @@ async fn a_legacy_session_lands_its_model_on_the_provider_in_force() {
 /// said one thing; the socket did another.
 #[tokio::test]
 async fn resuming_a_session_repoints_the_agent_to_its_provider() {
-    let mut h = Harness::new(vec![]).await;
+    let mut h = Harness::with_offline_zen(vec![]).await;
     h.app.state_mut().usage.context_window = Some(u32::MAX);
 
     let saved = hrdr_app::SessionState {
@@ -5121,10 +5463,9 @@ async fn resuming_a_session_repoints_the_agent_to_its_provider() {
         "the agent runs the session's model"
     );
     assert_eq!(provider, "zen", "and is on the session's provider");
-    assert!(
-        base_url.contains("opencode.ai"),
-        "and is pointed at that provider's endpoint, not the one it launched on: \
-         {base_url}"
+    assert_eq!(
+        base_url, OFFLINE_ENDPOINT,
+        "and is pointed at that provider's endpoint, not the one it launched on"
     );
 
     h.app.sync_panes();
@@ -5137,7 +5478,8 @@ async fn resuming_a_session_repoints_the_agent_to_its_provider() {
 
 #[tokio::test]
 async fn resumed_history_is_never_compacted_by_the_launch_provider() {
-    let mut h = Harness::new(vec![MockReply::Text("must not be requested".into())]).await;
+    let mut h =
+        Harness::with_offline_zen(vec![MockReply::Text("must not be requested".into())]).await;
     let saved = hrdr_app::SessionState {
         cwd: h.app.current_cwd(),
         model: "zen://pro".parse().unwrap(),
@@ -5298,9 +5640,12 @@ async fn resumed_session_normalizes_goals_and_crons_before_adoption() {
     assert_eq!(crons[0].content, "review\n\tthe 日本語 release");
 }
 
+/// A resume onto a model whose window nothing derives — no configured window, no
+/// catalog entry, an endpoint that does not answer — keeps the window its session
+/// saved, on the pane and on the agent.
 #[tokio::test]
-async fn resumed_different_identity_uses_its_saved_context_window() {
-    let mut h = Harness::new(vec![]).await;
+async fn resumed_different_identity_falls_back_to_its_saved_window_when_none_derives() {
+    let mut h = Harness::with_offline_zen(vec![]).await;
     h.app.state_mut().usage.context_window = Some(1_000_000);
     h.app.agent.lock().await.set_context_window(Some(1_000_000));
     let saved = hrdr_app::SessionState {
@@ -5328,7 +5673,7 @@ async fn resumed_different_identity_uses_its_saved_context_window() {
 #[tokio::test]
 async fn a_config_default_yields_to_the_session_as_well() {
     for explicit_resume in [false, true] {
-        let mut h = Harness::new(vec![]).await;
+        let mut h = Harness::with_offline_zen(vec![]).await;
         h.app.state_mut().model = "local://from-config".parse().unwrap();
 
         let saved = hrdr_app::SessionState {

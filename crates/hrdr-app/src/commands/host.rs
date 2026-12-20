@@ -10,8 +10,9 @@ use super::helpers::goals_popup_text;
 use super::types::{ExpandMode, LineFuture, LineKind};
 
 /// The sink [`CommandHost::identity_poster`] hands to a switch task: the identity the
-/// agent actually adopted, plus the endpoint and window that moved with it (each
-/// `None` when it did not), and any compaction performed before adoption.
+/// agent actually adopted, the endpoint it talks to after the switch (`None` from a
+/// caller that does not know it), the window it adopted (`None` when unknown), and
+/// any compaction performed before adoption.
 pub type IdentityPoster = Box<
     dyn Fn(hrdr_agent::ModelRef, Option<String>, Option<u32>, Option<hrdr_agent::CompactionReport>)
         + Send,

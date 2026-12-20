@@ -244,6 +244,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   184k tokens on a 1M model) for the rest of the session. A probe answer now
   names the model it was asked about and is dropped wherever the pane or the
   agent has moved to another model. (`crates/hrdr-tui`).
+- **A resumed session's context window is re-derived for its model.** The window
+  saved in a session file outranked a freshly derived one: resuming it set that
+  figure on the agent and the status bar and never asked the catalog or the
+  endpoint, so a stale saved window (200k on a model with a 1M one, say) kept
+  setting the auto-compaction threshold. A resume now derives the restored
+  model's window first — a configured one, the models.dev catalog, then a probe
+  of the endpoint — and falls back to the saved one only when none answers,
+  whether or not the resume switches models. `ResolvedModel::context_window` now
+  reads the catalog when asked rather than when the identity was resolved, and
+  an agent whose catalog lookup missed asks again on its next round, so a
+  catalog that lands after startup still gives a running session its window.
+  (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`).
+- **The status bar names the endpoint the agent switched to.** A model switch
+  reported the agent's new endpoint only when the provider name changed, so the
+  status bar and the saved session kept the old endpoint whenever one provider
+  moved between endpoints: resuming an `openai://` session with an OpenAI OAuth
+  login and no API key, or a `/model` switch on `openai` after logging in with
+  OAuth, left `https://api.openai.com/v1` (or the launch endpoint) on screen
+  while the agent talked to the Codex backend. Every switch now reports the
+  endpoint the agent adopted. (`crates/hrdr-app`).
 - **Startup checks run for the session that was resumed.** The endpoint health
   check, the context-window probe and the `session_start` hooks started at
   launch, against the launch model, while startup `auto_resume` was still

@@ -1862,14 +1862,29 @@ impl Agent {
     /// (it also interleaves with the very stream we are about to open). Endpoint
     /// probing stays where it belongs — at the edges, in `Agent::new`'s caller and
     /// on a provider switch — and whoever does it hands the figure over with
-    /// [`Agent::set_context_window`]. Consulted once per model.
+    /// [`Agent::set_context_window`]. Consulted until it answers, once per model:
+    /// a catalog that was not cached yet when the model was adopted (it is warmed
+    /// in the background at startup) is picked up the next time this runs.
     pub(crate) fn ensure_context_window(&mut self) {
         if self.context_window_probed {
             return;
         }
+        // The window the identity resolves to — `(endpoint, model)`, network-free.
+        let Some(window) = self.resolved.context_window() else {
+            return;
+        };
+        self.context_window = Some(window);
         self.context_window_probed = true;
-        // The window the identity resolved to — `(endpoint, model)`, network-free.
-        self.context_window = self.resolved.context_window();
+        self.publish_chrome();
+    }
+
+    /// Test hook: run the network-free window derivation a turn runs before it
+    /// judges whether to compact ([`Self::ensure_context_window`]), so an
+    /// integration test can watch a catalog that lands later reach the agent.
+    /// Production code never calls this.
+    #[doc(hidden)]
+    pub fn ensure_context_window_for_test(&mut self) {
+        self.ensure_context_window();
     }
 
     /// Forget what we knew about the window — the model or endpoint changed, so
