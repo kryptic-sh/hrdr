@@ -135,6 +135,15 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps --all-features --locked
+      # fuzz/ is its own workspace, so a version bump or a new dependency in
+      # a path crate leaves fuzz/Cargo.lock stale, and nothing else notices:
+      # the nightly fuzz run resolves without --locked and quietly rewrites
+      # it on its runner. Resolving it --locked fails on that drift.
+      - name: fuzz/Cargo.lock is up to date
+        if: matrix.os == 'ubuntu-latest'
+        run:
+          cargo metadata --manifest-path fuzz/Cargo.toml --locked
+          --format-version 1 > /dev/null
 
   machete:
     name: cargo-machete (unused deps)
