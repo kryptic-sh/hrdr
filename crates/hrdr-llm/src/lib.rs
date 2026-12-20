@@ -20,6 +20,7 @@ mod codex;
 pub mod fs;
 pub mod media;
 mod pdf;
+mod quota;
 mod ratelimit;
 mod retry;
 pub mod sse;
@@ -35,6 +36,7 @@ pub use fs::{
     write_atomic,
 };
 pub use media::{Attachment, AttachmentError, MediaType, TokenTarget, sha256_hex};
+pub use quota::{QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, UsageSource};
 pub use ratelimit::{RateLimitBucket, RateLimits};
 pub use retry::{
     MAX_BACKOFF, RetryAttempt, RetryBudget, RetryPolicy, UnsupportedParam, is_context_overflow,
