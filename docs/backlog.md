@@ -510,10 +510,12 @@ small.
    shell started; models keep sending `timeout_secs` below the default (reject
    unknown argument keys).
 
-**Between tiers 1 and 2 — finish `/usage`** (owner, 2026-12-21): subscription
-usage windows for subscription-based accounts on every provider that has them,
-and usage for agents run over ACP, covering every backlog entry and plan item
-that touches the usage page. The plan is being drafted; the release waits for
+**Between tiers 1 and 2 — finish `/usage`** (owner, 2026-12-21):
+[plan 29](plan/29-usage-subscriptions.md) — subscription usage windows for every
+provider that exposes them, usage for agents run over ACP, honest labels where
+no source exists, the hudr 0.5 quota gauge and the `agent_usage` tool, covering
+every backlog entry and plan item that touches the usage page (its coverage
+table). It builds on tier 1's session-cost display slice. The release waits for
 it.
 
 **Tier 2 — refactors, in this order:**
@@ -595,11 +597,10 @@ of four ([Peer comparison](peer-comparison.md#ideas-gated-on-a-trigger)).
   decision, hub image/document attachments (with plan 18).
 - Image and document input ([plan 18](plan/18-images.md)).
 - Agent identity awareness; main-agent tool to switch a sub-agent's model;
-  `agent_usage` tool; OpenCode Go usage limits and Command Code cache-auto/usage
-  in `/usage`.
+  Command Code cache-auto.
 - TUI: hover as a background change with a clickable scrollbar; generation stats
   without verbose; `/limit` for sub-agent caps; `/memories`; command-agnostic
-  autocomplete; hudr 0.5 quota gauge integration.
+  autocomplete.
 - Parked for owner discussion: speech-to-text / text-to-speech (plans 22/23),
   `/buddy` (plan 17), image generation.
 
@@ -1091,16 +1092,8 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   Slice 15) rather than being text-only. Not implemented.
 
 - **OpenCode Go usage limits are missing from `/usage`.** Requested 2026-12-18.
-  Today `/usage` renders `go` as `ProviderBilling::Metered` with local 7d/30d
-  ledger totals only (`provider_usage.rs` has no `go` branch), while
-  `QuotaWindow` and `format_progress_bar`/`format_reset_countdown` can already
-  render the 5-hour, weekly and monthly windows the dashboard shows. Needs a
-  data-source/authentication decision (console/account endpoint vs partial 429
-  capture; what each exposes: [providers.md](providers.md#usage-sources)), a
-  `go` fetcher returning `ProviderBilling::Subscription` with three windows
-  (keep `go` distinct from `zen` despite the shared `opencode` auth store), and
-  a note that the status-bar badge shows only the first two windows while
-  `/usage` shows all. Not implemented.
+  [Plan 29](plan/29-usage-subscriptions.md) S7 (label) and S6 (429 capture);
+  sources in [usage.md](usage.md#opencode-go).
 
 - **Main-agent tool to switch the model on a sub-agent.** Requested 2026-12-18:
   the main agent needs a tool to change the model/provider of an existing
@@ -1133,28 +1126,15 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     response text; not implemented.
 
 - **`agent_usage` tool: expose `/usage` data to the orchestrator/main agent.**
-  Requested 2026-12-18: a new `agent_usage` tool giving the same information
-  `/usage` gives so the main agent can make decisions about which model/provider
-  to use. `/usage` currently renders (TUI-only `render_usage_page` in
-  `crates/hrdr-tui/src/app/commands.rs`) session totals (focused provider/model,
-  tokens in/out, context usage, sub-agents, cost, cache read/write) plus
-  `ProviderUsageSnapshot` rows from `collect_connected_provider_usage`
-  (`crates/hrdr-agent/src/provider_usage.rs`) — quota windows, balances, and
-  local 7d/30d ledger totals. Needs a shared data formatter in `hrdr-agent`/
-  `hrdr-app` (the TUI renderer cannot be called from the agent), a read-only
-  tool registered like `models`, and a decision on live refresh vs cached
-  snapshots (`/usage` refreshes asynchronously; a tool call is inside a turn and
-  must bound latency/network use). Should report errors/staleness explicitly and
-  never include secrets. Not implemented.
+  Requested 2026-12-18. [Plan 29](plan/29-usage-subscriptions.md) S9.
 
 - **Command Code cache-auto and usage gaps.**
   `resolve_cache_mode`/`is_anthropic_native` detect Anthropic by host only, so
   Command Code's Claude models (`detect_backend_for_model` →
   `Backend::Anthropic`) do **not** auto-enable prompt caching; explicit
   `prompt_cache = "on"` works. Decide whether auto caching should follow the
-  backend rather than the host. `provider_usage.rs` has no Command Code fetcher,
-  and Command Code exposes no usage route
-  ([providers.md](providers.md#usage-sources)). Not fixed.
+  backend rather than the host. Not fixed. The usage half (no Command Code usage
+  route) is [plan 29](plan/29-usage-subscriptions.md) S7.
 
 - **Config + slash command to show generation performance stats without verbose
   mode.** Requested 2026-12-18: the live generation stats (tok/s, output tokens,
@@ -1197,12 +1177,7 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   confirmation.
 
 - **Update hudr dependency and integrate hudr's new status-bar feature after its
-  release.** hudr 0.5.0 is published; `crates/hrdr-tui/Cargo.toml` still says
-  `hudr = "0.4.2"`. Update the dependency with the project's cargo command and
-  expose hudr's quota gauge (`hudr::config::QuotaGauge::{Remaining, Used}`,
-  `[segments.quota] gauge = "used"`, settable through `Config::apply_value`, so
-  through hrdr's `[hudr]` table) in `hudr_status.rs` and the status-line payload
-  (`hrdr-app/src/statusline.rs`), with tests. Not implemented.
+  release.** [Plan 29](plan/29-usage-subscriptions.md) S8.
 
 - **Ctrl+Enter flush stops the in-flight tool call instead of parking it and
   notifying the agent on exit.** Reported 2026-12-18: pressing Ctrl+Enter on a

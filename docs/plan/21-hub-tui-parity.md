@@ -403,7 +403,10 @@ will extend v4 (or a later protocol version bump if decided).
   where exposed). `rate_limits: Option<RateLimits>` is carried in v4 live
   usage/live-state snapshots as quota/status data; it is explicitly excluded
   from transcript parity and not persisted as transcript entry content (a live
-  state snapshot may expose the latest reported limits).
+  state snapshot may expose the latest reported limits). When
+  [plan 29](29-usage-subscriptions.md) has replaced `RateLimits` with its
+  pools/meters quota type, the wire carries that type instead, and remote
+  `/usage` (Slice 12) renders plan 29's shared usage report.
 - Define caps and large-payload behaviour: current per-field limits
   (`HUB_EVENT_TEXT_MAX_BYTES`, `HUB_EVENT_MAX_BYTES`, `HUB_FRAME_MAX_BYTES`)
   truncate at 16 KiB/256 KiB/2 MiB, which splits tool args/results and long

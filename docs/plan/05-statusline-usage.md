@@ -189,8 +189,10 @@ What remains is hudr learning the flat keys; see the backlog.
   - OpenAI: no account-usage endpoint is called today; the per-call `usage`
     object is the source, so `quota` is absent. Note the gap rather than
     scraping the dashboard.
-  - Codex: `map_usage` already normalises its usage; it reports no quota headers
-    either.
+  - Codex: `map_usage` already normalises its usage. The ChatGPT OAuth backend
+    does send plan windows — `x-codex-*` response headers and a
+    `codex.rate_limits` stream event — but hrdr does not read them yet; see
+    [usage.md](../usage.md) and [plan 29](29-usage-subscriptions.md).
 - `/cost` keeps its detailed view; the status line shows the compact form.
 
 ## Order of work
@@ -204,8 +206,8 @@ What remains is hudr learning the flat keys; see the backlog.
    hrdr keeps the `[hudr]` table as raw TOML and lets hudr's
    `Config::apply_value` merge it.
 5. Provider quota/rate-limit fields, per provider, behind "reported" checks —
-   Anthropic shipped 2026-12-12 (see "Provider-reported extras"); the other
-   backends report no quota.
+   Anthropic shipped 2026-12-12 (see "Provider-reported extras"); Codex and ACP
+   quota are [plan 29](29-usage-subscriptions.md).
 
 ## Traps
 

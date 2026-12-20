@@ -147,3 +147,8 @@ phase file says what is intended, in what order, and what is still open; the
   one agent interface (commands in, events out) over an in-memory transport
   locally and the hub protocol remotely; the TUI and hub become two clients and
   the session host owns startup
+- [29 — `/usage` for subscriptions and ACP agents](29-usage-subscriptions.md) —
+  planned (between tiers 1 and 2) — ACP-shaped pools/meters usage model, ChatGPT
+  OAuth windows from Codex headers and stream events, ACP quota client and
+  cost/token usage, honest "no remote source" labels, OpenCode Go 429 capture,
+  hudr 0.5 quota gauge, and the `agent_usage` tool on one shared report
