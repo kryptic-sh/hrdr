@@ -24436,3 +24436,64 @@ async fn a_subagent_that_stopped_mid_replace_no_longer_holds_back_changes() {
     );
     drop(dir);
 }
+
+/// The TUI end of the hub path: a tool call in a turn is uploaded as its start,
+/// its streamed output and its end, in the order the turn ran them.
+#[tokio::test]
+async fn a_tool_call_in_a_turn_is_uploaded_to_the_hub_as_start_output_and_end() {
+    use hrdr_agent::hub::HubEvent;
+
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: r#"{"command":"echo hi"}"#.to_string(),
+        },
+        MockReply::Text("done".to_string()),
+    ])
+    .await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    h.submit("run it").await;
+
+    let mut uploaded = Vec::new();
+    loop {
+        let upload = tokio::time::timeout(std::time::Duration::from_secs(10), hub.event_rx.recv())
+            .await
+            .expect("hub uploads within timeout")
+            .expect("hub event channel open");
+        let done = matches!(upload.event, HubEvent::TurnEnd { .. });
+        uploaded.push(upload.event);
+        if done {
+            break;
+        }
+    }
+    let transcript: Vec<String> = uploaded
+        .iter()
+        .filter_map(|event| match event {
+            HubEvent::TurnStart => Some("turn_start".to_string()),
+            HubEvent::ToolStart { id, name, args } => {
+                assert!(args.contains("echo hi"), "the call's arguments: {args}");
+                Some(format!("tool_start {id} {name}"))
+            }
+            HubEvent::ToolOutput { id, chunk } => {
+                assert!(chunk.contains("hi"), "the call's output: {chunk:?}");
+                Some(format!("tool_output {id}"))
+            }
+            HubEvent::ToolEnd { id, name, ok, .. } => Some(format!("tool_end {id} {name} {ok}")),
+            HubEvent::TextDelta { text } => Some(format!("text {text}")),
+            HubEvent::TurnEnd { error } => Some(format!("turn_end {error:?}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        transcript,
+        [
+            "turn_start",
+            "tool_start call_0 shell",
+            "tool_output call_0",
+            "tool_end call_0 shell true",
+            "text done",
+            "turn_end None",
+        ]
+    );
+}

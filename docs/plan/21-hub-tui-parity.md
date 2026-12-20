@@ -72,11 +72,9 @@ prologue `hrdr-hub-v3`, command domain `hrdr-hub-command-v3`):
   `include_str!`/`include_bytes!`. Messages render through `marked` 18.4.2 +
   `DOMPurify` 3.5.1 (Slice 2, 2026-12-20) with per-entry caching, debounced
   streaming parses, windowed mounting and bounded retention; it polls
-  `/api/sessions`, caps `.reasoning-body` with an inner scrollbar, handles
-  `tool_start`/`tool_output`/`tool_end` in its Svelte components yet tool cards
-  are still missing in the live UI (Slice 11), and is covered by Vitest
-  unit/component tests, Playwright headless Chromium E2E, and Rust HTTP
-  route/header/CSP tests.
+  `/api/sessions`, renders `tool_start`/`tool_output`/`tool_end` as tool cards
+  and reasoning at full height, and is covered by Vitest unit/component tests,
+  Playwright headless Chromium E2E, and Rust HTTP route/header/CSP tests.
 - TUI `EntryId` is process-local and not serialized; `transcript_log::Record`
   also carries no entry ids. Stable ids for backfill/dedupe therefore have to be
   added, not assumed.
@@ -750,7 +748,7 @@ entries, and its offline/error behaviour is tested.
 **Open decision:** PWA offline cache storage/size/clear policy (see Open
 decisions).
 
-### Slice 11 — PWA complete entry rendering, live defect fixes, reasoning, stats and list push
+### Slice 11 — PWA complete entry rendering, reasoning stats and list push
 
 - Render every Slice 3 entry kind with the Slice 2 Markdown renderer: user,
   assistant, reasoning (text and metadata), tool cards (args, streaming output,
@@ -758,15 +756,6 @@ decisions).
   notice, stats, diff (diff coloring), header/session metadata, ask cards. Match
   the TUI’s information for each entry, including tool failures and command
   output.
-- **Root-cause and fix the live tool-card defect.** Reproduce TUI→hub→PWA with
-  `tool_start`/`tool_output`/`tool_end`; inspect the actual failure path (live
-  history, outbox/ring eviction under uncoalesced deltas, missed start, or PWA
-  runtime error) and fix the cause, not the symptom. Add regression coverage
-  that drives the real stream/hub/TUI path and asserts tool cards appear (and
-  survive reconnect/backfill); a fake-DOM marker test alone is insufficient.
-- **Reasoning full-height fix:** remove the inner height cap/scroll on
-  `.reasoning-body`; reasoning expands to natural height and only the transcript
-  scrolls, with tests checking the layout/CSS rule and expansion behaviour.
 - **Reasoning stats without text:** show provider-reported `reasoning_tokens`
   when present; for duration, either measure the actual reasoning block
   (`took_ms`/first-to-last reasoning delta) when reasoning deltas exist, or
@@ -780,14 +769,12 @@ decisions).
 - Consume the session-list push stream from Slice 8 (polling remains a fallback)
   so session additions, metadata changes and online/offline transitions update
   promptly.
-- Tests: per-entry rendering tests for every kind; tool-card regression over the
-  real hub stream; reasoning full-height assertion; no-text reasoning stats with
+- Tests: per-entry rendering tests for every kind; no-text reasoning stats with
   provider usage and missing-usage cases; list push updates without waiting for
   the poll interval; snapshot/marker tests updated for the Svelte build.
 
-**Done when** the PWA renders every TUI entry kind, the live tool-card bug is
-fixed at its cause with a real-path regression test, reasoning is full-height
-with provider-supported stats when text is absent, and session-list updates are
+**Done when** the PWA renders every TUI entry kind, reasoning shows
+provider-supported stats when text is absent, and session-list updates are
 pushed.
 
 **Open decision:** reasoning stats semantics (Open decision 5) must be settled

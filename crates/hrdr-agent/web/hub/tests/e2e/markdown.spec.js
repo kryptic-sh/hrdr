@@ -283,6 +283,60 @@ test("renders sanitized markdown constructs and neutralizes XSS payloads", async
   expect(errors).toEqual([]);
 });
 
+test("expanded reasoning grows to its full height so only the transcript scrolls", async ({ page }) => {
+  const errors = collectErrors(page);
+  const lines = [];
+  for (let index = 0; index < 80; index += 1) {
+    lines.push(`reasoning line ${index}`);
+  }
+  const frames = [
+    sseFrame(1, "turn_start"),
+    sseFrame(2, "reasoning_delta", { text: lines.join("\n\n") }),
+    sseFrame(3, "text_delta", { text: "answer" }),
+  ];
+  let streamCalls = 0;
+
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") return respondJson(route, [makeSession()]);
+    if (pathname === "/api/sessions/hs_a/stream") {
+      streamCalls += 1;
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: streamCalls === 1 ? frames.join("") : "",
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await page.locator(".reasoning-card summary").click();
+  const body = page.locator(".reasoning-body");
+  await expect(body).toContainText("reasoning line 79");
+  const layout = await body.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return {
+      maxHeight: style.maxHeight,
+      overflowY: style.overflowY,
+      scrollHeight: node.scrollHeight,
+      clientHeight: node.clientHeight,
+    };
+  });
+  expect(layout.maxHeight).toBe("none");
+  expect(layout.overflowY).toBe("visible");
+  expect(layout.scrollHeight).toBeLessThanOrEqual(layout.clientHeight);
+  // Taller than the transcript viewport: the transcript is what scrolls.
+  const transcript = await page.locator("#transcript").evaluate((node) => ({
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  }));
+  expect(layout.clientHeight).toBeGreaterThan(transcript.clientHeight);
+  expect(transcript.scrollHeight).toBeGreaterThan(transcript.clientHeight);
+  expect(errors).toEqual([]);
+});
+
 test("windows long transcripts with CSP-safe spacer heights and scroll shifting", async ({ page }) => {
   const errors = collectErrors(page);
   await page.addInitScript(() => {

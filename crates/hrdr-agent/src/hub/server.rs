@@ -21,10 +21,10 @@ use tokio::time::{interval, timeout};
 
 use super::client::HUB_IO_DEADLINE;
 use super::protocol::{
-    HUB_EVENT_MAX_BYTES, HUB_MAX_CHILDREN_PER_SESSION, HubCapabilities, HubChildRegistration,
-    HubCommand, HubEvent, HubEventEnvelope, HubEventUpload, HubFrame, HubRunState,
-    HubSessionRegistration, HubStreamControl, HubStreamCursor, SignedHubCommand, bound_hub_event,
-    generate_hub_epoch, is_valid_child_id, noise_accept_node, read_hub_frame,
+    HUB_EVENT_MAX_BYTES, HUB_EVENT_TEXT_MAX_BYTES, HUB_MAX_CHILDREN_PER_SESSION, HubCapabilities,
+    HubChildRegistration, HubCommand, HubEvent, HubEventEnvelope, HubEventUpload, HubFrame,
+    HubRunState, HubSessionRegistration, HubStreamControl, HubStreamCursor, SignedHubCommand,
+    bound_hub_event, generate_hub_epoch, is_valid_child_id, noise_accept_node, read_hub_frame,
     validate_hub_child_registration, validate_hub_event_upload, validate_hub_registration,
     write_hub_frame,
 };
@@ -38,11 +38,13 @@ pub const DEFAULT_HUB_LISTEN_ADDR: &str = "127.0.0.1:45850";
 pub const DEFAULT_HUB_HTTP_LISTEN_ADDR: &str = "127.0.0.1:45851";
 
 /// Default maximum number of recent [`HubEventEnvelope`]s retained per session
-/// for SSE catch-up replay.
+/// for SSE catch-up replay. A run of consecutive streaming deltas takes one
+/// slot, and a full ring folds each into one entry before it evicts the oldest.
 pub const DEFAULT_HUB_REPLAY_CAPACITY: usize = 500;
 
 /// Default maximum serialized bytes retained per session for SSE catch-up
-/// replay (evicting oldest events first on either cap).
+/// replay (folding delta runs, then evicting oldest events first, on either
+/// cap).
 pub const DEFAULT_HUB_REPLAY_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// Maximum number of recent events retained per child session for SSE replay.
@@ -346,6 +348,8 @@ pub struct HubSessionSummary {
     pub connected: bool,
     pub last_seen_ts: u64,
     pub capabilities: HubCapabilities,
+    /// Entries in the session's replay ring, where a fold of streaming deltas
+    /// counts as one entry.
     pub event_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_hub_session_id: Option<String>,
@@ -368,11 +372,149 @@ struct ProducerCursor {
 }
 
 /// One hub event serialized once and shared by replay and SSE subscribers.
+///
+/// A full replay ring folds a run of consecutive streaming deltas into one
+/// entry ([`fold_delta_run`]): its envelope carries the run's last `seq` and
+/// the run's text joined, and `delta_ends` records where each folded event's
+/// text ended so a cursor inside the run resumes with only the unseen suffix.
 struct StoredHubEvent {
     envelope: HubEventEnvelope,
     /// Cached JSON serialization of `envelope` (one copy for every subscriber).
     json: String,
     bytes: usize,
+    /// For a folded run: the byte offset in the delta text at which each folded
+    /// event ended, oldest first, so entry `i` ends seq `first_seq() + i`.
+    /// Empty for an entry holding a single event.
+    delta_ends: Vec<usize>,
+}
+
+impl StoredHubEvent {
+    fn new(envelope: HubEventEnvelope, delta_ends: Vec<usize>) -> Option<Self> {
+        let json = serde_json::to_string(&envelope).ok()?;
+        Some(Self {
+            bytes: json.len(),
+            envelope,
+            json,
+            delta_ends,
+        })
+    }
+
+    /// The `seq` of the oldest event this entry holds.
+    fn first_seq(&self) -> u64 {
+        let folded = self.delta_ends.len().max(1) as u64;
+        self.envelope.seq + 1 - folded
+    }
+
+    /// What a subscriber whose cursor is `seq` still has to receive from this
+    /// entry: all of it when `seq` is before the entry, none of it when `seq`
+    /// is at or past its end, and the unseen suffix of a folded run otherwise.
+    fn after(self: &Arc<Self>, seq: u64) -> Option<Arc<Self>> {
+        if seq >= self.envelope.seq {
+            return None;
+        }
+        let first = self.first_seq();
+        if seq < first {
+            return Some(Arc::clone(self));
+        }
+        let suffix = self.suffix_after(seq - first);
+        debug_assert!(suffix.is_some(), "a folded entry resumes inside its run");
+        // Should the fold's bookkeeping ever be wrong, resend the whole entry:
+        // repeated text beats lost text.
+        Some(suffix.unwrap_or_else(|| Arc::clone(self)))
+    }
+
+    /// This folded entry without the text of its first `seen + 1` events.
+    fn suffix_after(&self, seen: u64) -> Option<Arc<Self>> {
+        let seen = usize::try_from(seen).ok()?;
+        let offset = *self.delta_ends.get(seen)?;
+        let text = delta_text(&self.envelope.event)?;
+        let event = with_delta_text(&self.envelope.event, text.get(offset..)?.to_string())?;
+        let delta_ends = self.delta_ends[seen + 1..]
+            .iter()
+            .map(|end| end - offset)
+            .collect();
+        let envelope = HubEventEnvelope {
+            event,
+            ..self.envelope.clone()
+        };
+        Self::new(envelope, delta_ends).map(Arc::new)
+    }
+}
+
+/// The streamed text of an event a replay ring may fold into its neighbour.
+fn delta_text(event: &HubEvent) -> Option<&str> {
+    match event {
+        HubEvent::TextDelta { text } | HubEvent::ReasoningDelta { text } => Some(text),
+        HubEvent::ToolOutput { chunk, .. } => Some(chunk),
+        _ => None,
+    }
+}
+
+/// `event` with its streamed text replaced by `text`.
+fn with_delta_text(event: &HubEvent, text: String) -> Option<HubEvent> {
+    match event {
+        HubEvent::TextDelta { .. } => Some(HubEvent::TextDelta { text }),
+        HubEvent::ReasoningDelta { .. } => Some(HubEvent::ReasoningDelta { text }),
+        HubEvent::ToolOutput { id, .. } => Some(HubEvent::ToolOutput {
+            id: id.clone(),
+            chunk: text,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether `next` streams more of the same entry `prev` ends with: the same
+/// delta kind (the same call, for tool output), the very next `seq` in the same
+/// epoch, and neither cut short by truncation.
+fn continues_delta(prev: &StoredHubEvent, next: &StoredHubEvent) -> bool {
+    let (a, b) = (&prev.envelope, &next.envelope);
+    if a.truncated || b.truncated || a.stream_epoch != b.stream_epoch {
+        return false;
+    }
+    if next.first_seq() != a.seq + 1 {
+        return false;
+    }
+    match (&a.event, &b.event) {
+        (HubEvent::TextDelta { .. }, HubEvent::TextDelta { .. })
+        | (HubEvent::ReasoningDelta { .. }, HubEvent::ReasoningDelta { .. }) => true,
+        (HubEvent::ToolOutput { id: a, .. }, HubEvent::ToolOutput { id: b, .. }) => a == b,
+        _ => false,
+    }
+}
+
+/// Fold a run of entries that each continue the one before into one entry,
+/// keeping where every folded event ended. A run of one, or a fold that fails
+/// to serialize, comes back unchanged.
+fn fold_delta_run(run: Vec<Arc<StoredHubEvent>>) -> Vec<Arc<StoredHubEvent>> {
+    if run.len() < 2 {
+        return run;
+    }
+    let mut text = String::new();
+    let mut delta_ends = Vec::new();
+    for stored in &run {
+        let Some(part) = delta_text(&stored.envelope.event) else {
+            return run;
+        };
+        let base = text.len();
+        if stored.delta_ends.is_empty() {
+            delta_ends.push(base + part.len());
+        } else {
+            delta_ends.extend(stored.delta_ends.iter().map(|end| base + end));
+        }
+        text.push_str(part);
+    }
+    let last = &run[run.len() - 1].envelope;
+    let Some(event) = with_delta_text(&run[0].envelope.event, text) else {
+        return run;
+    };
+    let envelope = HubEventEnvelope {
+        event,
+        ..last.clone()
+    };
+    match StoredHubEvent::new(envelope, delta_ends) {
+        Some(folded) => vec![Arc::new(folded)],
+        None => run,
+    }
 }
 
 /// Snapshot of hub server counters exposed by [`HubServerHandle::metrics`].
@@ -434,6 +576,32 @@ enum RegisterSessionError {
     WriterClosed,
 }
 
+/// Where the replay ring's delta runs stand, so folding them costs a bounded
+/// amount of work per event rather than a sweep of the whole ring.
+#[derive(Debug, Default)]
+struct DeltaRuns {
+    /// Trailing replay entries forming the delta run still streaming. It holds
+    /// one replay slot however many events it has, and is folded when it ends;
+    /// under the byte cap what it has streamed so far is folded early
+    /// ([`HubSessionRecord::fold_open_run`]).
+    open: usize,
+    /// Delta text bytes in the open run.
+    open_text_bytes: usize,
+    /// Serialized bytes of the open run's entries after its first one.
+    open_tail_bytes: usize,
+    /// Replay slots that folding the runs which ended unfolded would free.
+    foldable: usize,
+    /// Serialized bytes passed through a fold, and serialized bytes pushed,
+    /// so a test can bound the folding work against the input.
+    #[cfg(test)]
+    work: usize,
+    #[cfg(test)]
+    pushed_bytes: usize,
+    /// Early folds of the open run, so a test can tell that path ran.
+    #[cfg(test)]
+    open_folds: usize,
+}
+
 struct HubSessionRecord {
     hub_session_id: String,
     node_fingerprint: String,
@@ -448,6 +616,7 @@ struct HubSessionRecord {
     replay_bytes: usize,
     replay_capacity: usize,
     replay_max_bytes: usize,
+    delta_runs: DeltaRuns,
     events_tx: broadcast::Sender<Arc<StoredHubEvent>>,
     command_tx: Option<mpsc::Sender<SignedHubCommand>>,
     parent_hub_session_id: Option<String>,
@@ -495,32 +664,181 @@ impl HubSessionRecord {
             event,
             truncated,
         };
-        let Ok(json) = serde_json::to_string(&envelope) else {
+        let Some(stored) = StoredHubEvent::new(envelope, Vec::new()) else {
             return false;
         };
-        let bytes = json.len();
+        let bytes = stored.bytes;
         if self.replay_capacity == 0 || bytes > self.replay_max_bytes {
             return false;
         }
-        while self.replay.len() >= self.replay_capacity
-            || self.replay_bytes.saturating_add(bytes) > self.replay_max_bytes
-        {
+        // Streaming sends a delta per token, so a ring counted in events would
+        // otherwise hold only the tail of the latest reply: a run of deltas
+        // takes one slot while it streams and is folded into one entry when it
+        // ends on a full ring, so a (re)connecting subscriber still replays the
+        // tool calls between runs.
+        let text_bytes = delta_text(&stored.envelope.event).map(str::len);
+        let joins = self.delta_runs.open > 0
+            && self
+                .replay
+                .back()
+                .is_some_and(|prev| continues_delta(prev, &stored))
+            && text_bytes.is_some_and(|text_bytes| {
+                self.delta_runs.open_text_bytes + text_bytes <= HUB_EVENT_TEXT_MAX_BYTES
+            });
+        if !joins {
+            self.end_open_run(bytes);
+        }
+        while self.over_capacity(joins, bytes) {
+            if self.delta_runs.foldable > 0 {
+                self.fold_ended_runs();
+                continue;
+            }
+            if self.fold_open_run(bytes) {
+                continue;
+            }
             let Some(evicted) = self.replay.pop_front() else {
                 break;
             };
             self.replay_bytes = self.replay_bytes.saturating_sub(evicted.bytes);
             metrics.replay_evicted.fetch_add(1, Ordering::Relaxed);
+            if self.delta_runs.open > self.replay.len() {
+                self.delta_runs.open = self.replay.len();
+                self.delta_runs.open_text_bytes = self
+                    .replay
+                    .iter()
+                    .filter_map(|stored| delta_text(&stored.envelope.event))
+                    .map(str::len)
+                    .sum();
+                self.delta_runs.open_tail_bytes =
+                    self.replay.iter().skip(1).map(|stored| stored.bytes).sum();
+            }
         }
-        let stored = Arc::new(StoredHubEvent {
-            envelope,
-            json,
-            bytes,
-        });
+        match (joins, text_bytes) {
+            (true, Some(text_bytes)) => {
+                self.delta_runs.open += 1;
+                self.delta_runs.open_text_bytes += text_bytes;
+                self.delta_runs.open_tail_bytes += bytes;
+            }
+            (_, text_bytes) => {
+                self.delta_runs.open = usize::from(text_bytes.is_some());
+                self.delta_runs.open_text_bytes = text_bytes.unwrap_or(0);
+                self.delta_runs.open_tail_bytes = 0;
+            }
+        }
+        #[cfg(test)]
+        {
+            self.delta_runs.pushed_bytes += bytes;
+        }
+        let stored = Arc::new(stored);
         self.next_seq = self.next_seq.saturating_add(1);
         self.replay.push_back(Arc::clone(&stored));
         self.replay_bytes = self.replay_bytes.saturating_add(bytes);
         let _ = self.events_tx.send(stored);
         true
+    }
+
+    /// Whether adding an event of `bytes` overflows the ring, counting the open
+    /// delta run as one slot and an event that `joins` it as no new one.
+    fn over_capacity(&self, joins: bool, bytes: usize) -> bool {
+        let slots = self.replay.len() - self.delta_runs.open.saturating_sub(1);
+        slots + usize::from(!joins) > self.replay_capacity
+            || self.replay_bytes.saturating_add(bytes) > self.replay_max_bytes
+    }
+
+    /// The open delta run has ended. On a ring an event of `incoming_bytes`
+    /// would overflow it is folded now, once; otherwise it is left as it
+    /// streamed and counted for [`Self::fold_ended_runs`].
+    fn end_open_run(&mut self, incoming_bytes: usize) {
+        let open = std::mem::take(&mut self.delta_runs.open);
+        self.delta_runs.open_text_bytes = 0;
+        self.delta_runs.open_tail_bytes = 0;
+        if open < 2 {
+            return;
+        }
+        let full = self.replay.len() + 1 > self.replay_capacity
+            || self.replay_bytes.saturating_add(incoming_bytes) > self.replay_max_bytes;
+        if !full {
+            self.delta_runs.foldable += open - 1;
+            return;
+        }
+        let run: Vec<_> = self.replay.split_off(self.replay.len() - open).into();
+        let run_bytes: usize = run.iter().map(|stored| stored.bytes).sum();
+        #[cfg(test)]
+        {
+            self.delta_runs.work += run_bytes;
+        }
+        let folded = fold_delta_run(run);
+        let folded_bytes: usize = folded.iter().map(|stored| stored.bytes).sum();
+        self.replay_bytes = self.replay_bytes - run_bytes + folded_bytes;
+        self.replay.extend(folded);
+    }
+
+    /// Under the byte cap, fold what the open delta run has streamed so far
+    /// into one entry, which the run then goes on from, rather than evict
+    /// older events for a run that is one slot. A run of small deltas holds
+    /// far more envelope than text, enough to fill a sub-agent view's byte cap
+    /// by itself. Folding only once the entries after the first outweigh it
+    /// (the first being the earlier fold) keeps the work per event bounded.
+    /// Reports whether it folded.
+    fn fold_open_run(&mut self, incoming_bytes: usize) -> bool {
+        let open = self.delta_runs.open;
+        if open < 2 || self.replay_bytes.saturating_add(incoming_bytes) <= self.replay_max_bytes {
+            return false;
+        }
+        let start = self.replay.len() - open;
+        if self.delta_runs.open_tail_bytes < self.replay[start].bytes {
+            return false;
+        }
+        let run: Vec<_> = self.replay.split_off(start).into();
+        let run_bytes: usize = run.iter().map(|stored| stored.bytes).sum();
+        #[cfg(test)]
+        {
+            self.delta_runs.work += run_bytes;
+            self.delta_runs.open_folds += 1;
+        }
+        let folded = fold_delta_run(run);
+        let folded_bytes: usize = folded.iter().map(|stored| stored.bytes).sum();
+        self.replay_bytes = self.replay_bytes - run_bytes + folded_bytes;
+        self.delta_runs.open = folded.len();
+        self.delta_runs.open_tail_bytes = folded.iter().skip(1).map(|stored| stored.bytes).sum();
+        let shrank = folded.len() < open;
+        self.replay.extend(folded);
+        shrank
+    }
+
+    /// Fold every run of consecutive streaming deltas that ended unfolded into
+    /// one entry per run, each holding at most [`HUB_EVENT_TEXT_MAX_BYTES`] of
+    /// text so a folded event stays within the protocol's field bound. The open
+    /// run is left to stream on.
+    fn fold_ended_runs(&mut self) {
+        let open = self
+            .replay
+            .split_off(self.replay.len() - self.delta_runs.open);
+        #[cfg(test)]
+        {
+            self.delta_runs.work += self.replay.iter().map(|stored| stored.bytes).sum::<usize>();
+        }
+        let mut folded = VecDeque::with_capacity(self.replay.len() + open.len());
+        let mut run: Vec<Arc<StoredHubEvent>> = Vec::new();
+        let mut run_text_bytes = 0;
+        for stored in self.replay.drain(..) {
+            let text_bytes = delta_text(&stored.envelope.event).map_or(0, str::len);
+            let joins = run
+                .last()
+                .is_some_and(|prev| continues_delta(prev, &stored))
+                && run_text_bytes + text_bytes <= HUB_EVENT_TEXT_MAX_BYTES;
+            if !joins {
+                folded.extend(fold_delta_run(std::mem::take(&mut run)));
+                run_text_bytes = 0;
+            }
+            run_text_bytes += text_bytes;
+            run.push(stored);
+        }
+        folded.extend(fold_delta_run(run));
+        folded.extend(open);
+        self.replay_bytes = folded.iter().map(|stored| stored.bytes).sum();
+        self.replay = folded;
+        self.delta_runs.foldable = 0;
     }
 }
 
@@ -758,6 +1076,7 @@ impl HubServerState {
                         replay_bytes: 0,
                         replay_capacity: self.replay_capacity,
                         replay_max_bytes: self.replay_max_bytes,
+                        delta_runs: DeltaRuns::default(),
                         events_tx,
                         command_tx: Some(command_tx),
                         parent_hub_session_id: None,
@@ -1095,6 +1414,7 @@ impl HubServerState {
                     replay_bytes: 0,
                     replay_capacity: self.replay_capacity.min(HUB_CHILD_REPLAY_CAPACITY),
                     replay_max_bytes: self.replay_max_bytes.min(HUB_CHILD_REPLAY_MAX_BYTES),
+                    delta_runs: DeltaRuns::default(),
                     events_tx,
                     command_tx: None,
                     parent_hub_session_id: Some(hub_session_id.to_string()),
@@ -2757,7 +3077,7 @@ fn plan_stream_catch_up(
     replay: &VecDeque<Arc<StoredHubEvent>>,
     cursor: Option<&HubStreamCursor>,
 ) -> StreamCatchUp {
-    let oldest_seq = replay.front().map(|stored| stored.envelope.seq);
+    let oldest_seq = replay.front().map(|stored| stored.first_seq());
     let latest_seq = replay.back().map(|stored| stored.envelope.seq);
     let Some(cursor) = cursor else {
         return StreamCatchUp {
@@ -2791,8 +3111,7 @@ fn plan_stream_catch_up(
     };
     let events: Vec<Arc<StoredHubEvent>> = replay
         .iter()
-        .filter(|stored| stored.envelope.seq > cursor.seq)
-        .cloned()
+        .filter_map(|stored| stored.after(cursor.seq))
         .collect();
     let last_seq = events
         .last()
@@ -6021,8 +6340,9 @@ mod tests {
             ts: 42,
             session_id: "sess-seq".to_string(),
             producer_epoch: "epoch-bytes".to_string(),
-            event: HubEvent::TextDelta {
-                text: "x".repeat(120),
+            // Notices, not deltas: a run of deltas would fold instead of evict.
+            event: HubEvent::Notice {
+                message: "x".repeat(120),
             },
             child_id: None,
             truncated: false,
@@ -6055,7 +6375,7 @@ mod tests {
                 vec![8, 9, 10],
                 "expected exact byte-cap retained suffix"
             );
-            assert_eq!(record.replay_bytes, 808);
+            assert_eq!(record.replay_bytes, 805);
             assert_eq!(record.replay.len(), 3);
             (record.replay.len(), record.replay_bytes)
         };
@@ -6257,6 +6577,567 @@ mod tests {
         assert_eq!(record.producer_cursors.len(), HUB_PRODUCER_EPOCH_MAX);
     }
 
+    /// Send `events` from the node, waiting for the hub to accept each batch so
+    /// the node's bounded outbox never has to drop one.
+    async fn send_accepted(hub: &TestNodeHub, events: Vec<HubEvent>) {
+        const BATCH: usize = 64;
+        let base = hub.server.metrics().events_accepted;
+        let mut sent = 0u64;
+        for batch in events.chunks(BATCH) {
+            for event in batch {
+                hub.node.send_event(event.clone());
+            }
+            sent += batch.len() as u64;
+            timeout(Duration::from_secs(10), async {
+                while hub.server.metrics().events_accepted < base + sent {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("hub accepts every sent event");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_subscriber_still_replays_tool_calls_behind_long_delta_runs() {
+        const ROUNDS: usize = 4;
+        let hub = start_hub_with_node("sess-sse-folded").await;
+        let mut events = vec![HubEvent::TurnStart];
+        let mut reasoning = String::new();
+        for round in 0..ROUNDS {
+            // One reply alone streams more deltas than the ring holds events.
+            for i in 0..DEFAULT_HUB_REPLAY_CAPACITY {
+                let text = format!("r{round}-{i} ");
+                reasoning.push_str(&text);
+                events.push(HubEvent::ReasoningDelta { text });
+            }
+            let id = format!("call_{round}");
+            events.push(HubEvent::ToolStart {
+                id: id.clone(),
+                name: "shell".to_string(),
+                args: r#"{"command":"echo hi"}"#.to_string(),
+            });
+            events.push(HubEvent::ToolOutput {
+                id: id.clone(),
+                chunk: "hi\n".to_string(),
+            });
+            events.push(HubEvent::ToolEnd {
+                id,
+                name: "shell".to_string(),
+                result: "hi".to_string(),
+                ok: true,
+            });
+        }
+        events.push(HubEvent::TurnEnd { error: None });
+        send_accepted(&hub, events).await;
+
+        let mut sse = open_sse_stream(hub.server.http_addr(), &hub.hub_id, &hub.token).await;
+        let mut replayed = Vec::new();
+        loop {
+            let envelope = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut sse))
+                .await
+                .expect("replayed event");
+            let done = matches!(envelope.event, HubEvent::TurnEnd { .. });
+            replayed.push(envelope.event);
+            if done {
+                break;
+            }
+        }
+        let tool_starts: Vec<&str> = replayed
+            .iter()
+            .filter_map(|event| match event {
+                HubEvent::ToolStart { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<String> = (0..ROUNDS).map(|round| format!("call_{round}")).collect();
+        assert_eq!(tool_starts, expected, "every tool call is replayed");
+        assert_eq!(
+            replayed
+                .iter()
+                .filter(|event| matches!(event, HubEvent::ToolEnd { ok: true, .. }))
+                .count(),
+            ROUNDS,
+            "every tool call's end is replayed"
+        );
+        let replayed_reasoning: String = replayed
+            .iter()
+            .filter_map(|event| match event {
+                HubEvent::ReasoningDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replayed_reasoning, reasoning, "no reasoning is lost");
+        assert_eq!(hub.server.metrics().replay_evicted, 0);
+    }
+
+    /// The `(seq, event)` pairs a subscriber whose cursor is `seq` is sent,
+    /// checking each stored JSON is its envelope.
+    fn resume_from(record: &HubSessionRecord, seq: u64) -> Vec<(u64, HubEvent)> {
+        let cursor = HubStreamCursor {
+            stream_epoch: record.stream_epoch.clone(),
+            seq,
+        };
+        let plan = plan_stream_catch_up(&record.stream_epoch, &record.replay, Some(&cursor));
+        assert!(plan.control.is_none(), "no gap at seq {seq}");
+        plan.events
+            .iter()
+            .map(|stored| {
+                let parsed: HubEventEnvelope =
+                    serde_json::from_str(&stored.json).expect("stored JSON parses");
+                assert_eq!(parsed, stored.envelope, "JSON matches the envelope");
+                (parsed.seq, parsed.event)
+            })
+            .collect()
+    }
+
+    fn reasoning(text: &str) -> HubEvent {
+        HubEvent::ReasoningDelta {
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_cursor_inside_a_folded_delta_run_resumes_with_the_unseen_suffix() {
+        let state = test_hub_state();
+        let (hub_id, _commands) = register_test_session(&state, "sess-fold");
+        let mut sessions = state.sessions.lock().unwrap();
+        let record = sessions.get_mut(&hub_id).expect("registered record");
+        record.replay_capacity = 5;
+        let output = |id: &str, chunk: &str| HubEvent::ToolOutput {
+            id: id.to_string(),
+            chunk: chunk.to_string(),
+        };
+        let notice = HubEvent::Notice {
+            message: "n".to_string(),
+        };
+        for event in [
+            reasoning("a"),
+            reasoning("b"),
+            HubEvent::TextDelta {
+                text: "c".to_string(),
+            },
+            output("t1", "x"),
+            output("t2", "y"),
+            output("t2", "z"),
+            // The ring is full: the run that just ended folds, then the one
+            // that ended while there was room, and nothing is evicted.
+            notice.clone(),
+        ] {
+            assert!(record.push_event(event, false, 1, &state.metrics));
+        }
+        assert_eq!(state.metrics.snapshot().replay_evicted, 0);
+        let retained: Vec<(u64, HubEvent)> = record
+            .replay
+            .iter()
+            .map(|stored| (stored.envelope.seq, stored.envelope.event.clone()))
+            .collect();
+        assert_eq!(
+            retained,
+            vec![
+                (2, reasoning("ab")),
+                (
+                    3,
+                    HubEvent::TextDelta {
+                        text: "c".to_string()
+                    }
+                ),
+                (4, output("t1", "x")),
+                (6, output("t2", "yz")),
+                (7, notice.clone()),
+            ],
+            "only consecutive deltas of one kind and one call fold"
+        );
+        assert_eq!(
+            record.replay_bytes,
+            record
+                .replay
+                .iter()
+                .map(|stored| stored.bytes)
+                .sum::<usize>()
+        );
+
+        let from_one = resume_from(record, 1);
+        assert_eq!(
+            from_one[0],
+            (2, reasoning("b")),
+            "a cursor inside the run gets only its unseen suffix"
+        );
+        assert_eq!(from_one.len(), 5);
+        assert_eq!(
+            resume_from(record, 2)[0].0,
+            3,
+            "a cursor at a run's end skips it"
+        );
+        assert_eq!(resume_from(record, 5)[0], (6, output("t2", "z")));
+
+        let full = plan_stream_catch_up(&record.stream_epoch, &record.replay, None);
+        assert_eq!(full.events[0].envelope.event, reasoning("ab"));
+        let stale = HubStreamCursor {
+            stream_epoch: record.stream_epoch.clone(),
+            seq: 0,
+        };
+        let plan = plan_stream_catch_up(&record.stream_epoch, &record.replay, Some(&stale));
+        assert!(
+            plan.control.is_none(),
+            "the folded run still starts at seq 1, so nothing is missing"
+        );
+        assert_eq!(
+            plan.events[0].envelope,
+            HubEventEnvelope {
+                seq: 2,
+                event: reasoning("ab"),
+                ..plan.events[0].envelope.clone()
+            },
+            "a cursor before the run gets all of it"
+        );
+    }
+
+    #[test]
+    fn a_run_longer_than_the_text_cap_folds_into_chunks_that_resume_exactly() {
+        const DELTA: &str = "日本語 ";
+        let state = test_hub_state();
+        let (hub_id, _commands) = register_test_session(&state, "sess-fold-cap");
+        let mut sessions = state.sessions.lock().unwrap();
+        let record = sessions.get_mut(&hub_id).expect("registered record");
+        record.replay_capacity = 3;
+        let deltas = HUB_EVENT_TEXT_MAX_BYTES * 3 / 2 / DELTA.len();
+        for _ in 0..deltas {
+            assert!(record.push_event(reasoning(DELTA), false, 1, &state.metrics));
+        }
+        assert!(record.push_event(
+            HubEvent::Notice {
+                message: "end".to_string()
+            },
+            false,
+            1,
+            &state.metrics
+        ));
+        assert_eq!(state.metrics.snapshot().replay_evicted, 0);
+        let chunks: Vec<(u64, u64, &str)> = record
+            .replay
+            .iter()
+            .filter_map(|stored| {
+                let text = delta_text(&stored.envelope.event)?;
+                Some((stored.first_seq(), stored.envelope.seq, text))
+            })
+            .collect();
+        assert_eq!(chunks.len(), 2, "the run splits at the text cap");
+        for (_, _, text) in &chunks {
+            assert!(text.len() <= HUB_EVENT_TEXT_MAX_BYTES);
+        }
+        let joined: String = chunks.iter().map(|(_, _, text)| *text).collect();
+        assert_eq!(
+            joined,
+            DELTA.repeat(deltas),
+            "the chunks concatenate exactly"
+        );
+
+        let (second_first, second_last, _) = chunks[1];
+        let cursor = second_first + 10;
+        assert!(
+            cursor < second_last,
+            "the cursor is inside the second chunk"
+        );
+        let resumed: String = resume_from(record, cursor)
+            .into_iter()
+            .filter_map(|(_, event)| delta_text(&event).map(str::to_string))
+            .collect();
+        let unseen = deltas - usize::try_from(cursor).unwrap();
+        assert_eq!(resumed, DELTA.repeat(unseen));
+    }
+
+    #[test]
+    fn a_cursor_inside_a_refolded_entry_resumes_with_the_unseen_suffix() {
+        let stored = |seq: u64, text: &str| {
+            Arc::new(
+                StoredHubEvent::new(
+                    HubEventEnvelope {
+                        seq,
+                        stream_epoch: "e".repeat(32),
+                        ts: 1,
+                        session_id: "sess".to_string(),
+                        event: reasoning(text),
+                        truncated: false,
+                    },
+                    Vec::new(),
+                )
+                .expect("serializes"),
+            )
+        };
+        let [ab] = <[_; 1]>::try_from(fold_delta_run(vec![stored(1, "a"), stored(2, "bb")]))
+            .ok()
+            .expect("one folded entry");
+        let [abc] = <[_; 1]>::try_from(fold_delta_run(vec![ab, stored(3, "ccc")]))
+            .ok()
+            .expect("one refolded entry");
+        assert_eq!(abc.envelope.event, reasoning("abbccc"));
+        assert_eq!(abc.first_seq(), 1);
+        let text_after = |seq: u64| {
+            abc.after(seq)
+                .map(|entry| (entry.envelope.seq, entry.envelope.event.clone()))
+        };
+        assert_eq!(text_after(0), Some((3, reasoning("abbccc"))));
+        assert_eq!(text_after(1), Some((3, reasoning("bbccc"))));
+        assert_eq!(text_after(2), Some((3, reasoning("ccc"))));
+        assert_eq!(text_after(3), None);
+    }
+
+    /// Bytes passed through a fold per byte pushed, and how many times the open
+    /// run was folded early, over `runs` runs of `run_deltas` deltas of `delta`
+    /// each ending in a notice, on a ring of `capacity` events and `max_bytes`
+    /// bytes.
+    fn fold_work_per_byte(
+        capacity: usize,
+        max_bytes: usize,
+        runs: usize,
+        run_deltas: usize,
+        delta: &str,
+    ) -> (f64, usize) {
+        let state = test_hub_state();
+        let (hub_id, _commands) = register_test_session(&state, "sess-fold-work");
+        let mut sessions = state.sessions.lock().unwrap();
+        let record = sessions.get_mut(&hub_id).expect("registered record");
+        record.replay_capacity = capacity;
+        record.replay_max_bytes = max_bytes;
+        for run in 0..runs {
+            for _ in 0..run_deltas {
+                assert!(record.push_event(reasoning(delta), false, 1, &state.metrics));
+            }
+            assert!(record.push_event(
+                HubEvent::Notice {
+                    message: format!("end {run}")
+                },
+                false,
+                1,
+                &state.metrics
+            ));
+        }
+        assert!(
+            state.metrics.snapshot().replay_evicted > 0,
+            "the ring filled and turned over"
+        );
+        (
+            record.delta_runs.work as f64 / record.delta_runs.pushed_bytes as f64,
+            record.delta_runs.open_folds,
+        )
+    }
+
+    #[test]
+    fn folding_does_work_in_proportion_to_what_was_pushed() {
+        // An early fold of a streaming run happens only once the entries after
+        // its head outweigh the head, so it folds at most twice the bytes
+        // pushed since the previous one; the fold when the run ends passes
+        // them about once more, for an analytic worst case of about three.
+        // Measured 2026-12-21: 1.04 on the count-bound ring and 1.36 on the
+        // byte-bound one, against 3.60 when the open run refolds on every
+        // event and 15.59 when the ring is swept on every insert. The bound
+        // is a margin above the first two and below both of those.
+        const MAX_FOLDED_PER_PUSHED: f64 = 1.75;
+        let (by_count, _) =
+            fold_work_per_byte(200, DEFAULT_HUB_REPLAY_MAX_BYTES, 400, 30, "token ");
+        assert!(
+            by_count <= MAX_FOLDED_PER_PUSHED,
+            "{by_count} bytes folded per byte pushed"
+        );
+        // Long runs of one-byte deltas against the byte cap fold their open
+        // run as they stream.
+        let (by_bytes, open_folds) = fold_work_per_byte(200, 64 * 1024, 20, 8000, "x");
+        assert!(open_folds > 0, "the open run was folded under the byte cap");
+        assert!(
+            by_bytes <= MAX_FOLDED_PER_PUSHED,
+            "{by_bytes} bytes folded per byte pushed"
+        );
+    }
+
+    /// A sub-agent view's ring after a tool call and then a run of one-byte
+    /// deltas as long as the text cap allows, still streaming. Returns the
+    /// tool call's `seq` and the run's length.
+    fn child_view_after_a_long_run(
+        record: &mut HubSessionRecord,
+        metrics: &HubServerMetricCounters,
+    ) -> (u64, usize) {
+        record.replay_capacity = HUB_CHILD_REPLAY_CAPACITY;
+        record.replay_max_bytes = HUB_CHILD_REPLAY_MAX_BYTES;
+        let tool_seq = record.next_seq;
+        assert!(record.push_event(
+            HubEvent::ToolStart {
+                id: "call_0".to_string(),
+                name: "shell".to_string(),
+                args: "{}".to_string(),
+            },
+            false,
+            1,
+            metrics
+        ));
+        let deltas = HUB_EVENT_TEXT_MAX_BYTES;
+        for _ in 0..deltas {
+            assert!(record.push_event(reasoning("x"), false, 1, metrics));
+        }
+        assert!(record.replay_bytes <= record.replay_max_bytes);
+        (tool_seq, deltas)
+    }
+
+    #[test]
+    fn a_streaming_run_under_the_byte_cap_does_not_evict_the_tool_call_before_it() {
+        let state = test_hub_state();
+        let (hub_id, _commands) = register_test_session(&state, "sess-fold-bytes");
+        let mut sessions = state.sessions.lock().unwrap();
+        let record = sessions.get_mut(&hub_id).expect("registered record");
+        let (tool_seq, deltas) = child_view_after_a_long_run(record, &state.metrics);
+        assert!(record.push_event(
+            HubEvent::Notice {
+                message: "end".to_string()
+            },
+            false,
+            1,
+            &state.metrics
+        ));
+        assert_eq!(state.metrics.snapshot().replay_evicted, 0);
+        let replayed = resume_from(record, 0);
+        assert!(
+            matches!(&replayed[0], (seq, HubEvent::ToolStart { .. }) if *seq == tool_seq),
+            "the tool call is still replayed: {:?}",
+            replayed[0]
+        );
+        let text: String = replayed
+            .iter()
+            .filter_map(|(_, event)| delta_text(event))
+            .collect();
+        assert_eq!(text, "x".repeat(deltas));
+    }
+
+    #[test]
+    fn a_run_past_the_text_cap_after_early_folds_splits_into_chunks_that_resume_exactly() {
+        let state = test_hub_state();
+        let (hub_id, _commands) = register_test_session(&state, "sess-fold-early-cap");
+        let mut sessions = state.sessions.lock().unwrap();
+        let record = sessions.get_mut(&hub_id).expect("registered record");
+        record.replay_capacity = HUB_CHILD_REPLAY_CAPACITY;
+        record.replay_max_bytes = HUB_CHILD_REPLAY_MAX_BYTES;
+        assert!(record.push_event(
+            HubEvent::ToolStart {
+                id: "call_0".to_string(),
+                name: "shell".to_string(),
+                args: "{}".to_string(),
+            },
+            false,
+            1,
+            &state.metrics
+        ));
+        let deltas = HUB_EVENT_TEXT_MAX_BYTES * 3 / 2;
+        for _ in 0..deltas {
+            assert!(record.push_event(reasoning("x"), false, 1, &state.metrics));
+        }
+        let end_seq = record.next_seq;
+        assert!(record.push_event(
+            HubEvent::Notice {
+                message: "end".to_string()
+            },
+            false,
+            1,
+            &state.metrics
+        ));
+        assert!(record.delta_runs.open_folds > 0, "the run folded early");
+        assert_eq!(state.metrics.snapshot().replay_evicted, 0);
+
+        let chunks: Vec<&StoredHubEvent> = record
+            .replay
+            .iter()
+            .filter(|stored| delta_text(&stored.envelope.event).is_some())
+            .map(Arc::as_ref)
+            .collect();
+        let folded: Vec<&&StoredHubEvent> = chunks
+            .iter()
+            .filter(|stored| stored.delta_ends.len() > 1)
+            .collect();
+        assert!(folded.len() >= 2, "the run splits at the text cap");
+        let mut joined = String::new();
+        for chunk in &chunks {
+            let text = delta_text(&chunk.envelope.event).expect("a delta");
+            assert!(text.len() <= HUB_EVENT_TEXT_MAX_BYTES);
+            joined.push_str(text);
+        }
+        assert_eq!(joined, "x".repeat(deltas), "the chunks join back exactly");
+
+        for chunk in folded {
+            let cursor = chunk.first_seq() + chunk.delta_ends.len() as u64 / 2;
+            assert!(
+                cursor < chunk.envelope.seq,
+                "the cursor is inside the chunk"
+            );
+            let resumed: String = resume_from(record, cursor)
+                .iter()
+                .filter_map(|(_, event)| delta_text(event))
+                .collect();
+            let unseen = usize::try_from(end_seq - 1 - cursor).unwrap();
+            assert_eq!(resumed, "x".repeat(unseen), "resuming at seq {cursor}");
+        }
+    }
+
+    #[test]
+    fn a_cursor_inside_the_folded_part_of_a_streaming_run_resumes_with_the_unseen_suffix() {
+        let state = test_hub_state();
+        let (hub_id, _commands) = register_test_session(&state, "sess-fold-open");
+        let mut sessions = state.sessions.lock().unwrap();
+        let record = sessions.get_mut(&hub_id).expect("registered record");
+        let (tool_seq, deltas) = child_view_after_a_long_run(record, &state.metrics);
+        let head = &record.replay[1];
+        assert!(
+            head.delta_ends.len() > 1 && record.delta_runs.open > 1,
+            "the run is still streaming on from a folded entry"
+        );
+        let seen = 100;
+        assert!(
+            tool_seq + seen < head.envelope.seq,
+            "the cursor is in the fold"
+        );
+        let resumed: String = resume_from(record, tool_seq + seen)
+            .iter()
+            .filter_map(|(_, event)| delta_text(event))
+            .collect();
+        assert_eq!(resumed, "x".repeat(deltas - seen as usize));
+    }
+
+    #[tokio::test]
+    async fn tool_events_from_a_node_reach_the_sse_stream_in_order() {
+        let hub = start_hub_with_node("sess-sse-tools").await;
+        let events = vec![
+            HubEvent::TurnStart,
+            HubEvent::TextDelta {
+                text: "looking".to_string(),
+            },
+            HubEvent::ToolStart {
+                id: "call_1".to_string(),
+                name: "read".to_string(),
+                args: r#"{"path":"src/main.rs"}"#.to_string(),
+            },
+            HubEvent::ToolOutput {
+                id: "call_1".to_string(),
+                chunk: "fn main() {}\n".to_string(),
+            },
+            HubEvent::ToolEnd {
+                id: "call_1".to_string(),
+                name: "read".to_string(),
+                result: "fn main() {}\n".to_string(),
+                ok: true,
+            },
+            HubEvent::TurnEnd { error: None },
+        ];
+        for event in events.clone() {
+            hub.node.send_event(event);
+        }
+        let mut sse = open_sse_stream(hub.server.http_addr(), &hub.hub_id, &hub.token).await;
+        let mut received = Vec::new();
+        for _ in 0..events.len() {
+            let envelope = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut sse))
+                .await
+                .expect("tool event reaches the SSE stream");
+            received.push(envelope.event);
+        }
+        assert_eq!(received, events);
+    }
+
     #[tokio::test]
     async fn sse_last_event_id_replays_only_newer_events_including_live() {
         let hub = start_hub_with_node("sess-sse-resume").await;
@@ -6358,8 +7239,10 @@ mod tests {
                     detail: None,
                 }
             } else {
-                HubEvent::TextDelta {
-                    text: format!("event-{i}"),
+                // Notices, not deltas: a run of deltas would fold instead of
+                // evict.
+                HubEvent::Notice {
+                    message: format!("event-{i}"),
                 }
             };
             hub.node.send_event(event);
@@ -6582,14 +7465,15 @@ mod tests {
             .clone();
 
         // Record 800 events without yielding, overflowing the broadcast channel
-        // and evicting the prefix from the 500-event replay ring.
+        // and evicting the prefix from the 500-event replay ring. Notices, not
+        // deltas: a run of deltas would fold instead of evict.
         for seq in 6..=805 {
             state.record_event(
                 upload(
                     "epoch-lag",
                     seq,
-                    HubEvent::TextDelta {
-                        text: format!("event-{seq}"),
+                    HubEvent::Notice {
+                        message: format!("event-{seq}"),
                     },
                 ),
                 &hub_id,
@@ -10395,8 +11279,9 @@ mod tests {
                     detail: None,
                 }
             } else {
-                HubEvent::TextDelta {
-                    text: format!("child-event-{i}"),
+                // Notices, not deltas: a run of deltas would fold instead of evict.
+                HubEvent::Notice {
+                    message: format!("child-event-{i}"),
                 }
             };
             hub.node.send_child_event("child-replay", event);
@@ -10423,8 +11308,8 @@ mod tests {
         assert_eq!(first.session_id, "child-replay");
         assert_eq!(
             first.event,
-            HubEvent::TextDelta {
-                text: format!("child-event-{}", total - HUB_CHILD_REPLAY_CAPACITY + 1)
+            HubEvent::Notice {
+                message: format!("child-event-{}", total - HUB_CHILD_REPLAY_CAPACITY + 1)
             }
         );
         drop(full);

@@ -416,4 +416,56 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       screen.getByText("stream reset; replaying events 1-4"),
     ).toBeInTheDocument();
   });
+
+  it("renders tool cards from the hub's own replay frames around folded deltas", async () => {
+    // Exactly what the hub writes per event: an `id` cursor, `event: message`
+    // and the envelope. A full replay ring folds each run of deltas into one
+    // event carrying the run's last seq, so replayed seqs skip ahead.
+    const hubFrame = (seq, kind, fields = {}) =>
+      "id: " +
+      E1 +
+      ":" +
+      seq +
+      "\nevent: message\ndata: " +
+      JSON.stringify({
+        seq,
+        stream_epoch: E1,
+        ts: 1,
+        session_id: "sess-a",
+        event: { kind, ...fields },
+        truncated: false,
+      }) +
+      "\n\n";
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "running" })]);
+      if (path === "/api/sessions/hs_a/stream") {
+        return sseResponse([
+          hubFrame(1, "turn_start"),
+          hubFrame(501, "reasoning_delta", { text: "r0 r1 r2" }),
+          hubFrame(502, "tool_start", { id: "call_0", name: "shell", args: '{"command":"echo hi"}' }),
+          hubFrame(503, "tool_output", { id: "call_0", chunk: "hi\n" }),
+          hubFrame(504, "tool_end", { id: "call_0", name: "shell", result: "hi", ok: true }),
+          hubFrame(1004, "reasoning_delta", { text: "r3 r4" }),
+          hubFrame(1005, "tool_start", { id: "call_1", name: "read", args: '{"path":"x"}' }),
+          hubFrame(1006, "tool_end", { id: "call_1", name: "read", result: "x", ok: false }),
+        ]);
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    const badges = () =>
+      Array.from(document.querySelectorAll(".tool-badge")).map((node) =>
+        node.textContent.trim(),
+      );
+    await waitFor(() => expect(badges()).toEqual(["ok", "error"]));
+    const names = Array.from(document.querySelectorAll(".tool-name")).map(
+      (node) => node.textContent,
+    );
+    expect(names).toEqual(["shell", "read"]);
+    expect(screen.getByText('{"command":"echo hi"}')).toBeInTheDocument();
+    expect(screen.getByText("r0 r1 r2")).toBeInTheDocument();
+    expect(screen.getByText("r3 r4")).toBeInTheDocument();
+  });
 });

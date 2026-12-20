@@ -376,11 +376,10 @@ small.
 
 **Tier 1 — bugs, in this order:**
 
-1. Hub live defects
+1. Hub live defect
    ([Hub PWA and remote-control gaps](#hub-pwa-and-remote-control-gaps--2026-12-20)):
-   tool calls do not render in the hub PWA; duplicate historical events after a
-   hub restart or `Reset`; the inner scrollbar on reasoning expansion. (The
-   missing backfill on connect is fixed by the durable store in tier 2.)
+   duplicate historical events after a hub restart or `Reset`. (The missing
+   backfill on connect is fixed by the durable store in tier 2.)
 2. Smaller defects: models keep sending `timeout_secs` below the default (reject
    unknown argument keys).
 
@@ -493,12 +492,15 @@ changes, sub-agent control, reasoning stats semantics, attachments, PWA offline
 cache, SSE v4 wire shape, headless client scope) still need the owner's call
 where noted.
 
-- **Tool calls do not render in the hub PWA (live defect).** The TUI forwards
-  `ToolStart`/`ToolOutput`/`ToolEnd` and the PWA handles all three, yet tool
-  cards are missing in the live UI; reproduce end-to-end and fix (likely
-  live-only history, outbox/ring eviction under uncoalesced deltas, a missed
-  start, or a PWA runtime error), with regression coverage. Planned in plan 21
-  Slice 11.
+- **The hub client's outbox evicts tool events behind streamed deltas.**
+  `HubClient` keeps the last `HUB_REPLAY_CAPACITY` uploads to resend after a
+  reconnect, counted per event, and the TUI sends a delta per token, so a hub
+  link that drops during a long reply loses the events before its tail, tool
+  calls among them (the hub reports "N event(s) did not reach the hub"). The
+  hub's own replay ring folds delta runs (`HubSessionRecord::push_event` in
+  `hub/server.rs`); the outbox cannot fold the same way without the hub
+  accepting one upload for a range of producer `seq`s, which is a protocol
+  change: decide whether it goes with the durable store's protocol work.
 - **Hub transcript is not backfilled on connect (live defect).** A session
   connecting to `hrdr hub` sends only subsequent live events; the hub keeps a
   memory-only replay ring and drops records on restart, so a newly connected or
@@ -525,9 +527,6 @@ where noted.
   and interactive commands have no non-interactive form. Command classification,
   authorization and confirmation policy are also undefined. Planned in plan 21
   Slices 12-13.
-- **Hub reasoning expansion has an inner scrollbar.** The `.reasoning-body`
-  block caps height and scrolls internally; render reasoning full-height so only
-  the transcript scrolls. Planned in plan 21 Slice 11.
 - **No reasoning stats when a model emits no reasoning text.** Show reasoning
   token count and/or duration for models that report reasoning without text (for
   example Claude), alongside the reasoning text rendering. Planned in plan 21

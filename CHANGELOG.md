@@ -212,6 +212,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its terminator there), or once its payload passes `STRING_SEQUENCE_MAX_BYTES`
   (`hrdr_tools::ansi`); the lines it hid are then replaced by one line saying
   how many were dropped. `keep_ansi` output is unchanged.
+- **The hub PWA shows the tool calls of earlier replies.** The hub's replay ring
+  counted every streamed delta as one of its `DEFAULT_HUB_REPLAY_CAPACITY`
+  events (`HUB_CHILD_REPLAY_CAPACITY` for a sub-agent's view), and a model
+  streams a delta per token, so one long reply filled it and evicted the tool
+  calls before it. Opening or reloading the PWA, selecting a session, or its
+  stream reconnecting after the browser slept replayed only the newest reply's
+  tail, with no tool cards. A run of consecutive deltas of one kind (text,
+  reasoning, or one call's output, up to `HUB_EVENT_TEXT_MAX_BYTES` of text) now
+  takes one slot while it streams (folded as it goes when the byte cap runs
+  out), a full ring folds each run into one event carrying the run's last `seq`,
+  and evicts only if that is not enough; a subscriber whose `Last-Event-ID`
+  falls inside a folded run is sent just the text it has not seen. Replayed
+  `seq`s can now skip ahead without a `gap` control: the skipped events are
+  folded into the one that follows. (`crates/hrdr-agent`).
+- **Expanded reasoning in the hub PWA has no scrollbar of its own.** A reasoning
+  block was capped at 320px and scrolled inside the transcript; it now expands
+  to its full height and only the transcript scrolls. (`crates/hrdr-agent`).
 
 - **A sub-agent's file changes stay in its own pane.** While the main agent's
   turn ran, the file watcher put every change on disk down to the main agent,
