@@ -173,13 +173,43 @@ impl Shell {
     /// A `Command` that runs `command` through this shell. Nothing else is
     /// configured — the caller owns cwd, stdio, timeouts and process groups.
     pub fn command(self, command: &str) -> tokio::process::Command {
-        let command = match self {
-            Shell::PowerShell => format!("{}; {command}", Self::powershell_prelude()),
-            Shell::Bash | Shell::Posix => command.to_string(),
-        };
+        let invocation = self.invocation(command);
         let mut cmd = tokio::process::Command::new(self.executable());
-        cmd.args(self.invoke_args()).arg(command);
+        cmd.args(&invocation.args);
+        invocation.set_env(&mut cmd);
         cmd
+    }
+
+    /// How this shell is handed `command` on this platform. On Windows `bash`
+    /// and `sh` are MSYS programs (Git Bash), and the command travels in
+    /// [`SHELL_COMMAND_VAR`] rather than on the command line: see
+    /// [`MSYS_COMMAND_ARG`] for why.
+    pub(crate) fn invocation(self, command: &str) -> ShellInvocation {
+        self.invocation_with(command, cfg!(windows))
+    }
+
+    /// [`Shell::invocation`] with the platform choice made by the caller, so
+    /// the Windows form can be run by a real shell on every platform's tests.
+    fn invocation_with(self, command: &str, through_env: bool) -> ShellInvocation {
+        let mut args: Vec<String> = self.invoke_args().iter().map(|a| a.to_string()).collect();
+        let env = match self {
+            Shell::PowerShell => {
+                args.push(format!("{}; {command}", Self::powershell_prelude()));
+                Vec::new()
+            }
+            Shell::Bash | Shell::Posix if through_env => {
+                args.push(MSYS_COMMAND_ARG.to_string());
+                vec![
+                    (SHELL_COMMAND_VAR, command.to_string()),
+                    (SHELL_SCRIPT_VAR, MSYS_COMMAND_SCRIPT.to_string()),
+                ]
+            }
+            Shell::Bash | Shell::Posix => {
+                args.push(command.to_string());
+                Vec::new()
+            }
+        };
+        ShellInvocation { args, env }
     }
 
     /// `s` quoted so this shell treats it as one literal argument.
@@ -275,6 +305,77 @@ fn is_wsl_launcher(path: &std::path::Path) -> bool {
             .any(|dir| lower.starts_with(&format!("{root}\\{dir}\\")))
     });
     in_system_dir || lower.contains("\\microsoft\\windowsapps\\")
+}
+
+/// The environment variable a command travels in to an MSYS shell on Windows
+/// ([`MSYS_COMMAND_ARG`]).
+pub(crate) const SHELL_COMMAND_VAR: &str = "HRDR_SHELL_COMMAND";
+
+/// The environment variable that carries [`MSYS_COMMAND_SCRIPT`].
+const SHELL_SCRIPT_VAR: &str = "HRDR_SHELL_SCRIPT";
+
+/// The `-c` argument an MSYS shell (Git Bash) is given on Windows: it runs
+/// [`MSYS_COMMAND_SCRIPT`] out of [`SHELL_SCRIPT_VAR`], and exits with a status
+/// of its own rather than a silent success when that variable never arrived.
+///
+/// The command does not go on the command line because the MSYS runtime
+/// splits its own (`build_argv` in msys2-runtime's `winsup/cygwin/dcrt0.cc`),
+/// and that cannot carry an arbitrary command. With globbing on, its default,
+/// `globify` reads `\\` and `\"` inside quotes as escapes, where
+/// `Command::arg` quotes for the C runtime and leaves `\\` alone. Read from that
+/// source, not observed: `globify` also copies the argument through `glob`,
+/// whose pattern buffer is `MAXPATHLEN` long, and the copy stops at its end.
+/// With `MSYS=noglob`, `quoted` strips the quotes and honours no escape at all,
+/// so no `"` inside an argument survives.
+///
+/// So this argument holds none of what either mode reads: no `"`, `'` or `\`,
+/// and no glob character outside the braces, which the quotes protect. Its
+/// spaces make `Command::arg` wrap it in quotes, which both modes strip, and
+/// (read from the source) inside those quotes `globify` treats the braces
+/// literally, though they are among the characters that make it run. The
+/// unquoted expansion splits the script on its single spaces, and `eval` joins
+/// the fields back with single spaces, which is the script again: it has no
+/// other whitespace and no glob character for pathname expansion to act on,
+/// and bash (which Git's `sh` also is) ignores an `IFS` in the environment;
+/// POSIX lets another `sh` honour it.
+const MSYS_COMMAND_ARG: &str = "eval ${HRDR_SHELL_SCRIPT:-exit 125}";
+
+/// The script [`MSYS_COMMAND_ARG`] runs: it copies the command out of
+/// [`SHELL_COMMAND_VAR`] into an unexported shell variable, unsets both
+/// environment variables so no child inherits them, and `eval`s the copy.
+///
+/// What a command sees differently from a plain `-c`: a syntax error is
+/// reported by `eval:` where it said `-c:`; `$_` starts as `HRDR_SHELL_SCRIPT`
+/// rather than the shell's path; the shell variable `hrdr_shell_command` is set
+/// (`set` lists it, and `set -u` no longer refuses it); a command starting with
+/// `-` is refused by `eval` as an invalid option rather than by bash as one;
+/// and under `allexport` (`SHELLOPTS=allexport`, or `set -a` in `BASH_ENV`)
+/// the copy is itself exported, so children inherit the whole command. Undoing
+/// that would need a `case $- in` pattern, a glob character this script cannot
+/// hold, or the copy kept in `$1`, which every command would see in `$#`.
+/// `$0`, `$#`, `$LINENO` and the line numbers in errors are the command's own.
+/// Copying and `unset`, rather than bash's `export -n`, keeps the script POSIX,
+/// and keeps the unset out of the `eval` of the command, where a syntax error
+/// on the command's first line would echo it.
+const MSYS_COMMAND_SCRIPT: &str = r#"hrdr_shell_command=$HRDR_SHELL_COMMAND; unset HRDR_SHELL_COMMAND HRDR_SHELL_SCRIPT; eval "$hrdr_shell_command""#;
+
+/// What a shell is handed for one command ([`Shell::invocation`]): the
+/// arguments after its program, and the environment variables the command
+/// travels in, where it does.
+pub(crate) struct ShellInvocation {
+    pub(crate) args: Vec<String>,
+    env: Vec<(&'static str, String)>,
+}
+
+impl ShellInvocation {
+    /// Set the environment the invocation needs on `cmd`, whichever program
+    /// `cmd` starts: a wrapper that spawns the shell passes it on by
+    /// inheritance.
+    pub(crate) fn set_env(&self, cmd: &mut tokio::process::Command) {
+        for (key, value) in &self.env {
+            cmd.env(key, value);
+        }
+    }
 }
 
 /// The single, platform-agnostic `shell` tool. It runs whatever shell was
@@ -2042,12 +2143,33 @@ mod tests {
                 .collect();
             let mut expected: Vec<String> =
                 shell.invoke_args().iter().map(|a| a.to_string()).collect();
+            let through_env = cfg!(windows) && shell != Shell::PowerShell;
             let expected_command = match shell {
                 Shell::PowerShell => format!("{}; echo hi", Shell::powershell_prelude()),
+                Shell::Bash | Shell::Posix if through_env => MSYS_COMMAND_ARG.to_string(),
                 Shell::Bash | Shell::Posix => "echo hi".to_string(),
             };
             expected.push(expected_command);
             assert_eq!(args, expected, "{shell:?} passes the command last");
+            let env: Vec<_> = std_cmd.get_envs().collect();
+            let expected_env: Vec<_> = if through_env {
+                vec![
+                    (
+                        std::ffi::OsStr::new(SHELL_COMMAND_VAR),
+                        Some(std::ffi::OsStr::new("echo hi")),
+                    ),
+                    (
+                        std::ffi::OsStr::new(SHELL_SCRIPT_VAR),
+                        Some(std::ffi::OsStr::new(MSYS_COMMAND_SCRIPT)),
+                    ),
+                ]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                env, expected_env,
+                "{shell:?} carries the command in the environment only on Windows bash and sh"
+            );
 
             // Quoting is a wrapper, not a passthrough: the raw string can't
             // survive unquoted or it would be re-parsed by the shell.
@@ -2325,6 +2447,184 @@ mod tests {
             !out.contains("secret payload") && !out.contains("last") && !out.contains("first"),
             "no line of the payload leaks: {out:?}"
         );
+    }
+
+    /// **End to end.** The command reaches the shell byte for byte. On Windows
+    /// this is Git Bash, whose MSYS runtime parses its own command line: `\\`
+    /// and `\"` came through `Command::arg` as `\` and `"`, so a printf format
+    /// or a regex silently changed meaning. Elsewhere it guards the same
+    /// contract for free.
+    #[tokio::test]
+    async fn the_shell_receives_the_command_byte_for_byte() {
+        let Some(shell) = test_env::shell() else {
+            return;
+        };
+        if shell == Shell::PowerShell {
+            return;
+        }
+        let ctx = ToolContext::new(std::path::PathBuf::from("."));
+        let cmd = concat!(
+            r#"printf '%s\n' 'a\\b' "q\"q" '*' 'x\y' 'end\' 'end\\' "#,
+            r#"'{a,b}' '~' 'C:\\dir\\' "it's" '  two  spaces' 'one"#,
+            "\n",
+            r#"two'"#,
+        );
+        let out = ShellTool::new(shell)
+            .execute(json!({"command": cmd}), &ctx)
+            .await
+            .expect("the command runs");
+        let expected = concat!(
+            r#"a\\b"#,
+            "\n",
+            r#"q"q"#,
+            "\n*\n",
+            r"x\y",
+            "\n",
+            r"end\",
+            "\n",
+            r"end\\",
+            "\n{a,b}\n~\n",
+            r"C:\\dir\\",
+            "\nit's\n  two  spaces\none\ntwo",
+        );
+        assert_eq!(out.trim_end(), expected);
+    }
+
+    /// What goes on Git Bash's command line holds nothing either MSYS mode
+    /// reads as syntax: no quote, backslash or glob character, and braces only
+    /// with whitespace beside them, so `Command::arg` quotes the argument and
+    /// `globify` treats them literally. The script it expands survives the
+    /// unquoted expansion: no glob character, and single spaces only, which
+    /// `eval` puts back. Both name the variables the command travels in.
+    #[test]
+    fn the_msys_command_line_holds_nothing_msys_parses() {
+        assert!(
+            !MSYS_COMMAND_ARG.contains(['"', '\'', '\\', '*', '?', '[']),
+            "{MSYS_COMMAND_ARG}"
+        );
+        assert!(
+            !MSYS_COMMAND_ARG.contains(['{', '}']) || MSYS_COMMAND_ARG.contains([' ', '\t']),
+            "braces outside `Command::arg`'s quotes: {MSYS_COMMAND_ARG}"
+        );
+        assert_eq!(
+            MSYS_COMMAND_ARG,
+            format!("eval ${{{SHELL_SCRIPT_VAR}:-exit 125}}")
+        );
+        assert!(
+            !MSYS_COMMAND_SCRIPT.contains(['*', '?', '[', '\t', '\n', '\\'])
+                && !MSYS_COMMAND_SCRIPT.contains("  ")
+                && MSYS_COMMAND_SCRIPT.trim() == MSYS_COMMAND_SCRIPT,
+            "{MSYS_COMMAND_SCRIPT}"
+        );
+        assert!(MSYS_COMMAND_SCRIPT.contains(&format!("=${SHELL_COMMAND_VAR};")));
+        assert!(
+            MSYS_COMMAND_SCRIPT.contains(&format!("unset {SHELL_COMMAND_VAR} {SHELL_SCRIPT_VAR};"))
+        );
+    }
+
+    /// The Windows form with its script variable lost on the way — a wrapper
+    /// that cleared the environment, say — fails with a status of its own,
+    /// where a bare `eval $HRDR_SHELL_SCRIPT` ran nothing and reported success.
+    #[test]
+    fn a_missing_script_variable_fails_loudly() {
+        let Some(shell) = test_env::shell() else {
+            return;
+        };
+        if shell == Shell::PowerShell {
+            return;
+        }
+        let invocation = shell.invocation_with("echo ran", true);
+        let out = std::process::Command::new(shell.executable())
+            .args(&invocation.args)
+            .env_remove(SHELL_SCRIPT_VAR)
+            .env(SHELL_COMMAND_VAR, "echo ran")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the shell runs");
+        assert_eq!(out.status.code(), Some(125), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+    }
+
+    /// The Windows form, run by this machine's own bash or sh: the command
+    /// arrives exactly, sees no positional parameters, and no child inherits the
+    /// variables it travelled in. Every platform runs it, so a broken script is
+    /// caught here rather than only on a Windows runner.
+    #[test]
+    fn the_environment_invocation_runs_the_command_exactly_and_hides_it_from_children() {
+        let Some(shell) = test_env::shell() else {
+            return;
+        };
+        if shell == Shell::PowerShell {
+            return;
+        }
+        let command = concat!(
+            r#"printf '%s\n' 'a\\b' "q\"q" 'x\y' '* [a]?' "$#" "$0"; "#,
+            r#"env | grep -c HRDR_SHELL_"#,
+        );
+        let invocation = shell.invocation_with(command, true);
+        assert!(!invocation.env.is_empty(), "travels in the environment");
+        let out = std::process::Command::new(shell.executable())
+            .args(&invocation.args)
+            .envs(invocation.env.clone())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the shell runs");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(
+            lines[..5],
+            [r"a\\b", r#"q"q"#, r"x\y", "* [a]?", "0"],
+            "{stdout:?}"
+        );
+        assert_eq!(
+            lines[6..],
+            ["0"],
+            "no child sees either variable: {stdout:?}"
+        );
+    }
+
+    /// **End to end.** A command longer than the MSYS runtime's `MAXPATHLEN`
+    /// (`PATH_MAX`, 4096) comes back whole. Read from msys2-runtime's source,
+    /// not observed: on the command line `globify` would copy it through
+    /// `glob`'s pattern buffer of that size. Only a Windows run guards anything
+    /// here; elsewhere the command never meets MSYS.
+    #[tokio::test]
+    async fn a_command_longer_than_an_msys_path_arrives_whole() {
+        const LONG_COMMAND_CHARS: usize = 6_000;
+        let Some(shell) = test_env::shell() else {
+            return;
+        };
+        if shell == Shell::PowerShell {
+            return;
+        }
+        let ctx = ToolContext::new(std::path::PathBuf::from("."));
+        let body = "x".repeat(LONG_COMMAND_CHARS);
+        let cmd = format!("v='{body}'; echo \"${{#v}}\"; echo end");
+        let out = ShellTool::new(shell)
+            .execute(json!({"command": cmd}), &ctx)
+            .await
+            .expect("the command runs");
+        assert_eq!(out.trim_end(), format!("{LONG_COMMAND_CHARS}\nend"));
+    }
+
+    /// **End to end.** Whatever carried the command to the shell is gone
+    /// before the command runs, so nothing it starts inherits a copy. Only a
+    /// Windows run guards anything here: elsewhere the command travels on the
+    /// command line and no such variable is ever set.
+    #[tokio::test]
+    async fn the_command_variable_is_not_inherited() {
+        let Some(shell) = test_env::shell() else {
+            return;
+        };
+        if shell == Shell::PowerShell {
+            return;
+        }
+        let ctx = ToolContext::new(std::path::PathBuf::from("."));
+        let out = ShellTool::new(shell)
+            .execute(json!({"command": "env | grep -c HRDR_SHELL_; true"}), &ctx)
+            .await
+            .expect("the command runs");
+        assert_eq!(out.trim_end(), "0");
     }
 
     /// **End to end.** A one-line OSC longer than `BASH_LINE_CAP` loses its

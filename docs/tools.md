@@ -83,6 +83,50 @@ decisions, and tool designs already declined.
 The `shell` tool (foreground and `background: true`) offers every installed
 shell; `!command` uses the default shell (decided 2026-12-03).
 
+## How a command reaches Git Bash
+
+On Windows, `bash` and `sh` are MSYS programs, and a user command reaches them
+in the `HRDR_SHELL_COMMAND` environment variable rather than on the command line
+(decided 2026-12-21). The command line holds only
+`-c 'eval ${HRDR_SHELL_SCRIPT:-exit 125}'` (`MSYS_COMMAND_ARG` in
+`crates/hrdr-tools/src/tools/shell.rs`), and `HRDR_SHELL_SCRIPT`
+(`MSYS_COMMAND_SCRIPT`) copies the command into an unexported shell variable,
+unsets both variables and `eval`s the copy. Every user command goes through
+`Shell::invocation`: `Shell::command` for the shell tool and hooks, and the
+Windows Read-sandbox wrapper, which passes the variables on by inheritance.
+`Shell::runs`, the startup probe, still passes `exit 0` on the command line.
+
+Why not argv: the MSYS runtime splits its own command line (`build_argv`,
+`quoted` and `globify` in msys2-runtime's `winsup/cygwin/dcrt0.cc`). With
+globbing on, its default, it reads `\\` and `\"` inside quotes as escapes, where
+Rust's `Command::arg` quotes for the C runtime, so `\\` reached bash as `\`.
+With `MSYS=noglob`, `quoted` honours no escape at all, so an argument holding a
+`"` breaks. And, read from the source but not observed, `globify` copies each
+argument through `glob`, whose pattern buffer is `MAXPATHLEN` (Cygwin's
+`PATH_MAX`) long, and the copy stops at its end. Quoting by MSYS rules with
+`raw_arg` fixed only the first of the three, so it was written and dropped. The
+command line therefore holds no `"`, `'` or `\`, and its braces sit inside the
+quotes `Command::arg` adds, which make `globify` treat them literally (read from
+the source). The unquoted `$HRDR_SHELL_SCRIPT` splits on the script's single
+spaces, `eval` joins the fields back with single spaces, and bash (which Git's
+`sh` also is) ignores an `IFS` from the environment; POSIX lets another `sh`
+honour it.
+
+What differs from a plain `-c`: a syntax error is reported by `eval:` in place
+of `-c:`; `$_` starts as `HRDR_SHELL_SCRIPT` rather than the shell's path; the
+shell variable `hrdr_shell_command` is set, so `set` lists it and `set -u` does
+not refuse it; a command starting with `-` is refused by `eval` as an invalid
+option rather than by bash's own option parsing; and under `allexport`
+(`SHELLOPTS=allexport`, or `set -a` in `BASH_ENV`) the copy is itself exported,
+so children inherit the whole command. Undoing that would need a `case $- in`
+pattern, a glob character the script cannot hold, or the copy kept in `$1`,
+which every command would see in `$#`. `$0`, `$#`, `$LINENO` and error line
+numbers are the command's own. Windows documents a cap of 32,767 characters on
+one environment variable, the same as on the whole command line, so the longest
+command that runs is no shorter. Not taken: bash's `export -n` (not POSIX, and
+`sh` need not be bash), and an `unset` inside the `eval` of the command (a
+syntax error on its first line would echo it).
+
 ## Edit matching
 
 Deliberately NOT taken: internal space-run collapsing (indentation and

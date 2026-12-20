@@ -248,6 +248,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Expanded reasoning in the hub PWA has no scrollbar of its own.** A reasoning
   block was capped at 320px and scrolled inside the transcript; it now expands
   to its full height and only the transcript scrolls. (`crates/hrdr-agent`).
+- **On Windows, a `\\` in a shell command reached Git Bash as `\`.** The command
+  went on Git Bash's command line quoted for the Microsoft C runtime, but the
+  MSYS runtime parses its own command line and reads `\\` and `\"` inside quotes
+  as escapes, so a printf format, a regex or a UNC path in a `shell` command or
+  a hook lost a backslash. The command now travels in the `HRDR_SHELL_COMMAND`
+  environment variable, which the shell unsets before running it, so bash
+  receives it byte for byte and nothing it starts inherits a copy. The Read-mode
+  sandbox on Windows passes it on the same way.
 
 - **A sub-agent's file changes stay in its own pane.** While the main agent's
   turn ran, the file watcher put every change on disk down to the main agent,

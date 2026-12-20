@@ -1213,8 +1213,10 @@ fn shell_command_with_backend(
         OsSandboxBackend::LowIntegrity if policy.mode == SandboxMode::Read => {
             match std::env::current_exe() {
                 Ok(exe) => {
+                    let invocation = shell.invocation(cmd_str);
                     let mut cmd = tokio::process::Command::new(exe);
-                    cmd.args(low_integrity_args(shell, cmd_str, unix_style_paths));
+                    cmd.args(low_integrity_args(shell, &invocation, unix_style_paths));
+                    invocation.set_env(&mut cmd);
                     cmd
                 }
                 Err(_) => {
@@ -1357,7 +1359,10 @@ const SEATBELT_PROGRAM: &str = "/usr/bin/sandbox-exec";
 pub const SANDBOX_EXEC_ARG: &str = "__sandbox-exec";
 
 /// The full argv for the Low-integrity wrapper: `__sandbox-exec
-/// --unix-style-paths <bool> -- <shell> <invoke args> <cmd>`, passed to our executable.
+/// --unix-style-paths <bool> -- <shell> <invocation args>`, passed to our
+/// executable. The invocation's environment goes on the wrapper's own `Command`
+/// ([`crate::tools::shell::ShellInvocation::set_env`]) and reaches the shell by
+/// inheritance, so the wrapper passes on a command it never parses.
 ///
 /// No writable roots are threaded through yet. `Read` (and `Jail`, which holds
 /// no shell at all) is the whole of what this delivers: every write refused,
@@ -1368,7 +1373,7 @@ pub const SANDBOX_EXEC_ARG: &str = "__sandbox-exec";
 #[cfg_attr(not(windows), allow(dead_code))]
 fn low_integrity_args(
     shell: crate::Shell,
-    cmd_str: &str,
+    invocation: &crate::tools::shell::ShellInvocation,
     unix_style_paths: bool,
 ) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = vec![
@@ -1378,8 +1383,7 @@ fn low_integrity_args(
         "--".into(),
         shell.executable().into(),
     ];
-    args.extend(shell.invoke_args().iter().map(std::ffi::OsString::from));
-    args.push(cmd_str.into());
+    args.extend(invocation.args.iter().map(std::ffi::OsString::from));
     args
 }
 
@@ -3031,25 +3035,32 @@ mod tests {
     }
 
     /// The wrapper argv, checked on every platform so the shape cannot rot
-    /// where it is not built: `__sandbox-exec -- <shell> -c <cmd>`, mirroring
-    /// Seatbelt's `-p <profile> -- <shell> -c <cmd>`. The shell is the resolved
-    /// executable, not the bare name: the wrapper's own spawn would otherwise
-    /// search System32 first and find WSL's `bash` on Windows.
+    /// where it is not built: `__sandbox-exec -- <shell> <invocation args>`,
+    /// mirroring Seatbelt's `-p <profile> -- <shell> -c <cmd>`. The shell is
+    /// the resolved executable, not the bare name: the wrapper's own spawn
+    /// would otherwise search System32 first and find WSL's `bash` on Windows.
     #[test]
     fn low_integrity_args_wrap_the_shell_invocation() {
-        let args = argv(&low_integrity_args(crate::Shell::Bash, "echo hi", true));
+        let shell = crate::Shell::Bash;
+        let invocation = shell.invocation("echo hi");
+        let args = argv(&low_integrity_args(shell, &invocation, true));
         assert_eq!(args[0], SANDBOX_EXEC_ARG);
         assert_eq!(args[1..4], ["--unix-style-paths", "true", "--"]);
-        assert_eq!(args[4], crate::Shell::Bash.executable().to_string_lossy());
-        assert_eq!(args[5..], ["-c", "echo hi"]);
+        assert_eq!(args[4], shell.executable().to_string_lossy());
+        let shell_argv = if cfg!(windows) {
+            ["-c", "eval ${HRDR_SHELL_SCRIPT:-exit 125}"]
+        } else {
+            ["-c", "echo hi"]
+        };
+        assert_eq!(args[5..], shell_argv);
     }
 
     #[test]
-    fn low_integrity_args_preserve_raw_shell_argv_for_both_styles() {
+    fn low_integrity_args_pass_the_shell_invocation_on_unchanged_for_both_styles() {
         let command = r#"-- C:\raw\path "quoted value" \\server\share"#;
         for style in [true, false] {
             let shell = crate::Shell::Bash;
-            let args = low_integrity_args(shell, command, style);
+            let args = low_integrity_args(shell, &shell.invocation(command), style);
             assert_eq!(args[1], "--unix-style-paths");
             assert_eq!(args[2], style.to_string().as_str());
             assert_eq!(args[3], "--");
@@ -3057,6 +3068,13 @@ mod tests {
             let raw = raw.as_std();
             assert_eq!(args[4], raw.get_program());
             assert_eq!(args[5..], raw.get_args().collect::<Vec<_>>());
+            // On Windows the command itself is not in that argv at all: it
+            // rides in the environment the wrapper's shell inherits.
+            let carries_command = raw.get_envs().any(|(key, value)| {
+                key == crate::tools::shell::SHELL_COMMAND_VAR
+                    && value == Some(std::ffi::OsStr::new(command))
+            });
+            assert_eq!(carries_command, cfg!(windows));
         }
     }
 
@@ -3079,7 +3097,21 @@ mod tests {
             assert_eq!(cmd.as_std().get_program(), std::env::current_exe().unwrap());
             assert_eq!(
                 cmd.as_std().get_args().collect::<Vec<_>>(),
-                low_integrity_args(shell, command, style)
+                low_integrity_args(shell, &shell.invocation(command), style)
+            );
+            // The command itself travels in the environment, which the shell
+            // inherits from the wrapper: the same as an unconfined spawn's.
+            let unconfined = shell.command(command);
+            assert_eq!(
+                cmd.as_std().get_envs().collect::<Vec<_>>(),
+                unconfined.as_std().get_envs().collect::<Vec<_>>()
+            );
+            assert!(
+                cmd.as_std()
+                    .get_envs()
+                    .any(|(key, value)| key == crate::tools::shell::SHELL_COMMAND_VAR
+                        && value == Some(std::ffi::OsStr::new(command))),
+                "the wrapper carries the command"
             );
         }
     }
