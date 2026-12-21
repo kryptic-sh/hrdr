@@ -14,7 +14,8 @@
 //! HRDR_LEAK_GUARD=1 cargo test -p hrdr-test-support --test leak_guard -- --nocapture
 //! ```
 //!
-//! CI runs exactly that, on every PR (the `leak-guard` job).
+//! CI runs that command with `--locked` added on every push to `main`, `v*` tag
+//! and `workflow_dispatch`, as a step of the `linux`, `windows` and `macos` jobs.
 
 extern crate hrdr_test_support;
 

@@ -7,11 +7,11 @@ while a session is offline, and the hub's known limitations.
 
 The PWA framework and toolchain decisions are resolved (2026-12-20): the PWA is
 Svelte 5/Vite with embedded built assets, strict CSP, service-worker v2, Vitest
-unit/component tests, Playwright headless-Chromium E2E and the CI `pwa`
-freshness gate, and it renders sanitized GFM Markdown (`marked` 18.4.2 +
-`DOMPurify` 3.5.1, exact-pinned) with per-entry LRU caching, debounced streaming
-parses, measured-height windowed transcripts, sticky-bottom/trim scroll
-anchoring, bounded retention and the Markdown parser/cache microbenchmark
+unit/component tests, Playwright headless-Chromium E2E and the PWA freshness
+gate in the CI `linux` job, and it renders sanitized GFM Markdown (`marked`
+18.4.2 + `DOMPurify` 3.5.1, exact-pinned) with per-entry LRU caching, debounced
+streaming parses, measured-height windowed transcripts, sticky-bottom/trim
+scroll anchoring, bounded retention and the Markdown parser/cache microbenchmark
 harness.
 
 ## Stream replay

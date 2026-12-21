@@ -396,7 +396,7 @@ impl Harness {
             // scrolls the rows these tests assert on out of the viewport. Worse,
             // that queue is process-global and first-come-first-served, so under
             // a plain `cargo test` (one process, tests in parallel — what the
-            // leak-guard job runs) the notice earned by one test lands in
+            // leak-guard step runs) the notice earned by one test lands in
             // whichever *other* test's turn loop drains it first. `None` is the
             // honest setting here: none of these tests is about OS confinement
             // (that lives in hrdr-tools' and hrdr-agent's own tests), and it

@@ -216,10 +216,11 @@ locations): the user's Cargo registry, the rustup toolchain source and
 `/rustc/<commit>/`. A different `$HOME` or CI runner would therefore produce
 different bytes. `--remap-path-prefix` removed the home paths; the
 `/rustc/<commit>` paths remain, so the bytes also depend on the exact rustc. CI
-installs a floating stable toolchain (`kryptic-sh/actions/rust-setup`), and the
-`pwa` job installs no Rust at all. A checked-in artifact with a freshness check
-therefore needs a pinned rustc for the WASM build, path remapping for
-`$CARGO_HOME` and the toolchain sysroot, and Rust in the job that checks it.
+installs a floating stable toolchain (`kryptic-sh/actions/rust-setup`, or
+`rust-checks`, which uses its steps), and the PWA checks run in the `linux` job,
+which installs Rust too. A checked-in artifact with a freshness check therefore
+needs a pinned rustc for the WASM build and path remapping for `$CARGO_HOME` and
+the toolchain sysroot; the `linux` job already has Rust for the check.
 
 ### Browser: CSP and MIME
 

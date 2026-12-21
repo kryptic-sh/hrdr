@@ -1471,7 +1471,7 @@ mod tests {
         //
         // The port comes from a throwaway listener that is DROPPED before
         // `await_oauth_code_within` rebinds it — a race when the whole suite runs
-        // in one process (the leak-guard job does): a parallel test can grab the
+        // in one process (the leak-guard step does): a parallel test can grab the
         // port in the gap, turning the error into "address in use" instead of the
         // timeout under test. Retry with a fresh port when the bind itself lost.
         let mut last = None;

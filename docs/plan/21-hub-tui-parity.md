@@ -134,9 +134,8 @@ static shell is embedded and served by the hub like `HUB_PWA_HTML`,
 - Add a CI gate that fails when built assets are stale or missing:
   `scripts/check-build.mjs` builds deterministically into a temporary directory,
   compares it with checked-in `dist/` (mutation/missing/extra rejection covered
-  in `tests/freshness.test.js` against temporary copies) and runs in the `pwa`
-  CI job after `npm ci`. `scripts/ci-changes.sh` selects the `pwa` group for
-  `crates/hrdr-agent/web/hub/*` and shared workflow/toolchain changes.
+  in `tests/freshness.test.js` against temporary copies) and runs in the PWA
+  steps of the `linux` CI job after `npm ci`.
 
 **Done (2026-12-20):** the embedded PWA is a Svelte 5/Vite build with no CDN,
 the existing PWA features behave the same, built assets are embedded and checked
@@ -872,14 +871,14 @@ decisions).
   live state transitions from pushed events, multiline/keyboard handling,
   offline/unauthorized states, and composer not duplicating/retrying a command.
   Real-browser Playwright E2E coverage uses the headless Chromium gate chosen in
-  Open decision 9 (`tests/e2e/` and the `pwa` CI job).
+  Open decision 9 (`tests/e2e/` and the PWA steps of the `linux` CI job).
 
 **Done when** the PWA composer/actions match the remote TUI surface, reflect
 live state without polling lag, and have covering tests.
 
 **Resolved:** browser E2E dependency (Open decision 9, 2026-12-20) —
 real-browser Playwright headless-Chromium coverage is required for this slice
-via the existing `pwa` CI job.
+via the existing PWA steps of the `linux` CI job.
 
 ### Slice 15 — Attachments/images decision and implementation
 
@@ -1053,12 +1052,12 @@ trade-off so the owner can answer without re-deriving the research.
    session-list/state stream and the online/offline signalling above.
 9. **Browser E2E testing dependency (Slice 1/17) — resolved 2026-12-20.** Owner
    approved Playwright: `@playwright/test` 1.66.1 headless Chromium is installed
-   in the `pwa` CI job and drives the real built Svelte app in
-   `crates/hrdr-agent/web/hub/tests/e2e/` (auth, stream rendering, offline
+   in the PWA steps of the `linux` CI job and drives the real built Svelte app
+   in `crates/hrdr-agent/web/hub/tests/e2e/` (auth, stream rendering, offline
    cursor/resume, service-worker precache and basic UI), alongside Vitest
    5.1.2 + `@testing-library/svelte`/`jsdom` for unit/component tests. No Node
    `vm`/fake-DOM-only coverage remains (service-worker tests use `node:vm`
-   inside Vitest), and CI pays one Chromium download per PWA job run.
+   inside Vitest), and CI pays one Chromium download per `linux` job run.
 10. **Markdown parser/sanitizer choice and streaming policy (Slice 2) — resolved
     2026-12-20.** Owner chose **`marked`** (over `markdown-it`) +
     **`DOMPurify`**: `marked` 18.4.2 and `DOMPurify` 3.5.1 are bundled
@@ -1089,9 +1088,9 @@ trade-off so the owner can answer without re-deriving the research.
     `@testing-library/svelte` 5.4.2, `@testing-library/jest-dom` 8.0.0, `jsdom`
     28.0.0 and `@playwright/test` 1.66.1, owned by `crates/hrdr-agent/web/hub/`.
     The build emits checked-in deterministic `dist/` assets embedded at compile
-    time; the `pwa` CI job runs `npm ci`, `npm run check:build`, Vitest and
-    Playwright. Markdown parser/sanitizer packages are resolved in Open
-    decision 10.
+    time; the PWA steps of the `linux` CI job run `npm ci`,
+    `npm run check:build`, Vitest and Playwright. Markdown parser/sanitizer
+    packages are resolved in Open decision 10.
 
 ## Considered and deferred
 

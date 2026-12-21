@@ -37,304 +37,169 @@ concurrency:
     ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
 
 jobs:
-  # Selects the job groups a run needs. Only a pull request was ever filtered
-  # (`scripts/ci-changes.sh`), and pull requests no longer trigger CI, so every
-  # run selects every group; the filtering and the `pull_request` guards stay
-  # until the per-OS rework removes them. A skipped job reports as skipped, so
-  # `ci-result` is the one check that says whether a run passed.
-  changes:
-    name: select jobs
-    runs-on: ubuntu-latest
-    outputs:
-      rust: ${{ steps.select.outputs.rust }}
-      deps: ${{ steps.select.outputs.deps }}
-      pwa: ${{ steps.select.outputs.pwa }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-      - id: select
-        shell: bash
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # A pull request checks out its merge commit, whose first parent
-            # is the base branch: the diff is exactly what the merge brings in.
-            # --no-renames lists a moved file's old path too, so moving one
-            # out of a crate still selects that crate's jobs.
-            git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
-            bash scripts/ci-changes.sh < "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/selected"
-          else
-            : > "$RUNNER_TEMP/changed"
-            printf 'rust=true\ndeps=true\npwa=true\n' > "$RUNNER_TEMP/selected"
-          fi
-          cat "$RUNNER_TEMP/selected" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Job groups for this $GITHUB_EVENT_NAME run"
-            echo
-            echo '- `rust` (rustfmt, clippy, machete, wasm32, test, leak-guard, smoke, gui-guidance):' \
-              "$(sed -n 's/^rust=//p' "$RUNNER_TEMP/selected")"
-            echo '- `deps` (cargo-deny, cargo-audit):' \
-              "$(sed -n 's/^deps=//p' "$RUNNER_TEMP/selected")"
-            echo '- `pwa` (build freshness, Vitest, Playwright Chromium E2E):' \
-              "$(sed -n 's/^pwa=//p' "$RUNNER_TEMP/selected")"
-            if [ -s "$RUNNER_TEMP/changed" ]; then
-              echo
-              echo 'Selected from these changed files:'
-              echo
-              sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/changed"
-            elif [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-              echo
-              echo 'Not a pull request, so every group runs.'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  fmt:
-    name: rustfmt
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
+  # One job for every Linux check: the org shares one concurrent-job limit, so
+  # fmt, clippy, docs, the dependency checks, the tests and the project's other
+  # checks share one runner. `rust-checks` runs the standard checks first, each
+  # in its own step (a failing check does not stop the ones after it, and the
+  # action fails at the end if any failed); the checks it does not cover follow
+  # as steps of their own: the Rust-dependent checks are gated on the action's
+  # `setup-ok` output, and the PWA and GUI steps on the checkout (the PWA steps
+  # also on the Node setup). A step that needs an earlier step's result is gated
+  # on that step too; any other step still runs after a failed check.
+  linux:
+    name: linux (checks)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        id: checkout
+      - id: rust-checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
-          components: rustfmt
-          cache: 'false'
-      - run: cargo fmt --all --check
-
-  clippy:
-    name: clippy ${{ matrix.os }}
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-        with:
-          components: clippy
-          build-warnings: ''
-      - run:
-          cargo clippy --workspace --all-targets --all-features --locked -- -D
-          warnings
-      - name: rustdoc
-        if: matrix.os == 'ubuntu-latest'
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps --all-features --locked
+          fmt: 'true'
+          doc: 'true'
+          # Fails only on real vulnerabilities; unmaintained / yanked advisories
+          # are warnings (exit 0), matching deny.toml's policy for the
+          # syntect-transitive `bincode`/`yaml-rust` crates. Do NOT make warnings
+          # fatal or those would block the release too.
+          audit: 'true'
+          deny: 'true'
+          machete: 'true'
+          all-features: 'true'
+          extra-clippy-args: '--all-features'
+          nextest-args: --no-fail-fast
       # fuzz/ is its own workspace, so a version bump or a new dependency in
       # a path crate leaves fuzz/Cargo.lock stale, and nothing else notices:
       # the nightly fuzz run resolves without --locked and quietly rewrites
       # it on its runner. Resolving it --locked fails on that drift.
       - name: fuzz/Cargo.lock is up to date
-        if: matrix.os == 'ubuntu-latest'
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
         run:
           cargo metadata --manifest-path fuzz/Cargo.toml --locked
           --format-version 1 > /dev/null
-
-  machete:
-    name: cargo-machete (unused deps)
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/machete@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-
-  # The transcript core is meant to run in the hub PWA as WebAssembly, so it
-  # must keep building for the browser target: no I/O, no dependency that does
-  # not build there.
-  wasm:
-    name: hrdr-transcript (wasm32)
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-        with:
-          targets: wasm32-unknown-unknown
-          cache-key: wasm32
-          build-warnings: ''
-      - run:
-          cargo check -p hrdr-transcript --target wasm32-unknown-unknown
-          --locked
-
-  deny:
-    name: cargo-deny
-    needs: [changes]
-    if: needs.changes.outputs.deps == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/cargo-deny@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-
-  audit:
-    name: cargo-audit
-    needs: [changes]
-    if: needs.changes.outputs.deps == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Fails only on real vulnerabilities; unmaintained / yanked advisories
-      # are warnings (exit 0), matching deny.toml's policy for the
-      # syntect-transitive `bincode`/`yaml-rust` crates. Do NOT make warnings
-      # fatal or those would block the release too.
-      - uses: kryptic-sh/actions/cargo-audit@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-
-  test:
-    name: test ${{ matrix.os }}
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-        with:
-          build-warnings: ''
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: nextest
-      # Windows pty tests run under Microsoft's packaged ConPTY host — a modern
-      # one, as Windows Terminal ships — which the paste tests require; see
-      # scripts/pin-conpty.ps1.
-      - name: Pin the ConPTY host
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run:
-          ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace',
-          '--all-features', '--locked'
-      - run:
-          cargo nextest run --workspace --all-features --locked --no-fail-fast
-      - run: cargo test --workspace --doc --all-features --locked
-
-  # No test may touch the developer's real files. Layer 1 is a life-before-main ctor
-  # (`hrdr-test-support`) that moves $HOME and every XDG root to a throwaway dir in every
-  # test binary, with nothing to opt into. This is layer 2: run the whole suite in a
-  # subprocess whose $HOME and XDG roots are an EMPTY sentinel dir, and fail — naming the
-  # files — if anything lands in it. It is what catches the test that slipped the net
-  # (a new tests/*.rs missing the link line, a doctest) before it reaches a real machine.
-  # Gated on HRDR_LEAK_GUARD so a plain `cargo test` never invokes itself.
-  leak-guard:
-    name: no test writes real user state ${{ matrix.os }}
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-        with:
-          build-warnings: ''
-      # Windows pty tests run under Microsoft's packaged ConPTY host — a modern
-      # one, as Windows Terminal ships — which the paste tests require; see
-      # scripts/pin-conpty.ps1.
-      - name: Pin the ConPTY host
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run:
-          ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace',
-          '--all-features', '--locked'
-      - run:
-          cargo test --locked -p hrdr-test-support --test leak_guard --
-          --nocapture
+      # The transcript core is meant to run in the hub PWA as WebAssembly, so it
+      # must keep building for the browser target: no I/O, no dependency that does
+      # not build there.
+      - name: hrdr-transcript (wasm32)
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check -p hrdr-transcript --target wasm32-unknown-unknown --locked
+      # No test may touch the developer's real files. Layer 1 is a life-before-main ctor
+      # (`hrdr-test-support`) that moves $HOME and every XDG root to a throwaway dir in every
+      # test binary, with nothing to opt into. This is layer 2: run the whole suite in a
+      # subprocess whose $HOME and XDG roots are an EMPTY sentinel dir, and fail — naming the
+      # files — if anything lands in it. It is what catches the test that slipped the net
+      # (a new tests/*.rs missing the link line, a doctest) before it reaches a real machine.
+      # Gated on HRDR_LEAK_GUARD so a plain `cargo test` never invokes itself.
+      - name: no test writes real user state
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
         env:
           HRDR_LEAK_GUARD: '1'
-
-  pwa:
-    name: hub PWA (Svelte/Vite build + browser E2E)
-    needs: [changes]
-    if: needs.changes.outputs.pwa == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: crates/hrdr-agent/web/hub
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: crates/hrdr-agent/web/hub/package-lock.json
-      - name: Install PWA dependencies with lockfile
-        run: npm ci
-      - name: Check built PWA assets are fresh
-        run: npm run check:build
-      - name: Run PWA unit and component tests
-        run: npm test
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-      - name: Run PWA browser E2E tests
-        run: npm run test:e2e
-
-  smoke:
-    name: build + smoke ${{ matrix.os }}
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-        with:
-          build-warnings: ''
-      # Windows pty tests run under Microsoft's packaged ConPTY host — a modern
-      # one, as Windows Terminal ships — which the paste tests require; see
-      # scripts/pin-conpty.ps1.
-      - name: Pin the ConPTY host
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          ./scripts/pin-conpty.ps1 -CargoTestArgs '--locked', '--release', '-p', 'hrdr', '--test', 'tui_pty'
-      - run: cargo build --locked -p hrdr
-      - run: cargo run --locked -p hrdr -- --version
-      - run: cargo run --locked -p hrdr -- --help
+        run:
+          cargo test --locked -p hrdr-test-support --test leak_guard --
+          --nocapture
+      - name: Smoke build
+        id: smoke-build
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
+        run: cargo build --locked -p hrdr
+      - name: Check hrdr --version
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.smoke-build.outcome == 'success' }}
+        run: cargo run --locked -p hrdr -- --version
+      - name: Check hrdr --help
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.smoke-build.outcome == 'success' }}
+        run: cargo run --locked -p hrdr -- --help
       # `--version`/`--help` return before a terminal is ever constructed, so they
       # prove the binary links — not that the *TUI* comes up. This starts it for
       # real in a pty (a ConPTY on Windows), waits for a frame to reach the screen,
       # and requires a clean exit. Run against the release profile: it is the build
-      # that ships, and the debug one is already covered by the `test` matrix.
+      # that ships, and the debug one is already covered by `rust-checks`' tests.
       - name: TUI starts in a real terminal
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
         run: cargo test --locked --release -p hrdr --test tui_pty
       - name: Completions + man page generate cleanly
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.smoke-build.outcome == 'success' }}
         shell: bash
         run: |
           for s in bash zsh fish powershell elvish nushell; do
             cargo run --locked -q -p hrdr -- --completions "$s" > /dev/null
           done
           cargo run --locked -q -p hrdr -- --man > /dev/null
-
-  # Exercises the Linux GUI-testing recipes in `crates/hrdr-agent/src/templates/write.md`
-  # (`xvfb-run -a` for X11 and headless Sway for Wayland) on a real GPU-less runner.
-  gui-guidance:
-    name: gui guidance (xvfb + headless sway)
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    steps:
+      # hub PWA (Svelte/Vite build + browser E2E) checks.
+      - name: Install Node.js for the hub PWA
+        id: pwa-node
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: crates/hrdr-agent/web/hub/package-lock.json
+      - name: Install PWA dependencies with lockfile
+        id: pwa-install
+        if:
+          ${{ !cancelled() && steps.checkout.outcome == 'success' &&
+          steps.pwa-node.outcome == 'success' }}
+        timeout-minutes: 20
+        working-directory: crates/hrdr-agent/web/hub
+        run: npm ci
+      - name: Check built PWA assets are fresh
+        if:
+          ${{ !cancelled() && steps.checkout.outcome == 'success' &&
+          steps.pwa-node.outcome == 'success' && steps.pwa-install.outcome ==
+          'success' }}
+        timeout-minutes: 20
+        working-directory: crates/hrdr-agent/web/hub
+        run: npm run check:build
+      - name: Run PWA unit and component tests
+        if:
+          ${{ !cancelled() && steps.checkout.outcome == 'success' &&
+          steps.pwa-node.outcome == 'success' && steps.pwa-install.outcome ==
+          'success' }}
+        timeout-minutes: 20
+        working-directory: crates/hrdr-agent/web/hub
+        run: npm test
+      - name: Install Playwright Chromium
+        id: pwa-chromium
+        if:
+          ${{ !cancelled() && steps.checkout.outcome == 'success' &&
+          steps.pwa-node.outcome == 'success' && steps.pwa-install.outcome ==
+          'success' }}
+        timeout-minutes: 20
+        working-directory: crates/hrdr-agent/web/hub
+        run: npx playwright install --with-deps chromium
+      - name: Run PWA browser E2E tests
+        if:
+          ${{ !cancelled() && steps.checkout.outcome == 'success' &&
+          steps.pwa-node.outcome == 'success' && steps.pwa-install.outcome ==
+          'success' && steps.pwa-chromium.outcome == 'success' }}
+        timeout-minutes: 20
+        working-directory: crates/hrdr-agent/web/hub
+        run: npm run test:e2e
+      # Exercises the Linux GUI-testing recipes in `crates/hrdr-agent/src/templates/write.md`
+      # (`xvfb-run -a` for X11 and headless Sway for Wayland) on a real GPU-less runner.
       - name: Install headless X11 and Wayland packages
+        id: gui-packages
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils sway wayland-utils
       - name: Verify X11 (xvfb-run -a)
+        if:
+          ${{ !cancelled() && steps.checkout.outcome == 'success' &&
+          steps.gui-packages.outcome == 'success' }}
         shell: bash
         run: |
           xvfb-run -a sh -c 'test -n "$DISPLAY" && xdpyinfo -display "$DISPLAY" >/dev/null && echo "X11 ok on $DISPLAY"'
       - name: Verify Wayland (headless Sway)
+        if:
+          ${{ !cancelled() && steps.checkout.outcome == 'success' &&
+          steps.gui-packages.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -393,51 +258,60 @@ jobs:
           fi
           echo "Wayland ok on $sock"
 
-  # One macOS runner for every macOS check and the darwin build: the org's
-  # macOS runners are scarce, and a separate matrix leg for each check paid its
-  # own runner start, checkout, toolchain install, cache restore and cold
-  # build. A pull request runs only the checks; every non-PR push also builds
-  # and packages the darwin target as a dry run, so a packaging break
-  # surfaces before a tag, matching the Linux and Windows release legs. Only
-  # the tag-gated release jobs publish.
-  #
-  # In one job each step's implicit `success()` would skip everything after
-  # the first failure, so independent checks carry `!cancelled()` and each
-  # still reports its result; steps that need an earlier step's output are
-  # guarded on that step's outcome instead.
-  macos:
-    name: macos (checks; darwin builds on push)
-    needs: [changes]
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: macos-latest
+  # One job for every Windows check: clippy, the build, the tests, the leak
+  # guard and the smoke checks on one runner. The ConPTY host is pinned before
+  # `rust-checks` runs its nextest step, because the pty paste tests need it
+  # beside the test binaries.
+  windows:
+    name: windows (checks)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # One setup for the checks and the darwin target: clippy needs its
-      # component, and every non-PR push compiles and packages it.
-      - id: setup
-        uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        id: checkout
+      # Install the toolchain before `rust-checks`, so the ConPTY host is pinned
+      # beside the test binaries its nextest step builds and reuses.
+      - id: conpty-setup
+        uses: kryptic-sh/actions/rust-setup@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           components: clippy
-          targets: aarch64-apple-darwin
-          build-warnings: ''
-      - name: clippy
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+      # Windows pty tests run under Microsoft's packaged ConPTY host — a modern
+      # one, as Windows Terminal ships — which the paste tests require; see
+      # scripts/pin-conpty.ps1.
+      - name: Pin the ConPTY host for the nextest run
+        id: conpty-nextest
+        if: ${{ !cancelled() && steps.conpty-setup.outcome == 'success' }}
+        shell: pwsh
         run:
-          cargo clippy --workspace --all-targets --all-features --locked -- -D
-          warnings
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+          ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace',
+          '--all-features', '--locked'
+      # `rust-checks` still runs when the pin fails: gating it on the pin would
+      # hide clippy and build behind the pin, and the job is already red from
+      # the pin failure, so the unpinned nextest run cannot turn it green.
+      - id: rust-checks
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
-          tool: nextest
-      - name: test
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+          # `rust-setup` above already restores and saves the same cache; a
+          # second restore would unpack over the target directory
+          # `pin-conpty.ps1` just built.
+          cache: 'false'
+          all-features: 'true'
+          extra-clippy-args: '--all-features'
+          nextest-args: --no-fail-fast
+      # The leak guard shells out to `cargo test --workspace --all-features`:
+      # pin that build's test binaries too, so the pty tests inside it use the
+      # pinned ConPTY host.
+      - name: Pin the ConPTY host for the leak guard
+        id: conpty-leak
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
+        shell: pwsh
         run:
-          cargo nextest run --workspace --all-features --locked --no-fail-fast
-      - name: doc tests
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: cargo test --workspace --doc --all-features --locked
-      - name: leak-guard
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+          ./scripts/pin-conpty.ps1 -CargoTestArgs '--workspace',
+          '--all-features', '--locked'
+      - name: no test writes real user state
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.conpty-leak.outcome == 'success' }}
         env:
           HRDR_LEAK_GUARD: '1'
         run:
@@ -445,35 +319,104 @@ jobs:
           --nocapture
       - name: Smoke build
         id: smoke-build
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
         run: cargo build --locked -p hrdr
-      - if: >-
-          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+      - name: Check hrdr --version
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
           steps.smoke-build.outcome == 'success' }}
         run: cargo run --locked -p hrdr -- --version
-      - if: >-
-          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+      - name: Check hrdr --help
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
           steps.smoke-build.outcome == 'success' }}
         run: cargo run --locked -p hrdr -- --help
+      - name: Pin the ConPTY host for the smoke TUI test
+        id: conpty-smoke
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
+        shell: pwsh
+        run:
+          ./scripts/pin-conpty.ps1 -CargoTestArgs '--locked', '--release', '-p',
+          'hrdr', '--test', 'tui_pty'
       - name: TUI starts in a real terminal
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.conpty-smoke.outcome == 'success' }}
         run: cargo test --locked --release -p hrdr --test tui_pty
       - name: Completions + man page generate cleanly
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.smoke-build.outcome == 'success' }}
         shell: bash
         run: |
           for s in bash zsh fish powershell elvish nushell; do
             cargo run --locked -q -p hrdr -- --completions "$s" > /dev/null
           done
           cargo run --locked -q -p hrdr -- --man > /dev/null
-      # The darwin build, smoke check, package and upload run on every
-      # non-PR push as a dry run, proving packaging works before a tag; only
-      # the tag-gated release jobs publish them.
+
+  # One macOS runner for every macOS check and the darwin build: the org's
+  # macOS runners are scarce, and a separate matrix leg for each check paid its
+  # own runner start, checkout, toolchain install, cache restore and cold
+  # build. Every run also builds and packages the darwin target as a dry run,
+  # so a packaging break surfaces before a tag, matching the Linux and Windows
+  # release legs. Only the tag-gated release jobs publish.
+  macos:
+    name: macos (checks; darwin build)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: rust-checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+        with:
+          all-features: 'true'
+          extra-clippy-args: '--all-features'
+          nextest-args: --no-fail-fast
+      - name: leak-guard
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
+        env:
+          HRDR_LEAK_GUARD: '1'
+        run:
+          cargo test --locked -p hrdr-test-support --test leak_guard --
+          --nocapture
+      - name: Smoke build
+        id: smoke-build
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
+        run: cargo build --locked -p hrdr
+      - name: Check hrdr --version
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.smoke-build.outcome == 'success' }}
+        run: cargo run --locked -p hrdr -- --version
+      - name: Check hrdr --help
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.smoke-build.outcome == 'success' }}
+        run: cargo run --locked -p hrdr -- --help
+      - name: TUI starts in a real terminal
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
+        run: cargo test --locked --release -p hrdr --test tui_pty
+      - name: Completions + man page generate cleanly
+        if:
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.smoke-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          for s in bash zsh fish powershell elvish nushell; do
+            cargo run --locked -q -p hrdr -- --completions "$s" > /dev/null
+          done
+          cargo run --locked -q -p hrdr -- --man > /dev/null
+      # The darwin build, smoke check, package and upload run on every push as
+      # a dry run, proving packaging works before a tag; only the tag-gated
+      # release jobs publish them.
+      - name: Add the aarch64-apple-darwin target
+        id: darwin-target
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
+        run: rustup target add aarch64-apple-darwin
       - name: Build binary aarch64-apple-darwin (dry run; publishes on v* tags)
         id: build-aarch64
         if: >-
-          ${{ !cancelled() && steps.setup.outcome == 'success' &&
-          github.event_name != 'pull_request' }}
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.darwin-target.outcome == 'success' }}
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run:
@@ -482,23 +425,24 @@ jobs:
       - name:
           Smoke artifact aarch64-apple-darwin (dry run; publishes on v* tags)
         if: >-
-          ${{ !cancelled() && steps.setup.outcome == 'success' &&
-          github.event_name != 'pull_request' && steps.build-aarch64.outcome ==
-          'success' }}
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.build-aarch64.outcome == 'success' }}
         run: ./target/aarch64-apple-darwin/release/hrdr --version
       - name: Package aarch64-apple-darwin (dry run; publishes on v* tags)
+        id: package-aarch64
         if: >-
-          ${{ !cancelled() && steps.setup.outcome == 'success' &&
-          github.event_name != 'pull_request' && steps.build-aarch64.outcome ==
-          'success' }}
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.build-aarch64.outcome == 'success' }}
         shell: bash
         run: bash scripts/package-tar-gz.sh aarch64-apple-darwin
       # Names match the build job's artifacts, which github-release and the
       # publish jobs download with `hrdr-*`. Uploaded as a dry run on every
-      # non-PR push; only the tag-gated release jobs publish them.
+      # push; only the tag-gated release jobs publish them.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         name: Upload hrdr-aarch64-apple-darwin (dry run; publishes on v* tags)
-        if: github.event_name != 'pull_request'
+        if: >-
+          ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' &&
+          steps.package-aarch64.outcome == 'success' }}
         with:
           name: hrdr-aarch64-apple-darwin
           path: |
@@ -511,7 +455,6 @@ jobs:
   # succeeds without doing anything, so `build` still runs on main.
   preflight:
     name: Check the tag
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -533,38 +476,23 @@ jobs:
             exit 1
           fi
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        uses: kryptic-sh/actions/github-release@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           dry-run: 'true'
 
   # Builds the Linux and Windows release binaries and packages on every push
-  # to main as a dry run, so a packaging bug surfaces before a tag is cut; a
-  # pull request skips it, and only the tag-gated release jobs publish. The
-  # darwin legs live in the `macos` job: the macOS checks and darwin builds
-  # gate the release through `github-release` and the publish jobs, not
-  # through `build`. Each leg only uploads workflow artifacts: github-release
-  # attaches them all to the release in one step once every leg has passed, so
-  # every build leg's files go public together (the .apk follows from the
-  # alpine job). The other check jobs and the preflight gate it, because a red
-  # check must stop the release going public.
+  # to main as a dry run, so a packaging bug surfaces before a tag is cut; only
+  # the tag-gated release jobs publish. The darwin legs live in the `macos`
+  # job: the macOS checks and darwin builds gate the release through
+  # `github-release` and the publish jobs, not through `build`. Each leg only
+  # uploads workflow artifacts: github-release attaches them all to the
+  # release in one step once every leg has passed, so every build leg's files
+  # go public together (the .apk follows from the alpine job). The `linux` and
+  # `windows` checks and the preflight gate it, because a red check must stop
+  # the release going public.
   build:
     name: Build ${{ matrix.target }} (dry run; publishes on v* tags)
-    needs:
-      [
-        preflight,
-        fmt,
-        clippy,
-        machete,
-        wasm,
-        deny,
-        audit,
-        test,
-        leak-guard,
-        pwa,
-        smoke,
-        gui-guidance,
-      ]
-    if: github.event_name != 'pull_request'
+    needs: [preflight, linux, windows]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -617,7 +545,7 @@ jobs:
             rpm: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           targets: ${{ matrix.target }}
           cache-key: ${{ matrix.target }}
@@ -755,29 +683,13 @@ jobs:
           pattern: hrdr-*
           merge-multiple: true
           path: dist
-      - uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/github-release@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           files: dist/*
 
   publish-crates:
     name: Publish to crates.io
-    needs:
-      [
-        fmt,
-        clippy,
-        machete,
-        wasm,
-        deny,
-        audit,
-        test,
-        leak-guard,
-        pwa,
-        smoke,
-        gui-guidance,
-        macos,
-        build,
-        github-release,
-      ]
+    needs: [linux, windows, macos, build, github-release]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -790,14 +702,14 @@ jobs:
           persist-credentials: false
       # crates-publish needs cargo 1.90 or later, which the stable that
       # rust-setup installs is. No cache: the verify build is a one-off.
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           # Empty, so the toolchain action does not add its own warnings
           # setting; the workflow-level `RUSTFLAGS` still applies, so
-          # warnings still fail the publish build, as in the check jobs.
+          # warnings still fail the publish build.
           build-warnings: ''
           cache: 'false'
-      - uses: kryptic-sh/actions/crates-publish@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/crates-publish@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       # The action returns once the sparse index lists every version it
@@ -846,7 +758,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/aur-bin@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/aur-bin@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
           files: pkg/aur/.gitignore
@@ -869,7 +781,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/brew-tap@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/brew-tap@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           ssh-key: ${{ secrets.BREW_SSH_KEY }}
           targets: aarch64-apple-darwin
@@ -892,7 +804,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/scoop-bucket@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/scoop-bucket@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           ssh-key: ${{ secrets.SCOOP_SSH_KEY }}
 
@@ -914,7 +826,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/alpine-apk@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/alpine-apk@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
 
   # Rehearses the release on every push to main. The changelog must hold
   # the section for the current version. crates-publish packages every
@@ -929,7 +841,7 @@ jobs:
   rehearse-release:
     name: Rehearse the release
     if: github.ref == 'refs/heads/main'
-    needs: [fmt, clippy, test, deny, pwa, macos]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -940,7 +852,7 @@ jobs:
           persist-credentials: false
       # Same setting as publish-crates, so the rehearsal builds with the same
       # flags.
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           build-warnings: ''
           cache: 'false'
@@ -950,11 +862,11 @@ jobs:
           crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="hrdr") | .version')
           echo "tag=v$crate" >> "$GITHUB_OUTPUT"
           echo "version=$crate" >> "$GITHUB_OUTPUT"
-      - uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/github-release@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           tag: ${{ steps.version.outputs.tag }}
           dry-run: 'true'
-      - uses: kryptic-sh/actions/crates-publish@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/crates-publish@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           dry-run: 'true'
       # A stand-in for the release's musl tarball: alpine-apk only installs
@@ -974,7 +886,7 @@ jobs:
           cp README.md LICENSE stub/
           tar -czf "hrdr-$TAG-x86_64-unknown-linux-musl.tar.gz" -C stub .
       - if: ${{ !contains(steps.version.outputs.version, '-') }}
-        uses: kryptic-sh/actions/alpine-apk@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        uses: kryptic-sh/actions/alpine-apk@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           dry-run: 'true'
           tarball:
@@ -1011,19 +923,19 @@ jobs:
               ;;
           esac
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/aur-bin@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        uses: kryptic-sh/actions/aur-bin@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
           files: pkg/aur/.gitignore
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/brew-tap@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        uses: kryptic-sh/actions/brew-tap@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
           targets: aarch64-apple-darwin
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/scoop-bucket@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        uses: kryptic-sh/actions/scoop-bucket@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
@@ -1035,19 +947,9 @@ jobs:
     name: tag-release status
     needs:
       [
-        changes,
         preflight,
-        fmt,
-        clippy,
-        machete,
-        wasm,
-        deny,
-        audit,
-        test,
-        leak-guard,
-        pwa,
-        smoke,
-        gui-guidance,
+        linux,
+        windows,
         macos,
         build,
         github-release,
@@ -1063,40 +965,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/ci-verdict@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: alpine aur-bin brew-tap scoop-bucket
 
-  # The workflow's verdict: the one check that says whether a run passed. A
-  # skipped job is one the changes job did not choose; `changes` must succeed,
-  # or nothing was chosen.
+  # The verdict on the checks and the dry-run builds: every needed job must
+  # succeed, and none is skipped by design, so a skipped job fails it too. It
+  # does not cover `rehearse-release` on main, nor the publish jobs on a tag
+  # (`tag-release-status` covers those).
   ci-result:
     name: CI result
-    needs:
-      [
-        changes,
-        preflight,
-        fmt,
-        clippy,
-        machete,
-        wasm,
-        deny,
-        audit,
-        test,
-        leak-guard,
-        pwa,
-        smoke,
-        gui-guidance,
-        macos,
-        build,
-      ]
+    needs: [preflight, linux, windows, macos, build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/ci-verdict@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           needs: ${{ toJSON(needs) }}
-          allow-skipped: '*'
-          require-success: changes

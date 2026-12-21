@@ -9,13 +9,46 @@ Since 2026-12-22, CI runs only on pushes to `main`, `v*` tags and
 `workflow_dispatch`: work is gated by the full local gate before it lands, and a
 pull request does not trigger CI.
 
+The checks run as one job per OS (`linux`, `windows`, `macos`), so the org's
+concurrent-job limit is not spent on a job per check. Each calls the shared
+`kryptic-sh/actions/rust-checks` action: all three run clippy, build, nextest
+and doctests, and `linux` additionally enables fmt, doc, audit, deny and
+machete; each check is its own step, later checks still running after an earlier
+failure, the action failing at the end if any failed. Each job then runs hrdr's
+other checks for that OS as later steps of the same job, each gated on the
+action's `setup-ok` output (or on the checkout for the PWA and GUI steps, the
+PWA steps also on the Node setup). A step that needs an earlier step's result,
+such as `--version` after the smoke build, is gated on that step too; any other
+step still runs after a failed check. The exception is `rust-checks` on Windows,
+which still runs when the ConPTY pin for its nextest step failed: the job is
+already red by then, and gating it would hide clippy and the build. `linux` also
+runs the fuzz lockfile check, the wasm32 check, the leak guard, the smoke
+checks, the hub PWA checks and the GUI-guidance checks; `windows` also runs the
+leak guard and smoke checks, and pins the ConPTY host for the nextest run, the
+leak guard and the smoke TUI test; `macos` also runs the leak guard and smoke
+checks, and builds, packages and uploads the darwin dry-run artifact. `linux`,
+`windows` and `macos` each set `all-features: 'true'`,
+`extra-clippy-args: --all-features` and `nextest-args: --no-fail-fast` on
+`rust-checks`, so it passes `--all-features` to every check that takes features
+(clippy, doc, build, nextest and doc-tests) — `all-features: 'true'` on doc,
+build, nextest and doctests, `extra-clippy-args: --all-features` on clippy — and
+runs nextest with `--no-fail-fast`; the action's defaults are off, so dropping
+those inputs would drop the flags. `deny` passes `--all-features` by its own
+command, and `fmt`, `audit` and `machete` take none. `rust-checks` builds with
+`CARGO_BUILD_WARNINGS=deny`, which persists to the later steps of each check job
+(the `macos` dry-run/release build included); the Linux and Windows release
+builds in `build` leave it unset (`build-warnings: ''`). `ci-result` calls
+`ci-verdict` over `preflight`, `linux`, `windows`, `macos` and `build` with no
+job allowed to be skipped, so an unexpected skip fails it.
+
 The full local gate, each command run as `gatr job -- <command>` (any env var
 goes before `gatr job`):
 
 - `cargo fmt --all --check`
 - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
-- `RUSTDOCFLAGS=-Dwarnings gatr job -- cargo doc --workspace --no-deps --all-features --locked`
-- the fuzz lockfile check (clippy job):
+- `RUSTDOCFLAGS=-Dwarnings gatr job -- cargo doc --workspace --no-deps --all-features --locked --keep-going`
+- `cargo build --workspace --locked --all-features`
+- the fuzz lockfile check:
   `cargo metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 > /dev/null`
 - `cargo nextest run --workspace --all-features --locked --no-fail-fast` plus
   `cargo test --workspace --doc --all-features --locked`
@@ -24,7 +57,7 @@ goes before `gatr job`):
 - `cargo deny --all-features check` and `cargo audit` (as their actions run
   them)
 - `HRDR_LEAK_GUARD=1 gatr job -- cargo test --locked -p hrdr-test-support --test leak_guard -- --nocapture`
-- the smoke job's checks: `cargo build --locked -p hrdr`,
+- the smoke checks: `cargo build --locked -p hrdr`,
   `cargo run --locked -p hrdr -- --version`,
   `cargo run --locked -p hrdr -- --help`,
   `cargo test --locked --release -p hrdr --test tui_pty`, the completions loop
@@ -37,15 +70,15 @@ goes before `gatr job`):
   changes: the npm commands run in `crates/hrdr-agent/web/hub` after `npm ci`,
   as CI does
 
-The actions pin their tool versions (cargo-deny 0.22.3, cargo-audit 0.23.0,
-cargo-machete 0.10.1), so a different local version can disagree with CI.
+The actions pin their tool versions (cargo-nextest 0.9.152, cargo-deny 0.22.3,
+cargo-audit 0.23.0, cargo-machete 0.10.1), so a different local version can
+disagree with CI.
 
 Left to CI only:
 
-- `gui-guidance`: needs `xvfb` and headless Sway.
-- the `macos` job and the `windows-latest` legs of `clippy`, `test`,
-  `leak-guard` and `smoke`: native macOS/Windows checks, darwin/msvc builds and
-  the Windows ConPTY pinning cannot run on a Linux dev box.
+- the GUI-guidance checks in `linux`: need `xvfb` and headless Sway.
+- the `macos` and `windows` jobs: native macOS/Windows checks, darwin/msvc
+  builds and the Windows ConPTY pinning cannot run on a Linux dev box.
 - the release, packaging and verdict jobs (`preflight`, `build`,
   `github-release`, `publish-crates`, `alpine`, `aur-bin`, `brew-tap`,
   `scoop-bucket`, `rehearse-release`, `ci-result`, `tag-release-status`):

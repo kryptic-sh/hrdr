@@ -514,10 +514,6 @@ where noted.
 
 ## CI and release pipeline
 
-- **`scripts/ci-changes.sh` job groups.** It picks three job groups (`rust`,
-  `deps`, `pwa`) with no per-job list checked against `ci-result` (a job added
-  with the wrong group name would read as skipped; left as is until the groups
-  need splitting).
 - **The release environment and its secrets.** The `release` environment exists,
   with a `v*` tag policy and no secrets yet. Until the owner sets them, the jobs
   that use it (`publish-crates`, `aur-bin`, `brew-tap`, `scoop-bucket`) read the
@@ -526,38 +522,12 @@ where noted.
   `gh secret set <NAME> --env release -R kryptic-sh/hrdr`, then narrows or
   removes the organisation's copies.
 
-- **One CI job per OS** (owner via infr, 2026-12-21; the single macOS job landed
-  in `917c151`). Every repo in the org shares the concurrent-job limit, so cut
-  hrdr's per-push job count: one job each for Linux, Windows and macOS. Cheap
-  checks first (fmt, clippy, docs, audit/deny, cross-target checks), then the
-  tests; every check its own step that runs even after an earlier failure
-  (`if: ${{ !cancelled() }}`-style), with the job red if any non-informational
-  step failed; the packaging dry run stays on every push and is labelled as one.
-  Keep failure coverage identical and the publish jobs' artifact names
-  unchanged; verify with `workflow_dispatch` on its branch before it lands (pull
-  requests no longer run CI). Fold in (owner via infr, 2026-12-21): use the
-  shared `kryptic-sh/actions` templates wherever one fits, not only for
-  publishing — `rust-setup`, `cargo-audit`, `cargo-deny`, `machete`, `miri` (in
-  `cron.yml`/`fuzz.yml`), `ci-verdict` (as the single required check, in place
-  of `ci-result`), `alpine-apk`, and the publish actions (`github-release`,
-  `crates-publish`, `aur-bin`, `brew-tap`, `scoop-bucket`). Pin each by SHA with
-  a version comment: v0.8.0 is `2444ef9723f0130f769495ee9ab1d23aaffb07e0`
-  (re-check the latest tag when the work starts); hrdr's uses are pinned there.
-  `kryptic-sh/actions` v0.8.0 ships the `rust-checks` composite (the
-  one-job-per-OS check sequence — fmt, clippy, docs, audit, tests, each running
-  after an earlier failure, the job failing at the end — written by the dotfiles
-  session from infr's version): hrdr's per-OS jobs should call it instead of
-  keeping the sequence inline. `ci-result` already calls
-  `kryptic-sh/actions/ci-verdict` with `toJSON(needs)` over every check job
-  (publish jobs outside it), but with `allow-skipped: '*'`. Owner (via infr,
-  2026-12-21): `allow-skipped` names only the jobs skipped by design (the
-  `changes`-gated Rust and PWA checks, and the darwin/`build` legs), so an
-  unexpected skip fails the verdict.
-- **Dormant pull-request paths in `ci.yml`** (since the `pull_request` trigger
-  was dropped, 2026-12-22): the `changes` job's filtering,
-  `scripts/ci-changes.sh`, every `github.event_name != 'pull_request'` guard and
-  the comments describing PR behaviour (the `macos` and `build` jobs) never run.
-  The per-OS CI rework removes them.
+- **Finish folding the shared `kryptic-sh/actions` templates into the other
+  workflows.** `.github/workflows/fuzz.yml` still uses
+  `actions-rust-lang/setup-rust-toolchain` and `Swatinem/rust-cache` directly
+  instead of `kryptic-sh/actions/rust-setup`, and nothing uses
+  `kryptic-sh/actions/miri`. Move `fuzz.yml` onto the shared actions and add the
+  miri check, pinned by SHA with a version comment.
 
 ## Questions for the owner — index, 2026-10-15
 
@@ -891,25 +861,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     returns.
 
 ## Owed right now
-
-- **Parked branch `ci/per-os`** (`a4ce80b`, wrap-up 2026-12-22; not on main):
-  the "One CI job per OS" entry in this file, on `rust-checks` v0.8.1. The Opus
-  half of its last review (2026-12-22) found no blockers and these nits, each
-  confirmed on the branch:
-
-  - the `windows` job restores the cargo cache twice, the second time (in
-    `rust-checks`) after `pin-conpty.ps1` built into `target/`; pass
-    `cache: 'false'` there;
-  - the old audit job's comment, that unmaintained and yanked advisories stay
-    warnings, was lost;
-  - `docs/release.md` does not say the check jobs now build with
-    `CARGO_BUILD_WARNINGS=deny` (the macOS release build included), nor that the
-    ConPTY pin covers the nextest run;
-  - comments in `oauth.rs` and `app/e2e.rs` still call the leak guard a job.
-
-  Left: those fixes, a double review, a rebase (this file conflicts), a
-  `gh workflow run ci.yml --ref ci/per-os` run with every per-OS job green, then
-  fast-forward main and delete the branch.
 
 - **One man page per subcommand in every package** (owner via dotfiles,
   2026-12-22). Every channel already ships the completions and the root man page
