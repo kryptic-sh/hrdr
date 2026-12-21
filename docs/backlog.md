@@ -830,7 +830,13 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `session_message {session_id | cwd}` (another local session; same name,
   narrowed fields) and `peer_message {peer, session_id?}` (a paired machine),
   each also taking `message` and `attachments`. `session_list` then lists local
-  sessions only, and a new `peer_list` lists paired peers and their sessions
+  sessions only (no `peers`, no `siblings`); a new `peer_list` lists paired
+  peers and their sessions, and a new `agent_list` lists in-session agents (a
+  sub-agent's siblings, the main agent's sub-agents). `agent_peer_access`
+  becomes `agent_sibling_access`, so `peer` only ever means a paired machine.
+  The foreign-harness MCP adapter (`messaging/adapter.rs`) matches:
+  `session_list`/`session_message` for local sessions,
+  `peer_list`/`peer_message` for peers, no `peer` field on `session_message`
   (owner, 2026-12-21). The split matches the two-router shape, which bears on
   the plan 26 router question.
 
