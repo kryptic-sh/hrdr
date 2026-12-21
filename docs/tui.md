@@ -98,6 +98,12 @@ duration of an animated turn (a blocker), and a no-toggle model with
 synchronized-output frames fixes it on crossterm but is deferred with the
 migration.
 
+**Decided 2026-12-11:** the cursor-flicker fix waits for this migration; ttyr's
+backend and cursor handling may remove the issue outright, so re-check then
+before writing any crossterm-specific fix; visual confirmation in Alacritty and
+Windows Terminal is still outstanding. Diagnosis:
+[tui.md](tui.md#cursor-flicker).
+
 ## Idle logo
 
 - **Idle logo verification gaps:** Visual behavior in Windows Terminal/Alacritty

@@ -696,12 +696,6 @@ backend onto ttyr; port the PTY tests (`apps/hrdr/tests/tui_pty.rs`,
 away (the editor receives ttyr events directly). Align on ttyr 0.3 (tmxr/hjkl
 pin 0.2). Not started.
 
-**Decided 2026-12-11:** the cursor-flicker fix waits for this migration; ttyr's
-backend and cursor handling may remove the issue outright, so re-check then
-before writing any crossterm-specific fix; visual confirmation in Alacritty and
-Windows Terminal is still outstanding. Diagnosis:
-[tui.md](tui.md#cursor-flicker).
-
 ## Vim mode — proper support, requested 2026-10-18
 
 The owner asked for vim mode to work "properly/nicely". The hjkl engine is
