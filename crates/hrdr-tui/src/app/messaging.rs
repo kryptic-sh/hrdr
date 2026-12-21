@@ -766,7 +766,7 @@ impl App {
             let Some(raw_name) = payload.get("name").and_then(serde_json::Value::as_str) else {
                 continue;
             };
-            let name = hrdr_agent::sanitize_session_name(raw_name);
+            let name = hrdr_agent::sanitize_display_label(raw_name);
             if name.is_empty() {
                 continue;
             }
@@ -879,9 +879,9 @@ impl App {
 }
 
 fn peer_display_label(sender: &hrdr_agent::PeerIdentity) -> String {
-    let base = hrdr_agent::sanitize_session_name(&sender.session_name);
+    let base = hrdr_agent::sanitize_display_label(&sender.session_name);
     let base = if base.is_empty() {
-        hrdr_agent::sanitize_session_name(&sender.session_id)
+        hrdr_agent::sanitize_display_label(&sender.session_id)
     } else {
         base
     };
@@ -893,7 +893,7 @@ fn peer_display_label(sender: &hrdr_agent::PeerIdentity) -> String {
     match sender
         .machine
         .as_deref()
-        .map(hrdr_agent::sanitize_session_name)
+        .map(hrdr_agent::sanitize_display_label)
     {
         Some(machine) if !machine.is_empty() => format!("{base}@{machine}"),
         _ => base,

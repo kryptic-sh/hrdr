@@ -1014,9 +1014,11 @@ impl super::App {
 
     /// Apply a `/verbose` mode (shared dispatch parses the arg), returning the
     /// status line. `verbose` is the sticky all-on flag for tool results;
-    /// per-entry expansion lives on the tool groups. Off folds every per-entry
-    /// tool expansion back behind its summary (reasoning blocks are controlled
-    /// separately by `/thinking`).
+    /// per-entry expansion lives on the tool groups. Off turns `verbose` off
+    /// and clears `tool_groups`, folding every grouped tool expansion back
+    /// behind its summary; `open_entries` is left alone, so a described shell
+    /// call the reader opened stays open (its command is hidden anyway once its
+    /// group folds). Reasoning blocks are controlled separately by `/thinking`.
     pub(super) fn apply_tool_expansion(&mut self, mode: hrdr_app::ExpandMode) -> String {
         match mode {
             hrdr_app::ExpandMode::All => {
@@ -1032,14 +1034,21 @@ impl super::App {
     }
     /// Apply a `/thinking` toggle (shared dispatch parses the arg), returning
     /// the status line. `thinking` is the sticky all-on flag for reasoning
-    /// blocks; off folds every individually opened thought (`thinking_open`)
-    /// back behind its summary.
+    /// blocks; off folds the reader's opened thoughts (the reasoning ids in
+    /// `open_entries`) back behind their summaries. A described shell call the
+    /// reader opened is not reasoning state and stays open.
     pub(super) fn apply_thinking(&mut self, on: bool) -> String {
         self.thinking = on;
         if on {
             hrdr_app::thinking_msg::ON.to_string()
         } else {
-            self.thinking_open.clear();
+            let reasoning: std::collections::HashSet<_> = std::iter::once(self.panes.main())
+                .chain(self.panes.subs())
+                .flat_map(|pane| pane.transcript().iter())
+                .filter(|entry| matches!(entry.kind, EntryKind::Reasoning { .. }))
+                .map(|entry| entry.id())
+                .collect();
+            self.open_entries.retain(|id| !reasoning.contains(id));
             hrdr_app::thinking_msg::OFF.to_string()
         }
     }

@@ -605,6 +605,14 @@
       color: var(--accent);
     }
 
+    .tool-headline {
+      flex: 1;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .tool-badge {
       font-size: 11px;
       padding: 1px 7px;
@@ -619,10 +627,6 @@
     .tool-section {
       padding: 8px 12px;
       border-top: 1px solid rgba(48, 54, 61, 0.6);
-    }
-
-    .tool-section:first-of-type {
-      border-top: none;
     }
 
     .tool-label {

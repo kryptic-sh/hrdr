@@ -2272,7 +2272,7 @@ async fn thinking_and_verbose_toggles_are_independent() {
 
     // Individually opening a reasoning block still works while verbose=true,
     // and `/verbose off` does not close it.
-    h.app.thinking_open.insert(reasoning_id);
+    h.app.open_entries.insert(reasoning_id);
     let screen = h.render();
     assert!(
         screen.contains("THINKING-ONLY-THOUGHT") && screen.contains("VERBOSE-ONLY-OUTPUT"),
@@ -8270,6 +8270,182 @@ async fn tool_groups_collapse_behind_a_summary_and_expand_on_click() {
     );
 }
 
+/// A described shell call shows its description on the header row and folds the
+/// raw command behind the call until the call is clicked; a second click folds
+/// it back. A call without a description still renders its command inline, and
+/// the collapsed group summary is unchanged.
+#[tokio::test]
+async fn a_described_shell_call_folds_its_command_until_clicked() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls -la","description":"List files"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "b".into(),
+        name: "shell".into(),
+        args: r#"{"command":"echo plain"}"#.into(),
+        result: "RESULT-B".into(),
+        ok: true,
+        done: true,
+    }));
+
+    // Collapsed: the group summary stands alone, as before.
+    let screen = h.render();
+    assert!(
+        screen.contains("ran 2 commands"),
+        "the collapsed summary is unchanged:\n{screen}"
+    );
+    assert!(
+        !screen.contains("List files") && !screen.contains("ls -la"),
+        "no call rows while collapsed:\n{screen}"
+    );
+
+    // Expanded: the described call shows its description and not its command;
+    // the plain call still shows its command.
+    let head = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(head);
+    let screen = h.render();
+    assert!(
+        screen.contains("✓ shell List files"),
+        "the description labels the call:\n{screen}"
+    );
+    assert!(
+        !screen.contains("ls -la"),
+        "the raw command is folded until the call is opened:\n{screen}"
+    );
+    assert!(
+        screen.contains("RESULT-A"),
+        "the result still shows:\n{screen}"
+    );
+    assert!(
+        screen.contains("echo plain"),
+        "a shell call without a description keeps its command inline:\n{screen}"
+    );
+
+    // Click the call: the raw command opens.
+    let row = line_index_of(&screen, "List files").expect("the call's header row");
+    click_at(&mut h.app, 2, row);
+    let screen = h.render();
+    assert!(
+        screen.contains("ls -la"),
+        "clicking the call opens its command:\n{screen}"
+    );
+
+    // Click it again: the command folds back.
+    let row = line_index_of(&screen, "List files").expect("the call's header row");
+    click_at(&mut h.app, 2, row);
+    let screen = h.render();
+    assert!(
+        !screen.contains("ls -la"),
+        "clicking the call again folds its command:\n{screen}"
+    );
+
+    // Clicking the group summary while the head call is the described one
+    // folds the group rather than toggling that call's command.
+    let row = line_index_of(&screen, "ran 2 commands").expect("the group summary row");
+    click_at(&mut h.app, 2, row);
+    let screen = h.render();
+    assert!(
+        !h.app.active_tool_group_is_open(head),
+        "clicking the summary folds the group"
+    );
+    assert!(
+        screen.contains("ran 2 commands")
+            && !screen.contains("List files")
+            && !screen.contains("ls -la")
+            && !screen.contains("echo plain"),
+        "the group folded behind its summary:\n{screen}"
+    );
+    assert!(
+        !h.app.open_entries.contains(&head),
+        "the summary click did not toggle the described head call's command"
+    );
+}
+
+/// `/thinking off` folds the reader's opened thoughts but leaves a described
+/// shell call's opened command alone — that fold is not reasoning state.
+#[tokio::test]
+async fn thinking_off_folds_a_thought_but_keeps_a_described_shell_calls_command_open() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::reasoning("THOUGHT-BODY"));
+    let thought_id = h.app.transcript().last().unwrap().id();
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls -la","description":"List files"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+    let call_id = h.app.transcript().last().unwrap().id();
+    h.app.open_entries.insert(thought_id);
+    h.app.open_entries.insert(call_id);
+    let head = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(head);
+
+    let screen = h.render();
+    assert!(
+        screen.contains("THOUGHT-BODY") && screen.contains("ls -la"),
+        "both folds start open:\n{screen}"
+    );
+
+    h.submit("/thinking off").await;
+    let screen = h.render();
+    assert!(
+        !screen.contains("THOUGHT-BODY"),
+        "/thinking off folds the opened thought:\n{screen}"
+    );
+    assert!(
+        screen.contains("ls -la") && screen.contains("List files"),
+        "/thinking off leaves the described shell call open:\n{screen}"
+    );
+    assert!(
+        h.app.open_entries.contains(&call_id) && !h.app.open_entries.contains(&thought_id),
+        "only the reasoning id left open_entries: {:?}",
+        h.app.open_entries
+    );
+}
+
+/// `/verbose` shows everything, including a described shell call's raw command.
+#[tokio::test]
+async fn verbose_on_shows_a_described_shell_calls_command() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls -la","description":"List files"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+    let screen = h.render();
+    assert!(
+        !screen.contains("ls -la"),
+        "a described call starts folded:\n{screen}"
+    );
+
+    h.submit("/verbose on").await;
+    let screen = h.render();
+    assert!(
+        screen.contains("List files") && screen.contains("ls -la"),
+        "/verbose shows the described call's command:\n{screen}"
+    );
+}
+
 /// `edit`/`replace` calls break a tool run — they always render in full — so
 /// two tool groups sandwiching one of each stay two groups, with the
 /// always-full calls as distinct standalone entries between them:
@@ -8381,8 +8557,8 @@ async fn visible_entries_bound_a_tool_group() {
     h.app.push_entry(tool("r2", "replace"));
     h.app.push_entry(Entry::reasoning("thinking again"));
     h.app.push_entry(Entry::assistant("the output"));
-    h.app.thinking_open.insert(h.app.transcript()[0].id());
-    h.app.thinking_open.insert(h.app.transcript()[10].id());
+    h.app.open_entries.insert(h.app.transcript()[0].id());
+    h.app.open_entries.insert(h.app.transcript()[10].id());
 
     let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
@@ -8452,7 +8628,7 @@ async fn opened_thought_survives_scrollback_pruning() {
     }
     h.app.push_entry(Entry::reasoning("the opened thought"));
     let opened_id = h.app.transcript()[400].id();
-    h.app.thinking_open.insert(opened_id);
+    h.app.open_entries.insert(opened_id);
     // Grow past the 500-entry scrollback cap: each push past it evicts the
     // oldest entry, so 8 evictions land and every surviving index shifts down.
     for i in 0..107 {
@@ -8463,12 +8639,12 @@ async fn opened_thought_survives_scrollback_pruning() {
         "the thought survived the pruning at its new index"
     );
     assert!(
-        h.app.thinking_open.contains(&opened_id),
+        h.app.open_entries.contains(&opened_id),
         "the opened thought stays open: {:?}",
-        h.app.thinking_open
+        h.app.open_entries
     );
     assert_eq!(
-        h.app.thinking_open.len(),
+        h.app.open_entries.len(),
         1,
         "no stale index left behind to open a different entry"
     );
@@ -8522,7 +8698,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
     h.app.registry.record(1, &hrdr_agent::AgentEvent::TurnDone);
     h.app.sync_panes();
     let thought_id = h.app.panes.pane_for(1).unwrap().transcript()[0].id();
-    h.app.thinking_open.insert(thought_id);
+    h.app.open_entries.insert(thought_id);
 
     for i in 0..=h.app.scrollback {
         h.app
@@ -8530,7 +8706,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
     }
 
     assert!(
-        h.app.thinking_open.contains(&thought_id),
+        h.app.open_entries.contains(&thought_id),
         "main pruning must not alter another pane's expansion state"
     );
     h.app.focus_pane(hrdr_app::PaneId(1));
@@ -8714,7 +8890,7 @@ async fn stale_out_of_bounds_hits_are_ignored_without_pinning_scroll() {
     assert_eq!(h.app.pending_scroll_entry, None);
     assert_eq!(h.app.pending_scroll_row, None);
     assert!(h.app.tool_groups.is_empty());
-    assert!(h.app.thinking_open.is_empty());
+    assert!(h.app.open_entries.is_empty());
 
     // Shifted index landing in-bounds on plain assistant text must not pin scroll either.
     h.app.row_hits.clear();

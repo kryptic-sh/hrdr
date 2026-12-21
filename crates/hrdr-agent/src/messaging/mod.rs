@@ -11,7 +11,7 @@ mod protocol;
 mod tests;
 
 use crate::seam::{Address, AgentId, Envelope, Mailbox, Transport};
-pub use crate::session::sanitize_session_name;
+pub use crate::session::sanitize_display_label;
 use crate::{PeerIdentity, PeerMessage};
 pub use adapter::{
     CodexForwarderHandle, DEFAULT_CODEX_BIN, McpAdapterContext, PROMPT_BOUNDARY_SPOOL_CAPACITY,

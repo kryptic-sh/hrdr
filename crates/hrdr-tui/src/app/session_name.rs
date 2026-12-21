@@ -111,7 +111,7 @@ impl Tool for RenameSessionTool {
 
     async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<String> {
         let raw = args.get("name").and_then(Value::as_str).unwrap_or_default();
-        let name = hrdr_agent::sanitize_session_name(raw);
+        let name = hrdr_agent::sanitize_display_label(raw);
         if name.is_empty() {
             bail!("`name` must be a non-empty session name");
         }

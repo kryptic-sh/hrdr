@@ -803,14 +803,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   unchanged. The audit table (flag × command × the code that reads it) goes in
   the change's review, and the help-text tests pin the new per-command sets.
 
-- **`shell` takes an optional `description` the transcript shows** (owner,
-  2026-12-21). Like Claude Code's Bash `description`: a few words saying what
-  the command does. The TUI and hub show it as the call's row label in place of
-  the raw command, which stays one expand away; without it the row is as today.
-  `shell` only — every other tool already renders a clear label from its args.
-  The schema text asks for it on non-obvious commands; it is not required, so a
-  model that omits it loses nothing.
-
 - **Agent profile tool names: alias other harnesses', refuse the rest** (owner,
   2026-12-21). A profile's `tools:` list is matched exactly against hrdr's names
   (`ToolRegistry::retain_only`), so a shared Claude Code profile

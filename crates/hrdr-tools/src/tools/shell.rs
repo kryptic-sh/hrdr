@@ -529,6 +529,12 @@ fn has_grep_tail(command: &str) -> bool {
 const GREP_TAIL_NOTE: &str = "note: the trailing grep matched nothing (exit 1 is grep's no-match, \
                               not necessarily a failure of the earlier command)";
 
+/// Appended to a `shell` call's result when it gave no usable `description`,
+/// so the model learns the schema requires one without the command being
+/// refused.
+const MISSING_DESCRIPTION_NOTE: &str = "note: `description` is required on `shell` calls — add \
+                                        a few words saying what the command does.";
+
 /// Arguments for the `shell` tool.
 #[derive(Deserialize)]
 struct ShellArgs {
@@ -570,6 +576,14 @@ fn shell_parameters(command_desc: &str) -> serde_json::Value {
         "type": "object",
         "properties": {
             "command": {"type": "string", "description": command_desc},
+            "description": {
+                "type": "string",
+                "description": "Required on every call: a few words saying what the \
+                                command does and why, shown as the call's transcript \
+                                label instead of the raw command, e.g. \"Run the \
+                                exit-code tests\". A call that omits it still runs, but \
+                                hrdr appends a note saying it is required."
+            },
             "timeout_secs": {
                 "type": "integer",
                 "default": crate::DEFAULT_TOOL_TIMEOUT_SECS,
@@ -609,8 +623,18 @@ fn shell_parameters(command_desc: &str) -> serde_json::Value {
                                 (something you are waiting on), or verify (a CI gate check)."
             }
         },
-        "required": ["command"]
+        "required": ["command", "description"]
     })
+}
+
+/// Whether `args` carries a usable `description`: a string that survives
+/// [`crate::sanitize_display_label`] without going blank. Missing, non-string
+/// and blank values all fail — the call still runs, and its result carries
+/// [`MISSING_DESCRIPTION_NOTE`].
+fn has_usable_description(args: &serde_json::Value) -> bool {
+    args.get("description")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|raw| !crate::sanitize_display_label(raw).is_empty())
 }
 
 /// Reject the old millisecond spelling loudly instead of letting it slide.
@@ -768,6 +792,7 @@ impl Tool for ShellTool {
     }
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> Result<String> {
         reject_timeout_ms(&args)?;
+        let missing_description = !has_usable_description(&args);
         let a: ShellArgs = crate::tool_args("shell", args)?;
         let shell = self.select(a.shell.as_deref())?;
         // Guardrails apply only while the session is confined: they are a seatbelt
@@ -829,11 +854,16 @@ impl Tool for ShellTool {
             let type_label = a.command_type.as_str();
             let id = started.id;
             let preview = started.preview;
-            return Ok(format!(
+            let mut ack = format!(
                 "started background command #{id} ({type_label}) — running `{preview}`; you'll \
                  be woken with its output and exit status when it finishes. Cancel with \
                  `agent_cancel {id}`."
-            ));
+            );
+            if missing_description {
+                ack.push('\n');
+                ack.push_str(MISSING_DESCRIPTION_NOTE);
+            }
+            return Ok(ack);
         }
         // `shell` reports the output and lets the model judge the exit code, so
         // the run's `passed` flag is only used below for the ledger and notes
@@ -872,6 +902,16 @@ impl Tool for ShellTool {
             out = match out {
                 Ok(text) => Ok(format!("{text}\n{note}")),
                 Err(e) => Err(anyhow::anyhow!("{e}\n{note}")),
+            };
+        }
+        // The schema requires a description, but a call without one still runs
+        // — tell the model on the result instead of refusing the command. Added
+        // here, after the run's own capping and wrapping, so it is never
+        // truncated or swallowed by the untrusted-output envelope.
+        if missing_description {
+            out = match out {
+                Ok(text) => Ok(format!("{text}\n{MISSING_DESCRIPTION_NOTE}")),
+                Err(e) => Err(anyhow::anyhow!("{e}\n{MISSING_DESCRIPTION_NOTE}")),
             };
         }
         out
@@ -1895,6 +1935,172 @@ mod tests {
         }
     }
 
+    /// The schema requires the display-only `description` and says what a good
+    /// one is and gives an example.
+    #[test]
+    fn shell_schema_requires_a_description() {
+        let schema = super::ShellTool::new(super::Shell::Bash).parameters();
+        let prop = &schema["properties"]["description"];
+        let text = prop["description"]
+            .as_str()
+            .expect("description is documented");
+        assert!(text.contains("required"), "{text}");
+        assert!(text.contains("what the command does"), "{text}");
+        assert!(text.contains("Run the exit-code tests"), "{text}");
+        let required = schema["required"].as_array().unwrap();
+        assert!(
+            required.iter().any(|name| name == "description"),
+            "description must be required: {required:?}"
+        );
+    }
+
+    /// `description` is display metadata only — serde treats it like any other
+    /// unknown field, so even a non-string value is ignored and never fails the
+    /// call or keeps the command from running. It does earn the required-note.
+    #[tokio::test]
+    async fn a_non_string_shell_description_is_ignored_and_the_command_runs() {
+        let Some(shell) = super::Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = crate::ToolRegistry::new();
+        registry.register(std::sync::Arc::new(super::ShellTool::new(shell)));
+        let ctx = crate::ToolContext::new(dir.path());
+        for description in [serde_json::json!(42), serde_json::json!({"text": "Say"})] {
+            let out = registry
+                .execute(
+                    "shell",
+                    serde_json::json!({"command": "echo ran", "description": description}),
+                    &ctx,
+                )
+                .await
+                .expect("a non-string description is ignored, not a parse failure");
+            assert!(out.contains("ran"), "{out}");
+            assert!(out.ends_with(super::MISSING_DESCRIPTION_NOTE), "{out}");
+        }
+    }
+
+    /// A call that leaves out `description` still runs, and its result ends
+    /// with the note telling the model it is required.
+    #[tokio::test]
+    async fn a_shell_call_without_a_description_runs_and_is_told_it_is_required() {
+        use crate::Tool;
+
+        let Some(shell) = super::Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::ToolContext::new(dir.path());
+        let out = super::ShellTool::new(shell)
+            .execute(serde_json::json!({"command": "echo ran"}), &ctx)
+            .await
+            .expect("a call without a description still runs");
+        assert!(out.contains("ran"), "{out}");
+        assert!(
+            out.ends_with(super::MISSING_DESCRIPTION_NOTE),
+            "missing required-description note: {out}"
+        );
+    }
+
+    /// A blank or control-only description is no description: it gets the note
+    /// just like a missing one, and the command still runs.
+    #[tokio::test]
+    async fn blank_shell_descriptions_get_the_required_note() {
+        let Some(shell) = super::Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = crate::ToolRegistry::new();
+        registry.register(std::sync::Arc::new(super::ShellTool::new(shell)));
+        let ctx = crate::ToolContext::new(dir.path());
+        for description in [
+            serde_json::json!(""),
+            serde_json::json!("   \t\n  "),
+            serde_json::json!("\u{202e}\u{200b}"),
+            serde_json::json!(null),
+        ] {
+            let out = registry
+                .execute(
+                    "shell",
+                    serde_json::json!({"command": "echo ran", "description": description}),
+                    &ctx,
+                )
+                .await
+                .expect("a blank description still runs the command");
+            assert!(out.contains("ran"), "{out}");
+            assert!(
+                out.ends_with(super::MISSING_DESCRIPTION_NOTE),
+                "blank description should be told it is required: {out}"
+            );
+        }
+    }
+
+    /// A usable description satisfies the requirement — no note is appended.
+    #[tokio::test]
+    async fn a_described_shell_call_gets_no_required_note() {
+        use crate::Tool;
+
+        let Some(shell) = super::Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::ToolContext::new(dir.path());
+        let out = super::ShellTool::new(shell)
+            .execute(
+                serde_json::json!({"command": "echo ran", "description": "Run the exit-code tests"}),
+                &ctx,
+            )
+            .await
+            .expect("a described call runs");
+        assert!(out.contains("ran"), "{out}");
+        assert!(
+            !out.contains(super::MISSING_DESCRIPTION_NOTE),
+            "a described call must not be nudged: {out}"
+        );
+    }
+
+    /// The background start acknowledgement carries the same note when the
+    /// call gave no usable description.
+    #[tokio::test]
+    async fn a_background_shell_call_without_a_description_is_told_it_is_required() {
+        use crate::Tool;
+
+        let Some(shell) = super::Shell::detect() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::ToolContext::new(dir.path());
+        let tool = super::ShellTool::new(shell);
+        let ack = tool
+            .execute(
+                serde_json::json!({"command": "echo bg-ran", "background": true}),
+                &ctx,
+            )
+            .await
+            .expect("a background call without a description still starts");
+        assert!(ack.contains("started background command #"), "{ack}");
+        assert!(
+            ack.ends_with(super::MISSING_DESCRIPTION_NOTE),
+            "background start ack missing note: {ack}"
+        );
+
+        let ack = tool
+            .execute(
+                serde_json::json!({
+                    "command": "echo bg-desc",
+                    "description": "Wait for the background echo",
+                    "background": true,
+                }),
+                &ctx,
+            )
+            .await
+            .expect("a described background call starts");
+        assert!(
+            !ack.contains(super::MISSING_DESCRIPTION_NOTE),
+            "a described background call must not be nudged: {ack}"
+        );
+    }
+
     /// A user-typed `!command` starts the same detached
     /// [`crate::BackgroundKind::Command`] entry a `shell` call with
     /// `background: true` does — the `<type>: <preview>` label, no tool call
@@ -2037,7 +2243,10 @@ mod tests {
             Shell::PowerShell => "1..52 | ForEach-Object { 'x' }".to_string(),
         };
         let out = ShellTool::new(shell)
-            .execute(serde_json::json!({"command": command.clone()}), &ctx)
+            .execute(
+                serde_json::json!({"command": command.clone(), "description": "Check the spool keeps the line crossing the cap"}),
+                &ctx,
+            )
             .await
             .expect("a command that overflows is still a result");
         let spool = ctx
@@ -2457,7 +2666,10 @@ mod tests {
             r#"two'"#,
         );
         let out = ShellTool::new(shell)
-            .execute(json!({"command": cmd}), &ctx)
+            .execute(
+                json!({"command": cmd, "description": "Check the command reaches the shell"}),
+                &ctx,
+            )
             .await
             .expect("the command runs");
         let expected = concat!(
@@ -2588,7 +2800,10 @@ mod tests {
         let body = "x".repeat(LONG_COMMAND_CHARS);
         let cmd = format!("v='{body}'; echo \"${{#v}}\"; echo end");
         let out = ShellTool::new(shell)
-            .execute(json!({"command": cmd}), &ctx)
+            .execute(
+                json!({"command": cmd, "description": "Check a long command arrives whole"}),
+                &ctx,
+            )
             .await
             .expect("the command runs");
         assert_eq!(out.trim_end(), format!("{LONG_COMMAND_CHARS}\nend"));
@@ -2608,7 +2823,10 @@ mod tests {
         }
         let ctx = ToolContext::new(std::path::PathBuf::from("."));
         let out = ShellTool::new(shell)
-            .execute(json!({"command": "env | grep -c HRDR_SHELL_; true"}), &ctx)
+            .execute(
+                json!({"command": "env | grep -c HRDR_SHELL_; true", "description": "Check the variable is not inherited"}),
+                &ctx,
+            )
             .await
             .expect("the command runs");
         assert_eq!(out.trim_end(), "0");
@@ -2973,7 +3191,10 @@ mod tests {
             };
             let tool = ShellTool::new(shell);
             let out = tool
-                .execute(json!({"command": command}), &ctx)
+                .execute(
+                    json!({"command": command, "description": "Check spool pointers and reminder"}),
+                    &ctx,
+                )
                 .await
                 .unwrap();
             let spool = ctx.spooled_output_for(command).expect("saved output");
@@ -2995,7 +3216,10 @@ mod tests {
             );
             assert_eq!(out, format!("C:\\head/mixed\n\n{hint}"));
             let repeated = tool
-                .execute(json!({"command": command}), &ctx)
+                .execute(
+                    json!({"command": command, "description": "Check spool pointers and reminder"}),
+                    &ctx,
+                )
                 .await
                 .unwrap();
             let reminder = format!(
@@ -3036,7 +3260,10 @@ mod tests {
             }
         };
         let result = ShellTool::new(shell)
-            .execute(serde_json::json!({"command": output_cmd}), &c)
+            .execute(
+                serde_json::json!({"command": output_cmd, "description": "Check output trims to the display budget"}),
+                &c,
+            )
             .await
             .unwrap();
 
@@ -3654,6 +3881,7 @@ mod tests {
                 json!({
                     "command": command,
                     "background": true,
+                    "description": "Check background overflow keeps the spool pointer",
                 }),
                 &ctx,
             )

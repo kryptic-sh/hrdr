@@ -1098,7 +1098,7 @@ mod tests {
         // Generate 50 lines of ~20 chars each (well above both caps).
         let result = ShellTool::new(shell)
             .execute(
-                serde_json::json!({"command": output_lines_command(shell)}),
+                serde_json::json!({"command": output_lines_command(shell), "description": "Check output is bounded and marked"}),
                 &c,
             )
             .await
@@ -1142,7 +1142,8 @@ mod tests {
             std::time::Duration::from_secs(30),
             ShellTool::new(shell).execute(
                 serde_json::json!({
-                    "command": newlineless_cmd
+                    "command": newlineless_cmd,
+                    "description": "Check a newline-less run stays bounded"
                 }),
                 &c,
             ),

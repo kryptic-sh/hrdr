@@ -113,6 +113,30 @@ decisions, and tool designs already declined.
 The `shell` tool (foreground and `background: true`) offers every installed
 shell; `!command` uses the default shell (decided 2026-12-03).
 
+## Shell description
+
+`shell` takes a required `description` — a few words saying what the command
+does and why, like Claude Code's Bash `description` (owner, 2026-12-21). Its
+JSON schema lists it in `required` and gives an example ("Run the exit-code
+tests"). It never changes what runs: a call that leaves it out (or passes a
+non-string, empty, or sanitizes-to-blank value) still runs the command as
+before, and the result ends with a note telling the model it is required, e.g.
+``note: `description` is required on `shell` calls — add a few words saying what the command does.``
+The note is appended after the command's output and caps, to both the foreground
+result and the `background: true` start ack, so it is never truncated and never
+counts as the command's output. The shared display model puts the sanitized
+description in `ToolDisplay::headline`, which the TUI renders as the call's row
+label. For a described call the raw command is hidden behind a per-call fold
+opened by clicking the call (`open_entries`, the same per-entry fold state a
+hidden thought uses); the group summary still toggles the group, and a call
+without a usable one (or with an empty or whitespace-only one) renders exactly
+as before. The description is sanitized with `sanitize_display_label` (in
+`hrdr-tools`, re-exported by `hrdr-agent`), the display-label helper session
+names also use: one line, control and invisible/bidi characters removed, bounded
+by `DISPLAY_LABEL_MAX_CHARS`. The hub PWA reads the same field from `tool_start`
+args itself because it does not consume the shared transcript model yet, and
+shows the description as the card label with the raw args folded behind it.
+
 ## How a command reaches Git Bash
 
 On Windows, `bash` and `sh` are MSYS programs, and a user command reaches them

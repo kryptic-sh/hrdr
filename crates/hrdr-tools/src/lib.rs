@@ -3087,6 +3087,49 @@ pub fn truncate_inline(s: &str, max: usize) -> String {
     }
 }
 
+/// Longest display label — a session name or a shell description — in
+/// characters. Long enough to stay recognisable in a picker or a transcript
+/// row, short enough not to push other content off a narrow terminal.
+pub const DISPLAY_LABEL_MAX_CHARS: usize = 60;
+
+/// Sanitize a display label — a session name or a shell description — to a
+/// single line stripped of control characters and invisible/bidi formatting
+/// marks, trimmed, and capped at [`DISPLAY_LABEL_MAX_CHARS`]. Shared by sender
+/// and receiver so local and peer/remote renames enforce identical rules, and
+/// by the transcript's shell description label and the shell tool's check for
+/// a usable description.
+pub fn sanitize_display_label(raw: &str) -> String {
+    let filtered: String = raw
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{00ad}'
+                        | '\u{061c}'
+                        | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{1bca0}'..='\u{1bca3}'
+                        | '\u{1d173}'..='\u{1d17a}'
+                        | '\u{fff9}'..='\u{fffb}'
+                        | '\u{e0000}'..='\u{e007f}'
+                        | '\u{feff}'
+                )
+        })
+        .collect();
+    // Trim before capping, so leading whitespace cannot swallow the word.
+    filtered
+        .trim()
+        .chars()
+        .take(DISPLAY_LABEL_MAX_CHARS)
+        .collect()
+}
+
 /// Current Unix time in whole seconds (0 if the clock is before the epoch).
 /// Shared by session metadata and tool timestamps.
 pub fn unix_now() -> u64 {

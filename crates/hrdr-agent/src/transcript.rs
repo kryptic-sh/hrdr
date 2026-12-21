@@ -104,8 +104,9 @@ pub enum ToolBody {
 /// call, derived from its name and raw JSON args.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolDisplay {
-    /// Short summary shown on the header line: a path, a pattern, or an args
-    /// preview. Empty when the detail body already says it (shell).
+    /// Short summary shown on the header line: a path, a pattern, a shell
+    /// description, or an args preview. Empty when there is nothing to show
+    /// beside the tool name.
     pub headline: String,
     pub body: ToolBody,
 }
@@ -148,7 +149,9 @@ pub fn tool_display(name: &str, args: &str, unix_style_paths: bool) -> ToolDispl
     };
     match name {
         "shell" => ToolDisplay {
-            headline: String::new(),
+            headline: arg_str(&v, "description")
+                .map(|description| crate::sanitize_display_label(&description))
+                .unwrap_or_default(),
             body: ToolBody::Shell {
                 command: arg_str(&v, "command").unwrap_or_default(),
             },
@@ -351,6 +354,49 @@ mod tool_display_tests {
             ToolBody::Shell {
                 command: "ls -la".into()
             }
+        );
+    }
+
+    #[test]
+    fn shell_description_is_the_headline_and_the_command_stays_in_the_body() {
+        let d = tool_display(
+            "shell",
+            r#"{"command":"cargo test","description":"Run unit tests"}"#,
+            true,
+        );
+        assert_eq!(d.headline, "Run unit tests");
+        assert_eq!(
+            d.body,
+            ToolBody::Shell {
+                command: "cargo test".into()
+            }
+        );
+    }
+
+    #[test]
+    fn shell_description_is_sanitized_and_blank_or_missing_keeps_the_row_as_today() {
+        let plain = tool_display("shell", r#"{"command":"ls"}"#, true);
+        assert_eq!(plain.headline, "");
+        for args in [
+            r#"{"command":"ls","description":""}"#,
+            r#"{"command":"ls","description":"   \t\n  "}"#,
+        ] {
+            assert_eq!(tool_display("shell", args, true), plain, "{args}");
+        }
+        let dirty = serde_json::json!({
+            "command": "ls",
+            "description": "a\u{1b}[2Jb\u{202e}\u{200b}\nsecond"
+        })
+        .to_string();
+        assert_eq!(tool_display("shell", &dirty, true).headline, "a[2Jb");
+        let long = serde_json::json!({
+            "command": "ls",
+            "description": "x".repeat(hrdr_tools::DISPLAY_LABEL_MAX_CHARS + 20)
+        })
+        .to_string();
+        assert_eq!(
+            tool_display("shell", &long, true).headline.chars().count(),
+            hrdr_tools::DISPLAY_LABEL_MAX_CHARS
         );
     }
 

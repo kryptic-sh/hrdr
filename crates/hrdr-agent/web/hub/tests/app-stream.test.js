@@ -459,8 +459,76 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       (node) => node.textContent,
     );
     expect(names).toEqual(["shell", "read"]);
+    expect(document.querySelector(".tool-headline")).toBeNull();
     expect(screen.getByText('{"command":"echo hi"}')).toBeInTheDocument();
     expect(screen.getByText("r0 r1 r2")).toBeInTheDocument();
     expect(screen.getByText("r3 r4")).toBeInTheDocument();
+  });
+
+  it("shows a shell description as the card label and folds its raw args behind it", async () => {
+    capturePollTimer();
+    const long = "x".repeat(80);
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "running" })]);
+      if (path === "/api/sessions/hs_a/stream") {
+        return sseResponse([
+          sseFrame(1, "tool_start", {
+            id: "call_0",
+            name: "shell",
+            args: JSON.stringify({
+              command: "cargo test",
+              description: "a\u001b[2Jb\u202e\nsecond",
+            }),
+          }),
+          sseFrame(2, "tool_end", { id: "call_0", name: "shell", result: "ok", ok: true }),
+          sseFrame(3, "tool_start", { id: "call_1", name: "shell", args: '{"command":"ls"}' }),
+          sseFrame(4, "tool_end", { id: "call_1", name: "shell", result: "x", ok: true }),
+          sseFrame(5, "tool_start", {
+            id: "call_2",
+            name: "shell",
+            args: JSON.stringify({ command: "pwd", description: long }),
+          }),
+          sseFrame(6, "tool_end", { id: "call_2", name: "shell", result: "/", ok: true }),
+          sseFrame(7, "tool_start", {
+            id: "call_3",
+            name: "shell",
+            args: JSON.stringify({ command: "date", description: "" }),
+          }),
+          sseFrame(8, "tool_end", { id: "call_3", name: "shell", result: "today", ok: true }),
+          sseFrame(9, "tool_start", {
+            id: "call_4",
+            name: "shell",
+            args: JSON.stringify({ command: "whoami", description: "   \t\n  " }),
+          }),
+          sseFrame(10, "tool_end", { id: "call_4", name: "shell", result: "me", ok: true }),
+        ]);
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() => expect(document.querySelectorAll(".tool-card").length).toBe(5));
+    const cards = Array.from(document.querySelectorAll(".tool-card"));
+    expect(cards[0].querySelector(".tool-headline")).toHaveTextContent("a[2Jb");
+    const details = cards[0].querySelector("details.tool-args");
+    expect(details).not.toBeNull();
+    expect(details.open).toBe(false);
+    expect(details.querySelector(".tool-pre")).toHaveTextContent('"command":"cargo test"');
+    expect(cards[2].querySelector(".tool-headline")).toHaveTextContent("x".repeat(60));
+    expect(cards[1].querySelector(".tool-headline")).toBeNull();
+    expect(cards[1].querySelector("details.tool-args")).toBeNull();
+    expect(cards[1].querySelector(".tool-pre")).toHaveTextContent('{"command":"ls"}');
+    for (const card of [cards[3], cards[4]]) {
+      expect(card.querySelector(".tool-headline")).toBeNull();
+      expect(card.querySelector("details.tool-args")).toBeNull();
+      expect(card.querySelector(".tool-label")).toHaveTextContent("Args");
+    }
+    expect(cards[3].querySelector(".tool-pre").textContent).toBe(
+      JSON.stringify({ command: "date", description: "" }),
+    );
+    expect(cards[4].querySelector(".tool-pre").textContent).toBe(
+      JSON.stringify({ command: "whoami", description: "   \t\n  " }),
+    );
   });
 });

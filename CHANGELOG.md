@@ -253,6 +253,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`shell` requires a `description` shown on its transcript row.** A few words
+  saying what the command does and why (`description`, modeled on Claude Code's
+  Bash `description`) replace the raw command as the call's label in the TUI,
+  with the command folded behind the call until opened; the hub PWA shows the
+  description as the card label with the raw args folded behind it. The schema
+  lists it in `required` and gives an example ("Run the exit-code tests"). A
+  call that leaves it out, or passes a non-string or blank value, still runs the
+  command unchanged, and its result (or `background: true` start ack) ends with
+  a note saying the description is required. The description is display-only and
+  sanitized like a session name (one line, control and invisible/bidi characters
+  removed, bounded length). (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-tui`, `crates/hrdr-agent/web/hub`).
+
 - **New crate `hrdr-transcript`**, published at the workspace version: the
   transcript model (`Entry`, `EntryKind`), the reducer that folds events into it
   (`apply_event`, now over a borrowed `TranscriptEvent`), and the transcript

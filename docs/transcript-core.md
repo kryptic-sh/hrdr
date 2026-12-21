@@ -91,7 +91,7 @@ stays with each renderer. "Hub-only" is network-stack state.
   "Thinking for Ns" elapsed it computes from the wall clock),
   `tool_group_summary_block`, `tool_call_block`, `entry_block_kind`,
   `lighten_block_bg`, the assembly walk, the expansion state
-  (`active_tool_group_is_open`, `tool_groups`, `thinking_open`, `/verbose`,
+  (`active_tool_group_is_open`, `tool_groups`, `open_entries`, `/verbose`,
   `/thinking`), `App::prune_scrollback` (which keeps the leading
   `Header`/`Notice` intro), and every `App::push_entry` chrome entry.
 - **Replaced:** `App::forward_agent_event_to_hub` (`app/hub.rs`), which drops

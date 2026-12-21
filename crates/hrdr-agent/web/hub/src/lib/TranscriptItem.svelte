@@ -21,15 +21,25 @@
   <div class="tool-card">
     <div class="tool-head">
       <span class="tool-name">{item.name || "tool"}</span>
+      {#if item.headline}
+        <span class="tool-headline">{item.headline}</span>
+      {/if}
       <span class={"tool-badge " + item.status}>
         {item.status === "running" ? "running" : item.status === "ok" ? "ok" : "error"}
       </span>
     </div>
     {#if item.args !== null && item.args !== undefined}
-      <div class="tool-section">
-        <div class="tool-label">Args</div>
-        <pre class="tool-pre">{item.args}</pre>
-      </div>
+      {#if item.headline}
+        <details class="tool-section tool-args">
+          <summary class="tool-label">Args</summary>
+          <pre class="tool-pre">{item.args}</pre>
+        </details>
+      {:else}
+        <div class="tool-section">
+          <div class="tool-label">Args</div>
+          <pre class="tool-pre">{item.args}</pre>
+        </div>
+      {/if}
     {/if}
     {#if item.output !== null && item.output !== undefined}
       <div class="tool-section">

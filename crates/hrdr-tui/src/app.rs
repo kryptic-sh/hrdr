@@ -925,7 +925,7 @@ pub(crate) struct App {
     /// controlled separately by [`Self::thinking`].
     pub(crate) verbose: bool,
     /// Show the model's reasoning blocks in full (`/thinking on`); per-entry
-    /// [`Self::thinking_open`] overrides this for individual thoughts when off.
+    /// [`Self::open_entries`] overrides this for individual thoughts when off.
     pub(crate) thinking: bool,
     /// A file `/edit` requested to open in `$EDITOR`, consumed by the run loop.
     pending_edit: Option<std::path::PathBuf>,
@@ -1162,9 +1162,10 @@ pub(crate) struct App {
     /// summary or any of its calls toggles it. Session-lifetime view state —
     /// never persisted.
     pub(crate) tool_groups: HashMap<hrdr_app::PaneId, std::collections::HashSet<EntryId>>,
-    /// Thinking entries the reader opened while reasoning is hidden, keyed by
-    /// stable entry identity so pruning cannot retarget an open thought.
-    pub(crate) thinking_open: std::collections::HashSet<EntryId>,
+    /// Entries the reader opened to show their folded detail — a hidden
+    /// thought's body or a described shell call's command — keyed by stable
+    /// entry identity so pruning cannot retarget an open entry.
+    pub(crate) open_entries: std::collections::HashSet<EntryId>,
     /// Process-local namespace for this App's thread-local render-cache entries.
     pub(crate) render_cache_id: u64,
     /// Monotonic view-state generation for transcript assemblies. Expansion
@@ -1603,7 +1604,7 @@ impl App {
             ask_hits: Vec::new(),
             tool_hits: Vec::new(),
             tool_groups: HashMap::new(),
-            thinking_open: std::collections::HashSet::new(),
+            open_entries: std::collections::HashSet::new(),
             render_cache_id: fresh_render_cache_id(),
             transcript_view_revision: 0,
             transcript_rect: HitRect {
@@ -2960,7 +2961,8 @@ impl App {
 
     /// Toggle the expansion of the tool block under `(col, row)`, if a click
     /// landed on one. A click anywhere on a tool group (its summary header or
-    /// any of its rendered calls) toggles the whole group; a click on a folded
+    /// any of its rendered calls) toggles the whole group; a click on a
+    /// described shell call toggles its raw command; a click on a folded
     /// thinking summary opens (or closes) that one thought.
     fn toggle_tool_at(&mut self, col: u16, row: u16) {
         let rect = self
@@ -2978,16 +2980,32 @@ impl App {
         // un-key an open thought mid-stream).
         if let EntryKind::Reasoning { .. } = &entry.kind {
             let id = entry.id();
-            // Hold the chunk steady on the screen row it is on now: the next
-            // draw keeps its top at `rect.y` while its height changes, so the
-            // viewport does not jump to the entry (see `draw_chunks`).
-            self.pending_scroll_entry = Some(hit);
-            self.pending_scroll_row = Some(rect.y);
-            if !self.thinking_open.remove(&id) {
-                self.thinking_open.insert(id);
-            }
-            self.invalidate_transcript_view();
+            self.toggle_open_entry(id, hit, rect.y);
             return;
+        }
+        // A described shell call folds its raw command behind its row: a click
+        // on the call opens or closes that command in place. The group summary
+        // still toggles the whole group.
+        let described_shell = matches!(
+            &entry.kind,
+            EntryKind::Tool { name, args, .. }
+                if name == "shell"
+                    && !hrdr_app::tool_display(name, args, self.unix_style_paths())
+                        .headline
+                        .is_empty()
+        );
+        if described_shell {
+            let summary_rect = crate::ui::tool_group_head(transcript, hit).and_then(|head| {
+                self.tool_hits
+                    .iter()
+                    .find(|(_, i)| *i == head)
+                    .map(|(r, _)| *r)
+            });
+            if summary_rect != Some(rect) {
+                let id = entry.id();
+                self.toggle_open_entry(id, hit, rect.y);
+                return;
+            }
         }
         // One expansion level: any click on a grouped tool — the summary
         // header or one of its rendered calls — folds or fans out the whole
@@ -3033,6 +3051,18 @@ impl App {
         // height is about to change, and its chunk top is `head`.
         self.pending_scroll_entry = Some(head);
         self.pending_scroll_row = Some(summary_top.unwrap_or(rect.y));
+    }
+
+    /// Toggle the folded detail of the entry at transcript index `idx`, holding
+    /// its block on screen row `row` so the viewport stays put while its height
+    /// changes.
+    fn toggle_open_entry(&mut self, id: EntryId, idx: usize, row: u16) {
+        self.pending_scroll_entry = Some(idx);
+        self.pending_scroll_row = Some(row);
+        if !self.open_entries.remove(&id) {
+            self.open_entries.insert(id);
+        }
+        self.invalidate_transcript_view();
     }
 
     /// The screen rect of the pane a mouse selection is anchored in — the band
@@ -3940,7 +3970,7 @@ impl App {
         // Remove only expansion state for main-pane entries actually evicted;
         // another pane's open thought must survive main scrollback pruning.
         for entry in &self.panes.main().transcript()[head..keep_start] {
-            self.thinking_open.remove(&entry.id());
+            self.open_entries.remove(&entry.id());
             if let Some(groups) = self.tool_groups.get_mut(&hrdr_app::PaneId::MAIN) {
                 groups.remove(&entry.id());
             }
@@ -4014,7 +4044,7 @@ impl App {
         self.panes.main_mut().clear_transcript();
         // A wholesale clear invalidates every index-based view state.
         self.tool_groups.clear();
-        self.thinking_open.clear();
+        self.open_entries.clear();
         self.clear_transcript_hits();
         crate::ui::clear_transcript_cache();
     }
@@ -6461,7 +6491,7 @@ mod tests {
         app.active_tool_groups_mut().insert(id);
         app.clear_transcript();
         assert!(app.tool_groups.is_empty());
-        assert!(app.thinking_open.is_empty());
+        assert!(app.open_entries.is_empty());
     }
 
     /// That agent's latest `(prompt, completion)` context reading.

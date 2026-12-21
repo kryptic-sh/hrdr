@@ -25,6 +25,7 @@
     formatModel,
     groupSessions,
     machineGroupLabel,
+    shellDescription,
     statusClass,
   } from "./lib/presentation.js";
   import {
@@ -870,6 +871,7 @@
     const item = addItem({
       type: "tool",
       name: name || "tool",
+      headline: "",
       status: "running",
       args: null,
       output: null,
@@ -924,6 +926,9 @@
         const entry = getOrCreateToolCard(ev.id, ev.name);
         if (ev.args) {
           entry.args = String(ev.args);
+        }
+        if (ev.name === "shell") {
+          entry.headline = shellDescription(entry.args);
         }
         break;
       }

@@ -2921,8 +2921,9 @@ fn highlight_line(line: Line<'static>, needle: &str, hl: Style) -> Line<'static>
 
 /// Cache key for an entry's rendered *body* — the markdown/tool render, before
 /// the block chrome around it.
-/// Fields: (content_fingerprint, render_width, verbose, full_reasoning).
-type BodyKey = (u64, u16, bool, bool);
+/// Fields: (content_fingerprint, render_width, verbose, full_reasoning,
+/// entry_open).
+type BodyKey = (u64, u16, bool, bool, bool);
 
 /// Cache key for a finished *block* — the body plus the chrome that frames it,
 /// which the body key can't see: the block kind, the timestamp/stats rows lent to
@@ -3811,7 +3812,7 @@ struct AssemblyKey {
     transcript_view_revision: u64,
     header_hash: u64,
     tool_groups_len: usize,
-    thinking_open_len: usize,
+    open_entries_len: usize,
     width: u16,
     verbose: bool,
     thinking: bool,
@@ -4178,14 +4179,17 @@ fn assemble_transcript(
             EntryKind::Header => header_hash(app),
             _ => entry_content_hash(entry),
         };
-        // A hidden thought the reader opened (`thinking_open`) renders its full
+        // A hidden thought the reader opened (`open_entries`) renders its full
         // block — the same rows `/thinking on` shows — so its lazy-height slot
-        // must not collide with the collapsed summary's. The last key element
-        // doubles as "this reasoning block renders in full": `thinking` covers
-        // every block at once, `reasoning_open` one at a time.
+        // must not collide with the collapsed summary's. The `full_reasoning`
+        // key element doubles as "this reasoning block renders in full":
+        // `thinking` covers every block at once, `reasoning_open` one at a
+        // time. `entry_open` carries a described shell call's opened command
+        // into the key too, so toggling it cannot reuse a stale body.
+        let entry_open = app.open_entries.contains(&entry.id());
         let reasoning_open = matches!(
             &entry.kind,
-            EntryKind::Reasoning { .. } if !app.thinking && app.thinking_open.contains(&entry.id())
+            EntryKind::Reasoning { .. } if !app.thinking && entry_open
         );
         // A hidden thought is always clickable — collapsed, clicking it opens
         // the block; open, clicking it folds it back.
@@ -4195,6 +4199,7 @@ fn assemble_transcript(
             width,
             app.verbose,
             app.thinking || reasoning_open,
+            entry_open,
         );
         // Every arm produces (kind, header rows, cached body rows) and is then
         // funneled through the one `render_block` call below — no entry paints
@@ -4249,7 +4254,7 @@ fn assemble_transcript(
             // one-line summary — `{mark} Thinking for 12s` while it streams,
             // `{mark} Thought for 1m 32s` once it settles — with the
             // same spinner/check marks a tool group's summary uses. A click on
-            // it opens the full thought (see `thinking_open`). The body is
+            // it opens the full thought (see `open_entries`). The body is
             // Animated because the mark and the clock tick every frame, but
             // its height is stable at any width, so `lazy_height` still places
             // the viewport without building the block it can't see.
@@ -4297,6 +4302,10 @@ fn assemble_transcript(
                             ok: *ok,
                             done: *done,
                             frame: SPINNER[0],
+                            // `/verbose` shows everything, a described shell
+                            // call's raw command included; otherwise its own
+                            // fold decides.
+                            detail_open: app.verbose || entry_open,
                         },
                         inner as usize,
                     )
@@ -4479,7 +4488,7 @@ fn cached_assembly(app: &mut App, width: u16, queued: bool) -> Rc<TranscriptAsse
         transcript_view_revision: app.transcript_view_revision,
         header_hash: header_hash(app),
         tool_groups_len,
-        thinking_open_len: app.thinking_open.len(),
+        open_entries_len: app.open_entries.len(),
         width,
         verbose: app.verbose,
         thinking: app.thinking,
@@ -4927,7 +4936,7 @@ fn tool_group_summary_block(
         member.content_hash.hash(&mut hasher);
     }
     let members_hash = hasher.finish();
-    let body_key = (members_hash, w as u16, app.verbose, app.verbose);
+    let body_key = (members_hash, w as u16, app.verbose, app.verbose, false);
     let body = BodySource::Dynamic(DynamicBody::ToolGroup {
         entry_idx: head_idx,
         entry_id: members
@@ -4951,8 +4960,9 @@ fn tool_group_summary_block(
 
 /// One tool call's block — the same path every tool block uses (cached body →
 /// [`tool_lines`] → the shared block chrome). A settled call renders in full;
-/// a running one shows its live tail. Clicking anywhere on the block folds the
-/// group back to its summary.
+/// a running one shows its live tail. Clicking the block folds the group back
+/// to its summary; a described shell call's own row toggles its command
+/// instead (its group summary still folds the group).
 fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBlock {
     let theme = &app.theme;
     let EntryKind::Tool {
@@ -4966,7 +4976,11 @@ fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBl
     else {
         unreachable!("only tool members render as tool blocks");
     };
-    let body_key = (member.content_hash, w as u16, app.verbose, app.verbose);
+    // `/verbose` shows everything, so a described shell call's raw command
+    // renders there too alongside the per-call fold.
+    let entry_open = app.open_entries.contains(&member.id());
+    let open = app.verbose || entry_open;
+    let body_key = (member.content_hash, w as u16, app.verbose, open, entry_open);
     let body = cached_body(app.render_cache_id, idx, body_key, || {
         tool_lines(
             theme,
@@ -4978,6 +4992,7 @@ fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBl
                 ok: *ok,
                 done: *done,
                 frame: SPINNER[0],
+                detail_open: open,
             },
             inner_width(w) as usize,
         )
@@ -5048,6 +5063,9 @@ struct ToolState {
     ok: bool,
     done: bool,
     frame: &'static str,
+    /// Draw a shell call's raw command even when a description labels the call
+    /// (the reader opened it, or `/verbose` shows everything).
+    detail_open: bool,
 }
 
 /// Block body for one tool call: a status header (SPINNER / ✓ / ✗ + tool name +
@@ -5115,8 +5133,12 @@ fn tool_lines(
     }
 
     // Shell calls: the command on its own lines, verbatim. The block's `bash`
-    // header already says what it is, so no `$ ` prompt is drawn.
-    if let hrdr_app::ToolBody::Shell { command } = &disp.body {
+    // header already says what it is, so no `$ ` prompt is drawn. A description
+    // replaces the command on the header and folds the command behind the call
+    // until the reader opens it; without one the command renders as before.
+    if let hrdr_app::ToolBody::Shell { command } = &disp.body
+        && (disp.headline.is_empty() || st.detail_open)
+    {
         for line in command.lines() {
             out.push(Line::from(Span::styled(
                 expand_tabs(line),
@@ -5963,7 +5985,7 @@ mod cache_tests {
         let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
         assert_eq!(group_open, (chunk_snapshot(chunks), msg_at, panel_above));
 
-        app.thinking_open.insert(reasoning_id);
+        app.open_entries.insert(reasoning_id);
         app.invalidate_transcript_view();
         reset_assembly_entry_visits();
         let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
@@ -6090,7 +6112,7 @@ mod cache_tests {
     fn cached_body_warm_hit_equals_cold_render() {
         BODY_CACHE.with(|c| c.borrow_mut().clear());
 
-        let key = (0xdead_beef_cafe_0001, 80, false, false);
+        let key = (0xdead_beef_cafe_0001, 80, false, false, false);
         let expected = vec![Line::from(Span::raw("cold render content"))];
 
         // Cold miss — closure must be invoked and its result stored.
@@ -6162,7 +6184,7 @@ mod cache_tests {
                     entry_id: header_id,
                 }),
                 lent: Vec::new(),
-                body_key: (0xfeed, 80, false, false),
+                body_key: (0xfeed, 80, false, false, false),
                 tool_idx: None,
                 msgs: 0,
             };
@@ -6226,8 +6248,8 @@ mod cache_tests {
     fn cached_body_different_entries_do_not_collide() {
         BODY_CACHE.with(|c| c.borrow_mut().clear());
 
-        let key_a = (0xaaaa, 80, false, false);
-        let key_b = (0xbbbb, 80, false, false);
+        let key_a = (0xaaaa, 80, false, false, false);
+        let key_b = (0xbbbb, 80, false, false, false);
         let lines_a = vec![Line::from(Span::raw("entry A — unique content"))];
         let lines_b = vec![Line::from(Span::raw("entry B — unique content"))];
 
@@ -6255,11 +6277,11 @@ mod cache_tests {
         let before = vec![Line::from(Span::raw("hello"))];
         let after = vec![Line::from(Span::raw("hello world"))];
 
-        let old = cached_body(0, 3, (0x1111, 80, false, false), || before.clone());
+        let old = cached_body(0, 3, (0x1111, 80, false, false, false), || before.clone());
         assert_eq!(*old, before);
 
         // Same entry, new content → new key → the slot is re-rendered.
-        let new = cached_body(0, 3, (0x2222, 80, false, false), || after.clone());
+        let new = cached_body(0, 3, (0x2222, 80, false, false, false), || after.clone());
         assert_eq!(*new, after, "a changed key must not serve the stale render");
 
         BODY_CACHE.with(|c| {
@@ -6427,7 +6449,7 @@ mod cache_tests {
     fn cached_block_keys_on_the_chrome_around_the_body() {
         BLOCK_CACHE.with(|c| c.borrow_mut().clear());
 
-        let body_key = (0x3333, 80, false, false);
+        let body_key = (0x3333, 80, false, false, false);
         let none: &[Lent] = &[];
         let h = chrome_hash(BlockKind::User, none, false);
         assert_ne!(
@@ -6805,7 +6827,7 @@ mod block_tests {
             kind,
             body: BodySource::Cached(Rc::new(vec![Line::from(Span::raw("x"))])),
             lent: Vec::new(),
-            body_key: (0, 10, false, false),
+            body_key: (0, 10, false, false, false),
             tool_idx: None,
             msgs: 0,
         }
@@ -7011,6 +7033,7 @@ mod block_tests {
                     ok,
                     done,
                     frame: "⠋",
+                    detail_open: false,
                 },
                 80,
             );
@@ -7040,6 +7063,7 @@ mod block_tests {
                     ok: true,
                     done: true,
                     frame: "",
+                    detail_open: false,
                 },
                 80,
             );
@@ -7075,6 +7099,7 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "⠋",
+                detail_open: false,
             },
             80,
         );
@@ -7093,6 +7118,7 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "⠋",
+                detail_open: false,
             },
             80,
         );
@@ -7110,6 +7136,7 @@ mod block_tests {
                 ok: false,
                 done: false,
                 frame: "⠋",
+                detail_open: false,
             },
             80,
         );
@@ -7139,6 +7166,7 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
+                detail_open: false,
             },
             80,
         );
@@ -7148,6 +7176,42 @@ mod block_tests {
         assert_eq!(rows[2], "wc -l", "its continuation lines too");
         assert_eq!(rows[3], "a.rs");
         assert_eq!(rows[4], "b.rs");
+    }
+
+    /// A shell description replaces the command on the header and folds the
+    /// command behind the call until the call's detail is opened; the existing
+    /// no-description test pins the always-visible command as before.
+    #[test]
+    fn shell_tool_shows_its_description_on_the_header_and_folds_the_command() {
+        let t = Theme::default();
+        let render = |detail_open: bool| -> Vec<String> {
+            tool_lines(
+                &t,
+                true,
+                "shell",
+                r#"{"command":"ls\nwc -l","description":"Count files"}"#,
+                "a.rs",
+                ToolState {
+                    ok: true,
+                    done: true,
+                    frame: "",
+                    detail_open,
+                },
+                80,
+            )
+            .iter()
+            .map(text)
+            .collect()
+        };
+        let folded = render(false);
+        assert_eq!(folded[0].trim(), "✓ shell Count files");
+        assert_eq!(folded[1], "a.rs", "command hidden until opened: {folded:?}");
+        assert_eq!(folded.len(), 2, "no command rows while folded: {folded:?}");
+        let opened = render(true);
+        assert_eq!(opened[0].trim(), "✓ shell Count files");
+        assert_eq!(opened[1], "ls");
+        assert_eq!(opened[2], "wc -l");
+        assert_eq!(opened[3], "a.rs");
     }
 
     /// A `write` shows the file name and the contents it wrote — not the unified
@@ -7167,6 +7231,7 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
+                detail_open: false,
             },
             80,
         )
@@ -7203,6 +7268,7 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
+                detail_open: false,
             },
             80,
         )
@@ -7232,6 +7298,7 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
+                detail_open: false,
             },
             80,
         )
@@ -7511,6 +7578,7 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
+                detail_open: false,
             },
             80,
         )
@@ -7538,6 +7606,7 @@ mod block_tests {
                 ok: false,
                 done: true,
                 frame: "",
+                detail_open: false,
             },
             80,
         )
@@ -7563,6 +7632,7 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
+                detail_open: false,
             },
             80,
         );
@@ -7587,6 +7657,7 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
+                detail_open: false,
             },
             80,
         );
@@ -7682,6 +7753,7 @@ mod block_tests {
                 ok: false,
                 done: false,
                 frame: "⠋",
+                detail_open: false,
             },
             80,
         )
@@ -7708,6 +7780,7 @@ mod block_tests {
                 ok: false,
                 done: false,
                 frame: "⠋",
+                detail_open: false,
             },
             inner_width(width) as usize,
         );

@@ -1380,7 +1380,7 @@ impl super::App {
         // A resumed session is a different transcript — every index-based view
         // state (opened thoughts and tools) from the session we left is meaningless here.
         self.tool_groups.clear();
-        self.thinking_open.clear();
+        self.open_entries.clear();
         self.clear_transcript_hits();
         crate::ui::clear_transcript_cache();
 
