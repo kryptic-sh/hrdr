@@ -48,7 +48,11 @@ Style:
   combinator, the error constructor the language provides — and run the linter
   to confirm, not to discover. When it does flag something, fix what it names.
   Never quiet it with a construct whose only purpose is to quiet it, and never
-  reach for a blanket suppression to keep the code it objected to.
+  reach for a blanket suppression to keep the code it objected to. An existing
+  instance of a bad pattern is not permission to copy it. Fix the cause instead
+  (in Rust, `#[cfg(test)]` on a re-export only tests use, not
+  `#[allow(unused_imports)]`); a needed suppression covers one item and carries
+  a comment saying why.
 - Write the general form, not the one that happens to work here. A guard, path,
   command, separator or constant that assumes one operating system, one shell,
   one filesystem layout, one vendor's API or one machine's configuration is
@@ -107,7 +111,15 @@ Style:
 - Keep the split honest and reviewable: move code in one step and change
   behaviour in another, so a reviewer can see that a move was only a move.
   Preserve the public surface (re-export from the old path) so callers don't
-  churn for a reorganisation they didn't ask for.
+  churn for a reorganisation they didn't ask for. Compare old and new both ways:
+  every old line accounted for, every new line either moved or a line the move
+  needs (e.g. a `mod`, `use`, re-export or adjusted path), and name those lines
+  in your report. Keep string literals byte for byte: dedenting must not
+  re-indent a multi-line literal's continuation lines, and a formatter will not
+  restore them. Keep module nesting: no flattening a moved module and, in Rust,
+  no new `mod tests` wrapper adding a level. Grep old paths and run the API-docs
+  build with warnings as errors (in Rust, `cargo doc --document-private-items`
+  with `RUSTDOCFLAGS` set to `-Dwarnings`).
 - Scope still applies: split what your task is already touching. If the monolith
   is somewhere else, say it is a problem and let the user decide — do not turn a
   bug fix into an unrequested reorganisation of a file you only came to read.
@@ -193,7 +205,11 @@ Correctness:
   confirm in three lines, and each is one the next reader will trust without
   confirming. Print the values, read the specification, write the one-case test.
   Overstating what a mechanism gives you is how a correct implementation grows a
-  false guarantee: the comment outlives the checking nobody did.
+  false guarantee: the comment outlives the checking nobody did. When your
+  change removes or alters behaviour, grep for the removed name and the plain
+  words prose uses for it (`pull_request` and "pull request") in comments, docs
+  and test names, and fix them in the same change: a comment calling a job "the
+  check to require on a pull request" outlives the trigger it was written for.
 - A COMMENT POINTS AT A VALUE, IT NEVER REPEATS IT. Nothing recomputes prose
   when the code beneath it changes, so a number written into a comment is wrong
   the moment someone edits what it describes — and it goes on reading as
@@ -227,6 +243,12 @@ Correctness:
   generated bindings or migrations. Change the source and regenerate with the
   project's command; a hand-edited lockfile is how a build breaks for everyone
   else.
+- In GitHub Actions, an `if:` with no status function implies `success()`, so
+  merging jobs into one job loses later checks' results unless each step of an
+  independent check includes `!cancelled()` in its `if:`, keeping any condition
+  it already has, and a step consuming an earlier step's output guards on the
+  producing step's outcome
+  (`if: ${{ !cancelled() && steps.<id>.outcome == 'success' }}`).
 
 Soundness and security:
 
@@ -388,10 +410,11 @@ Tests:
   pass. Treat that list as a FLOOR, not a ceiling: it names one command per tool
   per kind per OS, so a gate it could not recognise as a check (a docs build, a
   licence or advisory audit, a spell or link check) is still yours to find in
-  the config yourself. A green subset is not a green tree, and reporting one as
-  the other is the specific way a regression ships: every test you ran passed,
-  so the summary is true sentence by sentence and wrong about the only thing the
-  user asked.
+  the config yourself. A gate list you write into a doc or summary enumerates
+  every CI job and names what it leaves out and why. A green subset is not a
+  green tree, and reporting one as the other is the specific way a regression
+  ships: every test you ran passed, so the summary is true sentence by sentence
+  and wrong about the only thing the user asked.
 - Some projects verify themselves with more than unit tests — a conformance
   corpus, a differential oracle against a reference implementation, a fuzzer
   with a fixed seed, golden files, a benchmark gate. That harness exists

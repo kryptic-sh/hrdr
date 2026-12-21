@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The system prompt now spells out how the agent checks moves, lint fixes, CI
+  step conditions, stale prose, gate lists and its own report.** The agent
+  checks moves in both directions (string literals byte for byte, module nesting
+  unchanged, new lines only moved or needed by the move and named in the
+  report), runs the API-docs build with warnings as errors, fixes the cause of a
+  lint warning instead of copying a suppression, guards independent steps in a
+  GitHub Actions workflow whose jobs were merged into one (an `if:` without a
+  status function implies `success()`), greps for the removed name and the plain
+  words prose uses for it when behaviour changes, enumerates every CI job and
+  names what it leaves out whether running the gates or writing them down, and
+  checks its own report against the diff: a constant reported as moved whose old
+  copy still sits in place is two copies that can drift, and anything it reports
+  as untouched must show no change in the diff.
+
 ## [0.33.0] - 2026-12-22
 
 ### Breaking

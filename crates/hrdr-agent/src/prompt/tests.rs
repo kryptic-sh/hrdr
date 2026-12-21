@@ -2242,6 +2242,151 @@ fn the_prompt_treats_a_growing_file_as_a_defect() {
     );
 }
 
+/// A move is checked in both directions, keeps string literal bytes, and keeps
+/// module nesting as it was.
+#[test]
+fn a_move_is_checked_both_ways_and_keeps_literals_and_nesting() {
+    let tools = ToolRegistry::with_defaults();
+    let p = render_system(&tools, false).unwrap();
+
+    assert!(
+        says(
+            &p,
+            "Compare old and new both ways: every old line accounted for, every new line either moved or a line the move needs (e.g. a `mod`, `use`, re-export or adjusted path), and name those lines in your report"
+        ),
+        "a move is compared in both directions: {p}"
+    );
+    assert!(
+        says(&p, "Keep string literals byte for byte")
+            && says(
+                &p,
+                "Keep module nesting: no flattening a moved module and, in Rust, no new `mod tests` wrapper adding a level"
+            )
+            && says(&p, "a formatter will not restore them"),
+        "a move preserves literal bytes and module nesting: {p}"
+    );
+    assert!(
+        says(
+            &p,
+            "dedenting must not re-indent a multi-line literal's continuation lines"
+        ),
+        "a move keeps a multi-line literal's continuation lines: {p}"
+    );
+}
+
+/// The API-docs build runs with warnings as errors, so broken links fail
+/// instead of only warning.
+#[test]
+fn the_docs_build_treats_warnings_as_errors() {
+    let tools = ToolRegistry::with_defaults();
+    let p = render_system(&tools, false).unwrap();
+
+    assert!(
+        says(
+            &p,
+            "run the API-docs build with warnings as errors (in Rust, `cargo doc --document-private-items` with `RUSTDOCFLAGS` set to `-Dwarnings`)"
+        ),
+        "the docs build fails on broken links instead of only warning: {p}"
+    );
+}
+
+/// A lint warning is fixed at its cause; an existing bad pattern is not
+/// permission to copy it, and a needed suppression covers one item and carries
+/// a comment saying why.
+#[test]
+fn a_lint_warning_is_fixed_at_its_cause() {
+    let tools = ToolRegistry::with_defaults();
+    let p = render_system(&tools, false).unwrap();
+
+    assert!(
+        says(
+            &p,
+            "Fix the cause instead (in Rust, `#[cfg(test)]` on a re-export only tests use, not `#[allow(unused_imports)]`); a needed suppression covers one item and carries a comment saying why"
+        ),
+        "lint warnings are fixed at the cause, with narrow justified suppressions: {p}"
+    );
+    assert!(
+        says(
+            &p,
+            "An existing instance of a bad pattern is not permission to copy it."
+        ),
+        "an existing bad pattern is not permission to copy it: {p}"
+    );
+}
+
+/// Prose describing removed behaviour is grepped for and fixed in the same
+/// change as the behaviour.
+#[test]
+fn stale_prose_is_fixed_with_the_behaviour() {
+    let tools = ToolRegistry::with_defaults();
+    let p = render_system(&tools, false).unwrap();
+
+    assert!(
+        says(
+            &p,
+            "grep for the removed name and the plain words prose uses for it (`pull_request` and \"pull request\") in comments, docs and test names, and fix them in the same change: a comment calling a job \"the check to require on a pull request\" outlives the trigger it was written for"
+        ),
+        "stale prose is grepped for and fixed with the behaviour: {p}"
+    );
+}
+
+/// A GitHub Actions workflow with jobs merged into one guards each independent
+/// check's steps against an earlier failure, and a writer without a shell still
+/// gets the rule.
+#[test]
+fn a_merged_github_actions_job_guards_each_check() {
+    let no_shell = render_flags(true, false, false, None, false);
+
+    assert!(
+        says(
+            &no_shell,
+            "In GitHub Actions, an `if:` with no status function implies `success()`, so merging jobs into one job loses later checks' results unless each step of an independent check includes `!cancelled()` in its `if:`, keeping any condition it already has, and a step consuming an earlier step's output guards on the producing step's outcome (`if: ${{ !cancelled() && steps.<id>.outcome == 'success' }}`)"
+        ),
+        "a writer without a shell still gets the GitHub Actions step-condition rule: {no_shell}"
+    );
+}
+
+/// Naming the gates — whether running them or writing the list — enumerates
+/// every CI job, runs each command locally, and names what it leaves out and
+/// why.
+#[test]
+fn a_gate_list_enumerates_every_job_and_names_what_it_leaves_out() {
+    let no_shell = render_flags(true, false, false, None, false);
+    let shell = render_flags(true, false, false, Some(hrdr_tools::Shell::Bash), false);
+
+    assert!(
+        says(
+            &no_shell,
+            "A gate list you write into a doc or summary enumerates every CI job and names what it leaves out and why."
+        ),
+        "a shell-less writer still gets the gate-list write-down rule: {no_shell}"
+    );
+    assert!(
+        says(
+            &shell,
+            "enumerate every job, run each one's command locally, and name what you leave out and why, whether you run the gates or write them down"
+        ),
+        "a gate list names what it leaves out: {shell}"
+    );
+}
+
+/// The summary's claims are checked against the diff: a constant reported as
+/// moved whose old copy still sits in place is two copies that can drift, and
+/// anything reported as untouched must show no change in the diff.
+#[test]
+fn a_report_is_checked_against_the_diff() {
+    let tools = ToolRegistry::with_defaults();
+    let p = render_system(&tools, false).unwrap();
+
+    assert!(
+        says(
+            &p,
+            "Check claims against the diff: a constant reported as moved whose old copy still sits in place is two copies that can drift, and anything you report as untouched must show no change in the diff"
+        ),
+        "the summary's claims are checked against the diff: {p}"
+    );
+}
+
 /// Reaching past the language's checks obliges you to make misuse impossible,
 /// not to write down a rule callers are trusted to follow — and the ecosystem's
 /// UB/sanitizer tooling runs before the commit, not after the audit.

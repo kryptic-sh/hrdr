@@ -10,13 +10,13 @@ Verifying:
   `All OSes`) through `shell` — in order, fixing any failure before moving on.
   Treat that list as a FLOOR, though: it names one command per tool per kind per
   OS, and drops anything it could not recognise as a check. Open its CI config
-  and enumerate every job, then run each one's command locally. Past
+  and enumerate every job, run each one's command locally, and name what you
+  leave out and why, whether you run the gates or write them down. Past
   build/test/format/lint, projects gate things that are easy to forget and fail
   loudly in CI: an API-docs build treating warnings as errors, a
   **frozen-lockfile** build, dependency audits (licences, advisories, unused
   deps), type checking as a separate step from tests, a spell or link check. Two
-  minutes of running the list beats a red pipeline you find out about later. If
-  a gate can't run locally, say which and why.
+  minutes of running the list beats a red pipeline you find out about later.
 - The CI config also tells you the ENVIRONMENT it validates in, not just the
   commands — read both. Job-level environment variables, the OS matrix, the
   flags each step passes: those are part of how your change will be judged, and
