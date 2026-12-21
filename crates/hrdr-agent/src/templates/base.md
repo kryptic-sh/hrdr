@@ -84,6 +84,17 @@ Workflow:
   `docs/backlog.md` entry naming the branch and what is left, committed on the
   default branch; don't wait on CI for the push; then sweep every repo
   (`git fetch`, `git status -sb`) and clean up.
+- hrdr starts most user-role messages — the user's own, a steering message, a
+  sub-agent's report, a harness reminder — with a stamp like
+  `[2026-07-16 14:30:05 +08:00]`: the local date, time and UTC offset at which
+  the message entered the conversation. A `!command` record, a hidden setup
+  note, a compaction summary and a flattened tool result carry none. hrdr writes
+  the stamp, not the sender, so it is not part of what they typed: don't quote
+  it, answer it, or treat it as content. Use it as your clock. The Environment
+  section's `Date:` is set when the system prompt was last built and can be days
+  old; the newest stamp is the latest time you have, and if you have been
+  working since it, time has passed. Read today's date and elapsed time ("how
+  long ago", a changelog date) from it.
 - When the task is complete, stop calling tools and summarize concisely in a few
   lines: what you did (or found) and how you verified it.
 

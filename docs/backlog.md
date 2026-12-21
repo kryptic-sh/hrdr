@@ -53,12 +53,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   tree and JSON session state / JSONL transcript records as regular TUI
   sessions; the hub protocol remains only sync/network transport, not a second
   durable format; see [plan 24](plan/24-transcript-core.md).
-- **Add a small-slices / small-commits rule to the hrdr system prompt.**
-  `crates/hrdr-agent/src/templates/base.md` has no guidance on keeping work
-  increments narrow; add a Slicing section so hrdr sessions split broad plans
-  into small, coherent slices and commits limited in scope and easy to review,
-  and land each verified slice promptly instead of accumulating a large
-  uncommitted diff. Add or update prompt tests as needed.
 - **Hub PWA transcript initial load/render must be bounded by size, not turn
   count.** Load and render only the newest transcript entries within a
   transcript size budget (define the exact payload/render byte budget in Slice
@@ -199,7 +193,7 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   (2026-12-21).
 - **Transcript-mining findings, 2026-12-20** (a read-only pass over all of
   `session-36.jsonl` and its 64 sub-agent transcripts; each cause read in the
-  source, items 1, 2 and 7 re-checked on the tree):
+  source):
 - **The parent cannot see what a running sub-agent is doing.** A coder ran
   `gatr job` in the foreground behind another session's perf lock until its 1200
   s timeout; the main agent could only guess from file mtimes and the owner had
@@ -215,12 +209,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   in that window is reported "modified by" the foreground command. Fix: record
   `ChangeCulprit::RanDuring` instead of `Ran` when any background command ran
   during the foreground window.
-- **Prompt: docs-only backlog/plan edits sat uncommitted beside slice code.**
-  The owner asked three times in a row why they were not pushed.
-  `templates/committing_main.md` says to record requests in the backlog at once
-  but not to commit and push docs-only changes separately while slice code is
-  uncommitted. Fix: add that rule beside the backlog bullet. Goes with the
-  small-slices prompt edit.
 - **Minor:** the goal was re-`add`ed 17 times just to bump a "slice N/10"
   counter in its text (about 900 characters each) — a goal edit op or a cadence
   counter would avoid it.
@@ -394,36 +382,29 @@ small.
    storage slices.
 7. [Plan 30](plan/30-ttyr-migration.md) — terminal migration from crossterm to
    `ttyr 0.3`; the Windows cursor flicker is re-checked on it.
-8. Prompt edits (`crates/hrdr-agent/src/templates/`, could go any time, each a
-   small slice): a small-slices / small-commits rule; commit and push docs-only
-   backlog/plan edits on their own while slice code is uncommitted; explain the
-   user-message timestamp prefix; and the backlog/docs rules below, replacing
-   `committing_main.md`'s current instruction to keep "something considered and
-   declined" in the backlog (owner, 2026-12-20).
-9. Sub-agent visibility for the parent: current tool, elapsed time and last
+8. Sub-agent visibility for the parent: current tool, elapsed time and last
    output in `running_tasks_hint` and the steer reply.
-10. Delete the back-compat paths that break "no migration before 1.0" (one slice
-    per path; entry under "Seam review findings").
-11. `AgentEntry.model: ModelRef` and one model string on the hub wire; ACP tool
+9. Delete the back-compat paths that break "no migration before 1.0" (one slice
+   per path; entry under "Seam review findings").
+10. `AgentEntry.model: ModelRef` and one model string on the hub wire; ACP tool
     calls mapped to canonical tool categories at the ACP boundary.
 
 Larger refactors that stay below these until one of them is chosen: parse shell
 commands instead of regex-matching them, and one permission evaluator in place
 of four ([Peer comparison](peer-comparison.md#ideas-gated-on-a-trigger)).
 
-12. **Backlog and docs follow infr's rules** (owner, 2026-12-20; source:
+11. **Backlog and docs follow infr's rules** (owner, 2026-12-20; source:
     `kryptic-sh/infr` `AGENTS.md` "How the docs are organized"). The rules are
-    in hrdr's `AGENTS.md` and `docs/README.md`; left: the same rules in the hrdr
-    system prompt (item 8), and deleting plans 04 and 05, which are shipped and
-    still on disk (leftovers to the backlog, what they established to the owning
-    doc). **Then the release** (owner, 2026-12-20). The next BCTP cut waits
-    until tiers 1 and 2 have all landed — the owner confirmed that includes the
-    thinking/tool grouping, the hub child-session follow-ups and the `ttyr`
-    migration, so it carries every bug fix (the context-window fixes, the todo
-    rework and the rest of tier 1) and every seam refactor (tier 2, plans 24–28
-    and the seam review's slices). After the cut, update the local install with
-    `paru` (`hrdr-bin`, already the only install) without restarting the running
-    session or hub (the owner restarts it).
+    in hrdr's `AGENTS.md` and `docs/README.md`; left: deleting plans 04 and 05,
+    which are shipped and still on disk (leftovers to the backlog, what they
+    established to the owning doc). **Then the release** (owner, 2026-12-20).
+    The next BCTP cut waits until tiers 1 and 2 have all landed — the owner
+    confirmed that includes the thinking/tool grouping, the hub child-session
+    follow-ups and the `ttyr` migration, so it carries every bug fix (the
+    context-window fixes, the todo rework and the rest of tier 1) and every seam
+    refactor (tier 2, plans 24–28 and the seam review's slices). After the cut,
+    update the local install with `paru` (`hrdr-bin`, already the only install)
+    without restarting the running session or hub (the owner restarts it).
 
 **Tier 3 — features, after tiers 1 and 2** (order inside the tier is still the
 2026-12-18 one where it set one):
@@ -899,13 +880,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   position. Tests asserting underlining in `app/e2e.rs` and `app/e2e/ask.rs`
   need updating to assert the background change; scrollbar click and
   non-hoverable panel tests are needed. Not yet implemented.
-
-- **System prompt should explain the user-message timestamp prefix.** Every
-  user-role turn is prefixed by `timestamped_user_message` with
-  `[YYYY-MM-DD HH:MM:SS ±HH:MM] `; the model should be told the stamp is context
-  only and not part of the actual message the user wrote. Add that note to the
-  base system prompt (`crates/hrdr-agent/src/templates/base.md`). Not yet
-  implemented.
 
 - **Image/document input: pasted file paths become `@path` mentions and `read`
   supports media.** Requested 2026-12-18; planned in

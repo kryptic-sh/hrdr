@@ -1109,6 +1109,69 @@ mod tests {
         assert!(commands.iter().any(|c| c.name == "ship"));
     }
 
+    /// The report-writing commands follow the prompt's bookkeeping rules: only
+    /// open findings go to the backlog, the record sections (Cleared,
+    /// Coverage) go to the topic's own doc, and nothing is filed as closed in
+    /// the backlog. `:tickets` does not assume declined ideas live there.
+    #[test]
+    fn report_commands_put_only_open_work_in_the_backlog() {
+        use crate::prompt::says;
+        let commands = builtin_commands();
+        let body = |name: &str| {
+            commands
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no built-in :{name}"))
+                .body
+                .clone()
+        };
+        for (name, record) in [
+            (
+                "review",
+                Some("The Cleared and Coverage sections are a record, not work"),
+            ),
+            (
+                "audit",
+                Some("The Cleared and Coverage sections are a record, not work"),
+            ),
+            ("perf", Some("The Coverage section is a record, not work")),
+            ("tidy", None),
+        ] {
+            let b = body(name);
+            assert!(
+                says(
+                    &b,
+                    "The backlog holds open work only: nothing cleared or closed goes there"
+                ),
+                ":{name}"
+            );
+            assert!(
+                says(
+                    &b,
+                    "If the project's own AGENTS.md or docs index says where these go, follow that instead"
+                ),
+                ":{name}"
+            );
+            assert!(!says(&b, "append the full report"), ":{name}");
+            assert!(!says(&b, "Record section"), ":{name}");
+            if let Some(record) = record {
+                assert!(says(&b, record), ":{name} is missing {record:?}");
+                assert!(
+                    says(&b, "add them to the doc that owns the topic")
+                        || says(&b, "add it to the doc that owns the topic"),
+                    ":{name}"
+                );
+            }
+        }
+        let tickets = body("tickets");
+        assert!(!says(&tickets, "the considered-and-declined notes"));
+        assert!(says(&tickets, "skip anything that is not work"));
+        assert!(says(
+            &body("sweep"),
+            "open findings to the backlog, the record to the topic doc"
+        ));
+    }
+
     /// The built-in templates each parse into a usable command: a name,
     /// a non-empty description and body, and — for `release`/`review`/`audit`, whose
     /// templates declare `args:` — the completion candidates the popup should

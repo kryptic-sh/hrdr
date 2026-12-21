@@ -26,10 +26,10 @@ covers the task gets the new information as a **comment**, not a second ticket.
    help.
 
 3. **List the candidates.** Read `docs/backlog.md` and collect every entry that
-   is an actual open task — skip the dated records, the considered-and-declined
-   notes and the standing constraints (history and rules, not work). Add
-   anything from this conversation that is unfinished and not already tracked.
-   If there is nothing, say so and stop; do not invent tasks.
+   is an actual open task — skip anything that is not work (a dated record, a
+   declined idea, a standing rule), wherever the project keeps it. Add anything
+   from this conversation that is unfinished and not already tracked. If there
+   is nothing, say so and stop; do not invent tasks.
 
 4. **Check each candidate against existing tickets.** Search by the task's
    distinctive words — title keywords, the file or symbol it names — with

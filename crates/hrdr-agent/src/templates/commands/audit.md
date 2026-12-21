@@ -84,17 +84,24 @@ Depth: $ARGUMENTS (default `low` — report only high-confidence findings; `high
    and the top 1-3 things to fix first.
 
 6. Route the report by where you're working:
-   - **Inside a git repo with a `docs/backlog.md`** → append the full report to
-     `docs/backlog.md` under a dated `## <area> audit YYYY-MM-DD` heading
-     (backlog.md is the single work-item file; open findings belong in it, and
-     do not create a sibling file).
-   - **Inside a git repo without `docs/backlog.md`** → append it to `backlog.md`
-     at the repo root (creating the file if needed).
+   - **Inside a git repo with a `docs/backlog.md`** → add the summary paragraph
+     and the open findings — the defects and the Hardening items — to
+     `docs/backlog.md` under a dated `## <area> audit YYYY-MM-DD` heading. The
+     backlog holds open work only: nothing cleared or closed goes there, and do
+     not create a sibling work-item file. The Cleared and Coverage sections are
+     a record, not work: add them to the doc that owns the topic you audited (a
+     `docs/<topic>.md` page), starting one if none owns it yet and listing it
+     wherever the project indexes its docs, and link that doc from the backlog
+     heading in one line.
+   - **Inside a git repo without `docs/backlog.md`** → the same, with the open
+     findings appended to `backlog.md` at the repo root (creating the file if
+     needed).
    - **Not inside a git repo** (working on something git doesn't track) → do NOT
      write to disk.
 
-   When you write the report to disk, tell the user only the high-level summary
-   (severity counts, overall risk, the top fixes) plus the path you wrote — not
+   If the project's own AGENTS.md or docs index says where these go, follow that
+   instead. When you write to disk, tell the user only the high-level summary
+   (severity counts, overall risk, the top fixes) plus the paths you wrote — not
    the full list. When you do NOT write to disk, give the user the full findings
    in your reply.
 

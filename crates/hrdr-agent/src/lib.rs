@@ -1736,21 +1736,30 @@ fn flatten_tool_protocol(messages: &[ChatMessage]) -> Vec<ChatMessage> {
         .collect()
 }
 
-/// A real user turn, prefixed with an immutable local-time stamp so the model
-/// can track wall-clock time and date across a long session (the system
-/// prompt's `Date:` line is fixed at session start and goes stale after
-/// midnight; a per-turn stamp doesn't).
-///
-/// The stamp is baked into the message content once, at creation, and never
-/// re-rendered — so historical messages stay byte-identical and the prompt
-/// cache prefix is never invalidated, and it persists verbatim in the session
-/// file. Only genuine user turns are stamped (not synthetic steering /
-/// background / tool-result messages).
 /// strftime format for the per-turn user timestamp (`2026-07-16 14:30:05
 /// +08:00`). Shared by the stamp and [`strip_user_timestamp`] so they can't
 /// drift apart.
 const USER_TIMESTAMP_FMT: &str = "%Y-%m-%d %H:%M:%S %:z";
 
+/// A user-role message, prefixed with an immutable local-time stamp so the
+/// model can track wall-clock time and date across a long session (the system
+/// prompt's `Date:` line is set when the prompt was last built and can be days
+/// old; a per-turn stamp is as fresh as the message). The base prompt tells the
+/// model what the stamp is.
+///
+/// The stamp is baked into the message content once, at creation, and never
+/// re-rendered — so historical messages stay byte-identical and the prompt
+/// cache prefix is never invalidated, and it persists verbatim in the session
+/// file.
+///
+/// Everything that enters history through `Agent::push_user_message` (and its
+/// `_with` form) is stamped: the user's typed turn, steering, peer messages,
+/// sub-agent reports, and the harness's goal, TODO and wrap-up reminders. Three
+/// user-role paths are not: `Agent::push_user_note` (the TUI's `!command`
+/// record and its hidden setup notes such as `/init` and `/goal`), compaction's
+/// continuation summary (`MessageOrigin::Summary`, built in `compaction.rs`),
+/// and the `[tool result]` messages [`flatten_tool_protocol`] makes out of tool
+/// results.
 fn timestamped_user_message(text: impl Into<String>) -> ChatMessage {
     let now = jiff::ZonedDateTime::now().strftime(USER_TIMESTAMP_FMT);
     ChatMessage::user(format!("[{now}] {}", text.into()))

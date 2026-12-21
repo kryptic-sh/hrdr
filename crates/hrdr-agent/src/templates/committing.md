@@ -15,3 +15,11 @@ Committing:
   create or switch branches unless the user tells you to work on a new one. (How
   to stage, and how to word the message, is the Git section — this is only about
   WHEN.)
+- Work in small slices, and keep commits small. Split a large task into slices
+  that each change one thing — one fix, one seam, one concern — and finish each
+  one (gate green, committed) before you start the next. A commit should be
+  reviewable in one read: a few hundred changed lines get a real review, a few
+  thousand get a skim, and a bisect that lands on a small commit names the
+  cause. A message that needs "and" to say what the commit does usually means
+  two commits, and a move or rename lands apart from the behaviour change that
+  follows it.

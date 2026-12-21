@@ -2290,6 +2290,144 @@ mod tests {
         assert!(!says(&sub, "record every new task the user asks for"));
     }
 
+    /// The tool sets the bookkeeping tests compare: a main writer, a write
+    /// sub-agent, a read-only main agent, and a delegated read-only explorer.
+    fn bookkeeping_prompts() -> [(&'static str, String); 4] {
+        let tools = ToolRegistry::with_defaults();
+        let mut ro = ToolRegistry::with_defaults();
+        let names = ro.read_only_names();
+        ro.retain_only(&names);
+        [
+            ("main write", render_system(&tools, false).unwrap()),
+            ("write sub-agent", render_system(&tools, true).unwrap()),
+            ("read-only", render_system(&ro, false).unwrap()),
+            ("read-only explorer", render_system(&ro, true).unwrap()),
+        ]
+    }
+
+    /// The example stamp the base prompt shows the model.
+    const EXAMPLE_USER_STAMP: &str = "[2026-07-16 14:30:05 +08:00]";
+
+    /// Most user-role messages carry hrdr's `[date time offset]` stamp
+    /// (`timestamped_user_message`), so every agent — main or sub, writing or
+    /// read-only — is told what it is: hrdr's clock, not the sender's text.
+    #[test]
+    fn every_agent_is_told_the_user_message_stamp_is_hrdrs_clock() {
+        for (who, prompt) in bookkeeping_prompts() {
+            for rule in [
+                "hrdr starts most user-role messages",
+                &format!("with a stamp like `{EXAMPLE_USER_STAMP}`"),
+                "a compaction summary and a flattened tool result carry none",
+                "hrdr writes the stamp, not the sender, so it is not part of what they typed",
+                "Use it as your clock",
+                "set when the system prompt was last built and can be days old",
+                "if you have been working since it, time has passed",
+            ] {
+                assert!(says(&prompt, rule), "{who} is missing {rule:?}");
+            }
+        }
+    }
+
+    /// The example in the prompt is the real stamp format, not an
+    /// approximation of it: `strip_user_timestamp` only strips a group that
+    /// parses as `USER_TIMESTAMP_FMT`.
+    #[test]
+    fn the_prompts_example_stamp_is_the_real_format() {
+        let stamped = format!("{EXAMPLE_USER_STAMP} hello");
+        assert_eq!(crate::strip_user_timestamp(&stamped), "hello");
+        assert!(says(&base_section(), EXAMPLE_USER_STAMP));
+    }
+
+    /// Any agent that can write is told to work and commit in small slices; a
+    /// read-only agent, which commits nothing, is not.
+    #[test]
+    fn a_writing_agent_works_in_small_slices() {
+        for (who, prompt) in bookkeeping_prompts() {
+            let writes = who.contains("write");
+            for rule in [
+                "Work in small slices, and keep commits small",
+                "reviewable in one read",
+                "a move or rename lands apart from the behaviour change",
+            ] {
+                assert_eq!(says(&prompt, rule), writes, "{who}: {rule:?}");
+            }
+        }
+    }
+
+    /// Backlog and plan edits made mid-slice are committed and pushed on their
+    /// own, so the record does not wait on the slice's code. Only the main agent
+    /// commits and pushes, so only it gets the rule.
+    #[test]
+    fn the_main_agent_commits_backlog_edits_apart_from_uncommitted_slice_code() {
+        for (who, prompt) in bookkeeping_prompts() {
+            let main = who == "main write";
+            for rule in [
+                "Commit and push backlog and plan edits that are not part of the slice in progress",
+                "even while that slice's code is still uncommitted",
+                "Stage only those docs by name and leave the code unstaged",
+                "`git add -p` is interactive and refused",
+                "write `git diff -U0 -- <file>` to a patch outside the tree",
+                "`git apply --cached --unidiff-zero` the rest, and delete the patch",
+                "This is the one exception to running the full gate before a commit",
+                "the code gate would test your uncommitted slice, not the commit",
+                "Edits the slice itself ships or closes",
+            ] {
+                assert_eq!(says(&prompt, rule), main, "{who}: {rule:?}");
+            }
+        }
+    }
+
+    /// The backlog holds open work only; facts, decisions and declined ideas go
+    /// to the doc that owns the topic; done entries are deleted, never
+    /// annotated; the backlog is pruned as it grows; a plan is deleted when it
+    /// ships; a move lands apart from wording edits; and the project's own
+    /// rules override all of it. The old instruction to keep declined ideas and
+    /// coverage gaps in the backlog is gone.
+    #[test]
+    fn the_backlog_holds_open_work_and_topic_docs_own_the_facts() {
+        for (who, prompt) in bookkeeping_prompts() {
+            let main = who == "main write";
+            for rule in [
+                "The bookkeeping rules below — plan, backlog, topic docs, moves, docs-only commits — are the default",
+                "Where the project's own AGENTS.md or docs index sets its own, follow the project's",
+                "It holds open work only",
+                "Delete, never annotate",
+                "cut a partly done one down to what is left",
+                "re-check its claims against the tree",
+                "Prune as you go, without being asked",
+                "Facts do not live in the backlog or a plan",
+                "ideas considered and declined (with the reason)",
+                "and coverage gaps",
+                "A plan is deleted when it ships",
+                "what it established to the doc that owns the topic",
+                "Moving a doc or a section changes no wording",
+            ] {
+                assert_eq!(says(&prompt, rule), main, "{who}: {rule:?}");
+            }
+            assert!(
+                !says(&prompt, "something considered and declined with the reason"),
+                "{who}: declined ideas no longer go to the backlog"
+            );
+        }
+    }
+
+    /// `write.md` tells every writer not to create files on its own, so the
+    /// main agent's bookkeeping (plan files, topic docs) is named as an
+    /// exception there — and a write sub-agent, which gets the same Scope rule,
+    /// is told the exception is not its own.
+    #[test]
+    fn the_scope_rule_excepts_the_main_agents_plan_and_topic_docs() {
+        for (who, prompt) in bookkeeping_prompts() {
+            let writes = who.contains("write");
+            for rule in [
+                "The main agent's bookkeeping adds two more: a plan file under `docs/plan/` and a topic doc (`docs/<topic>.md`)",
+                "A sub-agent creates neither unless its task names it",
+            ] {
+                assert_eq!(says(&prompt, rule), writes, "{who}: {rule:?}");
+            }
+        }
+    }
+
     /// Sub-agents run in parallel in one tree, so each appending to
     /// `[Unreleased]` would collide. A sub-agent is therefore told NOT to touch the
     /// changelog — it does not get the "log as you work" rule — and the main

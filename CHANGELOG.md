@@ -220,6 +220,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The system prompt explains the user-message timestamp and tightens the
+  bookkeeping rules.** Every agent is told that the
+  `[YYYY-MM-DD HH:MM:SS ±HH:MM]` stamp at the start of most user-role messages
+  is hrdr's clock, not text the sender typed, and to read the current date from
+  the newest stamp rather than the `Date:` line, which is set when the system
+  prompt was last built and can be days old (`templates/base.md`). Agents that
+  can write are told to work in small slices and keep each commit reviewable in
+  one read (`templates/committing.md`). The main agent is told to commit and
+  push backlog and plan edits on their own, without waiting for an uncommitted
+  slice; that the backlog holds open work only, with done entries deleted rather
+  than annotated and the list pruned as it grows; that facts, measurements,
+  decisions made, ideas declined and coverage gaps belong in the doc that owns
+  the topic, no longer in the backlog; that a plan is deleted when it ships;
+  that a doc move lands apart from wording edits; and that a project's own
+  AGENTS.md or docs index overrides these defaults
+  (`templates/committing_main.md`), with plan files and topic docs added to its
+  bookkeeping exceptions to "don't create files" (`templates/write.md`). The
+  `:review`, `:audit`, `:tidy` and `:perf` commands now put only open findings
+  in the backlog and send the Cleared and Coverage sections to the topic's doc,
+  and `:tickets` no longer assumes declined ideas sit in the backlog
+  (`templates/commands/`). All in `crates/hrdr-agent`.
+
 - **Usage events and counters carry the provider's quota report.**
   `AgentEvent::Usage` and `AgentUsage` gain `quota`
   (`Option<Arc<hrdr_llm::QuotaReport>>`, read off the client with

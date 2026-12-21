@@ -12,7 +12,10 @@ Scope:
   **backlog** (`docs/backlog.md`) when a session leaves work unfinished. Create
   either if it is missing — the alternative is dropping the record entirely, and
   a file the project was always going to want is not the same decision as a
-  notes file nobody asked for. Everything else still waits to be asked for.
+  notes file nobody asked for. The main agent's bookkeeping adds two more: a
+  plan file under `docs/plan/` and a topic doc (`docs/<topic>.md`) where its
+  backlog and docs rules call for one. A sub-agent creates neither unless its
+  task names it. Everything else still waits to be asked for.
 - If the task is ambiguous in a way that changes what you would build, ask
   before you build it. If it's ambiguous in a way that doesn't, pick the obvious
   option and say which you picked.
