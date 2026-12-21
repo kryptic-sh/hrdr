@@ -56,7 +56,7 @@ overflow's compaction notices, the dropped parameter's queued notice), and
 `transcript::apply_event` starts the restreamed text as a new assistant entry
 after it. So the user sees the partial, the notice, then the whole reply; the
 history the model sees holds only the reply. Pinned for the drain retry by
-`mock_server::a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`
+`mock_server::retries::a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`
 (mutation-checked 2026-10-19: without the notice the two run together as "Half
 an ansThe whole answer"), and for the overflow by
 `a_mid_stream_overflow_keeps_the_partial_and_the_reply_apart` (2026-10-20:

@@ -64,13 +64,13 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   indistinguishable from one that passed. Any test gated on a prerequisite must
   assert where that prerequisite is guaranteed.
 
-- **The hrdr-agent `mock_server` tests stay in-crate** (`src/mock_server.rs`,
-  extracted from the lib.rs monolith 2026-08-30). They call private modules
-  (`transcript`, `turn_loop`, `compaction`, `oauth`) and
-  `#[cfg(test)] pub(crate)` re-exports, so a `tests/` integration module — which
-  sees only the public API — is not a pure move; reaching it needs a deliberate
-  pub-surface decision. The shared helper `assistant_with_calls` lives there as
-  `pub(crate)` and is imported back into `mod tests`.
+- **The hrdr-agent `mock_server` tests stay in-crate**
+  (`src/mock_server/mod.rs`, extracted from the lib.rs monolith 2026-08-30).
+  They call private modules (`transcript`, `turn_loop`, `compaction`, `oauth`)
+  and `#[cfg(test)] pub(crate)` re-exports, so a `tests/` integration module —
+  which sees only the public API — is not a pure move; reaching it needs a
+  deliberate pub-surface decision. The shared helper `assistant_with_calls`
+  lives there as `pub(crate)` and is imported back into `mod tests`.
 
 ## Test-binary traps
 
