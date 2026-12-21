@@ -816,6 +816,16 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Owed right now
 
+- **Tool renames the owner decided 2026-12-21, waiting for the sub-agent
+  visibility slice to land** (both touch `delegation.rs` / `usage_report.rs`):
+  `agent` becomes `agent_spawn`; `agent_usage` (today the provider cards) is
+  replaced by `usage {}`, given to every agent, reporting the calling agent's
+  own figures (tokens, own cost, context fill, model) plus the card for the
+  provider it runs on, and `agent_usage {id}` (id required, main agent only),
+  the same report for that sub-agent. No aliases; the CHANGELOG's Breaking entry
+  names each rename, since custom agent profiles listing an old name fail
+  closed. `models` stays one tool (its `mode` values are filters, not verbs).
+
 - **Dependency majors waiting for their own change:** `windows-sys` 0.61 →
   0.101. Our own crates (`apps/hrdr`, `hrdr-tools`, `hrdr-tui`) pin 0.61 and
   move first; the transitive pins follow upstream
